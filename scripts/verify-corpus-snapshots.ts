@@ -100,6 +100,7 @@ const bundled = await build({
                   spec.range = [from, to];
                   return builder;
                 },
+                abortSignal() { return builder; },
                 async maybeSingle() {
                   const result = resolve();
                   return { data: result.data?.[0] ?? null, error: null };
@@ -156,7 +157,15 @@ const bundled = await build({
             export function database() {
               return {
                 from(table) { return query(table); },
-                rpc(name, args) { return fixture().rpc(name, args); },
+                rpc(name, args) {
+                  const builder = {
+                    abortSignal() { return builder; },
+                    then(resolve, reject) {
+                      return Promise.resolve(fixture().rpc(name, args)).then(resolve, reject);
+                    },
+                  };
+                  return builder;
+                },
               };
             }
           `,
@@ -500,8 +509,35 @@ try {
     const putMeta = (preserved.puts[0]?.options as { customMetadata?: Record<string, string> })?.customMetadata;
     assert.deepEqual(putMeta, { course, manifest, revision });
 
+    const headFailed = makeBucket(new Map());
+    let headFailedRpcCalls = 0;
+    globalFixture.__corpusFixture.bucket = {
+      ...headFailed.bucket,
+      head: async () => {
+        throw new Error("Simulated transient R2 head outage");
+      },
+    };
+    globalFixture.__corpusFixture.rpc = async () => {
+      headFailedRpcCalls += 1;
+      return { data: null, error: null };
+    };
+    await assert.rejects(() => importCorpus({ course, data }, request()), (error: unknown) =>
+      Boolean(
+        error &&
+        typeof error === "object" &&
+        "status" in error &&
+        (error as { status?: number }).status === 503 &&
+        (error as { message?: string }).message === "Course update failed.",
+      ),
+    );
+    assert.equal(headFailed.puts.length, 0, "transient r2.head failure must abort before r2.put");
+    assert.equal(headFailed.deletes.length, 0, "transient r2.head failure must not issue r2.delete");
+    assert.equal(headFailedRpcCalls, 0, "transient r2.head failure must abort before replace_corpus");
+    assert.ok(!headFailed.store.has(key));
+
     const created = makeBucket(new Map());
     globalFixture.__corpusFixture.bucket = created.bucket;
+    globalFixture.__corpusFixture.rpc = async () => ({ data: null, error: { message: "replace failed" } });
     await assert.rejects(() => importCorpus({ course, data }, request()));
     assert.deepEqual(created.deletes, [key], "rollback must delete a snapshot newly created by the failed import");
     assert.ok(!created.store.has(key));
@@ -544,7 +580,7 @@ try {
     new URL("../lib/chat/store.ts", import.meta.url),
     "utf8",
   );
-  assert.match(retrievalSource, /search @@ websearch_to_tsquery\('english'[\s\S]*search @@ websearch_to_tsquery\('simple'/, "batched retrieval must use dual FTS");
+  assert.match(retrievalSource, /search @@ \(websearch_to_tsquery\('english',\s*\?\)\s*\|\|\s*websearch_to_tsquery\('simple',\s*\?\)\)/, "batched retrieval must use dual FTS");
   assert.match(corpusSource, /selectedSearchPurposes\(selectedDocs/, "purpose filtering must stay wired to selected docs");
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/, "search RPC must pass purpose allowlist");
   assert.doesNotMatch(corpusSource, /\bgetIndex\b|\breadCorpus\b|\bfetchCorpusFromDatabase\b|\bmaxCacheBytes\b/, "hot paths must not retain in-Worker corpus cache or full-table pagination");

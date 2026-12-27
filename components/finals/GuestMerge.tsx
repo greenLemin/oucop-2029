@@ -30,15 +30,20 @@ import { importStudy } from "./useStudy";
 
 type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
+export const maxReviewSourcesPerWave = 15;
 const maxBytes = 512 * 1024;
 function sizeOf(records: unknown[]) { return new TextEncoder().encode(JSON.stringify({ version: 1, records })).byteLength; }
 
-export function planRetryDrillWaves<T extends { id: string; reviewSources?: string[] }>(
+export function planRetryDrillWaves<T extends { id: string; course?: string; reviewSources?: string[] }>(
   records: T[],
   maxBatchSize = maxRecords,
+  maxUniqueSources = maxReviewSourcesPerWave,
 ): { waves: T[][]; hasCycle: boolean } {
   if (!Number.isFinite(maxBatchSize) || maxBatchSize < 1) {
     throw new RangeError("maxBatchSize must be a positive number");
+  }
+  if (!Number.isFinite(maxUniqueSources) || maxUniqueSources < 1) {
+    throw new RangeError("maxUniqueSources must be a positive number");
   }
   const remaining = new Map(records.map((row) => [row.id, row] as const));
   const waves: T[][] = [];
@@ -50,11 +55,82 @@ export function planRetryDrillWaves<T extends { id: string; reviewSources?: stri
       break;
     }
     for (const row of ready) remaining.delete(row.id);
-    for (let i = 0; i < ready.length; i += maxBatchSize) {
-      waves.push(ready.slice(i, i + maxBatchSize));
+    let wave: T[] = [];
+    let waveSources = new Set<string>();
+    for (const row of ready) {
+      const rowSources = new Set(
+        (row.reviewSources ?? []).map((sourceId) => `${row.course ?? ""}\0${sourceId}`),
+      );
+      let combinedUniqueCount = waveSources.size;
+      for (const key of rowSources) {
+        if (!waveSources.has(key)) combinedUniqueCount += 1;
+      }
+      if (wave.length > 0 && (wave.length >= maxBatchSize || combinedUniqueCount > maxUniqueSources)) {
+        waves.push(wave);
+        wave = [];
+        waveSources = new Set<string>();
+      }
+      wave.push(row);
+      for (const key of rowSources) waveSources.add(key);
     }
+    if (wave.length > 0) waves.push(wave);
   }
   return { waves, hasCycle };
+}
+
+export type ImportRecordsBatchOptions<T extends { id: string }> = {
+  route: string;
+  batch: T[];
+  acknowledge: (records: T[]) => Promise<string[]>;
+  onAcknowledged?: (acknowledgedRecords: T[], deletedIds: string[]) => void;
+  onRejected?: (reason?: string) => void;
+  post?: typeof postMergeJson;
+  maxPayloadBytes?: number;
+};
+
+export async function importRecordsBatch<T extends { id: string }>({
+  route,
+  batch,
+  acknowledge,
+  onAcknowledged,
+  onRejected,
+  post = postMergeJson,
+  maxPayloadBytes = maxBytes,
+}: ImportRecordsBatchOptions<T>): Promise<number> {
+  if (!batch.length) return 0;
+  const split = async (reason?: string) => {
+    if (batch.length === 1) {
+      onRejected?.(reason);
+      return 0;
+    }
+    const mid = Math.floor(batch.length / 2);
+    return (
+      await importRecordsBatch({ route, batch: batch.slice(0, mid), acknowledge, onAcknowledged, onRejected, post, maxPayloadBytes }) +
+      await importRecordsBatch({ route, batch: batch.slice(mid), acknowledge, onAcknowledged, onRejected, post, maxPayloadBytes })
+    );
+  };
+  if (sizeOf(batch) > maxPayloadBytes) {
+    return split("A guest record is too large to import. Its local copy remains safe in this browser.");
+  }
+  const res = await post<{ acknowledgedIds?: unknown }>(route, { version: 1, records: batch }, {
+    networkError: "Connection dropped while syncing guest progress. Your local copy is safe and will retry automatically when you reconnect.",
+    unreadableJson: "Sync could not be confirmed. Your local copy is safe and will retry automatically.",
+    fallbackError: "Sync interrupted. Your local copy is safe and will retry automatically when you reconnect.",
+  });
+  if (res.kind === "permanent") return split(res.message);
+  if (res.kind === "transient") {
+    if (res.status === 500 && batch.length > 1) return split();
+    throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
+  }
+  if (!Array.isArray(res.data?.acknowledgedIds)) {
+    throw new TransientMergeError("Sync could not be confirmed. Your local copy was kept.");
+  }
+  const ids = new Set(res.data.acknowledgedIds);
+  const acknowledgedRecords = batch.filter((record) => ids.has(record.id));
+  const deleted = await acknowledge(acknowledgedRecords);
+  onAcknowledged?.(acknowledgedRecords, deleted);
+  if (deleted.length < batch.length) onRejected?.();
+  return deleted.length;
 }
 
 export function GuestMerge() {
@@ -244,43 +320,25 @@ export function GuestMerge() {
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
         route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
       ): Promise<number> {
-        if (!batch.length) return 0;
-        const split = async (reason?: string) => {
-          if (batch.length === 1) {
+        return importRecordsBatch({
+          route,
+          batch,
+          acknowledge,
+          onAcknowledged: (acknowledgedRecords, deleted) => {
+            if (deleted.length > 0) {
+              const deletedIds = new Set(deleted);
+              importedCategories.add("attempts");
+              for (const record of acknowledgedRecords) {
+                if (deletedIds.has(record.id)) importedCourses.add(record.course);
+              }
+            }
+            setPending((count) => Math.max(0, count - deleted.length));
+          },
+          onRejected: (reason) => {
             rejected = true;
             if (reason) recordFailure(reason);
-            return 0;
-          }
-          const mid = Math.floor(batch.length / 2);
-          return await importBatch(route, batch.slice(0, mid), acknowledge) +
-            await importBatch(route, batch.slice(mid), acknowledge);
-        };
-        if (sizeOf(batch) > maxBytes) {
-          return split("A guest record is too large to import. Its local copy remains safe in this browser.");
-        }
-        const res = await postMergeJson<{ acknowledgedIds?: unknown }>(route, { version: 1, records: batch }, {
-          networkError: "Connection dropped while syncing guest progress. Your local copy is safe and will retry automatically when you reconnect.",
-          unreadableJson: "Sync could not be confirmed. Your local copy is safe and will retry automatically.",
-          fallbackError: "Sync interrupted. Your local copy is safe and will retry automatically when you reconnect.",
+          },
         });
-        if (res.kind === "permanent") return split(res.message);
-        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
-        if (!Array.isArray(res.data?.acknowledgedIds)) {
-          throw new TransientMergeError("Sync could not be confirmed. Your local copy was kept.");
-        }
-        const ids = new Set(res.data.acknowledgedIds);
-        const acknowledgedRecords = batch.filter(record => ids.has(record.id));
-        const deleted = await acknowledge(acknowledgedRecords);
-        if (deleted.length > 0) {
-          const deletedIds = new Set(deleted);
-          importedCategories.add("attempts");
-          for (const record of acknowledgedRecords) {
-            if (deletedIds.has(record.id)) importedCourses.add(record.course);
-          }
-        }
-        setPending(count => Math.max(0, count - deleted.length));
-        if (deleted.length < batch.length) rejected = true;
-        return deleted.length;
       }
 
       for (let i = 0; i < all.length; i += maxRecords) {
@@ -467,7 +525,7 @@ export function GuestMerge() {
           ? { ...row, reviewSources: row.reviewSources.map(id => attemptIdMap.get(id) ?? id) }
           : row,
       );
-      const { waves: retryWaves, hasCycle } = planRetryDrillWaves(remappedRetries, maxRecords);
+      const { waves: retryWaves, hasCycle } = planRetryDrillWaves(remappedRetries, maxRecords, maxReviewSourcesPerWave);
       for (const wave of retryWaves) {
         drillsImported += await importBatch("/api/guest/import-drill", wave, acknowledgeUnchangedGuestDrills);
       }
@@ -518,7 +576,7 @@ export function GuestMerge() {
       clearBlockedFingerprint();
       const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
       retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
-      if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported) {
+      if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported || importedCategories.size > 0) {
         notifyImported();
       }
     } finally {
@@ -574,7 +632,7 @@ export function GuestMerge() {
 
   if (!pending && !status && !error) return null;
   return <>
-    <section className="import-status" aria-live="polite">
+    <section className="import-status">
       {error ? (
         <div className="import-error-banner" role="alert">
           <div className="import-error-copy">
@@ -584,7 +642,7 @@ export function GuestMerge() {
                 : "Guest progress could not sync yet"}
             </h2>
             <p className="import-error-body">{error}</p>
-            {status && <p role="status" className="import-partial-status">{status}</p>}
+            {status && <p className="import-partial-status">{status}</p>}
           </div>
           <div className="import-error-actions">
             <button

@@ -66,7 +66,7 @@ function sessionCookies(headers: Headers, session?: Session) {
 function loginForm(message = "", status = 200) {
   return new Response(
     `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · OUCOP 2029</title><style>body{font:16px system-ui;color:#202935;background:#f6f5f2}main{max-width:360px;margin:10vh auto;padding:2rem;background:white;border-radius:16px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8rem;margin:.5rem 0 1rem;border:1px solid #ccc;border-radius:8px}button{background:#782c37;color:white;cursor:pointer}button+button{background:white;color:#782c37}a{color:#782c37}</style>
+<title>Sign in · OUCOP 2029</title><style>body{font:16px system-ui;color:#202935;background:#f6f5f2}main{max-width:360px;margin:10vh auto;padding:2rem;background:white;border-radius:16px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8rem;margin:.5rem 0 1rem;border:1px solid #ccc;border-radius:8px}button{background:#782c37;color:white;cursor:pointer}button+button{background:white;color:#782c37}a{color:#782c37;display:inline-flex;align-items:center;min-height:2.75rem}</style>
 <main><small>OUCOP 2029</small><h1>Sign in</h1><p>${message}</p><form method="post"><label>Email<input required name="email" type="email" autocomplete="email"></label><label>Password<input required name="password" type="password" minlength="8" autocomplete="current-password"></label><button name="action" value="login">Sign in</button><button name="action" value="create">Create account</button></form><a href="/">Continue as guest</a></main></html>`,
     {
       status,
@@ -95,7 +95,7 @@ const worker = {
           apikey: key,
           Authorization: `Bearer ${key}`,
         },
-        fetch: supabaseFetch,
+        fetch: supabaseFetch.auth,
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false,

@@ -19,14 +19,22 @@ export type { ChatMarkdownProps };
 
 type ChatMarkdownModule = typeof import("./ChatMarkdown");
 type ChatMarkdownLoader = () => Promise<ChatMarkdownModule>;
+type QuizTextModule = typeof import("./QuizText");
+type QuizTextLoader = () => Promise<QuizTextModule>;
 
 const defaultLoadChatMarkdown: ChatMarkdownLoader = () =>
   import("./ChatMarkdown");
+const defaultLoadQuizText: QuizTextLoader = () => import("./QuizText");
 
 let chatMarkdownLoader: ChatMarkdownLoader = defaultLoadChatMarkdown;
 let chatMarkdownModule: ChatMarkdownModule | null = null;
 let chatMarkdownModulePromise: Promise<ChatMarkdownModule> | null = null;
 let chatMarkdownFailed = false;
+
+let quizTextLoader: QuizTextLoader = defaultLoadQuizText;
+let quizTextModule: QuizTextModule | null = null;
+let quizTextModulePromise: Promise<QuizTextModule> | null = null;
+let quizTextFailed = false;
 
 const loadedListeners = new Set<() => void>();
 
@@ -84,6 +92,43 @@ export function preloadChatMarkdown(): Promise<ChatMarkdownModule | null> {
   return promise.catch(() => null);
 }
 
+function loadQuizTextModule(): Promise<QuizTextModule> {
+  if (quizTextModule) {
+    return Promise.resolve(quizTextModule);
+  }
+  if (!quizTextModulePromise) {
+    quizTextFailed = false;
+    const promise = quizTextLoader().then(
+      (mod) => {
+        quizTextModule = mod;
+        quizTextFailed = false;
+        return mod;
+      },
+      (error) => {
+        quizTextFailed = true;
+        throw error;
+      },
+    );
+    promise.catch(() => {});
+    quizTextModulePromise = promise;
+  }
+  return quizTextModulePromise;
+}
+
+function retryQuizTextModule(): Promise<QuizTextModule> {
+  if (quizTextModule) {
+    return Promise.resolve(quizTextModule);
+  }
+  quizTextModulePromise = null;
+  quizTextFailed = false;
+  return loadQuizTextModule();
+}
+
+export function preloadQuizText(): Promise<QuizTextModule | null> {
+  const promise = quizTextFailed ? retryQuizTextModule() : loadQuizTextModule();
+  return promise.catch(() => null);
+}
+
 /** @internal Test hook to simulate chunk load failures and recovery. */
 export function __setChatMarkdownLoaderForTests(
   loader: ChatMarkdownLoader | null,
@@ -92,6 +137,16 @@ export function __setChatMarkdownLoaderForTests(
   chatMarkdownModule = null;
   chatMarkdownModulePromise = null;
   chatMarkdownFailed = false;
+}
+
+/** @internal Test hook to simulate QuizText chunk load failures and recovery. */
+export function __setQuizTextLoaderForTests(
+  loader: QuizTextLoader | null,
+): void {
+  quizTextLoader = loader ?? defaultLoadQuizText;
+  quizTextModule = null;
+  quizTextModulePromise = null;
+  quizTextFailed = false;
 }
 
 type MarkdownErrorBoundaryProps = {
@@ -217,46 +272,39 @@ export class MarkdownErrorBoundary extends Component<
       this.state;
     const { allowRetry, fallback, children } = this.props;
 
-    if (hasError) {
-      if (!allowRetry) {
-        return fallback;
-      }
+    if (!allowRetry) {
+      return hasError ? fallback : children;
+    }
 
-      return (
-        <div className="chat-markdown-fallback-wrap">
-          {fallback}
-          <div className="chat-markdown-fallback-notice" role="note">
-            <span className="chat-markdown-fallback-text">
-              {retryFailed
-                ? "Rich formatting is still unavailable."
-                : "Rich formatting unavailable."}
-            </span>
-            {canRetry ? (
-              <button
-                type="button"
-                className="chat-markdown-retry-btn"
-                onClick={this.handleRetry}
-                disabled={retrying}
-              >
-                {retrying ? "Retrying…" : "Retry formatting"}
-              </button>
-            ) : null}
+    return (
+      <>
+        {hasError ? (
+          <div className="chat-markdown-fallback-wrap">
+            {fallback}
+            <div className="chat-markdown-fallback-notice" role="note">
+              <span className="chat-markdown-fallback-text">
+                {retryFailed
+                  ? "Rich formatting is still unavailable."
+                  : "Rich formatting unavailable."}
+              </span>
+              {canRetry ? (
+                <button
+                  type="button"
+                  className="chat-markdown-retry-btn"
+                  onClick={this.handleRetry}
+                  disabled={retrying}
+                >
+                  {retrying ? "Retrying…" : "Retry formatting"}
+                </button>
+              ) : null}
+            </div>
           </div>
-          <StatusAnnouncer srOnly message={statusMessage} />
-        </div>
-      );
-    }
-
-    if (allowRetry && statusMessage) {
-      return (
-        <>
-          {children}
-          <StatusAnnouncer srOnly message={statusMessage} />
-        </>
-      );
-    }
-
-    return children;
+        ) : (
+          children
+        )}
+        <StatusAnnouncer srOnly message={statusMessage} />
+      </>
+    );
   }
 }
 
@@ -266,7 +314,7 @@ function LazyChatMarkdownContent(props: ChatMarkdownProps) {
 }
 
 function LazyQuizTextContent({ text }: { text: string }) {
-  const mod = chatMarkdownModule ?? use(loadChatMarkdownModule());
+  const mod = quizTextModule ?? use(loadQuizTextModule());
   return createElement(mod.QuizText, { text });
 }
 

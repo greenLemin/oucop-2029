@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -196,8 +196,168 @@ assert.ok(
   `Signed-in ?view=materials initial JS (${formatKiB(courseMaterials.raw)}) dropped ${materialsDropPct.toFixed(1)}% vs 278.96 KiB baseline (expected >= 60%)`,
 );
 
-// Ensure signed-in course views never pull guest-store, and Practice/GuestPractice never statically bundle calculation-templates
+// 7. Assert ChatMarkdown, QuizText, math plugins, and highlight plugins emit separate async chunks
+//    and core ChatMarkdown / QuizText exclude KaTeX JS/CSS/fonts and highlight.js JS/CSS.
+function collectStaticAssets(manifestKey) {
+  const visited = new Set();
+  const files = new Set();
+  const css = new Set();
+  const assetFiles = new Set();
+  const dynamicImports = new Set();
+  const queue = [manifestKey];
+  while (queue.length > 0) {
+    const key = queue.shift();
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const entry = manifest[key];
+    if (!entry) continue;
+    if (entry.file) files.add("/" + entry.file);
+    for (const cssFile of entry.css ?? []) css.add("/" + cssFile);
+    for (const assetFile of entry.assets ?? []) assetFiles.add("/" + assetFile);
+    for (const dyn of entry.dynamicImports ?? []) dynamicImports.add(dyn);
+    for (const imp of entry.imports ?? []) queue.push(imp);
+  }
+  const nonBootstrap = [...files].filter((file) => !bootstrapSet.has(file));
+  let raw = 0;
+  let gzip = 0;
+  for (const file of nonBootstrap) {
+    const sz = fileSizes(file);
+    raw += sz.raw;
+    gzip += sz.gzip;
+  }
+  return {
+    raw,
+    gzip,
+    files: nonBootstrap,
+    css: [...css],
+    assets: [...assetFiles],
+    dynamicImports: [...dynamicImports],
+  };
+}
+
+const chatMarkdownKey = "components/chat/ChatMarkdown.tsx";
+const quizTextKey = "components/chat/QuizText.tsx";
+const mathPluginsKey = "components/chat/markdown-math-plugins.ts";
+const highlightPluginsKey = "components/chat/markdown-highlight-plugins.ts";
+
+for (const [label, key] of [
+  ["ChatMarkdown", chatMarkdownKey],
+  ["QuizText", quizTextKey],
+  ["markdown-math-plugins", mathPluginsKey],
+  ["markdown-highlight-plugins", highlightPluginsKey],
+]) {
+  assert.ok(
+    manifest[key]?.file,
+    `Expected ${label} (${key}) to emit its own async chunk in dist/client/.vite/manifest.json`,
+  );
+}
+
+const markdownChunkFiles = [
+  "/" + manifest[chatMarkdownKey].file,
+  "/" + manifest[quizTextKey].file,
+  "/" + manifest[mathPluginsKey].file,
+  "/" + manifest[highlightPluginsKey].file,
+];
+assert.equal(
+  new Set(markdownChunkFiles).size,
+  4,
+  "ChatMarkdown, QuizText, markdown-math-plugins, and markdown-highlight-plugins must each emit a distinct chunk",
+);
+
+const chatMarkdownClosure = collectStaticAssets(chatMarkdownKey);
+const quizTextClosure = collectStaticAssets(quizTextKey);
+const mathChunkSizes = fileSizes("/" + manifest[mathPluginsKey].file);
+const highlightChunkSizes = fileSizes("/" + manifest[highlightPluginsKey].file);
+const quizTextChunkSizes = fileSizes("/" + manifest[quizTextKey].file);
+
+const FORBIDDEN_CORE_MARKDOWN_PATTERNS = [
+  { name: "KaTeX", pattern: /KaTeX parse error|katex-mathml|rehype-katex/ },
+  { name: "highlight.js", pattern: /highlightAuto|hljs-|rehype-highlight/ },
+];
+const FORBIDDEN_CORE_MARKDOWN_CSS = [
+  { name: "katex.min.css", pattern: /\.katex(?:-display)?\b/ },
+  { name: "highlight.js github.css", pattern: /\.hljs-doctag\b|\.hljs-formula\b/ },
+];
+
+for (const [label, closure] of [
+  ["ChatMarkdown", chatMarkdownClosure],
+  ["QuizText", quizTextClosure],
+]) {
+  for (const relFile of closure.files) {
+    const text = readFileSync(path.join(clientDir, relFile.replace(/^\//, "")), "utf8");
+    for (const forbidden of FORBIDDEN_CORE_MARKDOWN_PATTERNS) {
+      assert.ok(
+        !forbidden.pattern.test(text),
+        `Core ${label} static chunk ${relFile} unexpectedly bundles ${forbidden.name}`,
+      );
+    }
+  }
+  for (const relCss of closure.css) {
+    const cssText = readFileSync(path.join(clientDir, relCss.replace(/^\//, "")), "utf8");
+    for (const forbidden of FORBIDDEN_CORE_MARKDOWN_CSS) {
+      assert.ok(
+        !forbidden.pattern.test(cssText),
+        `Core ${label} static CSS ${relCss} unexpectedly bundles ${forbidden.name}`,
+      );
+    }
+  }
+  const katexFonts = closure.assets.filter((asset) => /KaTeX_/i.test(asset));
+  assert.equal(
+    katexFonts.length,
+    0,
+    `Core ${label} must not statically reference KaTeX font files (found ${katexFonts.length})`,
+  );
+}
+
+assert.ok(
+  chatMarkdownClosure.dynamicImports.includes(mathPluginsKey),
+  "ChatMarkdown must dynamically import components/chat/markdown-math-plugins.ts",
+);
+assert.ok(
+  chatMarkdownClosure.dynamicImports.includes(highlightPluginsKey),
+  "ChatMarkdown must dynamically import components/chat/markdown-highlight-plugins.ts",
+);
+assert.ok(
+  quizTextClosure.dynamicImports.includes(mathPluginsKey),
+  "QuizText must dynamically import components/chat/markdown-math-plugins.ts",
+);
+assert.ok(
+  (manifest[mathPluginsKey].css ?? []).length > 0,
+  "markdown-math-plugins chunk must own katex.min.css",
+);
+assert.ok(
+  (manifest[mathPluginsKey].assets ?? []).some((asset) => /KaTeX_/i.test(asset)),
+  "markdown-math-plugins chunk must own the deferred KaTeX font assets",
+);
+assert.ok(
+  (manifest[highlightPluginsKey].css ?? []).length > 0,
+  "markdown-highlight-plugins chunk must own highlight.js github.css",
+);
+
+const CHAT_MARKDOWN_BASELINE = {
+  raw: 594.5 * 1024,
+  gzip: 174.4 * 1024,
+};
+const CHAT_MARKDOWN_RAW_CAP = 240 * 1024;
+const CHAT_MARKDOWN_GZIP_CAP = 75 * 1024;
+const chatMarkdownDropPct = (1 - chatMarkdownClosure.raw / CHAT_MARKDOWN_BASELINE.raw) * 100;
+assert.ok(
+  chatMarkdownDropPct >= 65,
+  `Core ChatMarkdown static closure (${formatKiB(chatMarkdownClosure.raw)}) dropped ${chatMarkdownDropPct.toFixed(1)}% vs 594.50 KiB baseline (expected >= 65%)`,
+);
+assert.ok(
+  chatMarkdownClosure.raw <= CHAT_MARKDOWN_RAW_CAP,
+  `Core ChatMarkdown static closure raw ${formatKiB(chatMarkdownClosure.raw)} exceeds ${formatKiB(CHAT_MARKDOWN_RAW_CAP)} cap`,
+);
+assert.ok(
+  chatMarkdownClosure.gzip <= CHAT_MARKDOWN_GZIP_CAP,
+  `Core ChatMarkdown static closure gzip ${formatKiB(chatMarkdownClosure.gzip)} exceeds ${formatKiB(CHAT_MARKDOWN_GZIP_CAP)} cap`,
+);
+
+// Ensure signed-in course views never pull guest-store, Practice/GuestPractice never statically bundle calculation-templates, and no signed-in or initial guest route bundles decimal.js
 for (const [label, bundle] of [
+  ["/", homeSignedIn],
+  ["/chat", chatSignedIn],
   ["/courses/[course]?view=materials", courseMaterials],
   ["/courses/[course]?view=practice", coursePractice],
   ["/courses/[course]?view=review", courseReview],
@@ -211,16 +371,42 @@ for (const [label, bundle] of [
     !bundle.files.includes(calcChunkFile),
     `Signed-in ${label} unexpectedly bundles calculation-templates (${calcChunkFile})`,
   );
+  for (const file of bundle.files) {
+    const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
+    assert.ok(
+      !text.includes("[DecimalError]"),
+      `Signed-in ${label} chunk ${file} unexpectedly bundles decimal.js ([DecimalError])`,
+    );
+  }
 }
 assert.ok(
   !courseGuest.files.includes(calcChunkFile),
   `Guest course initial bundle unexpectedly statically imports calculation-templates (${calcChunkFile})`,
 );
+for (const file of courseGuest.files) {
+  const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
+  assert.ok(
+    !text.includes("[DecimalError]"),
+    `Guest course initial chunk ${file} unexpectedly bundles decimal.js ([DecimalError])`,
+  );
+}
+const clientChunksDir = path.join(clientDir, "_next/static/chunks");
+for (const entry of readdirSync(clientChunksDir)) {
+  if (!entry.endsWith(".js")) continue;
+  const relFile = "/_next/static/chunks/" + entry;
+  if (relFile === calcChunkFile) continue;
+  const text = readFileSync(path.join(clientChunksDir, entry), "utf8");
+  assert.ok(
+    !text.includes("[DecimalError]"),
+    `Client chunk ${relFile} unexpectedly bundles decimal.js ([DecimalError]); only deferred calculation-templates (${calcChunkFile}) may bundle it`,
+  );
+}
 
 console.log("Client bundle verification (non-bootstrap route JS):");
 const rows = [
   ["/ (signed-in: Bookshelf + GuestMerge)", BASELINE.homeSignedIn, homeSignedIn],
   ["/chat (signed-in: ChatDesk)", BASELINE.chatSignedIn, chatSignedIn],
+  ["ChatMarkdown (core static closure)", CHAT_MARKDOWN_BASELINE, chatMarkdownClosure],
   ["/courses/[course]?view=materials", BASELINE.courseClosure, courseMaterials],
   ["/courses/[course]?view=practice", BASELINE.courseClosure, coursePractice],
   ["/courses/[course]?view=review", BASELINE.courseClosure, courseReview],
@@ -235,6 +421,6 @@ for (const [label, before, after] of rows) {
   );
 }
 console.log(
-  `  Deferred chunks: guest-store=${formatKiB(guestStoreSizes.raw)} (${formatKiB(guestStoreSizes.gzip)} gz), calculation-templates=${formatKiB(calcChunkSizes.raw)} (${formatKiB(calcChunkSizes.gzip)} gz)`,
+  `  Deferred chunks: guest-store=${formatKiB(guestStoreSizes.raw)} (${formatKiB(guestStoreSizes.gzip)} gz), calculation-templates=${formatKiB(calcChunkSizes.raw)} (${formatKiB(calcChunkSizes.gzip)} gz), QuizText=${formatKiB(quizTextChunkSizes.raw)} (${formatKiB(quizTextChunkSizes.gzip)} gz), math-plugins=${formatKiB(mathChunkSizes.raw)} (${formatKiB(mathChunkSizes.gzip)} gz), highlight-plugins=${formatKiB(highlightChunkSizes.raw)} (${formatKiB(highlightChunkSizes.gzip)} gz)`,
 );
 console.log("Client bundle preload and code-splitting invariants passed.");

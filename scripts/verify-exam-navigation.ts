@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import module from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { attemptLink } from "../components/finals/client";
+import {
+  EXAM_TIMER_HIDDEN_CHANGE_EVENT,
+  EXAM_TIMER_HIDDEN_STORAGE_KEY,
+  TimeRemaining,
+  getTimerPresentation,
+  parseTimerHiddenPreference,
+  readTimerHiddenPreference,
+  resetTimerHiddenFallbackForTesting,
+  writeTimerHiddenPreference,
+} from "../components/finals/TimeRemaining";
 import {
   deriveExamAttemptState,
   ensureReviewViewHref,
@@ -311,4 +324,235 @@ assert.match(examSource, /href=\{tutor \+ "&focus=plan"\}[^>]*>Ask Tutor for stu
 const chatSidebarSource = source("../components/chat/ChatSidebar.tsx");
 assert.match(chatSidebarSource, /\{backHref \? "Back to course" : "Courses"\}/);
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, and review handoff checks passed.");
+// 13. Timer visibility preference persistence and in-memory fallback.
+function createMemoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => store.clear(),
+  };
+}
+
+const originalWindow = (globalThis as { window?: unknown }).window;
+try {
+  const dispatchedEvents: string[] = [];
+  const localStorageMock = createMemoryStorage();
+  const sessionStorageMock = createMemoryStorage();
+  const mockWindow = {
+    localStorage: localStorageMock,
+    sessionStorage: sessionStorageMock,
+    dispatchEvent: (event: Event) => {
+      dispatchedEvents.push(event.type);
+      return true;
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as { window?: unknown }).window = mockWindow;
+  resetTimerHiddenFallbackForTesting();
+
+  assert.equal(parseTimerHiddenPreference(null), false);
+  assert.equal(parseTimerHiddenPreference("hidden"), true);
+  assert.equal(readTimerHiddenPreference(), false, "timer defaults to visible");
+
+  writeTimerHiddenPreference(true);
+  assert.equal(localStorageMock.getItem(EXAM_TIMER_HIDDEN_STORAGE_KEY), "hidden");
+  assert.equal(readTimerHiddenPreference(), true, "timer hidden preference persists in localStorage");
+  assert.equal(dispatchedEvents.at(-1), EXAM_TIMER_HIDDEN_CHANGE_EVENT);
+
+  writeTimerHiddenPreference(false);
+  assert.equal(localStorageMock.getItem(EXAM_TIMER_HIDDEN_STORAGE_KEY), null);
+  assert.equal(readTimerHiddenPreference(), false, "showing timer clears hidden storage key");
+
+  // Private browsing / quota error fallback stays in-memory without throwing.
+  mockWindow.localStorage = {
+    getItem: () => { throw new Error("Storage blocked"); },
+    setItem: () => { throw new Error("Quota exceeded"); },
+    removeItem: () => { throw new Error("Storage blocked"); },
+    clear: () => {},
+  };
+  writeTimerHiddenPreference(true);
+  assert.equal(readTimerHiddenPreference(), true, "in-memory fallback preserves hidden state when localStorage throws");
+  writeTimerHiddenPreference(false);
+  assert.equal(readTimerHiddenPreference(), false, "in-memory fallback toggles back to visible when localStorage throws");
+  resetTimerHiddenFallbackForTesting();
+
+  // 14. Five-minute urgent warning visibility and server-clock aria-label.
+  const calmVisible = getTimerPresentation(300, false);
+  assert.equal(calmVisible.isUrgent, false, "300 seconds is not yet urgent");
+  assert.equal(calmVisible.visibleLabel, "5:00");
+  assert.match(calmVisible.ariaLabel, /does not pause the server clock/i);
+
+  const calmHidden = getTimerPresentation(300, true);
+  assert.equal(calmHidden.isUrgent, false);
+  assert.equal(calmHidden.visibleLabel, "Timer hidden");
+  assert.match(calmHidden.ariaLabel, /^Timer hidden/);
+  assert.match(calmHidden.ariaLabel, /does not pause the server clock/i);
+
+  const urgentHidden = getTimerPresentation(299, true);
+  assert.equal(urgentHidden.isUrgent, true, "seconds < 300 triggers urgent state even when hidden");
+  assert.match(urgentHidden.visibleLabel, /^Timer hidden/);
+  assert.match(urgentHidden.visibleLabel, /<5 min/);
+  assert.match(urgentHidden.ariaLabel, /under 5 minutes remaining/i);
+  assert.match(urgentHidden.ariaLabel, /does not pause the server clock/i);
+
+  const expiredHidden = getTimerPresentation(0, true);
+  assert.equal(expiredHidden.isUrgent, true);
+  assert.equal(expiredHidden.visibleLabel, "Timer hidden · 0:00");
+  assert.match(expiredHidden.ariaLabel, /time ended/i);
+
+  // TimeRemaining default (hideable=false) preserves Bookshelf plain span; hideable=true renders toggle button.
+  const plainTimeHtml = renderToStaticMarkup(
+    React.createElement(TimeRemaining, { deadline: 600_000, serverTime: 0 }),
+  );
+  assert.equal(plainTimeHtml, "<span>10:00 remaining</span>");
+
+  const hideableUrgentHtml = renderToStaticMarkup(
+    React.createElement(TimeRemaining, { deadline: 240_000, serverTime: 0, hideable: true }),
+  );
+  assert.match(hideableUrgentHtml, /<button\b[^>]*class="timer timer-toggle urgent"/);
+  assert.match(hideableUrgentHtml, /aria-pressed="false"/);
+  assert.match(hideableUrgentHtml, /does not pause the server clock/i);
+
+  // 15. Scratchpad sessionStorage round-trips and non-destructive MistakeNoteDrawer carry-over.
+  const styleStubHook = module.registerHooks({
+    load(url, context, nextLoad) {
+      if (url.endsWith(".css")) {
+        return {
+          format: "module",
+          source: "export default new Proxy({}, { get: (_target, key) => String(key) });",
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const [examMod, studyDeskMod] = await Promise.all([
+      import("../components/finals/Exam"),
+      import("../components/finals/StudyDesk"),
+    ]);
+
+    // Round-trip non-empty scratchpad notes under exam-scratchpad:<attemptId>
+    examMod.writeScratchpadStorage("att-42", {
+      q1: "Vd = Dose / C0 = 500 / 25 = 20 L",
+      q2: "   ",
+    });
+    assert.ok(
+      sessionStorageMock.getItem(`${examMod.SCRATCHPAD_STORAGE_PREFIX}att-42`),
+      "non-empty scratchpad writes to sessionStorage under exam-scratchpad:<attemptId>",
+    );
+    assert.deepEqual(
+      examMod.readScratchpadStorage("att-42"),
+      { q1: "Vd = Dose / C0 = 500 / 25 = 20 L" },
+      "scratchpad storage round-trips non-empty notes and strips whitespace-only entries",
+    );
+
+    examMod.writeScratchpadStorage("att-42", { q1: "  " });
+    assert.equal(
+      sessionStorageMock.getItem(`${examMod.SCRATCHPAD_STORAGE_PREFIX}att-42`),
+      null,
+      "clearing all scratchpad notes removes the sessionStorage key",
+    );
+
+    // Storage errors are swallowed cleanly without throwing.
+    mockWindow.sessionStorage = {
+      getItem: () => { throw new Error("Storage blocked"); },
+      setItem: () => { throw new Error("Quota exceeded"); },
+      removeItem: () => { throw new Error("Storage blocked"); },
+      clear: () => {},
+    };
+    assert.doesNotThrow(() => examMod.writeScratchpadStorage("att-42", { q1: "note" }));
+    assert.deepEqual(examMod.readScratchpadStorage("att-42"), {});
+
+    // Non-destructive carry-over into MistakeNoteDrawer.
+    assert.equal(
+      studyDeskMod.mergeScratchpadIntoNote("", "  Check renal adjustment  "),
+      "Check renal adjustment",
+      "empty mistake note receives trimmed scratchpad content",
+    );
+    assert.equal(
+      studyDeskMod.mergeScratchpadIntoNote("Forgot to convert mL/min", "Check renal adjustment"),
+      "Forgot to convert mL/min\n\nCheck renal adjustment",
+      "existing saved note is preserved when copying scratchpad content",
+    );
+    assert.equal(
+      studyDeskMod.mergeScratchpadIntoNote(
+        "Forgot to convert mL/min\n\nCheck renal adjustment",
+        "Check renal adjustment",
+      ),
+      "Forgot to convert mL/min\n\nCheck renal adjustment",
+      "copying scratchpad twice does not duplicate text",
+    );
+    assert.equal(
+      studyDeskMod.mergeScratchpadIntoNote("Keep existing", "   "),
+      "Keep existing",
+      "whitespace-only scratchpad leaves existing note unchanged",
+    );
+
+    const drawerWithScratchpadHtml = renderToStaticMarkup(
+      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+        questionId: "q1",
+        stem: "Calculate loading dose",
+        scratchpadText: "LD = Cp * Vd",
+        study: {
+          items: [],
+          itemsById: new Map(),
+          ready: true,
+          status: "",
+          syncRevision: 0,
+          save: () => true,
+          remove: () => {},
+          retry: () => {},
+        },
+      }),
+    );
+    assert.match(
+      drawerWithScratchpadHtml,
+      /Copy scratchpad to note/,
+      "MistakeNoteDrawer renders explicit Copy scratchpad to note button when scratchpad text is provided",
+    );
+  } finally {
+    styleStubHook.deregister();
+  }
+} finally {
+  if (originalWindow === undefined) {
+    delete (globalThis as { window?: unknown }).window;
+  } else {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+}
+
+// 16. Verify Exam.tsx, Bookshelf.tsx, and globals.css wiring for timer toggle & scratchpad.
+assert.doesNotMatch(
+  examSource,
+  /<span className=\{seconds < 300 \? "timer urgent" : "timer"\}/,
+  "Exam.tsx must replace static countdown spans with the accessible timer toggle button",
+);
+assert.match(examSource, /useSyncExternalStore\(\s*subscribeTimerHiddenPreference/);
+assert.match(examSource, /SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:"/);
+assert.match(examSource, /aria-expanded=\{scratchpadOpen\}[\s\S]*aria-controls=\{scratchpadOpen \? scratchpadPanelId : undefined\}/);
+assert.match(examSource, /scratchpadText=\{currentScratchpad\}/);
+
+const bookshelfSource = source("../components/finals/Bookshelf.tsx");
+assert.match(
+  bookshelfSource,
+  /<TimeRemaining deadline=\{attempt\.deadline\} serverTime=\{current\.serverTime\} \/>/,
+  "Bookshelf.tsx keeps default non-hideable TimeRemaining usage",
+);
+
+const globalsCss = source("../app/globals.css");
+assert.match(
+  globalsCss,
+  /\.timer-toggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  "app/globals.css must enforce a 44px minimum touch target on .timer-toggle",
+);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, and review handoff checks passed.");
