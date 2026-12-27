@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { env as workersEnv } from "cloudflare:workers";
 import { AuthClient } from "@supabase/auth-js";
 import { PostgrestClient } from "@supabase/postgrest-js";
 import {
   SUPABASE_AUTH_TIMEOUT_MS,
   SUPABASE_FETCH_TIMEOUT_MS,
+  study,
   supabaseAuthFetch,
   supabaseFetch,
 } from "../db";
@@ -595,10 +597,596 @@ assert.equal(
       5,
       (signal) => corpus.lecturePages(scope, courseData.objectives, ["lec-1"], signal),
     );
+
+    // 7k. Pre-aborted signals perform ZERO fetch calls across every corpus read helper
+    async function assertZeroFetchesOnPreAborted(
+      label: string,
+      run: (signal: AbortSignal) => Promise<unknown>,
+    ) {
+      const records: FetchCallRecord[] = [];
+      installClient({ hangOnCourses: true, records });
+      const controller = new AbortController();
+      const reason = new DOMException(`${label} pre-aborted`, "AbortError");
+      controller.abort(reason);
+      await assert.rejects(
+        () => run(controller.signal),
+        (error: unknown) => error === reason,
+        `${label}: pre-aborted signal must reject with signal.reason`,
+      );
+      assert.equal(
+        records.length,
+        0,
+        `${label}: pre-aborted signal must perform 0 fetch calls, got ${records.length}`,
+      );
+    }
+
+    await assertZeroFetchesOnPreAborted("pre-aborted currentCorpusRevisions", (signal) =>
+      corpus.currentCorpusRevisions([{ course: scope.course, manifest }], signal),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted fetchDocumentPages", (signal) =>
+      corpus.fetchDocumentPages(scope.course, ["lec-1"], ["teaching"], signal),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted verifyTeachingQuote", (signal) =>
+      corpus.verifyTeachingQuote(
+        scope,
+        { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" },
+        "Renal clearance",
+        signal,
+      ),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted verifyTeachingQuotes", (signal) =>
+      corpus.verifyTeachingQuotes(
+        scope,
+        [{ source: { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" }, quote: "Renal clearance" }],
+        signal,
+      ),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted questionTeachingPages", (signal) =>
+      corpus.questionTeachingPages(
+        scope,
+        [{ documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" }],
+        "clearance",
+        signal,
+      ),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted retrieveEvidence (search)", (signal) =>
+      corpus.retrieveEvidence(scope, "renal clearance", undefined, { signal }),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted retrieveEvidence (survey)", (signal) =>
+      corpus.retrieveEvidence(scope, "", undefined, { survey: true, signal }),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted retrieveWorkspaceCourseEvidence", (signal) =>
+      corpus.retrieveWorkspaceCourseEvidence(
+        scope,
+        "renal clearance",
+        undefined,
+        undefined,
+        signal,
+        undefined,
+        "rev-1",
+      ),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted retrieveWorkspaceMultiCourseEvidence", (signal) =>
+      corpus.retrieveWorkspaceMultiCourseEvidence([scope], "renal clearance", undefined, signal),
+    );
+    await assertZeroFetchesOnPreAborted("pre-aborted lecturePages", (signal) =>
+      corpus.lecturePages(scope, courseData.objectives, ["lec-1"], signal),
+    );
   } finally {
     delete globalCorpus.__timeoutCorpusFixture;
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-console.log("Supabase fetch timeout and corpus abort signal verification passed.");
+// 8. study.batch and Statement.all respect pre-aborted signals (0 fetches) and abort in-flight study_batch fetches
+{
+  const originalFetch = globalThis.fetch;
+  const mutableEnv = workersEnv as unknown as Record<string, unknown>;
+  const originalUrl = mutableEnv.SUPABASE_URL;
+  const originalKey = mutableEnv.SUPABASE_SECRET_KEY;
+  mutableEnv.SUPABASE_URL = "https://example.supabase.co";
+  mutableEnv.SUPABASE_SECRET_KEY = "test-secret-key";
+  try {
+    // 8a. Pre-aborted study.batch & Statement.all perform 0 fetches
+    {
+      const records: FetchCallRecord[] = [];
+      globalThis.fetch = createHangingFetch(records) as typeof fetch;
+      const controller = new AbortController();
+      const reason = new DOMException("study_batch pre-aborted", "AbortError");
+      controller.abort(reason);
+
+      await assert.rejects(
+        () => study.batch([study.prepare("SELECT 1")], { signal: controller.signal }),
+        (error: unknown) => error === reason,
+        "study.batch must reject with signal.reason when pre-aborted",
+      );
+      await assert.rejects(
+        () => study.batch([study.prepare("SELECT 1")], controller.signal),
+        (error: unknown) => error === reason,
+        "study.batch(items, signal) must reject with signal.reason when pre-aborted",
+      );
+      await assert.rejects(
+        () => study.prepare("SELECT 1").all({ signal: controller.signal }),
+        (error: unknown) => error === reason,
+        "Statement.all must reject with signal.reason when pre-aborted",
+      );
+      assert.equal(records.length, 0, "pre-aborted study.batch / Statement.all must perform 0 fetches");
+    }
+
+    // 8b. Mid-flight abort cancels underlying study_batch HTTP fetch
+    for (const [label, run] of [
+      [
+        "study.batch({ signal })",
+        (signal: AbortSignal) => study.batch([study.prepare("SELECT 1")], { signal }),
+      ],
+      [
+        "study.batch(signal)",
+        (signal: AbortSignal) => study.batch([study.prepare("SELECT 1")], signal),
+      ],
+      [
+        "Statement.all({ signal })",
+        (signal: AbortSignal) => study.prepare("SELECT 1").all({ signal }),
+      ],
+    ] as const) {
+      const records: FetchCallRecord[] = [];
+      globalThis.fetch = createHangingFetch(records) as typeof fetch;
+      const controller = new AbortController();
+      const reason = new DOMException(`${label} aborted`, "AbortError");
+      const promise = run(controller.signal);
+      await new Promise((r) => setTimeout(r, 25));
+      controller.abort(reason);
+      await assert.rejects(
+        () => promise,
+        (error: unknown) => error === reason,
+        `${label}: must reject with caller abort reason`,
+      );
+      assert.equal(records.length, 1, `${label}: expected 1 study_batch fetch, got ${records.length}`);
+      assert.ok(records[0].url.includes("/rest/v1/rpc/study_batch"), `${label}: expected study_batch RPC URL`);
+      assert.equal(records[0].aborted, true, `${label}: underlying fetch must be aborted`);
+      assert.equal(records[0].reason, reason, `${label}: underlying fetch must receive caller abort reason`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete mutableEnv.SUPABASE_URL;
+    else mutableEnv.SUPABASE_URL = originalUrl;
+    if (originalKey === undefined) delete mutableEnv.SUPABASE_SECRET_KEY;
+    else mutableEnv.SUPABASE_SECRET_KEY = originalKey;
+  }
+}
+
+// 9. lib/chat/retrieval.ts forwards AbortSignal into attachmentRows, currentCorpusRevisions, and db().batch
+{
+  const courseData: CourseData = {
+    documents: [
+      {
+        id: "lec-1",
+        title: "Lecture 1",
+        file: "lecture-1.pdf",
+        relativePath: "lectures/lecture-1.pdf",
+        bytes: 1024,
+        kind: "lecture",
+        group: "Topic A",
+        sha256: "a".repeat(64),
+        pages: 10,
+      },
+    ],
+    pages: [],
+    objectives: [{ id: "obj-1", topic: "Topic A", title: "Renal clearance", evidencePages: [] }],
+    exams: {},
+    drills: [],
+  };
+
+  type RetrievalFixture = {
+    courseData: CourseData;
+    bucketObjects: Map<string, { size: number; json: () => Promise<unknown> }>;
+  };
+  const globalRetrieval = globalThis as typeof globalThis & {
+    __timeoutRetrievalFixture?: RetrievalFixture;
+  };
+  globalRetrieval.__timeoutRetrievalFixture = {
+    courseData,
+    bucketObjects: new Map(),
+  };
+
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export { attachmentRows, retrieveContext } from './lib/chat/retrieval';
+        export { manifestDigest } from './lib/finals/corpus';
+      `,
+      resolveDir: process.cwd(),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    plugins: [
+      {
+        name: "timeout-retrieval-fixture",
+        setup(b) {
+          b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+            path: "workers-env",
+            namespace: "fixture",
+          }));
+          b.onResolve({ filter: /^@\/lib\/finals\/catalog$/ }, () => ({
+            path: "catalog-mock",
+            namespace: "fixture",
+          }));
+          b.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
+            if (args.importer.includes("/lib/finals/")) {
+              return { path: "catalog-mock", namespace: "fixture" };
+            }
+            return undefined;
+          });
+          b.onResolve({ filter: /^@\/lib\/finals\/db$/ }, () => ({
+            path: "finals-db-mock",
+            namespace: "fixture",
+          }));
+          b.onResolve({ filter: /^\.\/db$/ }, (args) => {
+            if (args.importer.includes("/lib/finals/")) {
+              return { path: "finals-db-mock", namespace: "fixture" };
+            }
+            return undefined;
+          });
+          b.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({
+            path: "admission-mock",
+            namespace: "fixture",
+          }));
+          b.onResolve({ filter: /^\.\/provider$/ }, (args) => {
+            if (args.importer.endsWith("/lib/chat/retrieval.ts")) {
+              return { path: "provider-mock", namespace: "fixture" };
+            }
+            return undefined;
+          });
+          b.onLoad({ filter: /^workers-env$/, namespace: "fixture" }, () => ({
+            contents: `
+              export const env = {
+                SUPABASE_URL: "https://example.supabase.co",
+                SUPABASE_SECRET_KEY: "test-secret-key",
+              };
+            `,
+            loader: "js",
+          }));
+          b.onLoad({ filter: /^catalog-mock$/, namespace: "fixture" }, () => ({
+            contents: `
+              export const courses = [{ id: "pharmacokinetics", title: "Pharmacokinetics" }];
+              export const findCourse = (id) =>
+                id === "pharmacokinetics"
+                  ? { id, title: "Pharmacokinetics", data: globalThis.__timeoutRetrievalFixture.courseData }
+                  : undefined;
+              export const findDocument = (data, id) => data.documents.find((d) => d.id === id);
+              export const loadCourseExam = async () => undefined;
+            `,
+            loader: "js",
+          }));
+          b.onLoad({ filter: /^finals-db-mock$/, namespace: "fixture" }, () => ({
+            contents: `
+              import { study } from "@/db";
+              export const config = { FINALS_LIVE_AI: "false" };
+              export const db = () => study;
+              export const bucket = () => ({
+                async get(key) {
+                  return globalThis.__timeoutRetrievalFixture.bucketObjects.get(key) ?? null;
+                },
+              });
+              export class FinalsError extends Error {
+                constructor(message, status = 400) {
+                  super(message);
+                  this.status = status;
+                  this.isFinalsError = true;
+                }
+              }
+              export const isFinalsError = (err) => Boolean(err && err.isFinalsError);
+            `,
+            loader: "js",
+            resolveDir: process.cwd(),
+          }));
+          b.onLoad({ filter: /^admission-mock$/, namespace: "fixture" }, () => ({
+            contents: `
+              export async function admitProviderCall() { return { id: "lease" }; }
+              export async function releaseProviderCall() {}
+            `,
+            loader: "js",
+          }));
+          b.onLoad({ filter: /^provider-mock$/, namespace: "fixture" }, () => ({
+            contents: `
+              export async function embedContent(_cred, _alias, _inputs, signal) {
+                signal?.throwIfAborted();
+                return [new Array(256).fill(1 / 16)];
+              }
+              export async function collectCompletion() { return ""; }
+            `,
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+
+  const dir = await mkdtemp(join(tmpdir(), "oucop-retrieval-abort-"));
+  const modPath = join(dir, "retrieval.mjs");
+  await writeFile(modPath, bundled.outputFiles[0].text, "utf8");
+
+  const originalFetch = globalThis.fetch;
+  try {
+    const retrieval = (await import(modPath)) as {
+      attachmentRows: (owner: string, thread: string, signal?: AbortSignal) => Promise<unknown[]>;
+      retrieveContext: (input: {
+        course?: string;
+        owner: string;
+        thread: string;
+        query: string;
+        history: unknown[];
+        attachments: string[];
+        preloadedAttachments?: {
+          id: string;
+          name: string;
+          mime_type: string;
+          object_key: string;
+          size: number;
+          status: string;
+        }[];
+        sourceIds: string[];
+        evidenceOnly: boolean;
+        credential: string;
+        embedding?: { alias?: string; media: string[] };
+        model: { id: string; alias: string; name: string; media: string[] };
+        models: readonly { id: string; alias: string; name: string; media: string[] }[];
+        signal: AbortSignal;
+        onStatus: (text: string) => void;
+      }) => Promise<unknown>;
+      manifestDigest: (data: CourseData) => Promise<string>;
+    };
+
+    const baseModel = { id: "m1", alias: "m1", name: "Model 1", media: [] };
+    const manifest = await retrieval.manifestDigest(courseData);
+
+    // 9a. Pre-aborted attachmentRows and retrieveContext perform 0 fetches
+    {
+      const records: FetchCallRecord[] = [];
+      globalThis.fetch = createHangingFetch(records) as typeof fetch;
+      const controller = new AbortController();
+      const reason = new DOMException("retrieval pre-aborted", "AbortError");
+      controller.abort(reason);
+      await assert.rejects(
+        () => retrieval.attachmentRows("owner-1", "thread-1", controller.signal),
+        (err: unknown) => err === reason,
+        "pre-aborted attachmentRows must reject with signal.reason",
+      );
+      await assert.rejects(
+        () =>
+          retrieval.retrieveContext({
+            course: "pharmacokinetics",
+            owner: "owner-1",
+            thread: "thread-1",
+            query: "renal clearance",
+            history: [],
+            attachments: [],
+            sourceIds: [],
+            evidenceOnly: false,
+            credential: "cred",
+            model: baseModel,
+            models: [baseModel],
+            signal: controller.signal,
+            onStatus: () => {},
+          }),
+        (err: unknown) => err === reason,
+        "pre-aborted retrieveContext must reject with signal.reason",
+      );
+      assert.equal(records.length, 0, "pre-aborted retrieval must perform 0 fetches");
+    }
+
+    // 9b. Mid-flight abort during attachmentRows cancels underlying study_batch fetch
+    {
+      const records: FetchCallRecord[] = [];
+      globalThis.fetch = createHangingFetch(records) as typeof fetch;
+      const controller = new AbortController();
+      const reason = new DOMException("attachmentRows aborted", "AbortError");
+      const promise = retrieval.retrieveContext({
+        course: "pharmacokinetics",
+        owner: "owner-1",
+        thread: "thread-1",
+        query: "renal clearance",
+        history: [],
+        attachments: [],
+        sourceIds: [],
+        evidenceOnly: true,
+        credential: "cred",
+        model: baseModel,
+        models: [baseModel],
+        signal: controller.signal,
+        onStatus: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      controller.abort(reason);
+      await assert.rejects(
+        () => promise,
+        (err: unknown) => err === reason,
+        "retrieveContext aborting during attachmentRows must propagate reason",
+      );
+      assert.equal(records.length, 1);
+      assert.ok(records[0].url.includes("/rest/v1/rpc/study_batch"));
+      assert.equal(records[0].aborted, true);
+      assert.equal(records[0].reason, reason);
+    }
+
+    // 9c. Mid-flight abort during currentCorpusRevisions + initial db().batch cancels BOTH fetches
+    {
+      const records: FetchCallRecord[] = [];
+      globalThis.fetch = createHangingFetch(records) as typeof fetch;
+      const controller = new AbortController();
+      const reason = new DOMException("parallel revisions+batch aborted", "AbortError");
+      const promise = retrieval.retrieveContext({
+        course: "pharmacokinetics",
+        owner: "owner-1",
+        thread: "thread-1",
+        query: "renal clearance",
+        history: [],
+        attachments: [],
+        preloadedAttachments: [
+          {
+            id: "att-1",
+            name: "notes.pdf",
+            mime_type: "application/pdf",
+            object_key: "uploads/notes.pdf",
+            size: 100,
+            status: "ready",
+          },
+        ],
+        sourceIds: [],
+        evidenceOnly: false,
+        credential: "cred",
+        model: baseModel,
+        models: [baseModel],
+        signal: controller.signal,
+        onStatus: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      controller.abort(reason);
+      await assert.rejects(
+        () => promise,
+        (err: unknown) => err === reason,
+        "retrieveContext aborting during revisions + study_batch must propagate reason",
+      );
+      const coursesCall = records.find((r) => r.url.includes("/rest/v1/courses"));
+      const batchCall = records.find((r) => r.url.includes("/rest/v1/rpc/study_batch"));
+      assert.ok(coursesCall, "expected /rest/v1/courses fetch");
+      assert.ok(batchCall, "expected /rest/v1/rpc/study_batch fetch");
+      assert.equal(coursesCall.aborted, true, "courses fetch must be aborted");
+      assert.equal(coursesCall.reason, reason);
+      assert.equal(batchCall.aborted, true, "study_batch fetch must be aborted");
+      assert.equal(batchCall.reason, reason);
+    }
+
+    // 9d. Mid-flight abort during missing-hit chunk lookup db().batch cancels underlying study_batch fetch
+    {
+      // Build a 1-vector shard pointing to chunk "missing-chunk-1" not present in initial preload
+      const vec = new Array(256).fill(1 / 16);
+      const shardEntries = [{ id: "missing-chunk-1", values: vec }];
+      globalRetrieval.__timeoutRetrievalFixture!.bucketObjects.set("shards/att-1.json", {
+        size: 1024,
+        async json() {
+          return shardEntries;
+        },
+      });
+      const records: FetchCallRecord[] = [];
+      const hanging = createHangingFetch(records);
+      let studyBatchCallCount = 0;
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/rest/v1/courses")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify([{ id: "pharmacokinetics", manifest, revision: "rev-1" }]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+        }
+        if (url.includes("/rest/v1/rpc/search_course_pages")) {
+          return Promise.resolve(
+            new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        if (url.includes("/rest/v1/rpc/study_batch")) {
+          studyBatchCallCount += 1;
+          if (studyBatchCallCount === 1) {
+            // Initial batch: [privateChunks, shards, chunkLookup]
+            return Promise.resolve(
+              new Response(
+                JSON.stringify([
+                  { results: [], meta: { changes: 0 }, success: true },
+                  {
+                    results: [
+                      {
+                        attachmentId: "att-1",
+                        ordinal: 0,
+                        object_key: "shards/att-1.json",
+                        shardRank: 1,
+                      },
+                    ],
+                    meta: { changes: 0 },
+                    success: true,
+                  },
+                  { results: [], meta: { changes: 0 }, success: true },
+                ]),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
+          // 2nd study_batch call is the missing-hit chunkLookupStatements batch -> hang it!
+          return hanging(input, init);
+        }
+        return hanging(input, init);
+      }) as typeof fetch;
+
+      const controller = new AbortController();
+      const reason = new DOMException("missing-hit batch aborted", "AbortError");
+      const promise = retrieval.retrieveContext({
+        course: "pharmacokinetics",
+        owner: "owner-1",
+        thread: "thread-1",
+        query: "renal clearance",
+        history: [],
+        attachments: [],
+        preloadedAttachments: [
+          {
+            id: "att-1",
+            name: "notes.pdf",
+            mime_type: "application/pdf",
+            object_key: "uploads/notes.pdf",
+            size: 100,
+            status: "ready",
+          },
+        ],
+        sourceIds: [],
+        evidenceOnly: true,
+        credential: "cred",
+        embedding: { alias: "embed-1", media: [] },
+        model: baseModel,
+        models: [baseModel],
+        signal: controller.signal,
+        onStatus: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      controller.abort(reason);
+      await assert.rejects(
+        () => promise,
+        (err: unknown) => err === reason,
+        "retrieveContext aborting during missing-hit study_batch must propagate reason",
+      );
+      assert.equal(studyBatchCallCount, 2, "expected 2 study_batch calls (initial + missing-hit lookup)");
+      assert.equal(records.length, 1, "expected 1 hanging missing-hit study_batch call");
+      assert.ok(records[0].url.includes("/rest/v1/rpc/study_batch"));
+      assert.equal(records[0].aborted, true);
+      assert.equal(records[0].reason, reason);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalRetrieval.__timeoutRetrievalFixture;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// 10. Verify waitForRead and withAbort wrappers are removed from corpus.ts and retrieval.ts
+{
+  const [corpusSource, retrievalSource] = await Promise.all([
+    readFile("lib/finals/corpus.ts", "utf8"),
+    readFile("lib/chat/retrieval.ts", "utf8"),
+  ]);
+  assert.equal(
+    corpusSource.includes("waitForRead"),
+    false,
+    "waitForRead must be removed from lib/finals/corpus.ts",
+  );
+  assert.equal(
+    retrievalSource.includes("withAbort"),
+    false,
+    "withAbort must be removed from lib/chat/retrieval.ts",
+  );
+}
+
+console.log("Supabase fetch timeout and corpus/study/retrieval abort signal verification passed.");

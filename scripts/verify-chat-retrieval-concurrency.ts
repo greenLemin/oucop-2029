@@ -228,7 +228,22 @@ const bundled = await build({
         builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
-            const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+            const wait = (ms, signal) => {
+              if (signal?.aborted) return Promise.reject(signal.reason);
+              if (ms <= 0) return Promise.resolve();
+              return new Promise((resolve, reject) => {
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  reject(signal.reason);
+                };
+                const timer = setTimeout(() => {
+                  signal?.removeEventListener("abort", onAbort);
+                  resolve();
+                }, ms);
+                signal?.addEventListener("abort", onAbort, { once: true });
+              });
+            };
+            const extractSignal = (options) => (options instanceof AbortSignal ? options : options?.signal);
             export const config = {
               FINALS_EMBEDDING_MODEL: "Qwen3 VL Embedding 8B",
               FINALS_EMBEDDING_DIMENSIONS: "256",
@@ -301,27 +316,31 @@ const bundled = await build({
                   sql,
                   get args() { return bound; },
                   bind(...args) { bound = args; return stmt; },
-                  async all() {
+                  async all(options) {
+                    const signal = extractSignal(options);
+                    signal?.throwIfAborted();
                     const f = fixture();
                     f.events.push({ kind: "attachments_start", id: "attachments", at: performance.now() });
-                    await wait(f.delays.attachmentsMs);
+                    await wait(f.delays.attachmentsMs, signal);
                     f.events.push({ kind: "attachments_end", id: "attachments", at: performance.now() });
                     return execSql(sql, bound);
                   },
-                  async first() {
-                    const res = await stmt.all();
+                  async first(_column, options) {
+                    const res = await stmt.all(options);
                     return res.results[0] ?? null;
                   },
-                  async run() {
-                    return execSql(sql, bound);
+                  async run(options) {
+                    return stmt.all(options);
                   },
                 };
                 return stmt;
               },
-              async batch(statements) {
+              async batch(statements, options) {
+                const signal = extractSignal(options);
+                signal?.throwIfAborted();
                 const f = fixture();
                 f.events.push({ kind: "study_batch_start", id: "batch", at: performance.now() });
-                await wait(f.delays.studyBatchMs);
+                await wait(f.delays.studyBatchMs, signal);
                 f.events.push({ kind: "study_batch_end", id: "batch", at: performance.now() });
                 return statements.map((stmt) => execSql(stmt.sql, stmt.args));
               },

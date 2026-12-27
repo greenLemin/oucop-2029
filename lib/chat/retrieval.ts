@@ -63,17 +63,6 @@ const maxConcurrentCourses = 6;
 const chunkLookupLimit = 240;
 const hitChunkFetchBatchSize = 50;
 
-function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    void promise.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", onAbort);
-    });
-  });
-}
-
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
@@ -112,14 +101,20 @@ export function courseSources(course?: string) {
   );
 }
 
-export async function attachmentRows(owner: string, thread: string) {
+export async function attachmentRows(
+  owner: string,
+  thread: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const { results } = await db()
     .prepare(
       `SELECT id,name,mime_type,object_key,size,status FROM chat_attachments
     WHERE thread_id=? AND user_id=? AND status<>'uploading' ORDER BY created_at DESC LIMIT 50`,
     )
     .bind(thread, owner)
-    .all<Attachment>();
+    .all<Attachment>(signal ? { signal } : undefined);
+  signal?.throwIfAborted();
   return results;
 }
 
@@ -306,7 +301,7 @@ export async function indexAttachment(
   signal: AbortSignal,
 ) {
   if (!embedding.alias) return { more: false, indexed: 0 };
-  const attachment = (await attachmentRows(owner, thread)).find(
+  const attachment = (await attachmentRows(owner, thread, signal)).find(
     (row) => row.id === id,
   );
   if (!attachment) throw new FinalsError("Attachment not found.", 404);
@@ -612,13 +607,14 @@ export async function retrieveContext(input: {
   onStatus: (text: string) => void;
 }) {
   const { thread, owner, query, signal, embedding } = input;
+  signal.throwIfAborted();
   const terms = askTerms(query);
   const fts = fullTextQuery(ftsTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
   const attachmentsPromise = input.preloadedAttachments
     ? Promise.resolve(input.preloadedAttachments)
-    : withAbort(attachmentRows(owner, thread), signal);
+    : attachmentRows(owner, thread, signal);
   const embedPromise =
     embedding?.alias && terms.length && remainingSubrequests(MAIN_TURN_RESERVE) > 0
       ? embedContent(
@@ -743,7 +739,7 @@ export async function retrieveContext(input: {
         })),
       );
       signal.throwIfAborted();
-      revisions = await withAbort(currentCorpusRevisions(manifests, signal), signal);
+      revisions = await currentCorpusRevisions(manifests, signal);
       signal.throwIfAborted();
     } catch {
       signal.throwIfAborted();
@@ -809,7 +805,7 @@ export async function retrieveContext(input: {
   const sqlAndPrivatePromise = (async () => {
     signal.throwIfAborted();
     const sqlResults = sqlStatements.length
-      ? await withAbort(db().batch(sqlStatements), signal)
+      ? await db().batch(sqlStatements, { signal })
       : [];
     signal.throwIfAborted();
     const initialChunks =
@@ -855,7 +851,7 @@ export async function retrieveContext(input: {
         privateResult.missingHitIds,
       );
       if (statements.length) {
-        const fetched = await withAbort(db().batch(statements), signal);
+        const fetched = await db().batch(statements, { signal });
         signal.throwIfAborted();
         const returned = new Set(
           privateResult.chunks.map((chunk) => chunk.id),
