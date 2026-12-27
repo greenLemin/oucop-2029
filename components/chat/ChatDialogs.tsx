@@ -4,6 +4,10 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
 import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
+import {
   NativeConfirmDialog,
   NativeDialogFormActions,
   NativeModalDialog,
@@ -144,6 +148,9 @@ export function SkillsDialog({
   open,
   onClose,
   skills,
+  status = "ready",
+  error,
+  onRetry,
   skillIds,
   threadSkillIds,
   onToggleSkill,
@@ -154,6 +161,9 @@ export function SkillsDialog({
   open: boolean;
   onClose: () => void;
   skills: Skill[];
+  status?: "loading" | "ready" | "error";
+  error?: string;
+  onRetry?: () => void | Promise<void>;
   skillIds: string[];
   threadSkillIds: string[];
   onToggleSkill: (id: string) => void;
@@ -397,7 +407,36 @@ export function SkillsDialog({
             </button>
           </div>
 
-          {skills.length === 0 ? (
+          {status === "loading" ? (
+            <div
+              className="chat-dialog-status"
+              role="status"
+              aria-live="polite"
+              aria-label="Loading custom skills"
+            >
+              <p className="chat-dialog-empty">Loading custom skills…</p>
+              <div className="chat-dialog-skeleton" aria-hidden="true">
+                <span className="chat-skeleton-row" style={{ width: "100%" }} />
+                <span className="chat-skeleton-row" style={{ width: "82%" }} />
+              </div>
+            </div>
+          ) : status === "error" ? (
+            <div className="chat-dialog-error-state" role="alert">
+              <p className="chat-dialog-error">
+                {error || "Could not load custom skills."}
+              </p>
+              {onRetry && (
+                <button
+                  type="button"
+                  className="chat-btn-secondary"
+                  onClick={() => void onRetry()}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          ) : skills.length === 0 ? (
             <p className="chat-dialog-empty">
               No custom skills yet. Create one for reusable study formats like
               flashcard drills, SOAP notes, or mnemonics.
@@ -467,6 +506,9 @@ export function SourcesDialog({
   open,
   onClose,
   sources,
+  status = "ready",
+  error,
+  onRetry,
   sourceIds,
   evidenceOnly,
   onToggleSource,
@@ -477,6 +519,9 @@ export function SourcesDialog({
   onClose: () => void;
   courseTitle?: string;
   sources: CourseSource[];
+  status?: "loading" | "ready" | "error";
+  error?: string;
+  onRetry?: () => void | Promise<void>;
   sourceIds: string[];
   evidenceOnly: boolean;
   onToggleSource: (id: string) => void;
@@ -500,6 +545,18 @@ export function SourcesDialog({
     }
     return Array.from(map.entries());
   }, [sources, query]);
+  const matchCount = useMemo(
+    () => grouped.reduce((sum, [, items]) => sum + items.length, 0),
+    [grouped],
+  );
+  const filterStatus = useFilterStatusAnnouncement({
+    count: matchCount,
+    singular: "course material",
+    plural: "course materials",
+    emptyMessage: "No course materials match this filter.",
+    searchQuery: query,
+    enabled: open,
+  });
 
   return (
     <NativeModalDialog
@@ -539,8 +596,40 @@ export function SourcesDialog({
           />
         </div>
 
+        <FilterStatusRegion message={filterStatus} />
+
         <div className="chat-source-groups">
-          {grouped.length === 0 ? (
+          {status === "loading" ? (
+            <div
+              className="chat-dialog-status"
+              role="status"
+              aria-live="polite"
+              aria-label="Loading course materials"
+            >
+              <p className="chat-dialog-empty">Loading course materials…</p>
+              <div className="chat-dialog-skeleton" aria-hidden="true">
+                <span className="chat-skeleton-row" style={{ width: "100%" }} />
+                <span className="chat-skeleton-row" style={{ width: "88%" }} />
+                <span className="chat-skeleton-row" style={{ width: "74%" }} />
+              </div>
+            </div>
+          ) : status === "error" ? (
+            <div className="chat-dialog-error-state" role="alert">
+              <p className="chat-dialog-error">
+                {error || "Could not load course materials."}
+              </p>
+              {onRetry && (
+                <button
+                  type="button"
+                  className="chat-btn-secondary"
+                  onClick={() => void onRetry()}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          ) : grouped.length === 0 ? (
             <div
               className="chat-dialog-empty"
               style={{ display: "grid", gap: "0.75rem", justifyItems: "start" }}

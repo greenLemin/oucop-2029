@@ -3,8 +3,25 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
+import {
+  MISTAKE_ERROR_CATEGORIES,
+  MISTAKE_FILTER_ALL,
+  MISTAKE_FILTER_UNCATEGORIZED,
+  countMistakeCategories,
+  findMistakeNote,
+  listMistakeNotes,
+  mistakeNoteId,
+  resolveMistakeCategoryBucket,
+  resolveMistakeNoteHref,
+  sanitizeObjectiveIds,
+  sanitizeStudyHref,
+  sanitizeStudySources,
+  type MistakeCategoryFilter,
+} from '@/lib/finals/mistake-notes';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
+import { ConfirmDialog } from './ConfirmDialog';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
 import type { useStudy } from './useStudy';
 import { StatusAnnouncer } from '@/components/ui/status-announcer';
@@ -12,18 +29,19 @@ import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
 const NOTE_DEBOUNCE_MS = 400;
-const ERROR_CATEGORIES = [
-  'Knowledge gap',
-  'Misread question',
-  'Calculation',
-  'Confused concepts',
-  'Other',
-] as const;
+
+function formatNoteDate(ms: number) {
+  if (!ms || !Number.isFinite(ms)) return '';
+  return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 
 export type StudyState = ReturnType<typeof useStudy>;
 
 type Miss = StudySignal & {
   attemptId: string;
+  stem?: string;
+  sourceHref?: string;
+  sourceLabel?: string;
 };
 
 function confidenceFrom(items: StudyItem[]) {
@@ -105,30 +123,52 @@ export function MistakeNoteButton({
 }
 
 export function MistakeNoteDrawer({
-  attemptId,
   questionId,
   stem,
   study,
+  href,
+  sources,
+  objectiveIds,
   sourceHref,
   sourceLabel,
 }: {
-  attemptId: string;
+  attemptId?: string;
   questionId: string;
   stem: string;
   study: StudyState;
+  href?: string;
+  sources?: { label: string; href: string }[];
+  objectiveIds?: string[];
   sourceHref?: string;
   sourceLabel?: string;
 }) {
-  const itemId = `mistake:${attemptId}:${questionId}`;
-  const note = study.itemsById.get(itemId);
+  const inputPrefix = useId();
+  const itemId = mistakeNoteId(questionId);
+  const resolved = findMistakeNote(study.items, questionId);
+  const note = resolved.item;
+  const legacyIds = resolved.legacyIds;
   const [localBody, setLocalBody] = useState<string | null>(null);
   const [localCategory, setLocalCategory] = useState<string | null>(null);
-  const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; item: StudyItem } | null>(null);
+  const pendingRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    item: StudyItem;
+    legacyIds: string[];
+  } | null>(null);
   const saveRef = useRef(study.save);
+  const removeRef = useRef(study.remove);
 
   useEffect(() => {
     saveRef.current = study.save;
-  }, [study.save]);
+    removeRef.current = study.remove;
+  }, [study.save, study.remove]);
+
+  const persist = (item: StudyItem, supersededIds: string[]) => {
+    if (!saveRef.current(item)) return false;
+    for (const legacyId of supersededIds) {
+      if (legacyId !== item.id) removeRef.current(legacyId);
+    }
+    return true;
+  };
 
   useEffect(() => {
     if (!study.ready) return;
@@ -136,6 +176,9 @@ export function MistakeNoteDrawer({
     if (!pending || pending.timer) return;
     pendingRef.current = null;
     if (saveRef.current(pending.item)) {
+      for (const legacyId of pending.legacyIds) {
+        if (legacyId !== pending.item.id) removeRef.current(legacyId);
+      }
       setLocalBody(prev => (prev === pending.item.body ? null : prev));
       setLocalCategory(prev => (prev === pending.item.category ? null : prev));
     } else {
@@ -149,17 +192,47 @@ export function MistakeNoteDrawer({
       if (!pending) return;
       if (pending.timer) clearTimeout(pending.timer);
       pendingRef.current = null;
-      saveRef.current(pending.item);
+      if (saveRef.current(pending.item)) {
+        for (const legacyId of pending.legacyIds) {
+          if (legacyId !== pending.item.id) removeRef.current(legacyId);
+        }
+      }
     };
   }, []);
+
+  const buildNextItem = (body: string, category: string | undefined): StudyItem => {
+    const resolvedSources = sanitizeStudySources(
+      sources?.length
+        ? sources
+        : sourceHref
+          ? [{ label: sourceLabel || 'Source', href: sourceHref }]
+          : note?.sources,
+    );
+    const resolvedHref = sanitizeStudyHref(href) ?? sanitizeStudyHref(note?.href);
+    const resolvedObjectiveIds =
+      sanitizeObjectiveIds(objectiveIds) ?? sanitizeObjectiveIds(note?.objectiveIds);
+
+    return {
+      ...note,
+      id: itemId,
+      kind: 'note',
+      title: stem || note?.title || '',
+      body,
+      category,
+      sources: resolvedSources,
+      href: resolvedHref,
+      objectiveIds: resolvedObjectiveIds,
+      updatedAt: timestamp(),
+    };
+  };
 
   const flush = (clearDraft: boolean) => {
     const pending = pendingRef.current;
     if (pending) {
       if (pending.timer) clearTimeout(pending.timer);
       pendingRef.current = null;
-      if (!saveRef.current(pending.item)) {
-        pendingRef.current = { timer: null, item: pending.item };
+      if (!persist(pending.item, pending.legacyIds)) {
+        pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
         return false;
       }
       if (clearDraft) {
@@ -177,43 +250,31 @@ export function MistakeNoteDrawer({
     const body = pending?.item.body ?? localBody ?? note?.body ?? '';
     if (pending?.timer) clearTimeout(pending.timer);
     pendingRef.current = null;
-    const nextItem: StudyItem = {
-      id: itemId,
-      kind: 'note',
-      title: stem,
-      ...note,
-      body,
-      category,
-      updatedAt: timestamp(),
-    };
-    if (saveRef.current(nextItem)) {
+    const nextItem = buildNextItem(body, category);
+    if (persist(nextItem, legacyIds)) {
       setLocalBody(null);
       setLocalCategory(null);
     } else {
-      pendingRef.current = { timer: null, item: nextItem };
+      pendingRef.current = { timer: null, item: nextItem, legacyIds };
     }
   };
 
   const handleBodyChange = (nextBody: string) => {
     setLocalBody(nextBody);
-    const nextItem: StudyItem = {
-      id: itemId,
-      kind: 'note',
-      title: stem,
-      ...note,
-      category: localCategory ?? note?.category,
-      body: nextBody,
-      updatedAt: timestamp(),
-    };
+    const nextItem = buildNextItem(nextBody, localCategory ?? note?.category);
     if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer);
     const timer = setTimeout(() => {
       flush(true);
     }, NOTE_DEBOUNCE_MS);
-    pendingRef.current = { timer, item: nextItem };
+    pendingRef.current = { timer, item: nextItem, legacyIds };
   };
 
-  const categoryId = `mistake-category-${attemptId}-${questionId}`;
-  const noteInputId = `mistake-note-${attemptId}-${questionId}`;
+  const categoryId = `${inputPrefix}-category`;
+  const noteInputId = `${inputPrefix}-body`;
+  const currentCategory = localCategory ?? note?.category ?? '';
+  const hasCustomCategory =
+    Boolean(currentCategory) &&
+    !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(currentCategory);
   const currentBody = localBody ?? note?.body ?? '';
   const parsedSource = parseCoursePdfHref(sourceHref);
   const formattedSourceLabel = sourceHref
@@ -227,12 +288,15 @@ export function MistakeNoteDrawer({
           Error category
           <select
             id={categoryId}
-            value={localCategory ?? note?.category ?? ''}
+            value={currentCategory}
             disabled={!study.ready}
             onChange={e => handleCategoryChange(e.target.value)}
           >
             <option value="">Choose a category</option>
-            {ERROR_CATEGORIES.map(category => (
+            {hasCustomCategory && (
+              <option value={currentCategory}>{currentCategory}</option>
+            )}
+            {MISTAKE_ERROR_CATEGORIES.map(category => (
               <option key={category} value={category}>{category}</option>
             ))}
           </select>
@@ -277,6 +341,8 @@ export function MistakeNoteDrawer({
   );
 }
 
+type DisclosureSection = 'plan' | 'cards' | 'saved';
+
 type Props = {
   course: string;
   coverage: Coverage[];
@@ -284,9 +350,18 @@ type Props = {
   study: StudyState;
   hasDrills?: boolean;
   customOnly?: boolean;
+  initialSection?: 'plan';
 };
 
-export default function StudyDesk({ course, coverage, misses, study, hasDrills = true, customOnly = false }: Props) {
+export default function StudyDesk({
+  course,
+  coverage,
+  misses,
+  study,
+  hasDrills = true,
+  customOnly = false,
+  initialSection,
+}: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const cardAnswerIdPrefix = useId();
@@ -305,8 +380,56 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
+  const [noteFilter, setNoteFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
+  const [editingNoteQuestionId, setEditingNoteQuestionId] = useState<string | null>(null);
+  const [noteCategoryDraft, setNoteCategoryDraft] = useState('');
+  const [noteBodyDraft, setNoteBodyDraft] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<StudyItem | null>(null);
+  const [openSections, setOpenSections] = useState<Record<DisclosureSection, boolean> | null>(() =>
+    initialSection === 'plan'
+      ? { plan: true, cards: false, saved: false }
+      : null,
+  );
+  const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
+  const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
+  const missesByQuestionId = useMemo(
+    () => new Map(misses.map(miss => [miss.id, miss])),
+    [misses],
+  );
+  const mistakeCounts = useMemo(
+    () => countMistakeCategories(mistakeNotes.map(entry => entry.item)),
+    [mistakeNotes],
+  );
+  const effectiveNoteFilter: MistakeCategoryFilter =
+    noteFilter === MISTAKE_FILTER_UNCATEGORIZED && mistakeCounts.uncategorized === 0
+      ? MISTAKE_FILTER_ALL
+      : noteFilter;
+  const noteFilterOptions: { value: MistakeCategoryFilter; label: string; count: number }[] = [
+    { value: MISTAKE_FILTER_ALL, label: MISTAKE_FILTER_ALL, count: mistakeCounts.all },
+    ...MISTAKE_ERROR_CATEGORIES.map(category => ({
+      value: category as MistakeCategoryFilter,
+      label: category,
+      count: mistakeCounts.byCategory[category],
+    })),
+    ...(mistakeCounts.uncategorized > 0
+      ? [{
+          value: MISTAKE_FILTER_UNCATEGORIZED as MistakeCategoryFilter,
+          label: MISTAKE_FILTER_UNCATEGORIZED,
+          count: mistakeCounts.uncategorized,
+        }]
+      : []),
+  ];
+  const filteredMistakeNotes = useMemo(
+    () =>
+      effectiveNoteFilter === MISTAKE_FILTER_ALL
+        ? mistakeNotes
+        : mistakeNotes.filter(
+            entry => resolveMistakeCategoryBucket(entry.item.category) === effectiveNoteFilter,
+          ),
+    [effectiveNoteFilter, mistakeNotes],
+  );
   const priorities = useMemo(
     () => studyPriorities(coverage, misses, confidence, clock || undefined),
     [coverage, misses, confidence, clock],
@@ -332,6 +455,48 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
+  const activeOpenSections: Record<DisclosureSection, boolean> = openSections ?? (
+    initialSection === 'plan'
+      ? { plan: true, cards: false, saved: false }
+      : due.length > 0
+        ? { plan: false, cards: true, saved: false }
+        : { plan: true, cards: false, saved: false }
+  );
+  useEffect(() => {
+    if (openSections !== null || !study.ready || !clock) return;
+    const hasDue = due.length > 0;
+    const timer = window.setTimeout(() => {
+      setOpenSections(current =>
+        current ?? {
+          plan: initialSection === 'plan' || !hasDue,
+          cards: initialSection !== 'plan' && hasDue,
+          saved: false,
+        },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [clock, due.length, initialSection, openSections, study.ready]);
+  useEffect(() => {
+    if (initialSection !== 'plan') return;
+    const timer = window.setTimeout(() => {
+      setOpenSections(current => (current?.plan ? current : { plan: true, cards: false, saved: false }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialSection]);
+  const toggleSection = (section: DisclosureSection) => {
+    setOpenSections(current => {
+      const base = current ?? activeOpenSections;
+      return { ...base, [section]: !base[section] };
+    });
+  };
+  const cancelEdit = (cardId: string) => {
+    setEditing(null);
+    setDraft('');
+    window.requestAnimationFrame(() => {
+      editButtonRefs.current[cardId]?.focus();
+    });
+  };
+  const deleteItemType = deleteTarget?.kind === 'guide' ? 'study guide' : 'quiz';
   const examDays =
     plan?.examDate && clock
       ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
@@ -371,14 +536,22 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
     return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
   };
   const sources = (item: StudyItem) =>
-    item.sources?.map((source, index) => renderSourceLink(source.href, source.label, index));
+    sanitizeStudySources(item.sources)?.map((source, index) =>
+      renderSourceLink(source.href, source.label, index),
+    );
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
       <h2 className={styles.deskHeading}>Study desk</h2>
       <div className={styles.disclosureGroup}>
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.plan}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('plan');
+            }}
+          >
             <span>Make a study plan · {minutes} min</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -445,8 +618,14 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
           </div>
         </details>
 
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.cards}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('cards');
+            }}
+          >
             <span>Review cards · {due.length} due</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -495,6 +674,10 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                     </>
                   )}
                   <button
+                    ref={(node) => {
+                      if (node) editButtonRefs.current[card.id] = node;
+                      else delete editButtonRefs.current[card.id];
+                    }}
                     type="button"
                     onClick={() => {
                       setEditing(card.id);
@@ -503,27 +686,55 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   >
                     Edit
                   </button>
-                  <button type="button" onClick={() => update(card, { suspended: true })}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editing === card.id) {
+                        setEditing(null);
+                        setDraft('');
+                      }
+                      update(card, { suspended: true });
+                    }}
+                  >
                     Suspend
                   </button>
                 </div>
                 {editing === card.id && (
-                  <>
+                  <div
+                    className={styles.cardEditor}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelEdit(card.id);
+                      }
+                    }}
+                  >
                     <textarea
                       aria-label="Edit card answer"
+                      autoFocus
                       value={draft}
                       onChange={e => setDraft(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        update(card, { body: draft });
-                        setEditing(null);
-                      }}
-                    >
-                      Save card
-                    </button>
-                  </>
+                    <div className={styles.actions}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          update(card, { body: draft });
+                          setEditing(null);
+                          setDraft('');
+                        }}
+                      >
+                        Save card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cancelEdit(card.id)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
               );
@@ -550,8 +761,14 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
           </div>
         </details>
 
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.saved}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('saved');
+            }}
+          >
             <span>Saved guides and quizzes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -571,13 +788,223 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   {i.kind === 'guide' && (
                     <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>
                   )}
-                  <button type="button" onClick={() => remove(i.id)}>Delete</button>
+                  <button type="button" onClick={() => setDeleteTarget(i)}>Delete</button>
                 </div>
               </div>
             ))}
           </div>
         </details>
+
+        <details className={styles.disclosure} data-study-desk-section="mistake-notes">
+          <summary className={styles.disclosureSummary}>
+            <span>Mistake notes · {mistakeNotes.length}</span>
+            <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
+          </summary>
+          <div className={styles.disclosureBody}>
+            {!mistakeNotes.length ? (
+              <p className={styles.mistakeEmpty}>
+                No mistake notes yet — open Note on a missed or checked question to record what to remember.
+              </p>
+            ) : (
+              <>
+                <div
+                  className={styles.mistakeFilters}
+                  role="group"
+                  aria-label="Filter mistake notes"
+                >
+                  {noteFilterOptions.map(option => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={styles.mistakeFilterChip}
+                      aria-pressed={effectiveNoteFilter === option.value}
+                      onClick={() => setNoteFilter(option.value)}
+                    >
+                      {option.label} · {option.count}
+                    </button>
+                  ))}
+                </div>
+                <div className={styles.mistakeList}>
+                  {filteredMistakeNotes.map(entry => {
+                    const miss = missesByQuestionId.get(entry.questionId);
+                    const isEditingNote = editingNoteQuestionId === entry.questionId;
+                    const entrySources =
+                      sanitizeStudySources(
+                        entry.item.sources && entry.item.sources.length > 0
+                          ? entry.item.sources
+                          : miss?.sourceHref
+                            ? [{ label: miss.sourceLabel || 'Source', href: miss.sourceHref }]
+                            : [],
+                      ) ?? [];
+                    const reviewHref =
+                      resolveMistakeNoteHref(course, entry.item) ??
+                      (miss
+                        ? attemptLink(course, miss.attemptId, { review: true }) +
+                          '&question=' +
+                          encodeURIComponent(entry.questionId)
+                        : undefined);
+                    const updatedDate = formatNoteDate(entry.item.updatedAt);
+                    const hasCustomDraftCategory =
+                      Boolean(noteCategoryDraft) &&
+                      !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(noteCategoryDraft);
+
+                    return (
+                      <article
+                        className={styles.mistakeEntry}
+                        key={entry.canonicalId}
+                        data-mistake-note={entry.canonicalId}
+                      >
+                        <h3 className={styles.mistakeStem}>
+                          {entry.item.title || miss?.stem || `Question ${entry.questionId}`}
+                        </h3>
+                        <div className={styles.mistakeMeta}>
+                          {entry.item.category?.trim() && (
+                            <span className={styles.mistakeCategory}>
+                              {resolveMistakeCategoryBucket(entry.item.category)}
+                            </span>
+                          )}
+                          {updatedDate && (
+                            <span className={styles.mistakeDate}>Updated {updatedDate}</span>
+                          )}
+                        </div>
+                        {isEditingNote ? (
+                          <div className={styles.mistakeEditor}>
+                            <label className={styles.noteField}>
+                              Error category
+                              <select
+                                value={noteCategoryDraft}
+                                onChange={e => setNoteCategoryDraft(e.target.value)}
+                              >
+                                <option value="">Choose a category</option>
+                                {hasCustomDraftCategory && (
+                                  <option value={noteCategoryDraft}>{noteCategoryDraft}</option>
+                                )}
+                                {MISTAKE_ERROR_CATEGORIES.map(category => (
+                                  <option key={category} value={category}>
+                                    {category}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className={styles.noteField}>
+                              My note
+                              <textarea
+                                aria-label="Edit mistake note"
+                                rows={3}
+                                value={noteBodyDraft}
+                                onChange={e => setNoteBodyDraft(e.target.value)}
+                                placeholder="What will you remember?"
+                              />
+                            </label>
+                            <div className={styles.mistakeEditorActions}>
+                              <button
+                                type="button"
+                                className={styles.mistakeSaveBtn}
+                                onClick={() => {
+                                  const nextItem: StudyItem = {
+                                    ...entry.item,
+                                    id: entry.canonicalId,
+                                    kind: 'note',
+                                    title: entry.item.title || miss?.stem || `Question ${entry.questionId}`,
+                                    category: noteCategoryDraft,
+                                    body: noteBodyDraft,
+                                    sources: sanitizeStudySources(
+                                      entrySources.length ? entrySources : entry.item.sources,
+                                    ),
+                                    href: sanitizeStudyHref(reviewHref ?? entry.item.href),
+                                    objectiveIds: sanitizeObjectiveIds(entry.item.objectiveIds),
+                                    updatedAt: timestamp(),
+                                  };
+                                  if (save(nextItem)) {
+                                    for (const legacyId of entry.legacyIds) {
+                                      if (legacyId !== entry.canonicalId) remove(legacyId);
+                                    }
+                                    setEditingNoteQuestionId(null);
+                                  }
+                                }}
+                              >
+                                Save note
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteQuestionId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          entry.item.body.trim() && (
+                            <p className={`${styles.mistakeBody} ${styles.pre}`}>
+                              {entry.item.body}
+                            </p>
+                          )
+                        )}
+                        <div className={styles.mistakeFooter}>
+                          {entrySources.length > 0 && (
+                            <div className={styles.links}>
+                              {entrySources.map((source, index) =>
+                                renderSourceLink(source.href, source.label, index),
+                              )}
+                            </div>
+                          )}
+                          <div className={styles.mistakeActions}>
+                            <button
+                              type="button"
+                              className={styles.mistakeAction}
+                              onClick={() => {
+                                if (isEditingNote) {
+                                  setEditingNoteQuestionId(null);
+                                } else {
+                                  setEditingNoteQuestionId(entry.questionId);
+                                  setNoteCategoryDraft(entry.item.category ?? '');
+                                  setNoteBodyDraft(entry.item.body ?? '');
+                                }
+                              }}
+                            >
+                              {isEditingNote ? 'Close' : 'Edit'}
+                            </button>
+                            {reviewHref && (
+                              <a className={styles.mistakeActionPrimary} href={reviewHref}>
+                                Review question
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              className={styles.mistakeActionDanger}
+                              onClick={() => {
+                                for (const id of entry.allIds) remove(id);
+                                if (isEditingNote) setEditingNoteQuestionId(null);
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </details>
       </div>
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={deleteTarget ? `Delete ${deleteItemType}?` : 'Delete saved item?'}
+        message={
+          deleteTarget
+            ? `Delete the ${deleteItemType} “${deleteTarget.title}”? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          remove(deleteTarget.id);
+        }}
+      />
     </section>
   );
 }
