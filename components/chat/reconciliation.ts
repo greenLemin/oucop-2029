@@ -132,3 +132,18 @@ export function patchThreadAfterDirect(
     ...(title ? { title } : {}),
   };
 }
+
+/** Insert or update a thread in sidebar order (pinned first, newest first) without duplicates. */
+export function upsertThread(threads: Thread[], thread: Thread): Thread[] {
+  const existing = threads.find((item) => item.id === thread.id);
+  const merged: Thread = existing ? { ...existing, ...thread } : thread;
+  const rest = threads.filter((item) => item.id !== thread.id);
+  if (merged.pinned) return [merged, ...rest];
+  const firstUnpinned = rest.findIndex((item) => !item.pinned);
+  if (firstUnpinned === -1) return [...rest, merged];
+  return [
+    ...rest.slice(0, firstUnpinned),
+    merged,
+    ...rest.slice(firstUnpinned),
+  ];
+}

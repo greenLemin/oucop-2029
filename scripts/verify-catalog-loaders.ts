@@ -7,6 +7,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { PGlite } from "@electric-sql/pglite";
 import { courseData } from "./vite/course-data";
+import { runWithWaitUntil } from "../lib/worker-context";
 import type { CourseData, Question } from "../lib/finals/types";
 
 const root = process.cwd();
@@ -1171,6 +1172,12 @@ try {
         if (/SELECT \* FROM finals_question_reports WHERE id=\?/i.test(sql)) {
           return { results: [{ ...reportRow }], meta: { changes: 0 }, success: true };
         }
+        if (/UPDATE finals_question_reports\s+SET status='pending'/i.test(sql)) {
+          reportRow.status = "pending";
+          reportRow.detail = null;
+          reportRow.lease = null;
+          return { results: [{ ...reportRow }], meta: { changes: 1 }, success: true };
+        }
         if (/UPDATE finals_question_reports SET lease=\?/i.test(sql)) {
           reportRow.lease = String(values[0]);
           reportRow.status = "reviewing";
@@ -1187,9 +1194,16 @@ try {
         return { results: [], meta: { changes: 1 }, success: true };
       },
     });
-    const retried = await retryQuestionReport(reportRow.id);
-    assert.equal(retried.status, "needs_owner", "processReport returns needs_owner for stubbed course");
-    assert.equal(retried.detail, "Course material is unavailable.");
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const retried = await runWithWaitUntil(
+      (task) => waitUntilTasks.push(task),
+      () => retryQuestionReport(reportRow.id),
+    );
+    assert.equal(retried.status, "pending", "retryQuestionReport returns pending immediately");
+    assert.equal(waitUntilTasks.length, 1, "retryQuestionReport schedules processReport via waitUntil");
+    await Promise.all(waitUntilTasks);
+    assert.equal(reportRow.status, "needs_owner", "processReport settles to needs_owner for stubbed course");
+    assert.equal(reportRow.detail, "Course material is unavailable.");
     assert.equal(fixture.evidenceCalls.length, 0, "stubbed processReport skips evidence retrieval");
     assert.equal(fixture.ouCalls.length, 0, "stubbed processReport skips LiteLLM");
 
