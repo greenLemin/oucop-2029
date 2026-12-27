@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, Flag } from "lucide-react";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ModalDialog } from "./ConfirmDialog";
@@ -22,12 +22,16 @@ type Category = keyof typeof categories;
 type Report = { id: string; status: string; detail: string | null };
 type PollState = "active" | "timed_out" | "error";
 
+const MAX_REPORT_NOTE_LENGTH = 500;
+
 function ReportModal({
   open,
   busy,
   error,
   category,
+  note,
   onCategoryChange,
+  onNoteChange,
   onClose,
   onSubmit,
 }: {
@@ -35,10 +39,14 @@ function ReportModal({
   busy: boolean;
   error: string;
   category: Category;
+  note: string;
   onCategoryChange: (next: Category) => void;
+  onNoteChange: (next: string) => void;
   onClose: () => void;
   onSubmit: () => void;
 }) {
+  const noteId = useId();
+  const counterId = useId();
   return (
     <ModalDialog open={open} locked={busy} title="Report a question issue" onClose={() => !busy && onClose()}>
       <form
@@ -78,6 +86,27 @@ function ReportModal({
             );
           })}
         </fieldset>
+        <label className="field" htmlFor={noteId}>
+          <span>Additional details (optional)</span>
+          <textarea
+            id={noteId}
+            name="report-note"
+            rows={3}
+            maxLength={MAX_REPORT_NOTE_LENGTH}
+            disabled={busy}
+            value={note}
+            aria-describedby={counterId}
+            placeholder="Share clinical context, lecture or slide numbers, or why another option fits better…"
+            onChange={(event) => onNoteChange(event.target.value)}
+          />
+          <span
+            id={counterId}
+            className="muted"
+            style={{ fontSize: ".8125rem", fontWeight: 400, justifySelf: "end" }}
+          >
+            {note.length}/{MAX_REPORT_NOTE_LENGTH}
+          </span>
+        </label>
         {error && <Notice error>{error}</Notice>}
         <div className="app-dialog-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
@@ -103,6 +132,7 @@ export function QuestionReport({
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
+  const [note, setNote] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -272,15 +302,18 @@ export function QuestionReport({
     setBusy(true);
     setError("");
     try {
+      const trimmedNote = note.trim();
       const next = await postData<Report>(course, {
         action: "report-question",
         attemptId,
         qid: questionId,
         category,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
       });
       setPollState("active");
       setPollError("");
       setReport(next);
+      setNote("");
       setOpen(false);
     } catch (cause) {
       setError(messageFrom(cause));
@@ -335,7 +368,9 @@ export function QuestionReport({
         busy={busy}
         error={error}
         category={category}
+        note={note}
         onCategoryChange={setCategory}
+        onNoteChange={setNote}
         onClose={() => setOpen(false)}
         onSubmit={() => void send()}
       />
@@ -348,10 +383,11 @@ export function GuestQuestionReport({
   send,
 }: {
   questionId: string;
-  send: (questionId: string, category: Category) => Promise<Report>;
+  send: (questionId: string, category: Category, note?: string) => Promise<Report>;
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
+  const [note, setNote] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -360,8 +396,10 @@ export function GuestQuestionReport({
     setBusy(true);
     setError("");
     try {
-      const next = await send(questionId, category);
+      const trimmedNote = note.trim();
+      const next = await send(questionId, category, trimmedNote || undefined);
       setReport(next);
+      setNote("");
       setOpen(false);
     } catch (cause) {
       setError(messageFrom(cause));
@@ -389,7 +427,9 @@ export function GuestQuestionReport({
         busy={busy}
         error={error}
         category={category}
+        note={note}
         onCategoryChange={setCategory}
+        onNoteChange={setNote}
         onClose={() => setOpen(false)}
         onSubmit={() => void submit()}
       />
