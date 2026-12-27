@@ -1,7 +1,7 @@
 "use client";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -24,6 +24,7 @@ import {
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
   ensureReviewViewHref,
@@ -176,9 +177,11 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; guestTransport?: GuestExamTransport;
+export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
+  const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
+  const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
   const study = useStudy(course);
@@ -1318,7 +1321,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <button type="button" className="button primary" onClick={() => selectFilter("missed")}>Review {missed.length} missed</button>
           {(!guest || guestTransport?.retryMissed) && <button type="button" className="button secondary" disabled={retrying}
             onClick={() => void retryMisses()}>{retrying ? "Opening drill…" : "Retry missed"}</button>}
-        </> : <a className="button primary" href={courseLink(course) + "?tool=drills"}>Start a new drill</a>}
+        </> : <a className="button primary" href={zeroMissedCta.href}>{zeroMissedCta.label}</a>}
         {attempt.version && (
           <button
             type="button"
@@ -1561,7 +1564,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                       </div>
                     </div>
                     <div className={styles.objectiveActions}>
-                      {hasCatalogDrills && (guest ? (
+                      {hasCatalogDrills && drillableObjectiveIdSet.has(objective.id) && (guest ? (
                         <a className={styles.practiceAction} href={drillHref}>
                           Practice
                         </a>

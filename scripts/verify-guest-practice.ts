@@ -4,7 +4,16 @@ import { registerHooks } from "node:module";
 import * as realAnswers from "../lib/finals/answers";
 import { courses, drillPool, findCourse, objectiveScores, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
-import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  filterDrillableObjectives,
+  resolveDrillFocus,
+  resolvePracticeCapabilities,
+  resolvePracticeTool,
+  resolveZeroMissedExamCta,
+} from "../lib/finals/practice-capabilities";
+import { QuickDrillsPanel } from "../components/finals/QuickDrillsPanel";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
@@ -238,6 +247,110 @@ assert.equal(
   "premade",
   "?tool=drills falls back to premade when premade exists and drills are unavailable",
 );
+
+// Per-objective drill availability: capabilities, QuickDrillsPanel filtering, focus fallback, and 100% score CTA
+{
+  const biotechObjectives = finalObjectives(biotech.data);
+  const biotechPool = guestDrillPool(biotech.data, Object.keys(biotech.data.exams));
+  const biotechDrillableIds = [...new Set(biotechPool.flatMap((q) => q.objectiveIds))];
+  const biotechCaps = resolvePracticeCapabilities({
+    course: biotech.id,
+    objectives: biotechObjectives,
+    hasPremade: false,
+    drillableObjectiveIds: biotechDrillableIds,
+    requestedTool: "drills",
+  });
+  assert.equal(biotechCaps.hasCatalogDrills, true);
+  assert.equal(biotechCaps.hasDrills, true);
+  assert.equal(biotechCaps.drillableObjectiveIds.length, 21, "biotech exposes 21 drillable objectives");
+
+  const uncoveredBiotechIds = ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"];
+  for (const id of uncoveredBiotechIds) {
+    assert.ok(!biotechCaps.drillableObjectiveIds.includes(id), `capabilities exclude uncovered objective ${id}`);
+    assert.equal(
+      resolveDrillFocus(id, biotechObjectives, biotechCaps.drillableObjectiveIds),
+      "mixed",
+      `?objective=${id} falls back to mixed`,
+    );
+  }
+  assert.equal(
+    resolveDrillFocus("L28-LO1", biotechObjectives, biotechCaps.drillableObjectiveIds),
+    "L28-LO1",
+    "covered objective query param is preserved",
+  );
+  assert.equal(
+    resolveDrillFocus("DOES-NOT-EXIST", biotechObjectives, biotechCaps.drillableObjectiveIds),
+    "mixed",
+    "invalid objective query param falls back to mixed",
+  );
+
+  // QuickDrillsPanel excludes uncovered biotech objectives and omits topics with zero drillable objectives.
+  const biotechPanelHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: biotechObjectives,
+      drillableObjectiveIds: biotechCaps.drillableObjectiveIds,
+      calculationTopics: [],
+      focus: "mixed",
+      onFocusChange: () => {},
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  for (const id of uncoveredBiotechIds) {
+    assert.ok(!biotechPanelHtml.includes(`value="${id}"`), `QuickDrillsPanel omits uncovered option ${id}`);
+  }
+  assert.ok(biotechPanelHtml.includes('value="L28-LO1"'), "QuickDrillsPanel renders drillable option L28-LO1");
+
+  const syntheticObjectives: Objective[] = [
+    { id: "A-1", title: "Covered A", topic: "Topic A" },
+    { id: "A-2", title: "Uncovered A", topic: "Topic A" },
+    { id: "B-1", title: "Uncovered B", topic: "Empty Topic B" },
+  ];
+  assert.deepEqual(
+    filterDrillableObjectives(syntheticObjectives, ["A-1"]).map((o) => o.id),
+    ["A-1"],
+  );
+  const syntheticHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: syntheticObjectives,
+      drillableObjectiveIds: ["A-1"],
+      calculationTopics: [],
+      focus: "B-1",
+      onFocusChange: () => {},
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(syntheticHtml.includes('label="Topic A"'), "QuickDrillsPanel keeps topic with drillable objectives");
+  assert.ok(syntheticHtml.includes('value="A-1"'), "QuickDrillsPanel includes drillable objective A-1");
+  assert.ok(!syntheticHtml.includes('value="A-2"'), "QuickDrillsPanel omits uncovered objective A-2");
+  assert.ok(!syntheticHtml.includes("Empty Topic B"), "QuickDrillsPanel omits topic with zero drillable objectives");
+
+  // Zero-missed (100%) exam score summary CTA gating
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: true, hasPremade: false }),
+    { label: "Start a new drill", href: `/courses/${biotech.id}?tool=drills` },
+    "100% score CTA links to drills when course drills are available",
+  );
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: false, hasPremade: true }),
+    { label: "Choose another exam", href: `/courses/${biotech.id}?tool=premade` },
+    "100% score CTA falls back to premade exams when drills are unavailable",
+  );
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: false, hasPremade: false }),
+    { label: "Build an AI exam", href: `/courses/${biotech.id}?tool=ai` },
+    "100% score CTA falls back to AI exam builder when neither drills nor premade exams exist",
+  );
+}
 
 const pkCalculationObjectives = calculationObjectives("pharmacokinetics");
 assert.ok(!pkCalculationObjectives.includes("L2-LO3"), "disabled warfarin objective L2-LO3 is excluded from calculationObjectives");

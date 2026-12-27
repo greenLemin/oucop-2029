@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { courseLink } from "@/lib/finals/links";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
+import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import type { VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat } from "@/lib/finals/types";
 import { attemptLink } from "./client";
 import { Notice, PracticeChoices } from "./Shared";
@@ -16,13 +16,19 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; capabilities: CoursePracticeCapabilities; format: PracticeFormat;
 }) {
-  const { hasPremade: hasPreset, hasCatalogDrills, hasDrills, calculationTopics, initialTool } = capabilities;
+  const { hasPremade: hasPreset, hasCatalogDrills, drillableObjectiveIds, hasDrills, calculationTopics, initialTool } = capabilities;
   const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const id = new URLSearchParams(window.location.search).get("objective");
+      setFocus(resolveDrillFocus(id, objectives, drillableObjectiveIds));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [objectives, drillableObjectiveIds]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { start, busy, error } = useStartAttempt(course);
 
@@ -76,6 +82,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       <QuickDrillsPanel
         hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
+        drillableObjectiveIds={drillableObjectiveIds}
         calculationTopics={calculationTopics}
         focus={focus}
         onFocusChange={setFocus}

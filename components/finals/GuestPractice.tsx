@@ -8,7 +8,7 @@ import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
+import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -92,7 +92,7 @@ export function GuestPractice({
 }) {
   const { openCitation } = useCitationDrawer();
   const parsedPracticePdf = parseCoursePdfHref(practicePdf);
-  const { hasPremade, hasCatalogDrills, hasDrills, calculationTopics } = capabilities;
+  const { hasPremade, hasCatalogDrills, drillableObjectiveIds, hasDrills, calculationTopics } = capabilities;
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !bankUnavailable && !revisions;
   const premadeUnavailable = bankUnavailable || correctionsUnavailable;
@@ -105,7 +105,13 @@ export function GuestPractice({
     markLocalGuestDataPresent();
   }, []);
 
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const id = new URLSearchParams(window.location.search).get("objective");
+      setFocus(resolveDrillFocus(id, objectives, drillableObjectiveIds));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [objectives, drillableObjectiveIds]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, deskIntent, navigate } = useReviewNavigation();
   const [section, setSection] = useState<Section>(() =>
@@ -479,7 +485,8 @@ export function GuestPractice({
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
 
   if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
-    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} guestTransport={transport} />;
+    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} hasDrills={hasDrills} hasPremade={hasPremade}
+    drillableObjectiveIds={drillableObjectiveIds} guestTransport={transport} />;
 
   // Prefer a resumable session, then the latest submission, just like the account picker.
   const versionActivity = history.filter(item => item.version && (item.submittedAt || !item.deadline || item.deadline > reviewClock))
@@ -572,6 +579,7 @@ export function GuestPractice({
       <QuickDrillsPanel
         hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
+        drillableObjectiveIds={drillableObjectiveIds}
         calculationTopics={calculationTopics}
         focus={focus}
         onFocusChange={setFocus}

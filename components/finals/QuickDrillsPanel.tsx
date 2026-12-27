@@ -1,11 +1,13 @@
 "use client";
 
 import { RotateCcw } from "lucide-react";
+import { filterDrillableObjectives } from "@/lib/finals/practice-tool";
 import type { Objective } from "@/lib/finals/types";
 
 export type QuickDrillsPanelProps = {
   hasCatalogDrills: boolean;
   objectives: Objective[];
+  drillableObjectiveIds: readonly string[];
   calculationTopics: string[];
   focus: string;
   onFocusChange: (focus: string) => void;
@@ -19,6 +21,7 @@ export type QuickDrillsPanelProps = {
 export function QuickDrillsPanel({
   hasCatalogDrills,
   objectives,
+  drillableObjectiveIds,
   calculationTopics,
   focus,
   onFocusChange,
@@ -28,7 +31,12 @@ export function QuickDrillsPanel({
   onStartQuickDrill,
   onStartCalculationDrill,
 }: QuickDrillsPanelProps) {
-  const topics = [...new Set(objectives.map(({ topic }) => topic))];
+  const drillableObjectives = filterDrillableObjectives(objectives, drillableObjectiveIds);
+  const topics = [...new Set(drillableObjectives.map(({ topic }) => topic))];
+  const selectedFocus =
+    focus === "mixed" || topics.includes(focus) || drillableObjectives.some((item) => item.id === focus)
+      ? focus
+      : "mixed";
 
   return (
     <>
@@ -48,12 +56,12 @@ export function QuickDrillsPanel({
           >
             <label className="field">
               What to practice
-              <select value={focus} onChange={(event) => onFocusChange(event.target.value)}>
+              <select value={selectedFocus} onChange={(event) => onFocusChange(event.target.value)}>
                 <option value="mixed">Mixed practice</option>
                 {topics.map((topic) => (
                   <optgroup key={topic} label={topic}>
                     <option value={topic}>All {topic}</option>
-                    {objectives
+                    {drillableObjectives
                       .filter((item) => item.topic === topic)
                       .map((item) => (
                         <option key={item.id} value={item.id}>

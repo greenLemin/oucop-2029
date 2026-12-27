@@ -10,7 +10,7 @@ import { LazyGuestPractice } from "@/components/finals/LazyGuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
 import { LazyMaterials } from "@/components/finals/LazyMaterials";
-import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hasCourseDrillPool, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
+import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub, loadCourseDrillObjectiveIds } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
@@ -220,24 +220,31 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
         : null
     : null;
-  const drillableIds = guestData && guestBankReady && !attemptId && revisions
-    ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
   const hasPremade = versions.length > 0;
-  let hasDrillBank = false;
-  if (!hasPremade) {
-    hasDrillBank = guestData
+  let drillableObjectiveIds: string[] = [];
+  if (!inactiveCourse && current !== "materials") {
+    if (guestData && guestBankReady) {
+      drillableObjectiveIds = [...new Set(guestDrillPool(guestData, versions).flatMap((q) => q.objectiveIds))];
+    } else if (!guestBankUnavailable) {
+      drillableObjectiveIds = await loadCourseDrillObjectiveIds(course, catalog.data, versions).catch(() => []);
+    }
+  }
+  const hasDrillBank = hasPremade
+    ? false
+    : guestData && guestBankReady
       ? guestDrillPool(guestData, versions).length > 0
       : guestBankUnavailable
         ? false
-        : await hasCourseDrillPool(course, catalog.data, versions).catch(() => false);
-  }
+        : drillableObjectiveIds.length > 0;
   const practiceCapabilities = resolvePracticeCapabilities({
     course,
     objectives,
     hasPremade,
     hasDrills: hasDrillBank,
+    drillableObjectiveIds,
     requestedTool: get("tool"),
   });
+  const drillableIds = practiceCapabilities.drillableObjectiveIds;
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
