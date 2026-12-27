@@ -52,6 +52,7 @@
     "verify:quiz-eligibility": "npx tsx scripts/verify-quiz-eligibility.ts",
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",
     "verify:hmac-secrets": "npx tsx scripts/verify-hmac-secrets.ts",
+    "verify:auth-outage": "npx tsx scripts/verify-auth-outage.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
     "verify:migrations": "node scripts/verify-migrations.mjs",
     "verify:migrations:test": "node --test scripts/verify-migrations.test.mjs",

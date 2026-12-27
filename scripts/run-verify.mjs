@@ -295,6 +295,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-hmac-secrets.ts"],
   },
   {
+    name: "verify:auth-outage",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-auth-outage.ts"],
+  },
+  {
     name: "verify:narrow-corpus-retrieval",
     phase: "Phase 1 (offline)",
     bin: "tsx",
