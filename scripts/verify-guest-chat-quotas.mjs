@@ -3090,6 +3090,233 @@ try {
   );
   console.log("PASS 25: strict same-origin CSRF checks enforced on tutor-chat, guest-ai, and import routes");
 
+  // 26. importTutorThreads acquires both quota:guest-chat and quota:tutor-account locks and enforces
+  //     active_run_id in-batch so concurrent guest writes cannot interleave or orphan attachments.
+  sqlite.exec(`
+    DELETE FROM finals_ai_admissions;
+    DELETE FROM finals_ai_rate_counters;
+    DELETE FROM finals_ai_active;
+    DELETE FROM chat_attachment_chunks;
+    DELETE FROM chat_upload_parts;
+    DELETE FROM chat_upload_sessions;
+    DELETE FROM chat_attachments;
+    DELETE FROM chat_message_reasoning;
+    DELETE FROM chat_messages;
+    DELETE FROM chat_runs;
+    DELETE FROM chat_quizzes;
+    DELETE FROM chat_quiz_attempts;
+    DELETE FROM chat_checkpoints;
+    DELETE FROM chat_skills;
+    DELETE FROM chat_threads;
+  `);
+  const importLockWorker = new Miniflare(convertV4MiniflareOptions({
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    modules: loadServerModules("dist/server"),
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      OU_LITELLM_BASE_URL: supabaseUrl,
+      OU_LITELLM_API_KEY: "test-litellm-key",
+      FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+      FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+      FINALS_PRIVATE_CHAT: "true",
+      FINALS_TUTOR_CHAT_MAX_THREADS: "2",
+    },
+  }));
+  try {
+    // Seed 1 account thread + 1 guest thread + 1 guest attachment
+    const acctSeedRes = await importLockWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.90", "oucop_access=student-token"),
+      body: JSON.stringify({ title: "acct-existing-thread" }),
+    });
+    assert.equal(acctSeedRes.status, 201, "account seed thread should succeed");
+
+    const guestSeedRes = await importLockWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.91"),
+      body: JSON.stringify({ title: "guest-race-thread" }),
+    });
+    assert.equal(guestSeedRes.status, 201, "guest seed thread should succeed");
+    const raceGuestCookie = guestSeedRes.headers.get("set-cookie")?.split(";")[0] || "";
+    const raceGuestThreadId = (await guestSeedRes.json()).thread.id;
+
+    const guestAttRes = await importLockWorker.dispatchFetch(
+      `${base}/threads/${raceGuestThreadId}/attachments?name=race-note.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": "9",
+          Origin: "http://localhost",
+          Cookie: raceGuestCookie,
+          "CF-Connecting-IP": "198.51.100.91",
+        },
+        body: "race-note",
+      },
+    );
+    assert.equal(guestAttRes.status, 201, "guest seed attachment should succeed");
+    const raceGuestAttId = (await guestAttRes.json()).attachment.id;
+
+    const importLockLogStart = studyBatchLog.length;
+    const [concurrentImportRes, concurrentGuestThreadRes] = await Promise.all([
+      importLockWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost",
+          Cookie: `${raceGuestCookie}; oucop_access=student-token`,
+          "CF-Connecting-IP": "198.51.100.90",
+        },
+      }),
+      importLockWorker.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.91", raceGuestCookie),
+        body: JSON.stringify({ title: "guest-concurrent-thread" }),
+      }),
+    ]);
+
+    assert.equal(concurrentGuestThreadRes.status, 201, "concurrent guest thread creation should succeed");
+    assert.ok(
+      concurrentImportRes.status === 200 || concurrentImportRes.status === 409,
+      `concurrent tutor-import must either succeed (200) or reject atomically on cap (409), got ${concurrentImportRes.status}`,
+    );
+
+    const recentBatches = studyBatchLog.slice(importLockLogStart);
+    const importBatch = recentBatches.find((queries) =>
+      queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query)),
+    );
+    assert.ok(importBatch, "importTutorThreads must execute a study_batch migration");
+    assert.deepEqual(
+      importBatch.lockKeys,
+      ["quota:guest-chat", "quota:tutor-account"],
+      "importTutorThreads must acquire both quota:guest-chat and quota:tutor-account in sorted order",
+    );
+    assert.ok(
+      importBatch.some((query) => /SELECT id FROM chat_threads[\s\S]*active_run_id IS NOT NULL/i.test(query)),
+      "importTutorThreads must check active_run_id inside the locked batch",
+    );
+    assert.ok(
+      importBatch
+        .filter((query) => /^UPDATE chat_/i.test(query.trim()))
+        .every((query) => /NOT EXISTS\s*\(\s*SELECT 1 FROM chat_threads[\s\S]*active_run_id IS NOT NULL/i.test(query)),
+      "every UPDATE in importTutorThreads must be gated on NOT EXISTS active_run_id inside the locked batch",
+    );
+
+    const guestWriteBatch = recentBatches.find((queries) =>
+      queries.some((query) => /INSERT INTO chat_threads\b/i.test(query)),
+    );
+    assert.ok(guestWriteBatch, "concurrent guest thread creation must execute a study_batch");
+    assert.deepEqual(
+      guestWriteBatch.lockKeys,
+      ["quota:guest-chat"],
+      "guest thread creation must acquire quota:guest-chat",
+    );
+
+    let threadOwnerAfter = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(raceGuestThreadId).owner_id;
+    let attachmentUserAfter = sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(raceGuestAttId).user_id;
+    assert.equal(
+      threadOwnerAfter,
+      attachmentUserAfter,
+      "thread owner and attachment user must remain identical (no orphaned attachments)",
+    );
+
+    // If the concurrent guest thread committed first, delete it and retry import so we also verify account attachment visibility
+    if (concurrentImportRes.status === 409) {
+      assert.ok(threadOwnerAfter.includes(":guest:"), "rejected concurrent import must leave guest thread untouched");
+      const extraThreadId = (await concurrentGuestThreadRes.json()).thread.id;
+      const delExtra = await importLockWorker.dispatchFetch(`${base}/threads/${extraThreadId}`, {
+        method: "DELETE",
+        headers: { Origin: "http://localhost", Cookie: raceGuestCookie, "CF-Connecting-IP": "198.51.100.91" },
+      });
+      assert.equal(delExtra.status, 204);
+      const retryImport = await importLockWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost",
+          Cookie: `${raceGuestCookie}; oucop_access=student-token`,
+          "CF-Connecting-IP": "198.51.100.90",
+        },
+      });
+      assert.equal(retryImport.status, 200, "retry import after freeing slot should succeed");
+      threadOwnerAfter = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(raceGuestThreadId).owner_id;
+      attachmentUserAfter = sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(raceGuestAttId).user_id;
+    }
+
+    assert.equal(threadOwnerAfter, "tutor:pharmacokinetics:account:student-1");
+    assert.equal(attachmentUserAfter, threadOwnerAfter);
+
+    const acctAttachmentsRes = await importLockWorker.dispatchFetch(
+      `${base}/threads/${raceGuestThreadId}/attachments`,
+      {
+        method: "GET",
+        headers: {
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+        },
+      },
+    );
+    assert.equal(acctAttachmentsRes.status, 200, "account should list attachments on imported thread");
+    const acctAttachmentsData = await acctAttachmentsRes.json();
+    assert.equal(acctAttachmentsData.attachments.length, 1, "imported thread must retain its attachment under account ownership");
+
+    // Verify in-batch active_run_id guard locks both scopes, returns 409 + Retry-After: 3, and leaves rows untouched
+    const busySeedRes = await importLockWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.92"),
+      body: JSON.stringify({ title: "guest-busy-in-batch" }),
+    });
+    assert.equal(busySeedRes.status, 201);
+    const busyGuestCookie = busySeedRes.headers.get("set-cookie")?.split(";")[0] || "";
+    const busyGuestThreadId = (await busySeedRes.json()).thread.id;
+    const busyAttRes = await importLockWorker.dispatchFetch(
+      `${base}/threads/${busyGuestThreadId}/attachments?name=busy.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": "4",
+          Origin: "http://localhost",
+          Cookie: busyGuestCookie,
+          "CF-Connecting-IP": "198.51.100.92",
+        },
+        body: "busy",
+      },
+    );
+    assert.equal(busyAttRes.status, 201);
+    const busyAttId = (await busyAttRes.json()).attachment.id;
+    sqlite.prepare("UPDATE chat_threads SET active_run_id=?, updated_at=? WHERE id=?").run(
+      "in-batch-active-run",
+      Date.now(),
+      busyGuestThreadId,
+    );
+    const busyLogStart = studyBatchLog.length;
+    const busyRes = await importLockWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost",
+        Cookie: `${busyGuestCookie}; oucop_access=student2-token`,
+        "CF-Connecting-IP": "198.51.100.92",
+      },
+    });
+    assert.equal(busyRes.status, 409, "in-batch active_run_id must block import with 409");
+    assert.equal(busyRes.headers.get("retry-after"), "3", "in-batch active_run_id 409 must include Retry-After: 3");
+    const busyBatch = studyBatchLog
+      .slice(busyLogStart)
+      .find((queries) => queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query)));
+    assert.ok(busyBatch, "busy import must execute inside the locked study_batch");
+    assert.deepEqual(busyBatch.lockKeys, ["quota:guest-chat", "quota:tutor-account"]);
+    const busyThreadOwner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(busyGuestThreadId).owner_id;
+    const busyAttOwner = sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(busyAttId).user_id;
+    assert.ok(busyThreadOwner.includes(":guest:"), "busy import must leave thread under guest owner");
+    assert.equal(busyAttOwner, busyThreadOwner, "busy import must leave attachment under guest owner");
+    console.log("PASS 26: importTutorThreads serializes with quota:guest-chat and enforces active_run_id atomically");
+  } finally {
+    await importLockWorker.dispose();
+  }
+
   console.log("ALL GUEST & TUTOR ACCOUNT CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();
