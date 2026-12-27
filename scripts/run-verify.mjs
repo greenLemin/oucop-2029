@@ -307,6 +307,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-rpc-coalescing.ts"],
   },
   {
+    name: "verify:exam-write-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-write-batching.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",
