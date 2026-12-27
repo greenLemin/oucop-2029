@@ -3718,6 +3718,15 @@
     margin-top: 1rem;
   }
 
+  .written-answers legend {
+    margin-bottom: .5rem;
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+
   .written-answers .field {
     max-width: 28rem;
   }
@@ -4370,8 +4379,9 @@
       position: sticky;
       bottom: 0;
       z-index: 15;
+      flex-wrap: nowrap;
       margin: 1rem calc(-1 * clamp(1rem, 2.6vw, 1.85rem)) calc(-1 * clamp(1rem, 2.6vw, 1.85rem));
-      padding: .75rem clamp(1rem, 2.6vw, 1.85rem) max(.75rem, env(safe-area-inset-bottom));
+      padding: .5rem clamp(1rem, 2.6vw, 1.85rem) calc(.5rem + env(safe-area-inset-bottom));
       background: var(--surface);
       border-top: 1px solid var(--line);
       border-radius: 0 0 var(--radius) var(--radius);
@@ -4562,37 +4572,77 @@
       height: 2.75rem;
     }
 
+    .site-header.focus-header {
+      min-height: 3.25rem;
+    }
+
     .focus-masthead {
-      flex-wrap: wrap;
-      row-gap: .35rem;
-      padding-block: .25rem .35rem;
+      min-height: 3.25rem;
+      flex-wrap: nowrap;
+      gap: .35rem;
+      padding-block: .25rem;
       align-items: center;
     }
 
     .focus-masthead-left {
-      width: 100%;
-      flex: 1 1 100%;
-      flex-wrap: wrap;
-      row-gap: .25rem;
+      flex: 1 1 0;
+      min-width: 0;
+      flex-wrap: nowrap;
+      gap: .25rem;
+    }
+
+    .focus-masthead-left:has(.focus-meta-slot:not(:empty)) .focus-back-link {
+      width: var(--target-min);
+      padding-inline: 0;
+      justify-content: center;
+      flex: none;
+    }
+
+    .focus-masthead-left:has(.focus-meta-slot:not(:empty)) .focus-back-link .focus-title {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
     }
 
     .focus-meta-slot {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      gap: .25rem;
+    }
+
+    .focus-exam-title {
       flex: 1 1 auto;
-      max-width: 100%;
+      min-width: 0;
+      font-size: .9rem;
+    }
+
+    .focus-sep,
+    .focus-answered-pill,
+    .focus-mode-pill,
+    .focus-header .theme-trigger,
+    .focus-header .header-quiet-link {
+      display: none;
     }
 
     .focus-context {
-      width: 100%;
-      flex: 1 1 100%;
+      width: auto;
+      flex: none;
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
-      justify-content: flex-start;
+      justify-content: flex-end;
       gap: .35rem;
     }
 
     .focus-status-slot {
-      display: contents;
+      display: flex;
+      align-items: center;
+      gap: .35rem;
+      flex: none;
     }
 
     .focus-context > *,
@@ -4602,50 +4652,37 @@
 
     .focus-header .save-pill {
       font-size: .75rem;
-      gap: .2rem;
+      gap: .25rem;
+    }
+
+    .focus-header .save-pill:not(.is-error) .save-pill-status > span:last-child {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
     }
 
     .focus-header .exam-mobile-submit {
       min-width: var(--target-min);
       min-height: var(--target-min);
-      padding-inline: .6rem;
-      font-size: .78rem;
+      padding-inline: .65rem;
+      font-size: .8rem;
       flex: none;
       white-space: nowrap;
-    }
-
-    .focus-header .theme-trigger {
-      width: var(--target-min);
-      min-width: var(--target-min);
-      height: var(--target-min);
-      min-height: var(--target-min);
-      padding: 0;
-      flex: none;
-    }
-
-    .focus-header .header-quiet-link {
-      min-width: var(--target-min);
-      min-height: var(--target-min);
-      font-size: .78rem;
-      padding-inline: .35rem;
-      white-space: nowrap;
-      flex: none;
     }
 
     .focus-header .timer {
-      font-size: .8rem;
+      font-size: .78rem;
       padding: .15rem .4rem;
       flex: none;
     }
 
-    .focus-answered-pill {
-      display: none;
-    }
-
-    .focus-mode-pill {
-      min-height: 1.5rem;
-      padding: .1rem .5rem;
-      font-size: .72rem;
+    .focus-formula-link {
+      min-width: var(--target-min);
+      min-height: var(--target-min);
+      padding-inline: 0;
     }
 
     .focus-formula-link span {
@@ -4666,17 +4703,20 @@
     }
 
     .question-controls {
+      flex-wrap: nowrap;
       margin: .9rem -1rem -1rem;
-      padding: .7rem 1rem max(.7rem, env(safe-area-inset-bottom));
+      padding: .5rem 1rem calc(.5rem + env(safe-area-inset-bottom));
     }
 
     .question-controls .button {
       padding-inline: .75rem;
       font-size: .84rem;
+      flex: none;
     }
 
     .question-controls-right {
-      flex: 1;
+      flex: 1 1 auto;
+      min-width: 0;
       justify-content: flex-end;
     }
   }
