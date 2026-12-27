@@ -418,7 +418,7 @@ try {
     assert.equal(drillReimport.studyBatches.length, 3, `idempotent re-import must issue 3 study_batch RPCs, got ${drillReimport.studyBatches.length}`);
     assert.deepEqual(drillReimport.result.acknowledgedIds, drillRecords.map((r) => r.id));
 
-    // Edge case 2: launcherSummary returns resume, recent, and readiness in 1 study_batch RPC
+    // Edge case 2: launcherSummary returns resume, recent, readiness, and study in 1 study_batch RPC
     assert.equal(steadySummaryRun.studyBatches.length, 1, "launcherSummary must issue 1 study_batch RPC");
     assert.equal(steadySummaryRun.result.resume?.attempt.id, openId);
     assert.equal(steadySummaryRun.result.resume?.course, course);
