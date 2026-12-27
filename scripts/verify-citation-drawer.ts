@@ -40,6 +40,11 @@ import {
 import { mapPdfLoadError } from "../lib/finals/pdf-client-loader";
 import { parseCoursePdfHref, sourceLink } from "../lib/finals/links";
 import {
+  canonicalQuote,
+  foldCanonicalPunctuation,
+  quoteMatchesSource,
+} from "../lib/finals/source-quote";
+import {
   importPdfWithBucket,
   listCourseObjectKeysWithBucket,
   pdfObjectKey,
@@ -190,6 +195,171 @@ assert.equal(
   assert.deepEqual(findHighlightRanges(multiline, "a"), []);
   assert.deepEqual(findHighlightRanges(multiline, "not present on this slide"), []);
   assert.deepEqual(findHighlightRanges("", "clearance"), []);
+}
+
+// 1d. Canonical punctuation folding and line-wrap hyphen parity with quoteMatchesSource
+{
+  const assertValidRanges = (source: string, ranges: ReturnType<typeof findHighlightRanges>) => {
+    for (let i = 0; i < ranges.length; i += 1) {
+      const range = ranges[i];
+      assert.ok(
+        range.start >= 0 && range.end > range.start && range.end <= source.length,
+        `range [${range.start}, ${range.end}) is within bounds`,
+      );
+      if (i > 0) {
+        assert.ok(
+          range.start >= ranges[i - 1].end,
+          "returned highlight ranges are sorted and non-overlapping",
+        );
+      }
+      // Never split a UTF-16 surrogate pair at start or end boundaries.
+      if (range.start > 0) {
+        const code = source.charCodeAt(range.start);
+        assert.ok(code < 0xdc00 || code > 0xdfff, "range.start does not split a surrogate pair");
+      }
+      if (range.end < source.length) {
+        const code = source.charCodeAt(range.end);
+        assert.ok(code < 0xdc00 || code > 0xdfff, "range.end does not split a surrogate pair");
+      }
+    }
+  };
+
+  // Shared punctuation folding helper matches canonicalQuote contract.
+  assert.equal(
+    foldCanonicalPunctuation("‘Single’ “Double” – — − 1⁄2"),
+    "'Single' \"Double\" - - - 1/2",
+  );
+  assert.equal(
+    canonicalQuote("Patient’s “first-line” — 500–1000mg with ½-strength"),
+    'Patient\'s "first-line" - 500-1000mg with 1/2-strength',
+  );
+
+  // Punctuation folding parity: curly quotes, Unicode dashes, minus, vulgar fractions.
+  const typographicSource =
+    "Patient’s “first-line” regimen – dose 500–1000mg — change −25% with ½-strength saline (pH ≤ 7.4, 10 µL).";
+  const asciiQuery =
+    'Patient\'s "first-line" regimen - dose 500-1000mg - change -25% with 1/2-strength saline (pH ≤ 7.4, 10 µL).';
+  assert.equal(quoteMatchesSource(typographicSource, asciiQuery, { caseInsensitive: true }), true);
+  const typographicRanges = findHighlightRanges(typographicSource, asciiQuery);
+  assertValidRanges(typographicSource, typographicRanges);
+  assert.deepEqual(
+    typographicRanges.map((r) => typographicSource.slice(r.start, r.end)),
+    [typographicSource],
+    "ASCII query highlights raw typographic source without mutating punctuation",
+  );
+
+  // Reverse direction: typographic query against ASCII source and fraction slash U+2044.
+  const asciiSource = "Administer 1/2 tablet daily at -5 C with 'loading' \"dose\".";
+  const typographicQuery = "Administer ½ tablet daily at −5 C with ‘loading’ “dose”.";
+  assert.equal(quoteMatchesSource(asciiSource, typographicQuery, { caseInsensitive: true }), true);
+  const reverseRanges = findHighlightRanges(asciiSource, typographicQuery);
+  assertValidRanges(asciiSource, reverseRanges);
+  assert.deepEqual(
+    reverseRanges.map((r) => asciiSource.slice(r.start, r.end)),
+    [asciiSource],
+  );
+
+  const fractionSource = "Dilute to ½-strength (or 1⁄2-strength) before infusion.";
+  const fractionRanges = findHighlightRanges(fractionSource, "1/2-strength");
+  assertValidRanges(fractionSource, fractionRanges);
+  assert.deepEqual(
+    fractionRanges.map((r) => fractionSource.slice(r.start, r.end)),
+    ["½-strength", "1⁄2-strength"],
+    "vulgar fraction and U+2044 fraction slash both highlight for ASCII 1/2 query",
+  );
+
+  // Raw line-wrap hyphens rejoined to both empty string and ASCII hyphen.
+  const rawWrapped =
+    "Review meta-\nanalyses for vancomycin-mechanism-of-\r\n  action and give as a 1–\nhour infusion.";
+  for (const [query, expectedSlice] of [
+    ["metaanalyses", "meta-\nanalyses"],
+    ["meta-analyses", "meta-\nanalyses"],
+    ["vancomycin-mechanism-ofaction", "vancomycin-mechanism-of-\r\n  action"],
+    ["vancomycin-mechanism-of-action", "vancomycin-mechanism-of-\r\n  action"],
+    ["give as a 1-hour infusion", "give as a 1–\nhour infusion"],
+    ["give as a 1- hour infusion", "give as a 1–\nhour infusion"],
+  ] as const) {
+    assert.equal(
+      quoteMatchesSource(rawWrapped, query, { caseInsensitive: true }),
+      true,
+      `quoteMatchesSource accepts wrapped query: ${query}`,
+    );
+    const wrappedRanges = findHighlightRanges(rawWrapped, query);
+    assertValidRanges(rawWrapped, wrappedRanges);
+    assert.deepEqual(
+      wrappedRanges.map((r) => rawWrapped.slice(r.start, r.end)),
+      [expectedSlice],
+      `findHighlightRanges highlights exact raw wrapped span for: ${query}`,
+    );
+  }
+
+  // Compacted hyphen-space parity (both source-side and query-side).
+  const compactedSource = "Give as a 1- hour infusion for vancomycin-mechanism-of- action.";
+  for (const [query, expectedSlice] of [
+    ["give as a 1-hour infusion", "Give as a 1- hour infusion"],
+    ["vancomycin-mechanism-ofaction", "vancomycin-mechanism-of- action"],
+  ] as const) {
+    assert.equal(quoteMatchesSource(compactedSource, query, { caseInsensitive: true }), true);
+    const compactRanges = findHighlightRanges(compactedSource, query);
+    assertValidRanges(compactedSource, compactRanges);
+    assert.deepEqual(
+      compactRanges.map((r) => compactedSource.slice(r.start, r.end)),
+      [expectedSlice],
+    );
+  }
+
+  const hyphenatedSource = "Give as a 1-hour infusion to reduce reactions.";
+  assert.equal(
+    quoteMatchesSource(hyphenatedSource, "give as a 1- hour infusion", { caseInsensitive: true }),
+    true,
+  );
+  const queryCompactedRanges = findHighlightRanges(hyphenatedSource, "give as a 1- hour infusion");
+  assertValidRanges(hyphenatedSource, queryCompactedRanges);
+  assert.deepEqual(
+    queryCompactedRanges.map((r) => hyphenatedSource.slice(r.start, r.end)),
+    ["Give as a 1-hour infusion"],
+  );
+
+  // Negative parity: spaced dash is NOT bridged as a compacted line-wrap hyphen.
+  const spacedDashSource = "Phase I - clinical trials evaluate safety.";
+  assert.equal(
+    quoteMatchesSource(spacedDashSource, "Phase I clinical trials", { caseInsensitive: true }),
+    false,
+  );
+  assert.deepEqual(findHighlightRanges(spacedDashSource, "Phase I clinical trials"), []);
+  assert.equal(
+    quoteMatchesSource(spacedDashSource, "Phase I -clinical trials", { caseInsensitive: true }),
+    false,
+  );
+  assert.deepEqual(findHighlightRanges(spacedDashSource, "Phase I -clinical trials"), []);
+
+  // Corpus regressions from data/pharmacokinetics.json (l1-handout pages 21 & 30).
+  const pkBank = JSON.parse(
+    readFileSync(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"),
+  ) as { pages: Array<{ documentId: string; page: number; text: string }> };
+  const page30 = pkBank.pages.find((p) => p.documentId === "l1-handout" && p.page === 30);
+  const page21 = pkBank.pages.find((p) => p.documentId === "l1-handout" && p.page === 21);
+  assert.ok(page30 && page21, "l1-handout pages 21 and 30 exist in data/pharmacokinetics.json");
+
+  const page30Query = "Bayesian-derived Dose Selection/Monitoring • Bayes' Theorem";
+  assert.equal(quoteMatchesSource(page30.text, page30Query, { caseInsensitive: true }), true);
+  const page30Ranges = findHighlightRanges(page30.text, page30Query);
+  assertValidRanges(page30.text, page30Ranges);
+  assert.deepEqual(
+    page30Ranges.map((r) => page30.text.slice(r.start, r.end)),
+    ["Bayesian-derived Dose Selection/Monitoring\n• Bayes’ Theorem"],
+    "l1-handout page 30 highlights curly apostrophe across newline",
+  );
+
+  const page21Query = "with Ctrough of 15-20mg/L will have AUC";
+  assert.equal(quoteMatchesSource(page21.text, page21Query, { caseInsensitive: true }), true);
+  const page21Ranges = findHighlightRanges(page21.text, page21Query);
+  assertValidRanges(page21.text, page21Ranges);
+  assert.deepEqual(
+    page21Ranges.map((r) => page21.text.slice(r.start, r.end)),
+    ["with Ctrough of 15-\n20mg/L will have AUC"],
+    "l1-handout page 21 highlights line-wrapped dose range 15-\\n20mg/L",
+  );
 }
 
 // 2. Page clamping, stale totals, and roving tab navigation
@@ -1650,6 +1820,10 @@ const shellSource = readFileSync(
   new URL("../components/finals/CitationDrawerShell.tsx", import.meta.url),
   "utf8",
 );
+const dialogSource = readFileSync(
+  new URL("../components/finals/citation-drawer-dialog.tsx", import.meta.url),
+  "utf8",
+);
 assert.ok(
   providerSource.includes("<CitationDrawerErrorBoundary") &&
     providerSource.includes('resetKey={`${openNonce}:${retryNonce}`}') &&
@@ -1672,10 +1846,13 @@ assert.ok(
   "CitationDrawerProvider preserves focus restoration when closing from loading, error, or loaded states",
 );
 assert.ok(
-  shellSource.includes("isDrawerEscapeFocus") &&
-    shellSource.includes("useNativeDialog") &&
-    shellSource.includes("wrapModalTabFocus"),
-  "CitationDrawerShell preserves desktop Escape containment and mobile dialog dismissal/focus trap",
+  shellSource.includes("MobileCitationDialog") &&
+    shellSource.includes("useDesktopDrawerEscape") &&
+    shellSource.includes("./citation-drawer-dialog") &&
+    dialogSource.includes("isDrawerEscapeFocus") &&
+    dialogSource.includes("useNativeDialog") &&
+    dialogSource.includes("wrapModalTabFocus"),
+  "CitationDrawerShell reuses shared citation-drawer-dialog primitives for desktop Escape containment and mobile dialog dismissal/focus trap",
 );
 assert.ok(
   providerSource.includes("import.meta.env.SSR") &&
@@ -1686,6 +1863,7 @@ for (const [fileName, source] of [
   ["CitationDrawerProvider.tsx", providerSource],
   ["CitationDrawerErrorBoundary.tsx", boundarySource],
   ["CitationDrawerShell.tsx", shellSource],
+  ["citation-drawer-dialog.tsx", dialogSource],
 ] as const) {
   assert.doesNotMatch(
     source,

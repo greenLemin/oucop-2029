@@ -52,10 +52,14 @@ type FixtureState = {
   courses: CourseFixture[];
   attachments: AttachmentFixture[];
   chunks: ChunkFixture[];
+  ftsChunkIds: Set<string> | null;
+  shards: { attachmentId: string; ordinal: number; object_key: string; shardRank: number }[];
   historyLexicalIds: string[];
+  historyVectors: { id: string; data: number[] }[];
   bucket: Map<string, unknown>;
   r2Gets: string[];
   sqlStatements: string[];
+  sqlCalls: { sql: string; args: unknown[] }[];
   delays: {
     attachmentsMs: number;
     embedMs: number;
@@ -76,10 +80,14 @@ const state: FixtureState = {
   courses: [],
   attachments: [],
   chunks: [],
+  ftsChunkIds: null,
+  shards: [],
   historyLexicalIds: [],
+  historyVectors: [],
   bucket: new Map(),
   r2Gets: [],
   sqlStatements: [],
+  sqlCalls: [],
   delays: {
     attachmentsMs: 0,
     embedMs: 0,
@@ -265,6 +273,7 @@ const bundled = await build({
               const f = fixture();
               const normalized = sql.trim().replace(/\\s+/g, " ");
               f.sqlStatements.push(normalized);
+              f.sqlCalls.push({ sql: normalized, args });
               if (normalized.startsWith("SELECT id,name,mime_type,object_key,size,status FROM chat_attachments")) {
                 const [threadId, owner] = args;
                 return {
@@ -274,13 +283,26 @@ const bundled = await build({
                 };
               }
               if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c") && normalized.includes("c.search @@")) {
-                return { results: f.chunks, meta: { changes: 0 }, success: true };
+                const rows = f.ftsChunkIds
+                  ? f.chunks.filter((chunk) => f.ftsChunkIds.has(chunk.id))
+                  : f.chunks;
+                return { results: rows, meta: { changes: 0 }, success: true };
+              }
+              if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c") && normalized.includes("c.id IN (")) {
+                const ids = new Set(args.slice(2).map(String));
+                return {
+                  results: f.chunks
+                    .filter((chunk) => ids.has(chunk.id))
+                    .sort((left, right) => left.id.localeCompare(right.id)),
+                  meta: { changes: 0 },
+                  success: true,
+                };
               }
               if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c")) {
                 return { results: f.chunks, meta: { changes: 0 }, success: true };
               }
               if (normalized.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
-                return { results: [], meta: { changes: 0 }, success: true };
+                return { results: f.shards, meta: { changes: 0 }, success: true };
               }
               if (normalized.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) {
                 return {
@@ -290,7 +312,12 @@ const bundled = await build({
                 };
               }
               if (normalized.startsWith("SELECT v.message_id AS id,v.\\"values\\" AS data FROM chat_history_vectors")) {
-                return { results: [], meta: { changes: 0 }, success: true };
+                let rows = f.historyVectors;
+                if (normalized.includes("jsonb_array_elements_text(?)")) {
+                  const allowed = new Set((Array.isArray(args[2]) ? args[2] : []).map(String));
+                  rows = rows.filter((row) => allowed.has(row.id));
+                }
+                return { results: rows.slice(0, 700), meta: { changes: 0 }, success: true };
               }
               return { results: [], meta: { changes: 0 }, success: true };
             }
@@ -585,6 +612,10 @@ try {
   function resetRunState() {
     state.r2Gets.length = 0;
     state.sqlStatements.length = 0;
+    state.sqlCalls.length = 0;
+    state.ftsChunkIds = null;
+    state.shards = [];
+    state.historyVectors = [];
     state.events.length = 0;
     state.activeHybridSearches = 0;
     state.maxActiveHybridSearches = 0;
@@ -1036,6 +1067,160 @@ try {
     assert.ok(
       elapsed < 200,
       `retrieveWorkspaceCourseEvidence must overlap search_course_pages (120ms) with revision lookup (120ms), took ${elapsed.toFixed(1)}ms`,
+    );
+  }
+
+  // 8. Exact-ID semantic chunk fetch (no LIMIT 240 preload) and SQL ancestor history filter.
+  {
+    state.courses.length = 0;
+    resetRunState();
+    const threadId = "thread-exact-id-history";
+    state.attachments = [
+      {
+        id: "att-big",
+        thread_id: threadId,
+        user_id: "owner-exact",
+        name: "pk-handbook.pdf",
+        mime_type: "application/pdf",
+        object_key: "pk-handbook-key",
+        size: 500_000,
+        status: "complete",
+      },
+    ];
+    state.chunks = Array.from({ length: 240 }, (_, i) => ({
+      id: `chunk-${String(i).padStart(3, "0")}`,
+      attachment_id: "att-big",
+      content:
+        i === 4 || i === 19 || i === 77
+          ? `Vancomycin renal pharmacokinetics target AUC section ${i}.`
+          : `Unrelated filler chapter ${i}.`,
+      locator: JSON.stringify({ page: i + 1 }),
+    }));
+    // Only chunk-004 comes back from lexical FTS; chunk-019 and chunk-077 are semantic-only hits.
+    state.ftsChunkIds = new Set(["chunk-004"]);
+    state.shards = [
+      { attachmentId: "att-big", ordinal: 0, object_key: "shard-exact-0", shardRank: 1 },
+    ];
+    const strongVec = Array.from({ length: 256 }, () => 0.0625);
+    const weakVec = Array.from({ length: 256 }, (_, idx) => (idx % 2 === 0 ? 0.0625 : -0.0625));
+    const shardPayload = JSON.stringify([
+      { id: "chunk-004", values: strongVec },
+      { id: "chunk-019", values: strongVec },
+      { id: "chunk-077", values: strongVec },
+      { id: "chunk-099", values: weakVec },
+    ]);
+    state.bucket.set("shard-exact-0", {
+      size: Buffer.byteLength(shardPayload),
+      async json() {
+        return JSON.parse(shardPayload);
+      },
+    });
+
+    const toUint8 = (values: number[]) => {
+      const f32 = Float32Array.from(values);
+      return [...new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength)];
+    };
+    const activeHistory = Array.from({ length: 100 }, (_, i) => ({
+      id: `active-${String(i).padStart(3, "0")}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: `Active branch message ${i} on vancomycin dosing.`,
+    }));
+    const activeTopIds = new Set(["active-001", "active-002", "active-003", "active-004", "active-005"]);
+    state.historyLexicalIds = [];
+    state.historyVectors = [
+      ...Array.from({ length: 600 }, (_, i) => ({
+        id: `offbranch-${String(i).padStart(3, "0")}`,
+        data: toUint8(strongVec),
+      })),
+      ...activeHistory.map((turn) => ({
+        id: turn.id,
+        data: toUint8(activeTopIds.has(turn.id) ? strongVec : weakVec),
+      })),
+    ];
+
+    const res = await retrieveContext({
+      owner: "owner-exact",
+      thread: threadId,
+      query: "vancomycin renal pharmacokinetics",
+      history: activeHistory,
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+
+    // Regression: never execute a speculative LIMIT 240 preload query.
+    assert.ok(
+      !state.sqlStatements.some((sql) => sql.includes("LIMIT 240")),
+      "initial batch must never execute a speculative LIMIT 240 chunk preload",
+    );
+
+    // Exact-ID lookup fetched only the 2 missing semantic hits (chunk-019, chunk-077), not chunk-004 or 240 rows.
+    const exactLookups = state.sqlCalls.filter((call) => call.sql.includes("c.id IN ("));
+    assert.equal(exactLookups.length, 1, "expected exactly 1 exact-ID chunk lookup statement");
+    assert.deepEqual(
+      exactLookups[0].args.slice(2),
+      ["chunk-019", "chunk-077"],
+      "exact-ID lookup must request only non-FTS semantic hit IDs in deterministic order",
+    );
+    assert.deepEqual(
+      res.evidence.map((item) => item.label),
+      ["pk-handbook.pdf · p. 5", "pk-handbook.pdf · p. 20", "pk-handbook.pdf · p. 78"],
+      "evidence preserves exact scoring and deterministic tie-breaking across FTS + exact-ID hits",
+    );
+
+    // SQL ancestor history filter bound active ancestor IDs and returned only top 5 active-branch turns.
+    const historyQuery = state.sqlCalls.find((call) => call.sql.includes("FROM chat_history_vectors"));
+    assert.ok(historyQuery, "expected chat_history_vectors query");
+    assert.ok(
+      historyQuery.sql.includes("v.message_id IN (SELECT jsonb_array_elements_text(?))"),
+      "historySemanticIdx must filter active ancestor IDs in SQL via jsonb_array_elements_text",
+    );
+    assert.ok(
+      historyQuery.sql.includes("ORDER BY m.created_at DESC LIMIT 700"),
+      "historySemanticIdx must preserve ORDER BY m.created_at DESC LIMIT 700",
+    );
+    assert.deepEqual(
+      historyQuery.args[2],
+      activeHistory.map((turn) => turn.id),
+      "historySemanticIdx must bind active ancestor ID array",
+    );
+    assert.equal(res.history.length, 5, "history returns top 5 active-branch semantic turns");
+    assert.ok(
+      res.history.every((text) => text.startsWith("Active branch message")),
+      "zero off-branch turns returned",
+    );
+
+    // Full overlap with initialChunks adds zero exact-ID lookup batches.
+    resetRunState();
+    state.ftsChunkIds = new Set(["chunk-004", "chunk-019", "chunk-077"]);
+    state.shards = [
+      { attachmentId: "att-big", ordinal: 0, object_key: "shard-exact-0", shardRank: 1 },
+    ];
+    await retrieveContext({
+      owner: "owner-exact",
+      thread: threadId,
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.equal(
+      state.sqlCalls.filter((call) => call.sql.includes("c.id IN (")).length,
+      0,
+      "full overlap between semantic hits and initialChunks must add zero exact-ID lookup queries",
     );
   }
 

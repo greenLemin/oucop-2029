@@ -6,7 +6,7 @@ const placeholders = [0, 1, 2, 3, 4];
 export default function Loading() {
   return (
     <>
-      <SiteHeader library signedIn={false} />
+      <SiteHeader library signedIn={null} />
       <main
         className="frame launcher"
         id="main-content"
