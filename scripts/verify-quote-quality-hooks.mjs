@@ -36,36 +36,43 @@ export async function load(url, context, nextLoad) {
         };
         export const database = () => ({
           rpc(name, params = {}) {
-            if (name === "admit_ai_call") {
-              const outcome = globalThis.__mockAdmission ?? { admitted: true };
-              return Promise.resolve({ data: outcome, error: null });
-            }
-            if (name === "corpus_pages_by_keys") {
-              const keys = new Set((params.page_keys ?? []).map((k) => k.documentId + ":" + k.page));
-              const rows = (globalThis.__mockKeyPages ?? [])
-                .filter((row) => keys.has(row.documentId + ":" + row.page))
-                .map((row) => ({
-                  document_id: row.documentId,
-                  page: row.page,
-                  purpose: row.purpose,
-                  body: row.text,
-                }));
-              return Promise.resolve({ data: rows, error: null });
-            }
-            if (name === "search_course_pages") {
-              const allowed = Array.isArray(params.allowed_purposes) ? new Set(params.allowed_purposes) : null;
-              const rows = (globalThis.__mockKeyPages ?? [])
-                .filter((row) => !allowed || allowed.has(row.purpose))
-                .map((row) => ({
-                  document_id: row.documentId,
-                  page: row.page,
-                  purpose: row.purpose,
-                  body: row.text,
-                  score: 1,
-                }));
-              return Promise.resolve({ data: rows, error: null });
-            }
-            return Promise.resolve({ data: null, error: null });
+            const run = () => {
+              if (name === "admit_ai_call") {
+                const outcome = globalThis.__mockAdmission ?? { admitted: true };
+                return Promise.resolve({ data: outcome, error: null });
+              }
+              if (name === "corpus_pages_by_keys") {
+                const keys = new Set((params.page_keys ?? []).map((k) => k.documentId + ":" + k.page));
+                const rows = (globalThis.__mockKeyPages ?? [])
+                  .filter((row) => keys.has(row.documentId + ":" + row.page))
+                  .map((row) => ({
+                    document_id: row.documentId,
+                    page: row.page,
+                    purpose: row.purpose,
+                    body: row.text,
+                  }));
+                return Promise.resolve({ data: rows, error: null });
+              }
+              if (name === "search_course_pages") {
+                const allowed = Array.isArray(params.allowed_purposes) ? new Set(params.allowed_purposes) : null;
+                const rows = (globalThis.__mockKeyPages ?? [])
+                  .filter((row) => !allowed || allowed.has(row.purpose))
+                  .map((row) => ({
+                    document_id: row.documentId,
+                    page: row.page,
+                    purpose: row.purpose,
+                    body: row.text,
+                    score: 1,
+                  }));
+                return Promise.resolve({ data: rows, error: null });
+              }
+              return Promise.resolve({ data: null, error: null });
+            };
+            const builder = {
+              abortSignal() { return builder; },
+              then(resolve, reject) { return run().then(resolve, reject); },
+            };
+            return builder;
           },
           from(table) {
             const filters = [];
@@ -92,6 +99,7 @@ export async function load(url, context, nextLoad) {
               in(column, values) { filters.push([column, "in", values]); return builder; },
               order() { return builder; },
               range() { return builder; },
+              abortSignal() { return builder; },
               maybeSingle: async () => {
                 if (table === "courses") {
                   return {

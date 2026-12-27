@@ -237,6 +237,7 @@ function makeQueryBuilder(table: string) {
       rangeSlice = [from, to];
       return builder;
     },
+    abortSignal() { return builder; },
     async maybeSingle() {
       const result = await run();
       return { data: result.data?.[0] ?? null, error: null };
@@ -279,7 +280,7 @@ function makeQueryBuilder(table: string) {
 
 const globalRef = globalThis as typeof globalThis & {
   __pgNarrowAdapter: {
-    database: () => { from: (t: string) => unknown; rpc: (n: string, a: Record<string, unknown>) => Promise<unknown> };
+    database: () => { from: (t: string) => unknown; rpc: (n: string, a: Record<string, unknown>) => unknown };
     bucket: () => { get: () => Promise<never>; head: () => Promise<null>; put: () => Promise<void>; delete: () => Promise<void> };
     exams: Map<string, unknown[]>;
   };
@@ -287,7 +288,15 @@ const globalRef = globalThis as typeof globalThis & {
 globalRef.__pgNarrowAdapter = {
   database: () => ({
     from: (table: string) => makeQueryBuilder(table),
-    rpc: (name: string, args: Record<string, unknown>) => executeRpc(name, args),
+    rpc: (name: string, args: Record<string, unknown>) => {
+      const builder = {
+        abortSignal() { return builder; },
+        then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
+          return executeRpc(name, args).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
   }),
   bucket: () => ({
     async get() {
