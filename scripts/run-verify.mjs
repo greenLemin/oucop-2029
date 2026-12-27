@@ -325,6 +325,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-navigation.ts"],
   },
   {
+    name: "verify:exam-calculator",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-calculator.ts"],
+  },
+  {
     name: "verify:hmac-secrets",
     phase: "Phase 1 (offline)",
     bin: "tsx",

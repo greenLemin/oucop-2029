@@ -1,12 +1,13 @@
 "use client";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Calculator,
   Check,
   ChevronDown,
   CircleAlert,
@@ -64,6 +65,8 @@ import { Notice, SourceLinks } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import styles from "./Exam.module.css";
+
+const LazyExamCalculator = lazy(() => import("./ExamCalculator"));
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
 type ResultFilter = typeof resultFilters[number];
@@ -231,6 +234,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
+  const [calculatorMounted, setCalculatorMounted] = useState(false);
+  const calculatorOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const toggleCalculator = useCallback((trigger?: HTMLButtonElement | null) => {
+    setCalculatorOpen((prev) => {
+      if (!prev) {
+        if (trigger) calculatorOpenerRef.current = trigger;
+        setCalculatorMounted(true);
+        return true;
+      }
+      return false;
+    });
+  }, []);
+  const closeCalculator = useCallback(() => {
+    setCalculatorOpen(false);
+    requestAnimationFrame(() => {
+      const opener = calculatorOpenerRef.current;
+      if (opener && opener.isConnected) opener.focus();
+    });
+  }, []);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
   const triedDraft = useRef<Draft | undefined>(undefined);
@@ -1123,6 +1146,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     )}
     {!submitted && hasUnifiedHeader && createPortal(
       <>
+        <button
+          type="button"
+          className={styles.calcHeaderBtn}
+          aria-pressed={calculatorOpen}
+          data-exam-calculator-trigger="header"
+          onClick={(event) => toggleCalculator(event.currentTarget)}
+        >
+          <Calculator size={15} aria-hidden="true" />
+          <span className={styles.calcHeaderLabel}>Calculator</span>
+        </button>
         <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
           <span className="save-pill-status" role="status">
             {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
@@ -1195,6 +1228,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span className="meta-pill">{feedbackModeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
+            <button
+              type="button"
+              className={styles.calcHeaderBtn}
+              aria-pressed={calculatorOpen}
+              data-exam-calculator-trigger="status-bar"
+              onClick={(event) => toggleCalculator(event.currentTarget)}
+            >
+              <Calculator size={15} aria-hidden="true" />
+              <span className={styles.calcHeaderLabel}>Calculator</span>
+            </button>
             <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
               <span className="save-pill-status" role="status">
                 {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
@@ -1379,7 +1422,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </figure>)}
 
         {current.fields?.length ? <fieldset className="form-stack written-answers">
-          <legend>Enter your answers</legend>
+          <legend className="sr-only">Enter your answers</legend>
+          <div className={styles.writtenHeader}>
+            <span className={styles.writtenTitle} aria-hidden="true">Enter your answers</span>
+            {!submitted && (
+              <button
+                type="button"
+                className={styles.calcInlineBtn}
+                aria-pressed={calculatorOpen}
+                data-exam-calculator-trigger="written"
+                onClick={(event) => toggleCalculator(event.currentTarget)}
+              >
+                <Calculator size={14} aria-hidden="true" />
+                <span>Calculator</span>
+              </button>
+            )}
+          </div>
           {current.fields.map((field) => <label className="field" key={field.id}>
             <span>{field.label}{field.unit ? " · " + field.unit : ""}{field.decimals !== undefined ? " · " + field.decimals + (field.decimals === 1 ? " decimal place" : " decimal places") : ""}</span>
             <input type="text" inputMode={field.decimals === undefined ? "text" : "decimal"} autoComplete="off" maxLength={140}
@@ -1643,6 +1701,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       onClose={() => setTimedExitDestination(null)}
       onConfirm={confirmTimedExit}
     />
+
+    {calculatorMounted && (
+      <Suspense fallback={null}>
+        <LazyExamCalculator open={calculatorOpen && !submitted} onClose={closeCalculator} />
+      </Suspense>
+    )}
   </div>;
 }
 

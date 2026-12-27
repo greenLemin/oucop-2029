@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import module from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import Decimal from "decimal.js";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  clampCalculatorPosition,
+  clearLastEntry,
+  evaluateCalculatorExpression,
+  toggleExpressionSign,
+} from "../lib/finals/calculator-engine";
+import {
+  EXAM_SHORTCUT_BLOCK_SELECTOR,
+  isExamShortcutBlockedTarget,
+} from "../lib/finals/exam-shortcuts";
+import { STICKY_CHROME_SKIP_SELECTOR } from "../lib/finals/exam-focus-clearance";
+
+const root = process.cwd();
+const read = (relPath: string) => fs.readFileSync(path.join(root, relPath), "utf8");
+
+// 1. Pharmacy calculation expressions with decimal.js precision
+const pkElimination = evaluateCalculatorExpression("ln(35 / 16) / (7 - 2)");
+assert.equal(pkElimination.ok, true, "ln(35 / 16) / (7 - 2) must evaluate");
+if (pkElimination.ok) {
+  const expected = new Decimal(35).div(16).ln().div(new Decimal(7).minus(2));
+  assert.equal(
+    pkElimination.decimal.toFixed(6, Decimal.ROUND_HALF_UP),
+    expected.toFixed(6, Decimal.ROUND_HALF_UP),
+    "first-order elimination rate matches decimal.js calculation-templates precision",
+  );
+  assert.equal(pkElimination.decimal.toFixed(3, Decimal.ROUND_HALF_UP), "0.157");
+}
+
+const exactCases: [string, string][] = [
+  ["24 × 18.5", "444"],
+  ["450 ÷ 1.5", "300"],
+  ["35 * (1 + (-15) / 100)", "29.75"],
+  ["(35 + 16) * (7 - 2) / 2", "127.5"],
+  ["100 * 120 * 500 / (200 * 500)", "60"],
+  ["500 * 15 / (4 + 15)", "394.736842105"],
+  ["12 / (0.2 * 2.5 + 0.1)", "20"],
+  ["0.5 * 4 * 2 * 14", "56"],
+  ["0.1 + 0.2", "0.3"],
+  ["log(1000)", "3"],
+  ["pow10(3)", "1000"],
+  ["10^(2)", "100"],
+  ["2^3^2", "512"],
+  ["2^-3", "0.125"],
+  ["sqrt(144)", "12"],
+  ["√81", "9"],
+  ["inv(4)", "0.25"],
+  ["50%", "0.5"],
+  ["200 * 50%", "100"],
+  ["2(3 + 4)", "14"],
+  ["(2 + 3)(4 + 5)", "45"],
+  ["exp(0)", "1"],
+];
+
+for (const [expr, expected] of exactCases) {
+  const res = evaluateCalculatorExpression(expr);
+  assert.equal(res.ok, true, `Expected "${expr}" to succeed, got ${res.ok ? res.value : res.error}`);
+  if (res.ok) {
+    assert.equal(res.value, expected, `Expression "${expr}" evaluated to ${res.value}, expected ${expected}`);
+  }
+}
+
+const piRes = evaluateCalculatorExpression("2π");
+assert.equal(piRes.ok, true, "2π must evaluate");
+if (piRes.ok) {
+  assert.equal(piRes.decimal.toFixed(5, Decimal.ROUND_HALF_UP), "6.28319");
+}
+
+// 2. Domain & syntax error handling
+const errorCases = [
+  "1 / 0",
+  "ln(0)",
+  "ln(-5)",
+  "log(0)",
+  "sqrt(-4)",
+  "inv(0)",
+  "((2 + 3)",
+  "",
+  "foo(5)",
+];
+for (const bad of errorCases) {
+  const res = evaluateCalculatorExpression(bad);
+  assert.equal(res.ok, false, `Expected "${bad}" to fail`);
+}
+
+// 3. Expression sign toggle & CE helpers
+assert.equal(toggleExpressionSign("42"), "-42");
+assert.equal(toggleExpressionSign("-42"), "42");
+assert.equal(toggleExpressionSign("10 + 5"), "10 + (-5)");
+assert.equal(toggleExpressionSign("10 + (-5)"), "10 + 5");
+assert.equal(clearLastEntry("12 + 345"), "12 +");
+assert.equal(clearLastEntry("ln("), "");
+
+// 4. Viewport drag clamping
+assert.deepEqual(
+  clampCalculatorPosition({
+    left: -100,
+    top: -50,
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  }),
+  { left: 8, top: 8 },
+);
+assert.deepEqual(
+  clampCalculatorPosition({
+    left: 2000,
+    top: 1500,
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  }),
+  { left: 912, top: 272 },
+);
+
+// 5. CSP safety: zero eval() or new Function()
+for (const file of ["lib/finals/calculator-engine.ts", "components/finals/ExamCalculator.tsx"]) {
+  const src = read(file);
+  assert.doesNotMatch(src, /\beval\s*\(/, `${file} must not call eval()`);
+  assert.doesNotMatch(src, /\bnew\s+Function\b/, `${file} must not call new Function()`);
+}
+
+// 6. Shortcut and focus-clearance blocking
+assert.ok(
+  EXAM_SHORTCUT_BLOCK_SELECTOR.includes("[data-exam-calculator]"),
+  "EXAM_SHORTCUT_BLOCK_SELECTOR must include [data-exam-calculator]",
+);
+assert.ok(
+  STICKY_CHROME_SKIP_SELECTOR.includes("[data-exam-calculator]"),
+  "STICKY_CHROME_SKIP_SELECTOR must include [data-exam-calculator]",
+);
+assert.equal(
+  isExamShortcutBlockedTarget({
+    closest: (selector: string) => selector.includes("[data-exam-calculator]") ? {} : null,
+  }),
+  true,
+  "isExamShortcutBlockedTarget must block targets inside [data-exam-calculator]",
+);
+
+// 7. Exam.tsx integration checks
+const examSrc = read("components/finals/Exam.tsx");
+assert.match(examSrc, /data-exam-calculator-trigger="header"/, "Unified focus header must render Calculator trigger");
+assert.match(examSrc, /data-exam-calculator-trigger="status-bar"/, "Fallback status bar must render Calculator trigger");
+assert.match(examSrc, /data-exam-calculator-trigger="written"/, "Written-answer fieldset must render inline Calculator trigger");
+assert.match(examSrc, /lazy\(\(\) => import\("\.\/ExamCalculator"\)\)/, "ExamCalculator must be lazy-loaded to keep Exam initial chunk lean");
+
+// 8. SSR smoke test of ExamCalculator
+const styleStubHook = module.registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return {
+        format: "module",
+        source: "export default new Proxy({}, { get: (_target, key) => String(key) });",
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+try {
+  const calcMod = await import(pathToFileURL(path.join(root, "components/finals/ExamCalculator.tsx")).href);
+  const ExamCalculator = calcMod.default;
+
+  const closedHtml = renderToStaticMarkup(
+    React.createElement(ExamCalculator, { open: false, onClose: () => {} }),
+  );
+  assert.equal(closedHtml, "", "Closed ExamCalculator should render empty markup");
+
+  const openHtml = renderToStaticMarkup(
+    React.createElement(ExamCalculator, { open: true, onClose: () => {} }),
+  );
+  assert.ok(openHtml.includes('data-exam-calculator="true"'), "Root must carry data-exam-calculator");
+  assert.ok(openHtml.includes("5-function"), "Must render 5-function mode button");
+  assert.ok(openHtml.includes("Scientific"), "Must render Scientific mode button");
+  assert.ok(openHtml.includes("History (0)"), "Must render collapsible History toggle");
+  assert.ok(!openHtml.includes("aria-controls="), "Collapsed History button must omit aria-controls");
+  for (const label of ["MC", "MR", "M+", "M-", "CE", "ln", "log", "1/x", "π"]) {
+    assert.ok(openHtml.includes(label), `Expected calculator key "${label}" in rendered markup`);
+  }
+} finally {
+  styleStubHook.deregister();
+}
+
+console.log("All exam calculator engine, CSP, shortcut-blocking, and SSR checks passed.");

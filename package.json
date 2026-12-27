@@ -56,6 +56,7 @@
     "verify:chat-retrieval-concurrency": "npx tsx scripts/verify-chat-retrieval-concurrency.ts",
     "verify:quiz-eligibility": "npx tsx scripts/verify-quiz-eligibility.ts",
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",
+    "verify:exam-calculator": "npx tsx scripts/verify-exam-calculator.ts",
     "verify:hmac-secrets": "npx tsx scripts/verify-hmac-secrets.ts",
     "verify:auth-outage": "npx tsx scripts/verify-auth-outage.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
