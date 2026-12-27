@@ -349,6 +349,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     const handleFocusIn = (event: FocusEvent) => {
       if (document.querySelector("dialog[open]")) return;
+      if (!(event.target instanceof Element)) return;
+      try {
+        if (!event.target.matches(":focus-visible")) return;
+      } catch {
+        // Ignore engines without :focus-visible selector support.
+      }
       const focusEl = resolveFocusClearanceElement(event.target);
       if (!focusEl) return;
 

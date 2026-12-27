@@ -204,6 +204,7 @@
 
 .exam :global(.review-actions summary::before) {
   content: "▸";
+  content: "▸" / "";
   font-size: .85em;
   color: var(--muted);
 }
