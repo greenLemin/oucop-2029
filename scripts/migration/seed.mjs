@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createClient } from "@supabase/supabase-js";
-const db = createClient(
+import { createPostgrestClient } from "./supabase-clients.mjs";
+const db = createPostgrestClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SECRET_KEY,
 );

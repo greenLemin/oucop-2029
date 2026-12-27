@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -354,8 +354,10 @@ assert.ok(
   `Core ChatMarkdown static closure gzip ${formatKiB(chatMarkdownClosure.gzip)} exceeds ${formatKiB(CHAT_MARKDOWN_GZIP_CAP)} cap`,
 );
 
-// Ensure signed-in course views never pull guest-store, and Practice/GuestPractice never statically bundle calculation-templates
+// Ensure signed-in course views never pull guest-store, Practice/GuestPractice never statically bundle calculation-templates, and no signed-in or initial guest route bundles decimal.js
 for (const [label, bundle] of [
+  ["/", homeSignedIn],
+  ["/chat", chatSignedIn],
   ["/courses/[course]?view=materials", courseMaterials],
   ["/courses/[course]?view=practice", coursePractice],
   ["/courses/[course]?view=review", courseReview],
@@ -369,11 +371,36 @@ for (const [label, bundle] of [
     !bundle.files.includes(calcChunkFile),
     `Signed-in ${label} unexpectedly bundles calculation-templates (${calcChunkFile})`,
   );
+  for (const file of bundle.files) {
+    const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
+    assert.ok(
+      !text.includes("[DecimalError]"),
+      `Signed-in ${label} chunk ${file} unexpectedly bundles decimal.js ([DecimalError])`,
+    );
+  }
 }
 assert.ok(
   !courseGuest.files.includes(calcChunkFile),
   `Guest course initial bundle unexpectedly statically imports calculation-templates (${calcChunkFile})`,
 );
+for (const file of courseGuest.files) {
+  const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
+  assert.ok(
+    !text.includes("[DecimalError]"),
+    `Guest course initial chunk ${file} unexpectedly bundles decimal.js ([DecimalError])`,
+  );
+}
+const clientChunksDir = path.join(clientDir, "_next/static/chunks");
+for (const entry of readdirSync(clientChunksDir)) {
+  if (!entry.endsWith(".js")) continue;
+  const relFile = "/_next/static/chunks/" + entry;
+  if (relFile === calcChunkFile) continue;
+  const text = readFileSync(path.join(clientChunksDir, entry), "utf8");
+  assert.ok(
+    !text.includes("[DecimalError]"),
+    `Client chunk ${relFile} unexpectedly bundles decimal.js ([DecimalError]); only deferred calculation-templates (${calcChunkFile}) may bundle it`,
+  );
+}
 
 console.log("Client bundle verification (non-bootstrap route JS):");
 const rows = [
