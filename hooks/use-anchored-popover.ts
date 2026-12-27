@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { getVisibleFocusableElements } from "./use-modal-focus-trap";
 
 export type AnchoredPopoverOptions = {
   placement?: "top" | "bottom";
@@ -32,6 +33,49 @@ export function nextMenuItemIndex(
   }
 }
 
+type ContainmentNode<T> = {
+  contains: (other: T | null) => boolean;
+};
+
+export type PopoverFocusExitDecision = "keep" | "dismiss" | "defer";
+
+export function resolvePopoverFocusExit<T>(
+  relatedTarget: T | null | undefined,
+  panel: ContainmentNode<T> | null | undefined,
+  trigger: ContainmentNode<T> | null | undefined,
+): PopoverFocusExitDecision {
+  if (!relatedTarget) return "defer";
+  if (panel?.contains(relatedTarget)) return "keep";
+  if (trigger?.contains(relatedTarget)) return "keep";
+  return "dismiss";
+}
+
+export function shouldDismissDeferredFocusExit<T>(
+  activeElement: T | null | undefined,
+  panel: ContainmentNode<T> | null | undefined,
+  trigger: ContainmentNode<T> | null | undefined,
+  body?: unknown,
+  documentElement?: unknown,
+): boolean {
+  if (!activeElement) return false;
+  if (activeElement === body || activeElement === documentElement) return false;
+  if (panel?.contains(activeElement)) return false;
+  if (trigger?.contains(activeElement)) return false;
+  return true;
+}
+
+export function shouldRestoreFocusToTrigger({
+  hadFocusInside,
+  suppressFocusReturn,
+  focusDroppedOrInside,
+}: {
+  hadFocusInside: boolean;
+  suppressFocusReturn: boolean;
+  focusDroppedOrInside: boolean;
+}): boolean {
+  return hadFocusInside && !suppressFocusReturn && focusDroppedOrInside;
+}
+
 function getNavigableItems(panel: HTMLElement, selector: string): HTMLElement[] {
   return Array.from(panel.querySelectorAll<HTMLElement>(selector)).filter((el) => {
     if (el.hasAttribute("disabled") || el.closest("[inert], [hidden]")) {
@@ -56,6 +100,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const hadFocusInsideRef = useRef(false);
+  const suppressFocusReturnRef = useRef(false);
   const [open, setOpen] = useState(false);
 
   const placeFallback = useCallback(() => {
@@ -102,12 +147,24 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
     const hadFocus = Boolean(
       panel && document.activeElement && panel.contains(document.activeElement),
     );
+    suppressFocusReturnRef.current = false;
     hadFocusInsideRef.current = false;
     if (panel?.matches(":popover-open")) {
       panel.hidePopover?.();
     }
     if (hadFocus) {
       triggerRef.current?.focus();
+    }
+  }, []);
+
+  const dismissWithoutFocusReturn = useCallback(() => {
+    const panel = popoverRef.current as
+      | (HTMLDivElement & { hidePopover?: () => void })
+      | null;
+    suppressFocusReturnRef.current = true;
+    hadFocusInsideRef.current = false;
+    if (panel?.matches(":popover-open")) {
+      panel.hidePopover?.();
     }
   }, []);
 
@@ -118,9 +175,11 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
     const onBeforeToggle = (event: Event) => {
       const next = (event as ToggleEvent).newState === "open";
       if (!next) {
-        hadFocusInsideRef.current = Boolean(
-          document.activeElement && panel.contains(document.activeElement),
-        );
+        hadFocusInsideRef.current = suppressFocusReturnRef.current
+          ? false
+          : Boolean(
+              document.activeElement && panel.contains(document.activeElement),
+            );
       }
     };
 
@@ -128,11 +187,18 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
       const next = (event as ToggleEvent).newState === "open";
       setOpen(next);
       if (next) {
+        suppressFocusReturnRef.current = false;
         hadFocusInsideRef.current = false;
         requestAnimationFrame(placeFallback);
-      } else if (hadFocusInsideRef.current) {
+      } else {
+        const shouldRestore = shouldRestoreFocusToTrigger({
+          hadFocusInside: hadFocusInsideRef.current,
+          suppressFocusReturn: suppressFocusReturnRef.current,
+          focusDroppedOrInside: isFocusDroppedOrInside(panel),
+        });
+        suppressFocusReturnRef.current = false;
         hadFocusInsideRef.current = false;
-        if (isFocusDroppedOrInside(panel)) {
+        if (shouldRestore) {
           triggerRef.current?.focus();
         }
       }
@@ -166,12 +232,67 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
     const trigger = triggerRef.current;
     if (!panel) return;
 
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
+
+    const onFocusOut = (event: FocusEvent) => {
+      const nextTarget =
+        event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        dismissWithoutFocusReturn();
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          dismissWithoutFocusReturn();
+        }
+      });
+    };
+
     const onPanelKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
         event.stopPropagation();
         close();
         return;
+      }
+      if (
+        event.key === "Tab" &&
+        event.shiftKey &&
+        !event.defaultPrevented &&
+        trigger
+      ) {
+        const firstFocusable = getVisibleFocusableElements(panel)[0];
+        if (
+          !firstFocusable ||
+          document.activeElement === firstFocusable ||
+          document.activeElement === panel
+        ) {
+          event.preventDefault();
+          trigger.focus();
+          return;
+        }
       }
       if (!itemSelector) return;
       const items = getNavigableItems(panel, itemSelector);
@@ -202,11 +323,16 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
 
     panel.addEventListener("keydown", onPanelKeyDown);
     trigger?.addEventListener("keydown", onTriggerKeyDown);
+    panel.addEventListener("focusout", onFocusOut);
+    trigger?.addEventListener("focusout", onFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       panel.removeEventListener("keydown", onPanelKeyDown);
       trigger?.removeEventListener("keydown", onTriggerKeyDown);
+      panel.removeEventListener("focusout", onFocusOut);
+      trigger?.removeEventListener("focusout", onFocusOut);
     };
-  }, [open, itemSelector, close]);
+  }, [open, itemSelector, close, dismissWithoutFocusReturn]);
 
   return { id, triggerRef, popoverRef, open, close };
 }

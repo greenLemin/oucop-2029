@@ -60,6 +60,10 @@ const scopedBatchMigration = await readFile(
   path.join(root, "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql"),
   "utf8",
 );
+const dedupJsonMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql"),
+  "utf8",
+);
 await pg.exec(`
   CREATE ROLE anon;
   CREATE ROLE authenticated;
@@ -69,6 +73,7 @@ await pg.exec(studyMigration);
 await pg.exec(batchMigration);
 await pg.exec(summaryJsonMigration);
 await pg.exec(scopedBatchMigration);
+await pg.exec(dedupJsonMigration);
 
 // Wire global fetch so @supabase/supabase-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
@@ -2010,3 +2015,4 @@ try {
   await pg.close();
   await rm(tempDir, { recursive: true, force: true });
 }
+
