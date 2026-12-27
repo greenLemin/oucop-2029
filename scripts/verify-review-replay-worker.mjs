@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { createGuestStudyFixture } from "./fixture-guest-import.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== "index.js" && /\.[cm]?js$/.test(file));
 const fixture = await createGuestStudyFixture();
 const db = fixture.database;
-const worker = new Miniflare({
+const worker = new Miniflare(convertV4MiniflareOptions({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
@@ -16,7 +16,7 @@ const worker = new Miniflare({
   r2Buckets: ["BUCKET"],
   bindings: fixture.bindings,
   outboundService: fixture.outboundService,
-});
+}));
 
 const course = "pharmacokinetics";
 const examVersion = "V6";
@@ -229,11 +229,15 @@ try {
     const qExplicitFlag = mcQuestions[6];
     const qExplicitFlagClean = mcQuestions[7];
     const qUntouched = mcQuestions[8];
+    const qLatestMiss = mcQuestions[9];
+    const qDueDrillMiss = mcQuestions[10];
+    const qExplicitFlagCleanReplay = mcQuestions[11];
 
     const t1 = now - 10 * day;
     const t2 = now - 4 * day;
+    const t2Due = t2 + 1000;
 
-    // Step A: Account already has newer signed-in synced attempt at t2 (all correct, unflagged).
+    // Step A: Account already has newer signed-in synced attempts at t2.
     const newerAttempt = premadeRecord({
       submittedAt: t2,
       answers: {
@@ -242,21 +246,35 @@ try {
         [qExplicitFlag.id]: qExplicitFlag.answer,
         [qExplicitFlagClean.id]: qExplicitFlagClean.answer,
         [qUntouched.id]: qUntouched.answer,
+        [qLatestMiss.id]: wrongChoice(qLatestMiss),
+        [qExplicitFlagCleanReplay.id]: qExplicitFlagCleanReplay.answer,
       },
     });
     const newerTarget = await guestAttemptId(user, newerAttempt.id);
+    const newerDueDrill = drillRecord({
+      submittedAt: t2Due,
+      questionIds: [qDueDrillMiss.id],
+      answers: { [qDueDrillMiss.id]: wrongChoice(qDueDrillMiss) },
+      title: "Due review drill",
+      dueDrill: true,
+    });
     await api("/api/guest/import", user, { version: 1, records: [newerAttempt] });
+    await api("/api/guest/import-drill", user, { version: 1, records: [newerDueDrill] });
     await syncAllReviewHistory(user);
 
     // Verify baseline synced state before older guest history arrives.
     assert.equal((await reviewRow(user, qRebuild.id)).streak, 0);
     assert.equal((await reviewRow(user, qRebuild.id)).due_at, null);
+    assert.equal((await reviewRow(user, qLatestMiss.id)).due_at, t2, "baseline non-due-drill miss is immediately due");
+    assert.equal((await reviewRow(user, qDueDrillMiss.id)).due_at, t2Due + day, "baseline Due Review drill miss has 24h cooldown");
 
-    // Step B: User explicitly sets flags on qExplicitUnflag (false), qExplicitFlag (true), qExplicitFlagClean (true).
+    // Step B: User explicitly sets flags on qExplicitUnflag (false), qExplicitFlag (true),
+    // qExplicitFlagClean (true), and qExplicitFlagCleanReplay (true).
     await api(`/api/finals/${course}`, user, { action: "review-flag", attemptId: newerTarget, qid: qExplicitUnflag.id, flagged: false });
     await api(`/api/finals/${course}`, user, { action: "review-flag", attemptId: newerTarget, qid: qExplicitFlag.id, flagged: true });
     const flagSetBefore = Date.now();
     await api(`/api/finals/${course}`, user, { action: "review-flag", attemptId: newerTarget, qid: qExplicitFlagClean.id, flagged: true });
+    await api(`/api/finals/${course}`, user, { action: "review-flag", attemptId: newerTarget, qid: qExplicitFlagCleanReplay.id, flagged: true });
     const flagSetAfter = Date.now();
     const flagCleanDueAt = (await reviewRow(user, qExplicitFlagClean.id)).due_at;
     assert.ok(flagCleanDueAt >= flagSetBefore && flagCleanDueAt <= flagSetAfter,
@@ -265,14 +283,25 @@ try {
     // Step C: Now student imports an older guest drill at t1 containing misses/flags for those questions.
     const olderGuestDrill = drillRecord({
       submittedAt: t1,
-      questionIds: [qRebuild.id, qExplicitUnflag.id, qExplicitFlag.id, qExplicitFlagClean.id],
+      questionIds: [
+        qRebuild.id,
+        qExplicitUnflag.id,
+        qExplicitFlag.id,
+        qExplicitFlagClean.id,
+        qLatestMiss.id,
+        qDueDrillMiss.id,
+        qExplicitFlagCleanReplay.id,
+      ],
       answers: {
         [qRebuild.id]: wrongChoice(qRebuild),
         [qExplicitUnflag.id]: wrongChoice(qExplicitUnflag),
         [qExplicitFlag.id]: wrongChoice(qExplicitFlag),
         [qExplicitFlagClean.id]: qExplicitFlagClean.answer,
+        [qLatestMiss.id]: qLatestMiss.answer,
+        [qDueDrillMiss.id]: qDueDrillMiss.answer,
+        [qExplicitFlagCleanReplay.id]: qExplicitFlagCleanReplay.answer,
       },
-      flags: [qExplicitUnflag.id],
+      flags: [qExplicitUnflag.id, qExplicitFlagCleanReplay.id],
     });
     const olderTarget = await guestAttemptId(user, olderGuestDrill.id);
     await api("/api/guest/import-drill", user, { version: 1, records: [olderGuestDrill] });
@@ -310,6 +339,44 @@ try {
     assert.equal(flagCleanState.due_at, flagCleanDueAt,
       "explicitly flagged clean row preserves setReviewFlag timestamp instead of last_submission_at");
     assert.notEqual(flagCleanState.due_at, t2, "rebuild does not force lastSubmissionAt as the flag schedule");
+
+    // qLatestMiss: correct at t1, missed in non-due-drill exam at t2 => immediately due at t2 (no +24h cooldown).
+    const latestMissState = await reviewRow(user, qLatestMiss.id);
+    assert.equal(latestMissState.missed, 1);
+    assert.equal(latestMissState.streak, 0);
+    assert.equal(latestMissState.due_from_flag, 0);
+    assert.equal(latestMissState.due_at, t2,
+      "replayed latest-event non-due-drill miss is scheduled immediately at submittedAt");
+
+    // qDueDrillMiss: correct at t1, missed in Due Review drill at t2Due => 24h cooldown at t2Due + day.
+    const dueDrillMissState = await reviewRow(user, qDueDrillMiss.id);
+    assert.equal(dueDrillMissState.missed, 1);
+    assert.equal(dueDrillMissState.streak, 0);
+    assert.equal(dueDrillMissState.due_from_flag, 0);
+    assert.equal(dueDrillMissState.due_at, t2Due + day,
+      "replayed Due Review drill miss preserves 24h cooldown");
+
+    // qExplicitFlagCleanReplay: flagged clean at t1, unflagged clean at t2, explicit_flag=1 flagged=1.
+    // Replay adopts t1 as due_at AND keeps due_from_flag=1, so t2 does not fabricate a streak and unflag clears due_at.
+    const flagCleanReplayState = await reviewRow(user, qExplicitFlagCleanReplay.id);
+    assert.equal(flagCleanReplayState.explicit_flag, 1);
+    assert.equal(flagCleanReplayState.flagged, 1);
+    assert.equal(flagCleanReplayState.missed, 0);
+    assert.equal(flagCleanReplayState.streak, 0,
+      "flagged clean replay under explicit_flag=1 does not fabricate streak on subsequent correct attempt");
+    assert.equal(flagCleanReplayState.due_from_flag, 1,
+      "flagged clean replay under explicit_flag=1 preserves due_from_flag=1");
+    assert.equal(flagCleanReplayState.due_at, t1,
+      "flagged clean replay adopts flagged attempt timestamp without advancing to +3d");
+
+    await api(`/api/finals/${course}`, user, { action: "review-flag", attemptId: newerTarget, qid: qExplicitFlagCleanReplay.id, flagged: false });
+    const afterUnflagState = await reviewRow(user, qExplicitFlagCleanReplay.id);
+    assert.equal(afterUnflagState.flagged, 0);
+    assert.equal(afterUnflagState.explicit_flag, 1);
+    assert.equal(afterUnflagState.due_from_flag, 0);
+    assert.equal(afterUnflagState.due_at, null,
+      "unflagging after flagged clean replay clears due_at because due_from_flag was preserved");
+    assert.equal(afterUnflagState.streak, 0);
 
     // qUntouched: not in olderGuestDrill, remains intact.
     const untouchedState = await reviewRow(user, qUntouched.id);
@@ -447,7 +514,7 @@ try {
           ON CONFLICT(user_id,course,question_id) DO UPDATE SET
             attempt_id=excluded.attempt_id,flagged=0,missed=1,due_at=excluded.due_at,due_from_flag=0,streak=0,
             last_submission_at=excluded.last_submission_at,last_submission_id=excluded.last_submission_id`)
-          .run(user, course, q.id, liveId, t3 + day, t3, liveId);
+          .run(user, course, q.id, liveId, t3, t3, liveId);
         fixture.sqlite.exec("COMMIT");
       } catch (error) {
         fixture.sqlite.exec("ROLLBACK");
@@ -466,7 +533,7 @@ try {
     assert.equal(state.last_submission_id, liveId);
     assert.equal(state.missed, 1);
     assert.equal(state.streak, 0);
-    assert.equal(state.due_at, t3 + day);
+    assert.equal(state.due_at, t3);
     assert.equal(state.flagged, 1, "rebuild replay keeps the older historical flag alongside the live submission");
     assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(liveId).first()).review_synced, 1,
       "concurrent live attempt remains synced");
@@ -643,7 +710,7 @@ try {
     assert.ok(rebuildBatches >= 2, "concurrent correction forces a fresh rebuild retry");
     const state = await reviewRow(user, q.id);
     assert.equal(state.missed, 1, "rebuild retry replays with the concurrent corrected answer key");
-    assert.equal(state.due_at, t2 + day);
+    assert.equal(state.due_at, t2);
     assert.equal(state.due_from_flag, 0);
     assert.equal(state.streak, 0);
     assert.equal(state.attempt_id, newerId);
@@ -692,7 +759,7 @@ try {
     assert.equal(state.attempt_id, concurrentId, "rebuild retry includes the concurrently inserted submission");
     assert.equal(state.last_submission_at, t3);
     assert.equal(state.missed, 1);
-    assert.equal(state.due_at, t3 + day);
+    assert.equal(state.due_at, t3);
     assert.equal(state.streak, 0);
     assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderId).first()).review_synced, 1);
     await syncAllReviewHistory(user);

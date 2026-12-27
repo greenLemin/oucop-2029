@@ -1,6 +1,7 @@
 import { encodeLeaseToken } from "./build-progress";
 import {
   applyUserPause,
+  assertShortenableDraft,
   buildSummaryCoreFromStored,
   isRetryBlocked,
   resetPausedBuildState,
@@ -8,6 +9,7 @@ import {
 import { db, FinalsError } from "./db";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
 import type { Evidence } from "./evidence";
+import { copyExam } from "./exam-copy";
 import type { Question } from "./types";
 
 export type SavedScope = { user: string; course: string };
@@ -357,6 +359,27 @@ export async function finishSaved(scope: SavedScope, row: SavedRow, token: strin
 export async function releaseSaved(scope: SavedScope, id: string, token: string) {
   await db().prepare("UPDATE finals_custom_exams SET lease=NULL,lease_until=0 WHERE id=? AND user_id=? AND course=? AND lease=?")
     .bind(id, scope.user, scope.course, token).run();
+}
+
+export async function finalizeSavedPartial(scope: SavedScope, id: string, revision: number) {
+  const row = await findSaved(scope, id);
+  if (row.revision !== revision)
+    throw new FinalsError("This exam changed. Refresh and try again.", 409);
+  const original = buildState(row);
+  assertShortenableDraft(original, row.status);
+  const state = copyExam(original.settings, original.questions);
+  const json = JSON.stringify(state);
+  if (new TextEncoder().encode(json).byteLength > 900_000)
+    throw new FinalsError("This build is too large to save.", 422);
+  const now = Date.now();
+  const result = await db().prepare(`UPDATE finals_custom_exams
+    SET state=?,summary_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
+      AND revision=? AND (lease IS NULL OR lease_until<=?)`)
+    .bind(json, serializeSummary(state), now, id, scope.user, scope.course, revision, now).run();
+  if (Number(result.meta.changes ?? 0) !== 1)
+    throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
+  return findSaved(scope, id);
 }
 
 export async function readySet(scope: SavedScope, id: string) {
