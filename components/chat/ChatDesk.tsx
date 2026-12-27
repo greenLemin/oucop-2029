@@ -2342,7 +2342,7 @@ export function ChatDesk({
               onClick={() => {
                 markDraftEdited();
                 setStudyContext(undefined);
-              }}><X size={16} /></button>
+              }}><X size={16} aria-hidden="true" /></button>
           </ScrollRegion>
         )}
         {showStudySyncBanner && (

@@ -11,28 +11,10 @@ import type { Document } from "./types";
 
 const PDF_LIST_TTL_MS = 60_000;
 const PDF_LIST_MISSING_TTL_MS = 15_000;
-const POSITIVE_AVAILABILITY_TTL_MS = 10 * 60_000;
-const MAX_CACHED_FILE_KEYS = 512;
 const pdfKeyCache = new Map<string, { keys: Set<string>; until: number }>();
-const availableFileCache = new Map<string, number>();
 
 function pdfBucket() {
   return bucket() as unknown as Required<PdfStorageBucket>;
-}
-
-function setFileAvailable(key: string, until: number) {
-  const now = Date.now();
-  if (!availableFileCache.has(key) && availableFileCache.size >= MAX_CACHED_FILE_KEYS) {
-    for (const [existingKey, expiry] of availableFileCache) {
-      if (expiry <= now) availableFileCache.delete(existingKey);
-    }
-    while (availableFileCache.size >= MAX_CACHED_FILE_KEYS) {
-      const oldest = availableFileCache.keys().next().value;
-      if (oldest === undefined) break;
-      availableFileCache.delete(oldest);
-    }
-  }
-  availableFileCache.set(key, until);
 }
 
 export async function listCoursePdfKeys(
@@ -57,9 +39,6 @@ export async function listCoursePdfKeys(
     course,
   );
   const finishedAt = Date.now();
-  const positiveUntil = finishedAt + POSITIVE_AVAILABILITY_TTL_MS;
-  for (const key of keys) setFileAvailable(key, positiveUntil);
-
   const hasMissing = Boolean(requiredKeys?.some((key) => !keys.has(key)));
   const ttl = hasMissing ? PDF_LIST_MISSING_TTL_MS : PDF_LIST_TTL_MS;
   pdfKeyCache.set(course, { keys, until: finishedAt + ttl });
@@ -71,22 +50,7 @@ export async function verifyStoredPdf(course: string, document: Document) {
   return verifyStoredPdfWithBucket(pdfBucket(), pdfObjectKey(course, document), document);
 }
 
-export async function fileAvailable(course: string, document: Document) {
-  const key = pdfObjectKey(course, document);
-  const now = Date.now();
-  const cachedUntil = availableFileCache.get(key);
-  if (cachedUntil !== undefined) {
-    if (cachedUntil > now) return true;
-    availableFileCache.delete(key);
-  }
-  const r2 = bucket();
-  if (!r2 || typeof r2.head !== "function") return false;
-  const found = Boolean(await r2.head(key));
-  if (found) setFileAvailable(key, Date.now() + POSITIVE_AVAILABILITY_TTL_MS);
-  return found;
-}
-
-export async function listCourseFiles(course: string) {
+async function listCourseFiles(course: string) {
   const r2 = bucket();
   if (!r2 || typeof r2.list !== "function") return new Set<string>();
   return listCourseObjectKeysWithBucket(
@@ -135,5 +99,4 @@ export async function importPdf(course: string, document: Document, request: Req
     (message, status) => new FinalsError(message, status),
   );
   pdfKeyCache.delete(course);
-  setFileAvailable(key, Date.now() + POSITIVE_AVAILABILITY_TTL_MS);
 }
