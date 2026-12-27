@@ -374,25 +374,6 @@ export async function generationCorpusReady(scope: CorpusScope) {
 
 // A graded custom question may supply a quotation only from the currently
 // active teaching corpus, with the same exclusions as ordinary course Ask.
-export async function verifyTeachingQuote(scope: CorpusScope, source: Source, quote: string, signal?: AbortSignal): Promise<boolean> {
-  signal?.throwIfAborted();
-  const document = scope.data.documents.find(({ id }) => id === source.documentId);
-  if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
-      !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
-  if (!normalizedQuote(quote)) return false;
-  try {
-    const manifest = await manifestDigest(scope.data);
-    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
-    if (!revision) return false;
-    const page = await fetchExactPage(scope.course, source.documentId, source.page, signal);
-    signal?.throwIfAborted();
-    return Boolean(page && !["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
-  } catch {
-    signal?.throwIfAborted();
-    return false;
-  }
-}
-
 export async function verifyTeachingQuotes(
   scope: CorpusScope,
   items: { source: Source; quote: string }[],
