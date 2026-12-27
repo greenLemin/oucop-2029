@@ -17,6 +17,7 @@ import {
   FileText,
   MessageCircle,
   Minus,
+  NotebookPen,
   Scissors,
   X,
 } from "lucide-react";
@@ -64,6 +65,13 @@ import {
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import {
+  getDefaultTimerHiddenPreference,
+  getTimerPresentation,
+  readTimerHiddenPreference,
+  subscribeTimerHiddenPreference,
+  writeTimerHiddenPreference,
+} from "./TimeRemaining";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import {
   buildClippedFlashcardItem,
@@ -173,6 +181,44 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
   }
 }
 
+export const SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
+
+export function readScratchpadStorage(attemptId: string): Record<string, string> {
+  try {
+    const raw = window.sessionStorage.getItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const valid: Record<string, string> = {};
+    for (const [qid, note] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof note === "string" && note.trim().length > 0) {
+        valid[qid] = note;
+      }
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+export function writeScratchpadStorage(attemptId: string, state: Record<string, string>) {
+  try {
+    const nonEmpty: Record<string, string> = {};
+    for (const [qid, note] of Object.entries(state)) {
+      if (typeof note === "string" && note.trim().length > 0) {
+        nonEmpty[qid] = note;
+      }
+    }
+    if (Object.keys(nonEmpty).length === 0) {
+      window.sessionStorage.removeItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    } else {
+      window.sessionStorage.setItem(SCRATCHPAD_STORAGE_PREFIX + attemptId, JSON.stringify(nonEmpty));
+    }
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 type Draft = { qid: string; values: Record<string, string> };
 export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
@@ -199,10 +245,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [queueState, setQueueState] = useState<ExamQueueSnapshot>(emptyQueueSnapshot);
   const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>({});
   const [struckLoadedId, setStruckLoadedId] = useState<string | null>(null);
+  const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
+  const [scratchpadLoadedId, setScratchpadLoadedId] = useState<string | null>(null);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const scratchpadIdPrefix = useId();
   const shortcutsEnabled = useSyncExternalStore(
     subscribeShortcutPreference,
     readShortcutPreference,
     getDefaultShortcutPreference,
+  );
+  const timerHidden = useSyncExternalStore(
+    subscribeTimerHiddenPreference,
+    readTimerHiddenPreference,
+    getDefaultTimerHiddenPreference,
   );
   const [navigatorOpen, setNavigatorOpen] = useState(true);
   const [timedExitDestination, setTimedExitDestination] = useState<string | null>(null);
@@ -292,6 +347,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       queueRef.current?.syncAttempt(data, { reset: true });
       setStruckOptions(readStruckStorage(id));
       setStruckLoadedId(id);
+      setScratchpadNotes(readScratchpadStorage(id));
+      setScratchpadLoadedId(id);
       setLoadError("");
       setDraft(undefined);
       const requested = new URLSearchParams(location.search).get("result");
@@ -435,6 +492,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (struckLoadedId !== id) return;
     writeStruckStorage(id, struckOptions);
   }, [id, struckLoadedId, struckOptions]);
+
+  useEffect(() => {
+    if (scratchpadLoadedId !== id) return;
+    writeScratchpadStorage(id, scratchpadNotes);
+  }, [id, scratchpadLoadedId, scratchpadNotes]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -1031,6 +1093,40 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
+  const currentScratchpad = scratchpadNotes[current.id] ?? "";
+  const hasCurrentScratchpad = currentScratchpad.trim().length > 0;
+  const scratchpadPanelId = `${scratchpadIdPrefix}-scratchpad-panel`;
+  const scratchpadInputId = `${scratchpadIdPrefix}-scratchpad-input`;
+  const updateScratchpad = (questionId: string, value: string) => {
+    setScratchpadNotes((prev) => {
+      if (value.length === 0) {
+        if (!(questionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[questionId];
+        return next;
+      }
+      return { ...prev, [questionId]: value };
+    });
+  };
+  const timerPresentation = seconds !== undefined ? getTimerPresentation(seconds, timerHidden) : null;
+  const TimerIcon = timerHidden ? (timerPresentation?.isUrgent ? CircleAlert : EyeOff) : Clock3;
+  const toggleTimerVisibility = () => writeTimerHiddenPreference(!timerHidden);
+  const timerToggleButton = timerPresentation ? (
+    <button
+      type="button"
+      className={
+        "timer timer-toggle" +
+        (timerPresentation.isUrgent ? " urgent" : "") +
+        (timerHidden ? " is-hidden" : "")
+      }
+      aria-pressed={timerHidden}
+      aria-label={timerPresentation.ariaLabel}
+      onClick={toggleTimerVisibility}
+    >
+      <TimerIcon size={14} aria-hidden="true" />
+      <span>{timerPresentation.visibleLabel}</span>
+    </button>
+  ) : null;
 
   const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
   const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
@@ -1147,12 +1243,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </button>
           )}
         </div>
-        {seconds !== undefined && (
-          <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
-            <Clock3 size={14} aria-hidden="true" />
-            {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-          </span>
-        )}
+        {timerToggleButton}
         {formulaPage && attempt.version && (
           <button
             type="button"
@@ -1218,12 +1309,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 </button>
               )}
             </div>
-            {seconds !== undefined && (
-              <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
-                <Clock3 size={14} aria-hidden="true" />
-                {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-              </span>
-            )}
+            {timerToggleButton}
             {formulaPage && attempt.version && (
               <button
                 type="button"
@@ -1361,12 +1447,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="question-meta-row">
           <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
           {!submitted ? (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
-              onClick={toggleFlagCurrent}>
-              <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
-              <span>{isFlagged ? "Flagged" : "Flag"}</span>
-              {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
-            </button>
+            <div className={styles.questionMetaActions}>
+              <button
+                type="button"
+                className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
+                aria-expanded={scratchpadOpen}
+                aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
+                disabled={expired || submitting}
+                onClick={() => setScratchpadOpen((open) => !open)}
+              >
+                <NotebookPen size={14} aria-hidden="true" />
+                <span>Scratchpad</span>
+                {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
+              </button>
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
+                onClick={toggleFlagCurrent}>
+                <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
+                <span>{isFlagged ? "Flagged" : "Flag"}</span>
+                {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
+              </button>
+            </div>
           ) : (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
               onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
@@ -1376,6 +1476,38 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </button>
           )}
         </div>
+
+        {!submitted && scratchpadOpen && (
+          <div id={scratchpadPanelId} className={styles.scratchpadPanel}>
+            <div className={styles.scratchpadHeader}>
+              <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
+                Scratchpad · Question {index + 1}
+              </label>
+              <div className={styles.scratchpadMeta}>
+                <span className={styles.scratchpadHint}>Saved for this session</span>
+                {hasCurrentScratchpad && (
+                  <button
+                    type="button"
+                    className={styles.scratchpadClear}
+                    disabled={expired || submitting}
+                    onClick={() => updateScratchpad(current.id, "")}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <textarea
+              id={scratchpadInputId}
+              className={styles.scratchpadTextarea}
+              rows={3}
+              value={currentScratchpad}
+              disabled={expired || submitting}
+              placeholder="Jot down formulas, lab values, or elimination notes…"
+              onChange={(event) => updateScratchpad(current.id, event.target.value)}
+            />
+          </div>
+        )}
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
         <QuestionStem text={current.stem} />
@@ -1462,7 +1594,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          study={study} guestReport={guestTransport?.reportQuestion} />}
+          study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad} />}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -1676,9 +1808,9 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport }: {
+function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
-  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"];
+  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const { items, save, remove, ready } = study;
@@ -1981,6 +2113,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
           objectiveIds={review.objectiveIds}
           sourceHref={firstNoteSource?.href}
           sourceLabel={firstNoteSource?.label}
+          scratchpadText={scratchpadText}
         />
       </div>
     )}
