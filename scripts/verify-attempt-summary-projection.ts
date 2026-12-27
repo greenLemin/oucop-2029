@@ -596,6 +596,28 @@ try {
   const malformedReadiness = await api.launcherReadiness("malformed-user");
   assert.deepEqual(malformedReadiness, {}, "non-array questionIds must project total=0 and skip course");
 
+  // 10b. Edge case: corrupt legacy JSON state must not fail the readiness batch.
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, NULL, 'Corrupt state', 'study', $4, $5, NULL, $6, 5, 1, $7, NULL)`,
+    [
+      "malformed-json-state",
+      "malformed-json-user",
+      course,
+      now - 1000,
+      now,
+      now,
+      "{not-valid-json",
+    ],
+  );
+  const malformedJsonReadiness = await api.launcherReadiness("malformed-json-user");
+  assert.deepEqual(
+    malformedJsonReadiness,
+    {},
+    "invalid JSON state must project total=0 instead of failing the readiness batch",
+  );
+
   console.log("Attempt summary projection & expiry-guard verification passed.");
 } finally {
   JSON.parse = rawJsonParse;

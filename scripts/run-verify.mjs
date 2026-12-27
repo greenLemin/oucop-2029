@@ -295,6 +295,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-attempt-summary-projection.ts"],
   },
   {
+    name: "verify:study-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-batching.ts"],
+  },
+  {
     name: "verify:study-rpc-coalescing",
     phase: "Phase 1 (offline)",
     bin: "tsx",
