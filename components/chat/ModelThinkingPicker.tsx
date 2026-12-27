@@ -83,6 +83,7 @@ export function ModelThinkingPicker({
         type="button"
         className="chat-model-pill"
         popoverTarget={id}
+        aria-controls={id}
         aria-expanded={open}
         aria-busy={loading || undefined}
         disabled={disabled || loading}
