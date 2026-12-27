@@ -10,18 +10,33 @@ type DeleteBehavior =
   | { kind: "ok" }
   | { kind: "throw"; error: unknown };
 
+type UploadPartBehavior =
+  | { kind: "ok" }
+  | { kind: "throw"; onPart: number; error: unknown };
+
+type CompleteBehavior =
+  | { kind: "ok" }
+  | { kind: "throw"; error: unknown };
+
 interface TestBucketState {
   existingKeys: Set<string>;
   objects: Map<string, Uint8Array>;
   headCalls: string[];
   getCalls: Array<{ key: string; options?: unknown }>;
+  createdMultiparts: Array<{ key: string; uploadId: string }>;
+  uploadedParts: Array<{ key: string; uploadId: string; partNumber: number; size: number }>;
+  completedMultiparts: Array<{ key: string; uploadId: string; parts: number }>;
   aborted: Array<{ key: string; uploadId: string }>;
   deleted: string[];
   deleteCalls: string[][];
   abortBehavior: AbortBehavior;
   deleteBehavior: DeleteBehavior;
+  uploadPartBehavior: UploadPartBehavior;
+  completeBehavior: CompleteBehavior;
+  onUploadPart: ((info: { key: string; uploadId: string; partNumber: number }) => void) | null;
   streamChunkSize: number;
   failNextDbBatch: Error | null;
+  failNextSessionInsert: Error | null;
   events: string[];
 }
 
@@ -30,28 +45,44 @@ const bucketState: TestBucketState = {
   objects: new Map(),
   headCalls: [],
   getCalls: [],
+  createdMultiparts: [],
+  uploadedParts: [],
+  completedMultiparts: [],
   aborted: [],
   deleted: [],
   deleteCalls: [],
   abortBehavior: { kind: "ok" },
   deleteBehavior: { kind: "ok" },
+  uploadPartBehavior: { kind: "ok" },
+  completeBehavior: { kind: "ok" },
+  onUploadPart: null,
   streamChunkSize: 0,
   failNextDbBatch: null,
+  failNextSessionInsert: null,
   events: [],
 };
+
+let multipartSeq = 0;
 
 function resetBucketState() {
   bucketState.existingKeys.clear();
   bucketState.objects.clear();
   bucketState.headCalls.length = 0;
   bucketState.getCalls.length = 0;
+  bucketState.createdMultiparts.length = 0;
+  bucketState.uploadedParts.length = 0;
+  bucketState.completedMultiparts.length = 0;
   bucketState.aborted.length = 0;
   bucketState.deleted.length = 0;
   bucketState.deleteCalls.length = 0;
   bucketState.abortBehavior = { kind: "ok" };
   bucketState.deleteBehavior = { kind: "ok" };
+  bucketState.uploadPartBehavior = { kind: "ok" };
+  bucketState.completeBehavior = { kind: "ok" };
+  bucketState.onUploadPart = null;
   bucketState.streamChunkSize = 0;
   bucketState.failNextDbBatch = null;
+  bucketState.failNextSessionInsert = null;
   bucketState.events.length = 0;
 }
 
@@ -201,6 +232,14 @@ class SqliteStatement {
   }
 
   private execute<T = Record<string, unknown>>() {
+    if (
+      bucketState.failNextSessionInsert &&
+      /INSERT\s+INTO\s+chat_upload_sessions/i.test(this.sql)
+    ) {
+      const err = bucketState.failNextSessionInsert;
+      bucketState.failNextSessionInsert = null;
+      throw err;
+    }
     const stmt = sqlite.prepare(this.sql);
     const trimmed = this.sql.trim().toUpperCase();
     const returnsRows =
@@ -337,6 +376,51 @@ const mockBucket = {
       },
     };
   },
+  async createMultipartUpload(key: string) {
+    const uploadId = `mp-upload-${++multipartSeq}`;
+    bucketState.events.push(`r2:create-multipart:${key}`);
+    bucketState.createdMultiparts.push({ key, uploadId });
+    return {
+      key,
+      uploadId,
+      async uploadPart(partNumber: number, value: Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>) {
+        bucketState.onUploadPart?.({ key, uploadId, partNumber });
+        const size =
+          value instanceof Uint8Array
+            ? value.byteLength
+            : value instanceof ArrayBuffer
+              ? value.byteLength
+              : 0;
+        bucketState.uploadedParts.push({ key, uploadId, partNumber, size });
+        if (
+          bucketState.uploadPartBehavior.kind === "throw" &&
+          bucketState.uploadPartBehavior.onPart === partNumber
+        ) {
+          throw bucketState.uploadPartBehavior.error;
+        }
+        return { partNumber, etag: `etag-${partNumber}` };
+      },
+      async complete(uploadedParts: Array<{ partNumber: number; etag: string }>) {
+        if (bucketState.completeBehavior.kind === "throw") {
+          throw bucketState.completeBehavior.error;
+        }
+        bucketState.completedMultiparts.push({
+          key,
+          uploadId,
+          parts: uploadedParts.length,
+        });
+        bucketState.existingKeys.add(key);
+        return { key };
+      },
+      async abort() {
+        bucketState.events.push(`r2:abort:${key}`);
+        bucketState.aborted.push({ key, uploadId });
+        if (bucketState.abortBehavior.kind === "throw") {
+          throw bucketState.abortBehavior.error;
+        }
+      },
+    };
+  },
   resumeMultipartUpload(key: string, uploadId: string) {
     return {
       async abort() {
@@ -417,9 +501,12 @@ const { deleteThread } = await import("@/lib/chat/store");
 const { deleteAttachment, readAttachment, uploadAttachment } = await import(
   "@/lib/chat/files"
 );
-const { abortMultipartUploadIfExists, completeMultipart, UPLOAD_LEASE_MS } = await import(
-  "@/lib/chat/multipart"
-);
+const {
+  abortMultipartUploadIfExists,
+  completeMultipart,
+  startMultipart,
+  UPLOAD_LEASE_MS,
+} = await import("@/lib/chat/multipart");
 const { uploadLeaseObjectKey } = await import("@/lib/chat/upload-lease");
 const { DEFAULT_STORAGE_GC_LIMITS, sweepAbandonedChatUploads } = await import(
   "@/lib/storage-gc"
@@ -1511,6 +1598,263 @@ for (const [idx, err] of missingErrors.entries()) {
       "NoSuchUpload abort in cleanupRejectedCompletion deletes upload session immediately without reopening",
     );
     assert.equal(warnings.length, 0);
+  } finally {
+    console.warn = origWarn;
+  }
+}
+
+// 12. Single-shot >8 MiB uploadAttachment & startMultipart session tracking, abort isolation, and GC retry
+{
+  const warnings: unknown[][] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  const logger = {
+    log: () => {},
+    warn: (...args: unknown[]) => warnings.push(args),
+    error: (...args: unknown[]) => warnings.push(args),
+  };
+  const EIGHT_MIB = 8 * 1024 * 1024;
+  const LARGE_SIZE = EIGHT_MIB + 1024;
+
+  function makeLargeStream(totalBytes: number): ReadableStream<Uint8Array> {
+    const chunkSize = 1024 * 1024;
+    let remaining = totalBytes;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (remaining <= 0) {
+          controller.close();
+          return;
+        }
+        const nextSize = Math.min(chunkSize, remaining);
+        remaining -= nextSize;
+        controller.enqueue(new Uint8Array(nextSize));
+      },
+    });
+  }
+
+  sqlite.exec("DELETE FROM chat_upload_sessions");
+  try {
+    // 12a. Successful >8 MiB uploadAttachment inserts chat_upload_sessions before parts upload and deletes it after complete()
+    resetBucketState();
+    warnings.length = 0;
+    const threadOk = "thread-large-upload-ok";
+    seedThread(threadOk);
+    let sessionObservedBeforePart = false;
+    bucketState.onUploadPart = ({ key, uploadId, partNumber }) => {
+      if (partNumber !== 1) return;
+      const row = sqlite
+        .prepare(
+          "SELECT attachment_id, upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE upload_id=?",
+        )
+        .get(uploadId) as
+        | {
+            attachment_id: string;
+            upload_id: string;
+            state: string;
+            lease_token: string | null;
+            lease_at: number | null;
+          }
+        | undefined;
+      assert.ok(row, "chat_upload_sessions row must exist before first part uploads");
+      assert.equal(row.state, "part");
+      assert.equal(uploadLeaseObjectKey(row.lease_token), key);
+      assert.ok(typeof row.lease_at === "number");
+      sessionObservedBeforePart = true;
+    };
+    const okReq = new Request(
+      `http://localhost/api/chat/threads/${threadOk}/attachments?name=large.pdf`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/pdf",
+          "content-length": String(LARGE_SIZE),
+        },
+        body: makeLargeStream(LARGE_SIZE),
+        duplex: "half",
+      } as RequestInit,
+    );
+    const createdAtt = await uploadAttachment(okReq, threadOk, OWNER, "private-chat");
+    assert.equal(sessionObservedBeforePart, true, "session row existed before uploadPart");
+    assert.equal(bucketState.completedMultiparts.length, 1);
+    assert.equal(bucketState.completedMultiparts[0]?.parts, 2);
+    assert.equal(attachmentExists(createdAtt.id), true);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(createdAtt.id)?.n,
+      0,
+      "uploadAttachment deletes chat_upload_sessions after upload.complete() succeeds",
+    );
+
+    // 12b. Mid-stream failure in >8 MiB uploadAttachment records session, calls upload.abort(), and removes both session and attachment when abort succeeds
+    resetBucketState();
+    warnings.length = 0;
+    const threadFailAbortOk = "thread-large-upload-fail-abort-ok";
+    seedThread(threadFailAbortOk);
+    let observedSessionOnFail = false;
+    bucketState.onUploadPart = ({ uploadId, partNumber }) => {
+      if (partNumber !== 1) return;
+      const row = sqlite
+        .prepare("SELECT upload_id FROM chat_upload_sessions WHERE upload_id=?")
+        .get(uploadId);
+      assert.ok(row, "session row recorded before parts upload");
+      observedSessionOnFail = true;
+    };
+    bucketState.uploadPartBehavior = {
+      kind: "throw",
+      onPart: 2,
+      error: new Error("Simulated mid-stream part 2 failure"),
+    };
+    const failOkReq = new Request(
+      `http://localhost/api/chat/threads/${threadFailAbortOk}/attachments?name=large-fail.pdf`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/pdf",
+          "content-length": String(LARGE_SIZE),
+        },
+        body: makeLargeStream(LARGE_SIZE),
+        duplex: "half",
+      } as RequestInit,
+    );
+    await assert.rejects(
+      () => uploadAttachment(failOkReq, threadFailAbortOk, OWNER, "private-chat"),
+      /Simulated mid-stream part 2 failure/,
+    );
+    assert.equal(observedSessionOnFail, true);
+    assert.equal(bucketState.aborted.length, 1, "upload.abort() called on mid-stream failure");
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_attachments WHERE thread_id=?")
+        .get(threadFailAbortOk)?.n,
+      0,
+      "chat_attachments row removed on mid-stream failure",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions").get()?.n,
+      0,
+      "chat_upload_sessions row removed when upload.abort() succeeds",
+    );
+
+    // 12c. Simulated upload.abort() error in >8 MiB uploadAttachment still deletes chat_attachments and retains session for sweepAbandonedChatUploads
+    resetBucketState();
+    warnings.length = 0;
+    const threadAbortErr = "thread-large-upload-abort-err";
+    seedThread(threadAbortErr);
+    bucketState.uploadPartBehavior = {
+      kind: "throw",
+      onPart: 1,
+      error: new Error("Simulated part 1 failure"),
+    };
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(new Error("R2 abort 503"), { status: 503 }),
+    };
+    const abortErrReq = new Request(
+      `http://localhost/api/chat/threads/${threadAbortErr}/attachments?name=large-abort-err.pdf`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/pdf",
+          "content-length": String(LARGE_SIZE),
+        },
+        body: makeLargeStream(LARGE_SIZE),
+        duplex: "half",
+      } as RequestInit,
+    );
+    await assert.rejects(
+      () => uploadAttachment(abortErrReq, threadAbortErr, OWNER, "private-chat"),
+      /Simulated part 1 failure/,
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_attachments WHERE thread_id=?")
+        .get(threadAbortErr)?.n,
+      0,
+      "chat_attachments row still deleted when upload.abort() throws",
+    );
+    assert.ok(
+      warnings.some((w) => w[0] === "chat_upload_multipart_abort_failed"),
+      "uploadAttachment logs multipart abort failure",
+    );
+    const createdMultipart = bucketState.createdMultiparts[0];
+    assert.ok(createdMultipart);
+    const retainedUploadSession = sqlite
+      .prepare(
+        "SELECT attachment_id, upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE upload_id=?",
+      )
+      .get(createdMultipart.uploadId) as {
+      attachment_id: string;
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+      lease_at: number | null;
+    };
+    assert.ok(retainedUploadSession, "failed abort retains chat_upload_sessions row");
+    assert.equal(retainedUploadSession.state, "deleting");
+    assert.equal(
+      uploadLeaseObjectKey(retainedUploadSession.lease_token),
+      createdMultipart.key,
+      "retained session encodes objectKey for GC retry",
+    );
+    assert.ok(typeof retainedUploadSession.lease_at === "number");
+
+    bucketState.aborted.length = 0;
+    bucketState.abortBehavior = { kind: "ok" };
+    const gcFuture = retainedUploadSession.lease_at + UPLOAD_LEASE_MS + 1000;
+    const gcOutcome = await sweepAbandonedChatUploads(
+      mockStudy,
+      mockBucket,
+      gcFuture,
+      false,
+      DEFAULT_STORAGE_GC_LIMITS,
+      logger,
+    );
+    assert.equal(gcOutcome.sessionsAborted, 1);
+    assert.equal(gcOutcome.sessionsDeleted, 1);
+    assert.deepEqual(bucketState.aborted, [
+      { key: createdMultipart.key, uploadId: createdMultipart.uploadId },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE upload_id=?")
+        .get(createdMultipart.uploadId)?.n,
+      0,
+      "sweepAbandonedChatUploads removes retained session after abort retry succeeds",
+    );
+
+    // 12d. Simulated upload.abort() error in startMultipart still deletes chat_attachments
+    resetBucketState();
+    warnings.length = 0;
+    const threadStartErr = "thread-start-mp-abort-err";
+    seedThread(threadStartErr);
+    bucketState.failNextSessionInsert = new Error("D1 session insert failed");
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(new Error("R2 abort 503"), { status: 503 }),
+    };
+    await assert.rejects(
+      () =>
+        startMultipart(
+          threadStartErr,
+          OWNER,
+          { name: "slides.pdf", mimeType: "application/pdf", size: LARGE_SIZE },
+          "private-chat",
+        ),
+      /D1 session insert failed/,
+    );
+    assert.equal(bucketState.aborted.length, 1, "startMultipart attempted upload.abort()");
+    assert.ok(
+      warnings.some((w) => w[0] === "chat_multipart_start_abort_failed"),
+      "startMultipart logs multipart abort failure",
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_attachments WHERE thread_id=?")
+        .get(threadStartErr)?.n,
+      0,
+      "startMultipart still deletes chat_attachments when upload.abort() throws",
+    );
   } finally {
     console.warn = origWarn;
   }

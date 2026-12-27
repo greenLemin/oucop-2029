@@ -1,6 +1,8 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
+import { activeCourses, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
+import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
+import { finalObjectives } from "./final-scope";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { buildState, readySet, readySets } from "./custom-store";
@@ -8,10 +10,10 @@ import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
-import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
-  reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
+import { clampReviewBatchSize } from "./review-batch";
+import { dueDrillTitle, legacyReviewAttemptsStatement, listAllReviewStateStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement, reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
-import type { PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
+import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
 import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
@@ -33,7 +35,8 @@ type AttemptRow = {
 };
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
-  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
+  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string; batchSize?: number;
+  pool?: DrillPool; topics?: string[]; count?: number;
 };
 const FINAL_SYNC_MS = 2000;
 const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
@@ -1388,16 +1391,80 @@ export async function quizProgress(scope: Scope) {
   }));
 }
 
+async function drillProgress(
+  scope: Scope,
+  courseDataPromise?: Promise<CourseData>,
+): Promise<Map<string, DrillQuestionProgress>> {
+  const [{ records }, reviewStateRows] = await Promise.all([
+    reviewRecords(scope, courseDataPromise),
+    listAllReviewStateStatement(scope).all<DrillReviewStateRow>(),
+  ]);
+  const map = new Map<string, DrillQuestionProgress>();
+  for (const { question, state } of records) {
+    const answered = state.answers[question.id] !== undefined;
+    const missed = !gradeAnswer(question, state.answers[question.id]);
+    const flagged = state.flags.includes(question.id);
+    map.set(question.id, { answered, missed, flagged });
+  }
+  for (const row of reviewStateRows.results) {
+    const existing = map.get(row.question_id);
+    const flagged = row.explicit_flag
+      ? Boolean(row.flagged)
+      : Boolean(existing?.flagged || row.flagged);
+    const missed = existing ? existing.missed : Boolean(row.missed);
+    const answered = existing ? existing.answered : row.last_submission_at !== null;
+    map.set(row.question_id, { answered, missed, flagged });
+  }
+  return map;
+}
+
+export async function drillPoolSummary(scope: Scope): Promise<{ items: DrillPoolItem[] }> {
+  const courseDataPromise = hydrateCourseData(scope.course, scope.data);
+  const [hydrated, progress] = await Promise.all([
+    courseDataPromise,
+    drillProgress(scope, courseDataPromise),
+  ]);
+  return { items: drillPoolItems(hydrated, progress) };
+}
+
+const DRILL_POOL_LABELS: Record<DrillPool, string> = {
+  all: "Quick drill",
+  unused: "Unused drill",
+  incorrect: "Incorrect drill",
+  flagged: "Flagged drill",
+};
+
+function drillAttemptTitle(
+  data: CourseData,
+  focus: string,
+  pool: DrillPool,
+  topics?: string[],
+): string {
+  if (topics?.length) {
+    const scopeLabel =
+      topics.length === 1
+        ? (data.objectives.find((objective) => objective.id === topics[0])?.title ?? topics[0])
+        : `${topics.length} topics`;
+    return pool === "all" ? `${scopeLabel} drill` : `${DRILL_POOL_LABELS[pool]} · ${scopeLabel}`;
+  }
+  if (focus !== "mixed") {
+    const scopeLabel = data.objectives.find((objective) => objective.id === focus)?.title ?? focus;
+    return pool === "all" ? `${scopeLabel} drill` : `${DRILL_POOL_LABELS[pool]} · ${scopeLabel}`;
+  }
+  return pool === "all" ? "Mixed practice" : DRILL_POOL_LABELS[pool];
+}
+
 export async function startAttempt(scope: Scope, input: Start) {
+  const hasDrillFilters = Boolean(input.pool !== undefined || input.topics?.length || input.count !== undefined);
   const isRetry = Boolean(input.sourceAttemptId);
-  if (isRetry && (input.version || input.customExamId || input.focus || input.reviewFilter)) {
+  if (isRetry && (input.version || input.customExamId || input.focus || input.reviewFilter || hasDrillFilters)) {
     throw new FinalsError("Choose one practice activity.");
   }
   const calculationCapabilities = input.calculationFocus
     ? calculationDrillCapabilities(scope.course, scope.data.objectives)
     : null;
   if (input.calculationFocus && (!calculationCapabilities?.supported || isRetry || input.version ||
-    input.customExamId || input.focus || input.reviewFilter)) {
+    input.customExamId || input.focus || input.reviewFilter || hasDrillFilters)) {
     throw new FinalsError(
       calculationCapabilities?.supported
         ? "Choose a calculation drill by itself."
@@ -1407,6 +1474,9 @@ export async function startAttempt(scope: Scope, input: Start) {
   if (input.reviewFilter && input.focus !== "review") throw new FinalsError("Choose a review drill to use a review filter.");
   const isDue = input.focus === "due" && !input.version && !input.customExamId;
   const isReview = input.focus === "review" && !input.version && !input.customExamId;
+  if (hasDrillFilters && (input.version || input.customExamId || isDue || isReview)) {
+    throw new FinalsError("Drill filters can only be used with quick drills.");
+  }
   if (scope.customOnly && !input.customExamId && !isReview && !isRetry && !hasCourseExams(scope.data)) {
     throw new FinalsError("Start a saved custom exam or a review drill for this course.");
   }
@@ -1439,10 +1509,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     }
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
+    const dueLimit = clampReviewBatchSize(input.batchSize);
     const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, 5) : listReviewStateStatement(scope, now, filter, 15),
+      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
@@ -1488,11 +1559,27 @@ export async function startAttempt(scope: Scope, input: Start) {
       questions = (await loadCourseExam(scope.course, version, scope.data)) ?? [];
       title = versionTitle(version);
     } else {
-      const progress = focus === "mixed"
-        ? new Map((await quizProgress(scope)).map(({ id, missed }) => [id, missed]))
-        : undefined;
-      questions = await loadDrillQuestions(scope.course, scope.data, focus, 10, progress);
-      title = focus === "mixed" ? "Mixed practice" : (scope.data.objectives.find((objective) => objective.id === focus)?.title ?? focus) + " drill";
+      const pool: DrillPool = input.pool ?? "all";
+      const drillCount = Math.max(1, Math.min(40, input.count ?? 10));
+      const topics = input.topics?.length ? [...new Set(input.topics)] : undefined;
+      if (topics) {
+        const activeObjectives = finalObjectives(scope.data);
+        const validIds = new Set(activeObjectives.map((objective) => objective.id));
+        const validTopics = new Set(activeObjectives.map((objective) => objective.topic));
+        if (topics.some((entry) => !validIds.has(entry) && !validTopics.has(entry))) {
+          throw new FinalsError("One or more selected topics are unavailable for this course.", 400);
+        }
+      }
+      const courseDataPromise = hydrateCourseData(scope.course, scope.data);
+      const needsProgress = pool !== "all" || focus === "mixed" || Boolean(topics);
+      const progress = needsProgress ? await drillProgress(scope, courseDataPromise) : undefined;
+      const hydrated = await courseDataPromise;
+      questionCtx = { hydratedData: hydrated };
+      questions = await loadDrillQuestions(scope.course, hydrated, focus, drillCount, progress, {
+        pool,
+        topics,
+      });
+      title = drillAttemptTitle(scope.data, focus, pool, topics);
     }
   }
   if (!questions.length) throw new FinalsError("There are no questions for this selection.", 404);

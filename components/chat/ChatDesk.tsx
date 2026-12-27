@@ -55,6 +55,7 @@ import type {
   Message,
   MessageUsage,
   Model,
+  ResourceStatus,
   Skill,
   Thread,
 } from "./types";
@@ -73,12 +74,16 @@ import {
   upsertThread,
 } from "./reconciliation";
 import {
+  beginEditDraft,
+  cancelEditDraft,
   draftKey,
   hasDraftContent,
   persistThreadDrafts,
   restoreThreadDrafts,
+  type EditDraftStash,
   type ThreadDraft,
 } from "./drafts";
+import { createThreadSkillSync } from "./thread-skills";
 import { decideOlderMessagesPage } from "./scroll-anchor";
 import "./chat.css";
 
@@ -94,13 +99,14 @@ type RetryTag =
   | "send"
   | "regenerate"
   | "pin"
+  | "thread-skills"
   | "load-older"
   | "grade"
   | "branch"
   | "extract"
   | "probe";
 
-type ResourceStatus = "loading" | "ready" | "error";
+const THREAD_SEARCH_DEBOUNCE_MS = 250;
 
 type RetryAction = {
   id: number;
@@ -240,7 +246,9 @@ export function ChatDesk({
   const threadsAwaitingTutorSyncRef = useRef(0);
   const skillsAwaitingTutorSyncRef = useRef(0);
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [threadsStatus, setThreadsStatus] = useState<ResourceStatus>("loading");
+  const [threadsError, setThreadsError] = useState("");
+  const [searchingThreads, setSearchingThreads] = useState(false);
   const [loadingThreadId, setLoadingThreadId] = useState<string | null>(null);
   const [current, setCurrent] = useState<Thread | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -283,6 +291,9 @@ export function ChatDesk({
   const [threadSkillIds, setThreadSkillIds] = useState<string[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [editing, setEditing] = useState<string | null>(null);
+  const [editStash, setEditStash] = useState<EditDraftStash | undefined>(
+    undefined,
+  );
   const [files, setFiles] = useState<File[]>([]);
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [selectedAttachments, setSelectedAttachments] = useState<string[]>([]);
@@ -308,6 +319,10 @@ export function ChatDesk({
     useState<Checkpoint | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const threadsLoadedRef = useRef(false);
+  const threadsAbortRef = useRef<AbortController | null>(null);
+  const threadsSeqRef = useRef(0);
+  const threadsDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const threadLoadAbortRef = useRef<AbortController | null>(null);
   const threadLoadSeqRef = useRef(0);
   const threadLoadTargetRef = useRef<string | null>(null);
@@ -318,6 +333,8 @@ export function ChatDesk({
   const quizEligibilityPolls = useRef<Set<string>>(new Set());
   const runRef = useRef<string | null>(null);
   const pendingSendRef = useRef<PendingSend | null>(null);
+  const threadSkillIdsRef = useRef<string[]>([]);
+  const threadSkillSyncRef = useRef(createThreadSkillSync());
   const draftsRef = useRef<Map<string, ThreadDraft>>(new Map());
   const draftBaselineRef = useRef("new");
   const draftDirtyRef = useRef(false);
@@ -416,17 +433,26 @@ export function ChatDesk({
 
   useEffect(() => {
     mountedRef.current = true;
+    const threadSkillSync = threadSkillSyncRef.current;
     return () => {
       mountedRef.current = false;
       pendingSendRef.current = null;
       abortRef.current?.abort();
       abortRef.current = null;
+      if (threadsDebounceRef.current !== null) {
+        clearTimeout(threadsDebounceRef.current);
+        threadsDebounceRef.current = null;
+      }
+      threadsSeqRef.current += 1;
+      threadsAbortRef.current?.abort();
+      threadsAbortRef.current = null;
       threadLoadSeqRef.current += 1;
       threadLoadAbortRef.current?.abort();
       threadLoadAbortRef.current = null;
       threadLoadTargetRef.current = null;
       sourcesSeqRef.current += 1;
       skillsSeqRef.current += 1;
+      threadSkillSync.reset();
     };
   }, []);
 
@@ -494,26 +520,35 @@ export function ChatDesk({
 
   const clearThreadErrors = () => {
     pendingSendRef.current = null;
-    clearErrorFor("send", "regenerate", "open");
+    clearErrorFor("send", "regenerate", "open", "thread-skills");
   };
 
   const persistDrafts = () => {
     persistThreadDrafts(sessionStorage, draftStorageKey, draftsRef.current);
   };
 
-  const captureDraft = (): ThreadDraft => ({
+  const captureDraft = (
+    forKey: string = draftKey(currentRef.current?.id),
+  ): ThreadDraft => ({
     text,
     files,
     preferences,
     studyContext,
     editing,
+    editStash,
     skillIds,
+    ...(forKey === "new" && threadSkillIds.length > 0
+      ? { threadSkillIds }
+      : {}),
     sourceIds,
     evidenceOnly,
     selectedAttachments,
   });
 
-  const saveDraftFor = (key: string, snapshot: ThreadDraft = captureDraft()) => {
+  const saveDraftFor = (
+    key: string,
+    snapshot: ThreadDraft = captureDraft(key),
+  ) => {
     if (hasDraftContent(snapshot)) {
       draftsRef.current.set(key, snapshot);
     } else {
@@ -547,7 +582,13 @@ export function ChatDesk({
       setPreferences(draft.preferences);
       setStudyContext(draft.studyContext);
       setEditing(draft.editing);
+      setEditStash(draft.editStash);
       setSkillIds(draft.skillIds);
+      if (forKey === "new") {
+        const nextThreadSkills = draft.threadSkillIds ?? [];
+        threadSkillIdsRef.current = nextThreadSkills;
+        setThreadSkillIds(nextThreadSkills);
+      }
       setSourceIds(draft.sourceIds);
       setEvidenceOnly(draft.evidenceOnly);
       setSelectedAttachments(
@@ -561,7 +602,12 @@ export function ChatDesk({
       setPreferences(initialPreferences());
       setStudyContext(undefined);
       setEditing(null);
+      setEditStash(undefined);
       setSkillIds([]);
+      if (forKey === "new") {
+        threadSkillIdsRef.current = [];
+        setThreadSkillIds([]);
+      }
       setSourceIds([]);
       setEvidenceOnly(false);
       setSelectedAttachments([]);
@@ -592,6 +638,10 @@ export function ChatDesk({
               setEvidenceOnly(savedNew.evidenceOnly);
             }
             setSkillIds(savedNew.skillIds);
+            if (savedNew.threadSkillIds?.length) {
+              threadSkillIdsRef.current = savedNew.threadSkillIds;
+              setThreadSkillIds(savedNew.threadSkillIds);
+            }
             if (savedNew.studyContext) setStudyContext(savedNew.studyContext);
           }
         }
@@ -616,7 +666,11 @@ export function ChatDesk({
       preferences,
       studyContext,
       editing,
+      editStash,
       skillIds,
+      ...(key === "new" && threadSkillIds.length > 0
+        ? { threadSkillIds }
+        : {}),
       sourceIds,
       evidenceOnly,
       selectedAttachments,
@@ -636,7 +690,9 @@ export function ChatDesk({
     preferences,
     studyContext,
     editing,
+    editStash,
     skillIds,
+    threadSkillIds,
     sourceIds,
     evidenceOnly,
     selectedAttachments,
@@ -754,11 +810,44 @@ export function ChatDesk({
     clearThreadErrors();
   }
 
-  const refresh = async () => {
+  const loadThreads = async (
+    query: string,
+    options?: { showSearchIndicator?: boolean },
+  ): Promise<boolean> => {
+    if (threadsDebounceRef.current !== null) {
+      clearTimeout(threadsDebounceRef.current);
+      threadsDebounceRef.current = null;
+    }
+    threadsAbortRef.current?.abort();
+    const controller = new AbortController();
+    threadsAbortRef.current = controller;
+    const seq = ++threadsSeqRef.current;
+    const isColdLoad = !threadsLoadedRef.current;
+    const showSpinner = Boolean(options?.showSearchIndicator) && !isColdLoad;
+    if (isColdLoad) {
+      setThreadsStatus("loading");
+      setThreadsError("");
+    } else {
+      setThreadsStatus("ready");
+      setThreadsError("");
+      if (showSpinner) setSearchingThreads(true);
+    }
     try {
-      const d = await api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current));
-      if (!mountedRef.current) return;
+      const d = await api<ThreadsResponse>(
+        "/threads?q=" + encodeURIComponent(query),
+        { signal: controller.signal },
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== threadsSeqRef.current
+      ) {
+        return false;
+      }
+      threadsLoadedRef.current = true;
       setThreads(d.threads);
+      setThreadsStatus("ready");
+      setThreadsError("");
       const existing = currentRef.current;
       if (existing) {
         const fresh = d.threads.find(
@@ -772,12 +861,36 @@ export function ChatDesk({
           );
         }
       }
-      clearErrorFor("refresh");
+      clearErrorFor("initial-threads", "refresh");
+      return true;
     } catch (e) {
-      reportCaughtError(e, { tag: "refresh", run: () => void refresh() });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== threadsSeqRef.current ||
+        isAbortError(e)
+      ) {
+        return false;
+      }
+      const message =
+        e instanceof Error && e.message
+          ? e.message
+          : query.trim()
+            ? "Could not search chats. Please try again."
+            : "Could not load saved chats.";
+      setThreadsStatus("error");
+      setThreadsError(message);
+      return false;
     } finally {
-      if (mountedRef.current) setLoadingThreads(false);
+      if (threadsAbortRef.current === controller) {
+        threadsAbortRef.current = null;
+        if (mountedRef.current) setSearchingThreads(false);
+      }
     }
+  };
+
+  const refresh = async () => {
+    await loadThreads(searchRef.current);
   };
 
   const applyThinkingSeconds = (list: Message[]) =>
@@ -876,7 +989,15 @@ export function ChatDesk({
       currentRef.current = d.thread;
       draftBaselineRef.current = id;
       setCurrent(d.thread);
-      setThreadSkillIds(d.thread.threadSkillIds || []);
+      const serverThreadSkillIds = d.thread.threadSkillIds || [];
+      threadSkillSyncRef.current.syncConfirmed(
+        d.thread.id,
+        serverThreadSkillIds,
+      );
+      if (!threadSkillSyncRef.current.hasPending(d.thread.id)) {
+        threadSkillIdsRef.current = serverThreadSkillIds;
+        setThreadSkillIds(serverThreadSkillIds);
+      }
       setMessages(applyThinkingSeconds(d.messages));
       setBranches(d.branches || []);
       setCheckpoints(d.checkpoints || []);
@@ -978,7 +1099,6 @@ export function ChatDesk({
 
   const retryInitial = async () => {
     clearErrorFor("initial-threads", "initial-models");
-    setLoadingThreads(true);
     setLoadingModels(true);
     const sourcesPromise =
       sourcesStatusRef.current === "error"
@@ -988,33 +1108,25 @@ export function ChatDesk({
       skillsStatusRef.current === "error"
         ? loadSkills()
         : Promise.resolve(true);
-    const [threadsResult, modelsResult] = await Promise.allSettled([
-      api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current)),
+    const threadsPromise = loadThreads(searchRef.current, {
+      showSearchIndicator: threadsLoadedRef.current,
+    });
+    const [modelsResult] = await Promise.allSettled([
       api<ModelsResponse>("/models"),
+      threadsPromise,
+      sourcesPromise,
+      skillsPromise,
     ]);
-    await Promise.allSettled([sourcesPromise, skillsPromise]);
-    let failure: unknown;
-    let failedTag: RetryTag = "initial-threads";
-    if (threadsResult.status === "fulfilled") {
-      setThreads(threadsResult.value.threads);
-      clearErrorFor("initial-threads");
-    } else {
-      failure = threadsResult.reason;
-    }
     if (modelsResult.status === "fulfilled") {
       applyModelsRef.current(modelsResult.value);
       clearErrorFor("initial-models");
-    } else {
-      if (failure === undefined) failedTag = "initial-models";
-      failure ??= modelsResult.reason;
     }
-    setLoadingThreads(false);
     setLoadingModels(false);
-    if (failure) {
+    if (modelsResult.status === "rejected") {
       reportCaughtError(
-        failure,
+        modelsResult.reason,
         {
-          tag: failedTag,
+          tag: "initial-models",
           run: () => void retryInitialRef.current(),
         },
         undefined,
@@ -1055,28 +1167,45 @@ export function ChatDesk({
       }
     });
   }, [tutor?.signedIn]);
+  const runThreadsSearch = useEffectEvent(
+    (query: string, showSearchIndicator: boolean) =>
+      loadThreads(query, { showSearchIndicator }),
+  );
   useEffect(() => {
     let active = true;
-    void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
-      .then((d) => {
+    if (threadsDebounceRef.current !== null) {
+      clearTimeout(threadsDebounceRef.current);
+      threadsDebounceRef.current = null;
+    }
+    if (search === "") {
+      threadsSeqRef.current += 1;
+      threadsAbortRef.current?.abort();
+      threadsAbortRef.current = null;
+      queueMicrotask(() => {
         if (active) {
-          setThreads(d.threads);
-          clearErrorFor("initial-threads");
+          void runThreadsSearch("", threadsLoadedRef.current);
         }
-      })
-      .catch((e) => {
-        if (active) {
-          reportInitialError(e, {
-            tag: "initial-threads",
-            run: () => void retryInitialRef.current(),
-          });
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingThreads(false);
       });
+    } else {
+      threadsSeqRef.current += 1;
+      threadsAbortRef.current?.abort();
+      threadsAbortRef.current = null;
+      threadsDebounceRef.current = setTimeout(() => {
+        threadsDebounceRef.current = null;
+        if (active) {
+          void runThreadsSearch(search, true);
+        }
+      }, THREAD_SEARCH_DEBOUNCE_MS);
+    }
     return () => {
       active = false;
+      if (threadsDebounceRef.current !== null) {
+        clearTimeout(threadsDebounceRef.current);
+        threadsDebounceRef.current = null;
+      }
+      threadsSeqRef.current += 1;
+      threadsAbortRef.current?.abort();
+      threadsAbortRef.current = null;
     };
   }, [search]);
 
@@ -1178,7 +1307,6 @@ export function ChatDesk({
     }
     setCurrent(null);
     currentRef.current = null;
-    setThreadSkillIds([]);
     setMessages([]);
     setBranches([]);
     setCheckpoints([]);
@@ -1259,6 +1387,10 @@ export function ChatDesk({
         draftBaselineRef.current = created.id;
         draftDirtyRef.current = false;
         setCurrent(created);
+        threadSkillSyncRef.current.syncConfirmed(
+          created.id,
+          pending.threadSkillIds,
+        );
         if (!searchRef.current.trim()) {
           setThreads((prev) => upsertThread(prev, created));
         }
@@ -1462,6 +1594,9 @@ export function ChatDesk({
               setEditing((prev) =>
                 prev === pending.editing ? null : prev,
               );
+              if (pending.editing) {
+                setEditStash(undefined);
+              }
               setStudyContext((prev) =>
                 sameStudyContext(prev, pending.studyContext)
                   ? undefined
@@ -1896,6 +2031,70 @@ export function ChatDesk({
     }
   };
 
+  const persistThreadSkills = (threadId: string, nextIds: string[]) => {
+    if (currentRef.current?.id === threadId) {
+      threadSkillIdsRef.current = nextIds;
+      setThreadSkillIds(nextIds);
+    }
+    void threadSkillSyncRef.current.update(threadId, nextIds, {
+      patch: async (id, skillIdsToSave) => {
+        const res = await api<{ thread: Thread }>("/threads/" + id, {
+          ...jsonReq({ threadSkillIds: skillIdsToSave }),
+          method: "PATCH",
+        });
+        return res.thread;
+      },
+      onSuccess: (id, updatedThread, isLatest) => {
+        if (!mountedRef.current) return;
+        const confirmed = updatedThread.threadSkillIds || [];
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === id ? { ...t, threadSkillIds: confirmed } : t,
+          ),
+        );
+        if (currentRef.current?.id === id) {
+          const merged = {
+            ...currentRef.current,
+            threadSkillIds: confirmed,
+          };
+          currentRef.current = merged;
+          setCurrent((prev) =>
+            prev && prev.id === id
+              ? { ...prev, threadSkillIds: confirmed }
+              : prev,
+          );
+          if (isLatest) {
+            threadSkillIdsRef.current = confirmed;
+            setThreadSkillIds(confirmed);
+            clearErrorFor("thread-skills");
+          }
+        }
+      },
+      onRollback: (id, confirmed, caught, retryIds) => {
+        if (!mountedRef.current) return;
+        if (currentRef.current?.id === id) {
+          threadSkillIdsRef.current = confirmed;
+          setThreadSkillIds(confirmed);
+          reportCaughtError(caught, {
+            tag: "thread-skills",
+            run: () => void persistThreadSkills(id, retryIds),
+          });
+        }
+      },
+    });
+  };
+
+  const updateThreadSkills = (nextIds: string[]) => {
+    const activeThread = currentRef.current;
+    if (activeThread) {
+      persistThreadSkills(activeThread.id, nextIds);
+    } else {
+      markDraftEdited();
+      threadSkillIdsRef.current = nextIds;
+      setThreadSkillIds(nextIds);
+    }
+  };
+
   const toggle = (id: string, values: string[], set: (v: string[]) => void) =>
     set(values.includes(id) ? values.filter((x) => x !== id) : [...values, id]);
 
@@ -2061,9 +2260,14 @@ export function ChatDesk({
       onEdit: (m) => {
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setStudyContext(m.studyContext);
-        setText(m.text);
-        setEditing(m.id);
+        const next = beginEditDraft(
+          { editing, editStash, text, studyContext },
+          m,
+        );
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
+        setEditing(next.editing);
         setFocusSignal((n) => n + 1);
       },
       onRegenerate: (messageId) =>
@@ -2159,7 +2363,14 @@ export function ChatDesk({
       <ChatSidebar
         embedded={embedded}
         busy={busy}
-        loadingThreads={loadingThreads}
+        threadsStatus={threadsStatus}
+        threadsError={threadsError}
+        searchingThreads={searchingThreads}
+        onRetryThreads={() =>
+          void loadThreads(searchRef.current, {
+            showSearchIndicator: threadsLoadedRef.current,
+          })
+        }
         loadingThreadId={loadingThreadId}
         backHref={courseHref}
         open={!desktopHistoryCollapsed || mobileOpen}
@@ -2174,10 +2385,10 @@ export function ChatDesk({
         currentId={current?.id}
         search={search}
         onSearchChange={(value) => {
-        if (value === search) return;
-        setLoadingThreads(true);
-        setSearch(value);
-      }}
+          if (value === search) return;
+          if (value !== "") setSearchingThreads(false);
+          setSearch(value);
+        }}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
         onPin={(thread) => void togglePin(thread)}
@@ -2437,9 +2648,11 @@ export function ChatDesk({
           onCancelEdit={() => {
             setPendingFollowPrompt(null);
             markDraftEdited();
-            setEditing(null);
-            setStudyContext(undefined);
-            setText("");
+            const restored = cancelEditDraft(editStash);
+            setEditing(restored.editing);
+            setEditStash(restored.editStash);
+            setStudyContext(restored.studyContext);
+            setText(restored.text);
           }}
           models={models}
           loadingModels={loadingModels}
@@ -2453,9 +2666,15 @@ export function ChatDesk({
           skillIds={skillIds}
           threadSkillIds={threadSkillIds}
           onRemoveSkill={(id) => {
-            markDraftEdited();
-            setSkillIds((prev) => prev.filter((x) => x !== id));
-            setThreadSkillIds((prev) => prev.filter((x) => x !== id));
+            if (skillIds.includes(id)) {
+              markDraftEdited();
+              setSkillIds((prev) => prev.filter((x) => x !== id));
+            }
+            if (threadSkillIdsRef.current.includes(id)) {
+              updateThreadSkills(
+                threadSkillIdsRef.current.filter((x) => x !== id),
+              );
+            }
           }}
           onActivateSkill={(id) => {
             markDraftEdited();
@@ -2539,16 +2758,16 @@ export function ChatDesk({
               clearErrorFor("send");
             }
             clearDraftFor(id);
+            threadSkillSyncRef.current.clear(id);
             if (wasLoadingTarget) {
               clearErrorFor("open");
             }
             if (currentRef.current?.id === id) {
-              clearErrorFor("regenerate", "open", "refresh");
+              clearErrorFor("regenerate", "open", "refresh", "thread-skills");
               currentRef.current = null;
               draftBaselineRef.current = "new";
               setCurrent(null);
               applyDraft(draftsRef.current.get("new"), undefined, "new");
-              setThreadSkillIds([]);
               setMessages([]);
               setBranches([]);
               setCheckpoints([]);
@@ -2568,7 +2787,11 @@ export function ChatDesk({
             setSkillsState("ready");
             markDraftEdited();
             setSkillIds((prev) => prev.filter((x) => x !== id));
-            setThreadSkillIds((prev) => prev.filter((x) => x !== id));
+            const remainingThreadSkills = threadSkillIdsRef.current.filter(
+              (x) => x !== id,
+            );
+            threadSkillIdsRef.current = remainingThreadSkills;
+            setThreadSkillIds(remainingThreadSkills);
           } else if (confirmDelete.kind === "file" && current) {
             const id = confirmDelete.file.id;
             await api("/threads/" + current.id + "/attachments/" + id, {
@@ -2595,9 +2818,13 @@ export function ChatDesk({
           markDraftEdited();
           toggle(id, skillIds, setSkillIds);
         }}
-        onToggleThreadSkill={(id) =>
-          toggle(id, threadSkillIds, setThreadSkillIds)
-        }
+        onToggleThreadSkill={(id) => {
+          const prev = threadSkillIdsRef.current;
+          const next = prev.includes(id)
+            ? prev.filter((x) => x !== id)
+            : [...prev, id];
+          updateThreadSkills(next);
+        }}
         onSaveSkill={async (data, editId) => {
           if (editId) {
             await api("/skills/" + editId, {

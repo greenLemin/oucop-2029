@@ -104,6 +104,7 @@ export function CourseShell({
   const path = courseLink(course);
   const activeTab: CourseTab = resolveActiveCourseTab(initialTab, attemptState);
   const tabLink = (tab: CourseTab) => path + (tab === "practice" ? "" : "?view=" + tab);
+  const hasCourseSwitcher = courses.length > 0;
 
   return (
     <ExamFocusContext.Provider value={contextValue}>
@@ -122,22 +123,32 @@ export function CourseShell({
         id="main-content"
       >
         {!inExamFocus && (
-          <div className="course-header-band" data-course={course}>
-            <div className="course-heading">
-              <CourseGlyph course={course} />
-              <div className="course-heading-copy">
-                <h1>{courseTitle}</h1>
-                {courseCode && <span className="course-code">{courseCode}</span>}
-              </div>
+          <>
+            {hasCourseSwitcher && (
+              <h1 className="sr-only">
+                {courseTitle}
+                {courseCode ? ` (${courseCode})` : ""}
+              </h1>
+            )}
+            <div className="course-header-band" data-course={course}>
+              {!hasCourseSwitcher && (
+                <div className="course-heading">
+                  <CourseGlyph course={course} />
+                  <div className="course-heading-copy">
+                    <h1>{courseTitle}</h1>
+                    {courseCode && <span className="course-code">{courseCode}</span>}
+                  </div>
+                </div>
+              )}
+              <nav aria-label="Course navigation" className="course-nav">
+                {tabs.map((tab) => (
+                  <a key={tab} href={tabLink(tab)} aria-current={activeTab === tab ? "page" : undefined}>
+                    {tab === "ask" ? "Tutor" : tab}
+                  </a>
+                ))}
+              </nav>
             </div>
-            <nav aria-label="Course navigation" className="course-nav">
-              {tabs.map((tab) => (
-                <a key={tab} href={tabLink(tab)} aria-current={activeTab === tab ? "page" : undefined}>
-                  {tab === "ask" ? "Tutor" : tab}
-                </a>
-              ))}
-            </nav>
-          </div>
+          </>
         )}
         {children}
       </main>

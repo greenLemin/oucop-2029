@@ -1,3 +1,20 @@
+.studyBar {
+  flex: none;
+  width: 100%;
+}
+
+.summaryButton {
+  display: none;
+}
+
+.toolsPanel {
+  display: block;
+}
+
+.toolsPanelInner {
+  min-height: 0;
+}
+
 .tools,
 .actions {
   display: flex;
@@ -9,7 +26,7 @@
 .tools {
   width: min(100%, 820px);
   margin: 0 auto;
-  padding: 5px 14px;
+  padding: 4px 16px;
   font-size: 13px;
 }
 
@@ -18,15 +35,15 @@
   background: var(--surface, transparent);
   border: 1px solid var(--control-line);
   color: var(--ink, inherit);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   min-height: var(--target-min, 2.75rem);
   min-width: var(--target-min, 2.75rem);
-  padding: 6px 12px;
+  padding: 8px 12px;
   font: inherit;
   font-size: 0.84rem;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
 }
 
 .tools option {
@@ -57,7 +74,7 @@
   margin: 0 -0.25rem 0 0;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-md);
   background: transparent;
   flex: none;
   cursor: pointer;
@@ -69,7 +86,7 @@
   width: 18px;
   height: 18px;
   border: 1.5px solid var(--control-line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
 }
 
@@ -110,7 +127,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .tools input[type="checkbox"]::before {
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
   }
 }
 
@@ -185,7 +202,7 @@
   justify-content: space-between;
   gap: 0.75rem;
   list-style: none;
-  padding: 0.9rem 0;
+  padding: 1rem 0;
   min-height: var(--target-min, 2.75rem);
   cursor: pointer;
   color: var(--ink);
@@ -214,7 +231,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .cardChevron {
-    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+    transition: transform var(--motion-state-change);
   }
 }
 
@@ -262,6 +279,13 @@
   min-height: var(--target-min, 2.75rem);
 }
 
+.tools select:focus-visible,
+.tools input[type="checkbox"]:focus-visible,
+.summaryButton:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
 @media (max-width: 767px) {
   .tools select,
   .actions button,
@@ -271,29 +295,159 @@
   .ocrLabel {
     margin-left: 0;
   }
+
+  .studyBar {
+    width: 100%;
+    max-width: calc(46rem + 2rem);
+    margin: 0 auto;
+    padding: 0 0.75rem 0.5rem;
+  }
+
+  .summaryButton {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 44px;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: var(--shadow-card);
+  }
+
+  .summaryButton:hover {
+    background: var(--surface-subtle);
+    border-color: var(--control-line);
+  }
+
+  .summaryMain {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .summaryIcon {
+    flex: none;
+    color: var(--muted);
+  }
+
+  .summaryText {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ocrBadge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.5rem;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-pill);
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .summaryAction {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 500;
+  }
+
+  .summaryChevron {
+    flex: none;
+    color: var(--muted);
+  }
+
+  .studyBar[data-expanded="true"] .summaryChevron {
+    transform: rotate(180deg);
+  }
+
+  .toolsPanel {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .studyBar[data-expanded="true"] .toolsPanel {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    margin-top: 0.4rem;
+  }
+
+  .toolsPanelInner {
+    overflow: hidden;
+  }
+
+  .tools {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    gap: 0.5rem;
+  }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  .summaryButton {
+    transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
+  }
+
+  .summaryChevron {
+    transition: transform var(--motion-state-change);
+  }
+
+  .toolsPanel {
+    transition:
+      grid-template-rows var(--motion-surface-enter),
+      opacity var(--motion-state-change),
+      margin-top var(--motion-surface-enter);
+  }
 }
 
 @media (max-width: 520px) {
   .tools {
-    padding: 3px 8px;
-    gap: 4px;
+    padding: 0.5rem;
+    gap: 0.5rem;
     font-size: 12px;
   }
   .tools select {
-    padding-inline: 3px;
+    padding-inline: 8px;
   }
   .ocrLabel {
     margin: 0;
   }
   .cardList {
-    padding: 0 0.9rem;
+    padding: 0 1rem;
   }
 }
 
 .modeGroup {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .modeLabel {

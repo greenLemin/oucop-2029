@@ -104,11 +104,15 @@ import {
   sanitizeThreadId,
 } from "../lib/chat/thread-return";
 import {
+  beginEditDraft,
+  cancelEditDraft,
   hasDraftContent,
   persistThreadDrafts,
   restoreThreadDrafts,
+  toStoredDraft,
   type ThreadDraft,
 } from "../components/chat/drafts";
+import { createThreadSkillSync } from "../components/chat/thread-skills";
 import { remarkCitationLinks } from "../components/chat/citations";
 import {
   decideOlderMessagesPage,
@@ -1755,16 +1759,18 @@ assert.match(
   "executeSend upserts newly created thread into sidebar state when search filter is empty",
 );
 
-// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+// 9c. onCancelEdit restores stashed draft and preserves active filters, skills, and attachments.
 const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
 const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
 assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
 const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
 assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
 assert.match(cancelEditBody, /markDraftEdited\(\);/);
-assert.match(cancelEditBody, /setEditing\(null\);/);
-assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
-assert.match(cancelEditBody, /setText\(""\);/);
+assert.match(cancelEditBody, /cancelEditDraft\(editStash\)/);
+assert.match(cancelEditBody, /setEditing\(restored\.editing\);/);
+assert.match(cancelEditBody, /setEditStash\(restored\.editStash\);/);
+assert.match(cancelEditBody, /setStudyContext\(restored\.studyContext\);/);
+assert.match(cancelEditBody, /setText\(restored\.text\);/);
 for (const forbidden of [
   "clearDraftFor",
   "setFiles",
@@ -2984,6 +2990,456 @@ async function verifyContentGatedMarkdownPlugins() {
 
 await verifyLazyMarkdownRetryRecovery();
 await verifyContentGatedMarkdownPlugins();
+
+// Debounced abortable sidebar search & inline error recovery assertions.
+{
+  const sampleThreads = [
+    { id: "t1", title: "Pharmacology Review", updatedAt: "2026-12-27T00:00:00Z" },
+    { id: "t2", title: "Kinetics Summary", updatedAt: "2026-12-26T00:00:00Z" },
+  ];
+  const baseSidebarProps = {
+    busy: false,
+    open: true,
+    mobileOpen: false,
+    onClose: noop,
+    onSearchChange: noop,
+    onNewChat: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onRequestRename: noop,
+    onRequestDelete: noop,
+    owner: false,
+    models: [],
+    onOpenModelStatus: noop,
+  };
+
+  // 1. Cold load renders full-list skeleton only when threads are empty.
+  const coldLoadMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "loading",
+      searchingThreads: false,
+      threads: [],
+      search: "",
+    }),
+  );
+  assert.match(
+    coldLoadMarkup,
+    /chat-sidebar-skeleton/,
+    "ChatSidebar renders skeleton during initial empty cold load",
+  );
+
+  // 2. Active search keeps existing threads visible with subtle search spinner and no skeleton.
+  const searchingMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "ready",
+      searchingThreads: true,
+      threads: sampleThreads,
+      currentId: "t1",
+      search: "pharmacology",
+    }),
+  );
+  assert.doesNotMatch(
+    searchingMarkup,
+    /chat-sidebar-skeleton/,
+    "ChatSidebar does not flash full-list skeletons while searching",
+  );
+  assert.match(
+    searchingMarkup,
+    /chat-search-wrap is-searching[\s\S]*?chat-search-spinner[\s\S]*?Searching chats/,
+    "ChatSidebar renders subtle search spinner inside .chat-search-wrap",
+  );
+  assert.match(
+    searchingMarkup,
+    /Pharmacology Review[\s\S]*?Kinetics Summary/,
+    "ChatSidebar keeps prior threads visible while search is in flight",
+  );
+
+  // 3. Initial load error renders inline role=alert + Retry instead of empty-state copy.
+  const coldErrorMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      mobileOpen: true,
+      threadsStatus: "error",
+      threadsError: "The server encountered an error (500). Retry to try again.",
+      threads: [],
+      search: "",
+      onRetryThreads: noop,
+    }),
+  );
+  assert.match(
+    coldErrorMarkup,
+    /role="dialog"[\s\S]*?aria-modal="true"[\s\S]*?chat-sidebar-error-state" role="alert"/,
+    "ChatSidebar renders inline role=alert error state inside mobile drawer",
+  );
+  assert.match(
+    coldErrorMarkup,
+    /The server encountered an error \(500\)\. Retry to try again\./,
+    "ChatSidebar shows the server error message inline",
+  );
+  assert.match(
+    coldErrorMarkup,
+    /class="chat-sidebar-retry"[\s\S]*?Retry/,
+    "ChatSidebar renders an inline Retry button on load failure",
+  );
+  assert.doesNotMatch(
+    coldErrorMarkup,
+    /No saved chats yet\.|No matching chats\./,
+    "ChatSidebar never masks a load failure as an empty list",
+  );
+
+  // 4. Search failure with existing threads renders compact banner above the list.
+  const searchErrorWithThreadsMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "error",
+      threadsError: "Search failed (503).",
+      threads: sampleThreads,
+      currentId: "t1",
+      search: "pharmacology",
+      onRetryThreads: noop,
+    }),
+  );
+  const bannerIdx = searchErrorWithThreadsMarkup.indexOf('chat-sidebar-error-banner" role="alert"');
+  const firstThreadIdx = searchErrorWithThreadsMarkup.indexOf("Pharmacology Review");
+  assert.ok(
+    bannerIdx > 0 && firstThreadIdx > bannerIdx,
+    "ChatSidebar renders compact inline error banner above existing threads on search failure",
+  );
+  assert.match(
+    searchErrorWithThreadsMarkup,
+    /Search failed \(503\)\.[\s\S]*?class="chat-sidebar-retry"[\s\S]*?Retry/,
+    "Compact search error banner includes error text and Retry button",
+  );
+
+  // 5. Source invariants for debounce, abort, sequence guard, and announcer suppression.
+  const sidebarSource = fs.readFileSync(
+    path.resolve("components/chat/ChatSidebar.tsx"),
+    "utf8",
+  );
+  const chatCssSource = fs.readFileSync(
+    path.resolve("components/chat/chat.css"),
+    "utf8",
+  );
+  assert.match(
+    sidebarSource,
+    /useFilterStatusAnnouncement\(\{[\s\S]*?loading:\s*showInitialSkeleton \|\| searchingThreads[\s\S]*?enabled:\s*!hasThreadsError/,
+    "ChatSidebar suppresses filter status announcements on thread error and while searching",
+  );
+  assert.match(
+    desk,
+    /const THREAD_SEARCH_DEBOUNCE_MS = 250;/,
+    "ChatDesk debounces sidebar search by 250 ms",
+  );
+  const loadThreadsStart = desk.indexOf("const loadThreads = async (");
+  const loadThreadsEnd = desk.indexOf("const refresh = async () => {", loadThreadsStart);
+  assert.ok(loadThreadsStart > 0 && loadThreadsEnd > loadThreadsStart);
+  const loadThreadsBody = desk.slice(loadThreadsStart, loadThreadsEnd);
+  assert.match(loadThreadsBody, /threadsAbortRef\.current\?\.abort\(\)/);
+  assert.match(loadThreadsBody, /const controller = new AbortController\(\)/);
+  assert.match(loadThreadsBody, /const seq = \+\+threadsSeqRef\.current/);
+  assert.match(loadThreadsBody, /signal:\s*controller\.signal/);
+  assert.match(loadThreadsBody, /seq !== threadsSeqRef\.current/);
+  assert.match(loadThreadsBody, /isAbortError\(e\)/);
+  assert.match(
+    desk,
+    /if \(search === ""\) \{[\s\S]*?runThreadsSearch\("", threadsLoadedRef\.current\)[\s\S]*?\} else \{[\s\S]*?setTimeout\([\s\S]*?THREAD_SEARCH_DEBOUNCE_MS/,
+    "ChatDesk debounces non-empty searches and immediately fetches unfiltered threads when cleared",
+  );
+  assert.doesNotMatch(
+    desk,
+    /onSearchChange=\{\(value\) => \{[\s\S]{0,120}setLoadingThreads\(true\)/,
+    "onSearchChange no longer triggers full-list loading state synchronously",
+  );
+  assert.match(
+    chatCssSource,
+    /\.chat-sidebar-retry\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    "Sidebar Retry button meets --target-min touch target size",
+  );
+}
+
+// 13. Edit-mode draft stashing, reload serialization, and "new" threadSkillIds draft persistence.
+{
+  const originalContext = {
+    label: "PK Question 4",
+    context: "Loading dose calculation for vancomycin",
+  };
+  const msgA = {
+    id: "msg-a",
+    text: "Earlier message A",
+    studyContext: { label: "Earlier context A", context: "Context A" },
+  };
+  const msgB = {
+    id: "msg-b",
+    text: "Earlier message B",
+    studyContext: undefined,
+  };
+
+  // Starting edit stashes unsent text and studyContext.
+  const editA = beginEditDraft(
+    {
+      editing: null,
+      editStash: undefined,
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    msgA,
+  );
+  assert.equal(editA.editing, "msg-a");
+  assert.equal(editA.text, "Earlier message A");
+  assert.deepEqual(editA.studyContext, msgA.studyContext);
+  assert.deepEqual(editA.editStash, {
+    text: "My unsent follow-up question",
+    studyContext: originalContext,
+  });
+
+  // Switching to edit a second message while already editing preserves the original stash.
+  const editB = beginEditDraft(editA, msgB);
+  assert.equal(editB.editing, "msg-b");
+  assert.equal(editB.text, "Earlier message B");
+  assert.equal(editB.studyContext, undefined);
+  assert.deepEqual(
+    editB.editStash,
+    {
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    "switching edit target preserves original stashed draft",
+  );
+
+  // Canceling edit restores original text and studyContext and clears editing/stash.
+  const restored = cancelEditDraft(editB.editStash);
+  assert.equal(restored.editing, null);
+  assert.equal(restored.editStash, undefined);
+  assert.equal(restored.text, "My unsent follow-up question");
+  assert.deepEqual(restored.studyContext, originalContext);
+
+  // Serializing during active edit stores the stashed unsent draft, not the edited message text.
+  const activeEditDraft: ThreadDraft = {
+    text: editB.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: editB.studyContext,
+    editing: editB.editing,
+    editStash: editB.editStash,
+    skillIds: ["skill-msg"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  const storedDuringEdit = toStoredDraft(activeEditDraft);
+  assert.equal(
+    storedDuringEdit.text,
+    "My unsent follow-up question",
+    "toStoredDraft serializes stashed text during active edit",
+  );
+  assert.deepEqual(
+    storedDuringEdit.studyContext,
+    originalContext,
+    "toStoredDraft serializes stashed studyContext during active edit",
+  );
+
+  const editStorageMap = new Map<string, string>();
+  const editStorage = {
+    getItem: (k: string) => editStorageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      editStorageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      editStorageMap.delete(k);
+    },
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.edit-test",
+    new Map([["thread-1", activeEditDraft]]),
+  );
+  const afterReload = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.edit-test"),
+  );
+  assert.equal(
+    afterReload.get("thread-1")?.text,
+    "My unsent follow-up question",
+    "reload during edit recovers stashed unsent draft text",
+  );
+  assert.deepEqual(
+    afterReload.get("thread-1")?.studyContext,
+    originalContext,
+    "reload during edit recovers stashed studyContext",
+  );
+  assert.equal(afterReload.get("thread-1")?.editing, null);
+
+  // Editing with an empty prior draft must not leak the edited message into sessionStorage.
+  const emptyEdit = beginEditDraft(
+    { editing: null, editStash: undefined, text: "", studyContext: undefined },
+    msgA,
+  );
+  const emptyEditDraft: ThreadDraft = {
+    text: emptyEdit.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: emptyEdit.studyContext,
+    editing: emptyEdit.editing,
+    editStash: emptyEdit.editStash,
+    skillIds: [],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.empty-edit",
+    new Map([["thread-1", emptyEditDraft]]),
+  );
+  assert.equal(
+    editStorage.getItem("p2.chat.drafts.empty-edit"),
+    null,
+    "editing with an empty unsent draft does not persist edited message text",
+  );
+
+  // Unsent "new" chat threadSkillIds survives persistence and reload even with empty text.
+  const newChatSkillsDraft: ThreadDraft = {
+    text: "",
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: undefined,
+    editing: null,
+    skillIds: [],
+    threadSkillIds: ["skill-chat-1", "skill-chat-2"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  assert.equal(
+    hasDraftContent(newChatSkillsDraft),
+    true,
+    "threadSkillIds counts as draft content for unsent new chats",
+  );
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.new-skills",
+    new Map([["new", newChatSkillsDraft]]),
+  );
+  const restoredNew = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.new-skills"),
+  );
+  assert.deepEqual(
+    restoredNew.get("new")?.threadSkillIds,
+    ["skill-chat-1", "skill-chat-2"],
+    "new chat threadSkillIds survives sessionStorage round-trip",
+  );
+}
+
+// 14. Serialized thread-skill PATCH sync handles rapid clicks, rollback, and retry.
+{
+  const sync = createThreadSkillSync();
+  const threadId = "thread-sync-1";
+  sync.syncConfirmed(threadId, ["skill-0"]);
+
+  const sentPayloads: string[][] = [];
+  const resolvers: Array<{
+    resolve: (thread: { id: string; title: string; updatedAt: string; threadSkillIds: string[] }) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const successes: Array<{ ids: string[]; isLatest: boolean }> = [];
+  const rollbacks: Array<{ confirmed: string[]; retryIds: string[]; message: string }> = [];
+
+  const callbacks = {
+    patch: (_id: string, ids: string[]) => {
+      sentPayloads.push([...ids]);
+      return new Promise<{ id: string; title: string; updatedAt: string; threadSkillIds: string[] }>(
+        (resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        },
+      );
+    },
+    onSuccess: (
+      _id: string,
+      t: { threadSkillIds?: string[] },
+      isLatest: boolean,
+    ) => {
+      successes.push({ ids: t.threadSkillIds ?? [], isLatest });
+    },
+    onRollback: (
+      _id: string,
+      confirmed: string[],
+      error: unknown,
+      retryIds: string[],
+    ) => {
+      rollbacks.push({
+        confirmed,
+        retryIds,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    },
+  };
+
+  // Three rapid toggles while PATCH #1 is in flight coalesce into PATCH #1 followed by final state PATCH #2.
+  const p1 = sync.update(threadId, ["skill-0", "skill-1"], callbacks);
+  const p2 = sync.update(threadId, ["skill-0", "skill-1", "skill-2"], callbacks);
+  const p3 = sync.update(threadId, ["skill-0", "skill-2"], callbacks);
+  assert.equal(sentPayloads.length, 1, "only one PATCH is in flight at a time");
+  assert.deepEqual(sentPayloads[0], ["skill-0", "skill-1"]);
+  assert.equal(sync.hasPending(threadId), true);
+
+  resolvers[0].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "1",
+    threadSkillIds: ["skill-0", "skill-1"],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(sentPayloads.length, 2, "queued latest toggle runs after first PATCH settles");
+  assert.deepEqual(
+    sentPayloads[1],
+    ["skill-0", "skill-2"],
+    "intermediate rapid toggle is coalesced into latest desired list",
+  );
+  assert.equal(successes[0]?.isLatest, false, "superseded response is marked non-latest");
+
+  // Simulate failure on the latest PATCH -> rolls back to last server-confirmed list (["skill-0", "skill-1"]).
+  resolvers[1].reject(new Error("Server busy"));
+  await Promise.all([p1, p2, p3]);
+  assert.equal(sync.hasPending(threadId), false);
+  assert.equal(rollbacks.length, 1);
+  assert.deepEqual(rollbacks[0].confirmed, ["skill-0", "skill-1"]);
+  assert.deepEqual(rollbacks[0].retryIds, ["skill-0", "skill-2"]);
+  assert.equal(rollbacks[0].message, "Server busy");
+
+  // Retry succeeds and updates confirmed list.
+  const retryPromise = sync.update(threadId, rollbacks[0].retryIds, callbacks);
+  assert.equal(sentPayloads.length, 3);
+  resolvers[2].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "2",
+    threadSkillIds: ["skill-0", "skill-2"],
+  });
+  await retryPromise;
+  assert.deepEqual(sync.getConfirmed(threadId), ["skill-0", "skill-2"]);
+  assert.equal(successes[1]?.isLatest, true);
+}
+
+// 15. ChatDesk source wiring checks for edit stash and threadSkillIds PATCH persistence.
+assert.match(desk, /beginEditDraft\(/, "ChatDesk onEdit uses beginEditDraft");
+assert.match(
+  desk,
+  /if \(pending\.editing\) \{\s*setEditStash\(undefined\);\s*\}/,
+  "ChatDesk clears editStash once an edit run starts",
+);
+assert.match(
+  desk,
+  /jsonReq\(\{ threadSkillIds: skillIdsToSave \}\)[\s\S]*method: "PATCH"/,
+  "ChatDesk persists threadSkillIds via PATCH /threads/:id",
+);
+assert.match(
+  desk,
+  /tag: "thread-skills"/,
+  "ChatDesk reports thread-skill PATCH failures with retry tag",
+);
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, markdown error boundary, and content-gated plugin assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
 );

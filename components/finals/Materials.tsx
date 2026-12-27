@@ -214,36 +214,39 @@ export function Materials({ course, documents }: { course: string; documents: Do
           <span className="meta-pill">{documents.length} PDFs</span>
         </div>
 
-        <div className="search-bar-wrap">
-          <Search size={17} className="search-bar-icon" aria-hidden="true" />
-          <label htmlFor="materials-search" className="sr-only">
-            Search materials
-          </label>
-          <input
-            id="materials-search"
-            type="search"
-            placeholder="Search titles and lecture text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          {query && (
-            <button
-              type="button"
-              className="search-clear-btn"
-              aria-label="Clear search"
-              onClick={() => setQuery("")}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <div className={styles.toolbar}>
+          <div className="search-bar-wrap">
+            <Search size={17} className="search-bar-icon" aria-hidden="true" />
+            <label htmlFor="materials-search" className="sr-only">
+              Search materials
+            </label>
+            <input
+              id="materials-search"
+              type="search"
+              placeholder="Search titles and lecture text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
 
-        <label className={"field " + styles.groups}>Material group
-          <select value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
-            <option value="all">All materials</option>
-            {groups.map(group => <option key={group} value={group}>{group}</option>)}
-          </select>
-        </label>
+          <label className={styles.groups}>
+            <span className={styles.groupLabel}>Material group:</span>
+            <select value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
+              <option value="all">All materials</option>
+              {groups.map(group => <option key={group} value={group}>{group}</option>)}
+            </select>
+          </label>
+        </div>
 
         <FilterStatusRegion message={pdfFilterStatus} />
         <StatusAnnouncer srOnly message={excerptStatusMessage} />
