@@ -53,6 +53,22 @@ for (const existing of ["cl", "er", "h1", "h2", "im", "ir", "iv", "ka", "ke", "k
   assert.deepEqual(ftsTerms(existing.toUpperCase()), [existing]);
 }
 
+// Expanded two-character clinical, chemistry, element, and dosing queries
+const expandedClinicalQueries: [string, string][] = [
+  ["What is Na+?", "na"],
+  ["What is T4?", "t4"],
+  ["What is m²?", "m2"],
+  ["Explain Fe", "fe"],
+  ["What is O2?", "o2"],
+  ["What is QT?", "qt"],
+];
+for (const [query, expected] of expandedClinicalQueries) {
+  const asked = askTerms(query);
+  const fts = ftsTerms(query);
+  assert.ok(asked.length > 0 && asked.includes(expected), `askTerms(${JSON.stringify(query)}) should include ${expected}, got ${JSON.stringify(asked)}`);
+  assert.ok(fts.length > 0 && fts.includes(expected), `ftsTerms(${JSON.stringify(query)}) should include ${expected}, got ${JSON.stringify(fts)}`);
+}
+
 // 2. No broad 2-letter noise from in-memory scoring tokenizer
 for (const noise of ["in", "of", "to", "is", "at", "by", "on", "up", "no", "an", "as", "be", "do", "go", "if", "it", "my", "or", "so", "we"]) {
   assert.deepEqual(tokens(noise), [], `tokens(${noise}) should be empty`);
@@ -210,6 +226,7 @@ assert.deepEqual(ftsTerms("LTB₄ IP₃ 5-HT₃ Ca²⁺ K⁺-ATPase 10-20µg/mL 
   "ca2",
   "atpase",
   "10-20μg",
+  "ml",
   "15μg",
   "t1/2",
 ]);

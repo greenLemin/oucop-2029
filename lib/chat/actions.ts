@@ -236,7 +236,12 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         if (method === "PATCH") {
           const input = await body(
             request,
-            z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
+            z.object({
+              title: title.optional(),
+              headId: id.optional(),
+              pinned: z.boolean().optional(),
+              threadSkillIds: ids.optional(),
+            }),
           );
           await limitTutorWrite();
           return json({

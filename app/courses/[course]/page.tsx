@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccountStatus } from "@/app/account";
-import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { SiteHeader } from "@/components/finals/Shell";
 import { CourseShell } from "@/components/finals/CourseShell";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
@@ -102,16 +102,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           courses={courseList}
         />
         <main className="course-page ask-course-page" id="main-content">
+          <h1 className="sr-only">
+            {catalog.title}
+            {catalog.code ? ` (${catalog.code})` : ""}
+          </h1>
           <div className="course-tutor-chrome">
             <div className="frame">
               <div className="course-header-band" data-course={course}>
-                <div className="course-heading">
-                  <CourseGlyph course={course} />
-                  <div className="course-heading-copy">
-                    <h1>{catalog.title}</h1>
-                    {catalog.code && <span className="course-code">{catalog.code}</span>}
-                  </div>
-                </div>
                 <nav aria-label="Course navigation" className="course-nav">
                   {tabs.map((tab) => (
                     <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>

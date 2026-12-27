@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
@@ -18,13 +18,37 @@ import {
   sanitizeStudySources,
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
-import { daysUntilExam, nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { REVIEW_BATCH_SIZES } from '@/lib/finals/review-batch';
+import {
+  DEFAULT_CARD_EASE,
+  daysUntilExam,
+  planSteps,
+  previewCardIntervals,
+  scheduleSm2Card,
+  studyPriorities,
+  type CardRating,
+  type Coverage,
+  type StudySignal,
+} from '@/lib/finals/study-plan';
+import {
+  buildExportFilename,
+  downloadTextFile,
+  formatCardsAnkiTsv,
+  formatCardsCsv,
+  formatMistakeNotesCsv,
+  formatMistakeNotesMarkdown,
+} from '@/lib/finals/study-export';
 import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
-import { cleanSourceLabel, formatCitationLabel } from './Shared';
+import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
+import { useReviewBatchSize } from './useReviewBatchSize';
 import type { useStudy } from './useStudy';
-import { StatusAnnouncer } from '@/components/ui/status-announcer';
+import {
+  FilterStatusRegion,
+  StatusAnnouncer,
+  useFilterStatusAnnouncement,
+} from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
@@ -411,7 +435,26 @@ export function MistakeNoteDrawer({
   );
 }
 
-type DisclosureSection = 'plan' | 'cards' | 'saved';
+type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
+
+type DeleteTarget =
+  | { kind: 'guide' | 'quiz'; id: string; title: string }
+  | { kind: 'mistake-note'; questionId: string; ids: string[]; title: string };
+
+type UndoCardSnapshot = {
+  card: StudyItem;
+  wasRevealed: boolean;
+};
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest('[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [role="dialog"]'),
+  );
+}
 
 type Props = {
   course: string;
@@ -421,6 +464,9 @@ type Props = {
   hasDrills?: boolean;
   customOnly?: boolean;
   initialSection?: 'plan';
+  dueQuestionCount?: number;
+  spacedReviewBusy?: boolean;
+  onStartSpacedReview?: (batchSize: number) => void;
 };
 
 export default function StudyDesk({
@@ -431,11 +477,16 @@ export default function StudyDesk({
   hasDrills = true,
   customOnly = false,
   initialSection,
+  dueQuestionCount = 0,
+  spacedReviewBusy = false,
+  onStartSpacedReview,
 }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const cardAnswerIdPrefix = useId();
+  const cardComposerIdPrefix = useId();
   const { items, save, remove } = study;
+  const [batchSize, setBatchSize] = useReviewBatchSize();
   const [clock, setClock] = useState(0);
   useEffect(() => {
     const refresh = () => setClock(Date.now());
@@ -449,18 +500,26 @@ export default function StudyDesk({
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [newCardFront, setNewCardFront] = useState('');
+  const [newCardBack, setNewCardBack] = useState('');
+  const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
+  const [cardAnnouncement, setCardAnnouncement] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
   const [noteFilter, setNoteFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
   const [editingNoteQuestionId, setEditingNoteQuestionId] = useState<string | null>(null);
   const [noteCategoryDraft, setNoteCategoryDraft] = useState('');
   const [noteBodyDraft, setNoteBodyDraft] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState<StudyItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [exportStatus, setExportStatus] = useState('');
   const [openSections, setOpenSections] = useState<Record<DisclosureSection, boolean> | null>(() =>
     initialSection === 'plan'
-      ? { plan: true, cards: false, saved: false }
+      ? { plan: true, cards: false, saved: false, notes: false }
       : null,
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -519,21 +578,166 @@ export default function StudyDesk({
     (sum, step, index) => sum + ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),
     0,
   );
-  const update = (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() });
+  const update = useCallback(
+    (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() }),
+    [save],
+  );
   const setPlan = (patch: Partial<StudyItem>) =>
     save({ id: 'study-plan', kind: 'plan', title: 'Study plan', body: '', ...plan, ...patch, updatedAt: timestamp() });
-  const cards = items.filter(i => i.kind === 'card' && !i.suspended);
-  const due = cards.filter(i => !i.dueAt || i.dueAt <= clock);
+  const cards = useMemo(() => items.filter(i => i.kind === 'card' && !i.suspended), [items]);
+  const due = useMemo(() => {
+    const dueCards = cards
+      .filter(i => !i.dueAt || i.dueAt <= clock)
+      .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
+    if (!pinnedCardId) return dueCards;
+    const pinnedIdx = dueCards.findIndex(c => c.id === pinnedCardId);
+    if (pinnedIdx <= 0) return dueCards;
+    return [dueCards[pinnedIdx], ...dueCards.slice(0, pinnedIdx), ...dueCards.slice(pinnedIdx + 1)];
+  }, [cards, clock, pinnedCardId]);
+  const activeCard = due[0] ?? null;
+  const isRevealed = activeCard ? Boolean(revealed[activeCard.id]) : false;
+  const activeCardPreviews = useMemo(
+    () => (activeCard ? previewCardIntervals(activeCard, clock) : null),
+    [activeCard, clock],
+  );
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
   const activeOpenSections: Record<DisclosureSection, boolean> = openSections ?? (
     initialSection === 'plan'
-      ? { plan: true, cards: false, saved: false }
+      ? { plan: true, cards: false, saved: false, notes: false }
       : due.length > 0
-        ? { plan: false, cards: true, saved: false }
-        : { plan: true, cards: false, saved: false }
+        ? { plan: false, cards: true, saved: false, notes: false }
+        : { plan: true, cards: false, saved: false, notes: false }
   );
+  const gradeActiveCard = useCallback((rating: CardRating) => {
+    if (!activeCard) return;
+    const now = timestamp();
+    const scheduled = scheduleSm2Card(activeCard, rating, now);
+    setUndoSnapshot({ card: { ...activeCard }, wasRevealed: Boolean(revealed[activeCard.id]) });
+    update(activeCard, {
+      streak: scheduled.streak,
+      ease: scheduled.ease,
+      intervalDays: scheduled.intervalDays,
+      lapses: scheduled.lapses,
+      dueAt: scheduled.dueAt,
+      lastReviewedAt: scheduled.lastReviewedAt,
+    });
+    setRevealed(prev => {
+      const next = { ...prev };
+      delete next[activeCard.id];
+      return next;
+    });
+    setPinnedCardId(prev => (prev === activeCard.id ? null : prev));
+    if (editing === activeCard.id) {
+      setEditing(null);
+      setDraft('');
+    }
+    setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
+  }, [activeCard, editing, revealed, update]);
+
+  const handleUndo = useCallback(() => {
+    if (!undoSnapshot) return;
+    const restored = undoSnapshot.card;
+    save({ ...restored, updatedAt: timestamp() });
+    setPinnedCardId(restored.id);
+    setRevealed(prev => ({ ...prev, [restored.id]: undoSnapshot.wasRevealed }));
+    setUndoSnapshot(null);
+    setCardAnnouncement('Restored previous card.');
+  }, [save, undoSnapshot]);
+
+  const handleCreateCard = () => {
+    const front = newCardFront.trim();
+    const back = newCardBack.trim();
+    if (!front || !back) return;
+    const now = timestamp();
+    const id = `card:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : String(now)}`;
+    const created: StudyItem = {
+      id,
+      kind: 'card',
+      title: front,
+      body: back,
+      streak: 0,
+      ease: DEFAULT_CARD_EASE,
+      intervalDays: 0,
+      lapses: 0,
+      updatedAt: now,
+    };
+    setClock(now);
+    save(created);
+    setPinnedCardId(id);
+    setNewCardFront('');
+    setNewCardBack('');
+    setCreatingCard(false);
+    setCardAnnouncement('Saved new flashcard to due queue.');
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  const cancelNewCard = () => {
+    setCreatingCard(false);
+    setNewCardFront('');
+    setNewCardBack('');
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  useEffect(() => {
+    if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return;
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
+      const key = event.key;
+      if ((key === 'z' || key === 'Z') && !event.shiftKey) {
+        if (!undoSnapshot) return;
+        event.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) return;
+      if (key === ' ' || event.code === 'Space') {
+        if (!activeCard) return;
+        if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
+        event.preventDefault();
+        setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }));
+        return;
+      }
+      if (!activeCard || !isRevealed) return;
+      const ratingByKey: Record<string, CardRating> = {
+        '1': 'again',
+        '2': 'hard',
+        '3': 'good',
+        '4': 'easy',
+      };
+      const rating = ratingByKey[key];
+      if (rating) {
+        event.preventDefault();
+        gradeActiveCard(rating);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeCard,
+    activeOpenSections.cards,
+    creatingCard,
+    deleteTarget,
+    editing,
+    gradeActiveCard,
+    handleUndo,
+    isRevealed,
+    undoSnapshot,
+  ]);
+  const mistakeFilterStatus = useFilterStatusAnnouncement({
+    count: filteredMistakeNotes.length,
+    singular: 'mistake note',
+    plural: 'mistake notes',
+    emptyMessage: 'No mistake notes match this filter.',
+    filterKey: effectiveNoteFilter,
+    enabled: activeOpenSections.notes && mistakeNotes.length > 0,
+  });
   useEffect(() => {
     if (openSections !== null || !study.ready || !clock) return;
     const hasDue = due.length > 0;
@@ -543,6 +747,7 @@ export default function StudyDesk({
           plan: initialSection === 'plan' || !hasDue,
           cards: initialSection !== 'plan' && hasDue,
           saved: false,
+          notes: false,
         },
       );
     }, 0);
@@ -551,7 +756,9 @@ export default function StudyDesk({
   useEffect(() => {
     if (initialSection !== 'plan') return;
     const timer = window.setTimeout(() => {
-      setOpenSections(current => (current?.plan ? current : { plan: true, cards: false, saved: false }));
+      setOpenSections(current =>
+        current?.plan ? current : { plan: true, cards: false, saved: false, notes: false },
+      );
     }, 0);
     return () => window.clearTimeout(timer);
   }, [initialSection]);
@@ -568,7 +775,12 @@ export default function StudyDesk({
       editButtonRefs.current[cardId]?.focus();
     });
   };
-  const deleteItemType = deleteTarget?.kind === 'guide' ? 'study guide' : 'quiz';
+  const deleteItemType =
+    deleteTarget?.kind === 'guide'
+      ? 'study guide'
+      : deleteTarget?.kind === 'mistake-note'
+        ? 'mistake note'
+        : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = (id: string) => {
     setPrintId(id);
@@ -576,6 +788,59 @@ export default function StudyDesk({
       window.print();
       setPrintId(null);
     }, 50);
+  };
+  const exportCardsAnki = () => {
+    if (!cards.length) return;
+    const tsv = formatCardsAnkiTsv(cards);
+    downloadTextFile(
+      buildExportFilename(course, 'cards', 'tsv'),
+      tsv,
+      'text/tab-separated-values;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${cards.length} review ${cards.length === 1 ? 'card' : 'cards'} as Anki TSV.`,
+    );
+  };
+  const exportCardsCsv = () => {
+    if (!cards.length) return;
+    const csv = formatCardsCsv(cards);
+    downloadTextFile(
+      buildExportFilename(course, 'cards', 'csv'),
+      csv,
+      'text/csv;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${cards.length} review ${cards.length === 1 ? 'card' : 'cards'} as CSV.`,
+    );
+  };
+  const exportMistakeNotesMd = () => {
+    if (!filteredMistakeNotes.length) return;
+    const itemsToExport = filteredMistakeNotes.map(entry => entry.item);
+    const md = formatMistakeNotesMarkdown(itemsToExport, {
+      course,
+      filter: effectiveNoteFilter,
+    });
+    downloadTextFile(
+      buildExportFilename(course, 'notes', 'md', effectiveNoteFilter),
+      md,
+      'text/markdown;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as Markdown.`,
+    );
+  };
+  const exportMistakeNotesCsv = () => {
+    if (!filteredMistakeNotes.length) return;
+    const itemsToExport = filteredMistakeNotes.map(entry => entry.item);
+    const csv = formatMistakeNotesCsv(itemsToExport);
+    downloadTextFile(
+      buildExportFilename(course, 'notes', 'csv', effectiveNoteFilter),
+      csv,
+      'text/csv;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as CSV.`,
+    );
   };
   const renderSourceLink = (href: string, rawLabel: string, key?: number) => {
     const parsed = parseCoursePdfHref(href);
@@ -699,115 +964,320 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
-            {!due.length && <p>No cards due right now.</p>}
-            {due.map((card, index) => {
-              const isRevealed = Boolean(revealed[card.id]);
-              const answerId = `${cardAnswerIdPrefix}-${index}`;
-              return (
-              <div className={styles.entry} key={card.id}>
-                <strong>{card.title}</strong>
-                {isRevealed && (
-                  <div id={answerId}>
-                    <p>{card.body}</p>
-                    <div className={styles.links}>{sources(card)}</div>
-                  </div>
-                )}
-                <div className={styles.actions}>
+            <StatusAnnouncer className="sr-only" message={cardAnnouncement} />
+            <div className={styles.exportBar} role="group" aria-label="Export review cards">
+              <button
+                type="button"
+                className={styles.exportBtn}
+                disabled={cards.length === 0}
+                onClick={exportCardsAnki}
+              >
+                Export Anki (.tsv)
+              </button>
+              <button
+                type="button"
+                className={styles.exportBtn}
+                disabled={cards.length === 0}
+                onClick={exportCardsCsv}
+              >
+                Export CSV (.csv)
+              </button>
+            </div>
+            <div className={styles.cardWorkspace}>
+              <div className={styles.cardToolbar}>
+                <span className={styles.cardCounter}>
+                  {due.length > 0 ? `Card 1 of ${due.length}` : 'No cards due right now.'}
+                </span>
+                <div className={styles.cardToolbarActions}>
                   <button
                     type="button"
-                    aria-expanded={isRevealed}
-                    aria-controls={isRevealed ? answerId : undefined}
-                    onClick={() => setRevealed({ ...revealed, [card.id]: !revealed[card.id] })}
+                    className={styles.toolbarBtn}
+                    disabled={!undoSnapshot}
+                    aria-keyshortcuts="z"
+                    onClick={handleUndo}
                   >
-                    {isRevealed ? 'Hide answer' : 'Reveal answer'}
+                    Undo (Z)
                   </button>
-                  {isRevealed && (
+                  {activeCard && (
                     <>
                       <button
+                        ref={(node) => {
+                          if (node) editButtonRefs.current[activeCard.id] = node;
+                          else delete editButtonRefs.current[activeCard.id];
+                        }}
                         type="button"
-                        onClick={() => update(card, { streak: 0, dueAt: nextReview(0) })}
+                        className={styles.toolbarBtn}
+                        onClick={() => {
+                          setCreatingCard(false);
+                          setEditing(activeCard.id);
+                          setDraft(activeCard.body);
+                        }}
                       >
-                        Review again
+                        Edit
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          update(card, {
-                            streak: (card.streak || 0) + 1,
-                            dueAt: nextReview((card.streak || 0) + 1),
-                          })
-                        }
+                        className={styles.toolbarBtn}
+                        onClick={() => {
+                          setUndoSnapshot({ card: { ...activeCard }, wasRevealed: isRevealed });
+                          if (editing === activeCard.id) {
+                            setEditing(null);
+                            setDraft('');
+                          }
+                          update(activeCard, { suspended: true });
+                          setCardAnnouncement('Card suspended.');
+                        }}
                       >
-                        Remembered
+                        Suspend
                       </button>
                     </>
                   )}
                   <button
-                    ref={(node) => {
-                      if (node) editButtonRefs.current[card.id] = node;
-                      else delete editButtonRefs.current[card.id];
-                    }}
+                    ref={newCardButtonRef}
                     type="button"
+                    className={styles.newCardBtn}
+                    aria-expanded={creatingCard}
                     onClick={() => {
-                      setEditing(card.id);
-                      setDraft(card.body);
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editing === card.id) {
+                      if (creatingCard) {
+                        cancelNewCard();
+                      } else {
                         setEditing(null);
                         setDraft('');
+                        setCreatingCard(true);
                       }
-                      update(card, { suspended: true });
                     }}
                   >
-                    Suspend
+                    + New card
                   </button>
                 </div>
-                {editing === card.id && (
-                  <div
-                    className={styles.cardEditor}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        cancelEdit(card.id);
-                      }
-                    }}
-                  >
-                    <textarea
-                      aria-label="Edit card answer"
+              </div>
+
+              {creatingCard && (
+                <form
+                  className={styles.cardComposer}
+                  data-card-composer="true"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleCreateCard();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelNewCard();
+                    }
+                  }}
+                >
+                  <label htmlFor={`${cardComposerIdPrefix}-front`}>
+                    Front
+                    <input
+                      id={`${cardComposerIdPrefix}-front`}
+                      type="text"
                       autoFocus
-                      value={draft}
-                      onChange={e => setDraft(e.target.value)}
+                      value={newCardFront}
+                      onChange={e => setNewCardFront(e.target.value)}
+                      placeholder="Prompt or question"
                     />
-                    <div className={styles.actions}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          update(card, { body: draft });
-                          setEditing(null);
-                          setDraft('');
+                  </label>
+                  <label htmlFor={`${cardComposerIdPrefix}-back`}>
+                    Back
+                    <textarea
+                      id={`${cardComposerIdPrefix}-back`}
+                      rows={3}
+                      value={newCardBack}
+                      onChange={e => setNewCardBack(e.target.value)}
+                      placeholder="Answer or key rule"
+                    />
+                  </label>
+                  <div className={styles.actions}>
+                    <button
+                      type="submit"
+                      className={styles.cardPrimaryBtn}
+                      disabled={!newCardFront.trim() || !newCardBack.trim()}
+                    >
+                      Save card
+                    </button>
+                    <button type="button" onClick={cancelNewCard}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {activeCard && (() => {
+                const answerId = `${cardAnswerIdPrefix}-active`;
+                const cardSources = sources(activeCard);
+                return (
+                  <div className={styles.cardStage}>
+                    <article className={styles.activeCard}>
+                      <p className={styles.cardPrompt}>{activeCard.title}</p>
+                      {isRevealed && (
+                        <div id={answerId}>
+                          <div className={styles.cardDivider} />
+                          <p className={styles.cardAnswer}>{activeCard.body}</p>
+                          {cardSources && cardSources.length > 0 && (
+                            <div className={styles.links}>{cardSources}</div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+
+                    {!isRevealed ? (
+                      <div className={styles.revealRow}>
+                        <button
+                          type="button"
+                          className={styles.revealBtn}
+                          aria-expanded={isRevealed}
+                          aria-controls={isRevealed ? answerId : undefined}
+                          aria-keyshortcuts="Space"
+                          onClick={() =>
+                            setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
+                          }
+                        >
+                          Reveal answer
+                        </button>
+                      </div>
+                    ) : activeCardPreviews ? (
+                      <div
+                        className={styles.ratingBar}
+                        role="group"
+                        aria-label="Recall grading options"
+                      >
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingAgain}`}
+                          aria-keyshortcuts="1"
+                          onClick={() => gradeActiveCard('again')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>1</kbd>
+                            <span className={styles.ratingLabel}>Again</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingHard}`}
+                          aria-keyshortcuts="2"
+                          onClick={() => gradeActiveCard('hard')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>2</kbd>
+                            <span className={styles.ratingLabel}>Hard</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingGood}`}
+                          aria-keyshortcuts="3"
+                          onClick={() => gradeActiveCard('good')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>3</kbd>
+                            <span className={styles.ratingLabel}>Good</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingEasy}`}
+                          aria-keyshortcuts="4"
+                          onClick={() => gradeActiveCard('easy')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>4</kbd>
+                            <span className={styles.ratingLabel}>Easy</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <p className={styles.shortcutHint}>
+                      Space to flip · 1–4 to grade · Z to undo
+                    </p>
+
+                    {editing === activeCard.id && (
+                      <div
+                        className={styles.cardEditor}
+                        data-card-editor="true"
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            cancelEdit(activeCard.id);
+                          }
                         }}
                       >
-                        Save card
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => cancelEdit(card.id)}
-                      >
-                        Cancel
-                      </button>
+                        <textarea
+                          aria-label="Edit card answer"
+                          autoFocus
+                          value={draft}
+                          onChange={e => setDraft(e.target.value)}
+                        />
+                        <div className={styles.actions}>
+                          <button
+                            type="button"
+                            className={styles.cardPrimaryBtn}
+                            onClick={() => {
+                              update(activeCard, { body: draft });
+                              setEditing(null);
+                              setDraft('');
+                            }}
+                          >
+                            Save card
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cancelEdit(activeCard.id)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {dueQuestionCount > 0 && onStartSpacedReview && (
+                <div className={styles.batchRow}>
+                  <div className={styles.batchGroup}>
+                    <span className={styles.batchLabel}>Spaced review batch size</span>
+                    <div
+                      className={styles.batchControl}
+                      role="group"
+                      aria-label="Spaced review batch size"
+                    >
+                      {REVIEW_BATCH_SIZES.map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          className={styles.batchOption}
+                          aria-pressed={batchSize === size}
+                          disabled={spacedReviewBusy}
+                          onClick={() => setBatchSize(size)}
+                        >
+                          {size}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                )}
-              </div>
-              );
-            })}
+                  <button
+                    type="button"
+                    className={styles.batchLaunch}
+                    disabled={spacedReviewBusy}
+                    onClick={() => onStartSpacedReview(batchSize)}
+                  >
+                    {spacedReviewBusy
+                      ? 'Starting…'
+                      : `Start spaced review (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount} due)`}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <details className={styles.subDisclosure}>
               <summary>Upcoming cards · {future.length}</summary>
               {future.map(card => (
@@ -857,15 +1327,36 @@ export default function StudyDesk({
                   {i.kind === 'guide' && (
                     <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>
                   )}
-                  <button type="button" onClick={() => setDeleteTarget(i)}>Delete</button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        kind: i.kind === 'guide' ? 'guide' : 'quiz',
+                        id: i.id,
+                        title: i.title,
+                      })
+                    }
+                  >
+                    Delete
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         </details>
 
-        <details className={styles.disclosure} data-study-desk-section="mistake-notes">
-          <summary className={styles.disclosureSummary}>
+        <details
+          className={styles.disclosure}
+          data-study-desk-section="mistake-notes"
+          open={activeOpenSections.notes}
+        >
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('notes');
+            }}
+          >
             <span>Mistake notes · {mistakeNotes.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -876,6 +1367,24 @@ export default function StudyDesk({
               </p>
             ) : (
               <>
+                <div className={styles.exportBar} role="group" aria-label="Export mistake notes">
+                  <button
+                    type="button"
+                    className={styles.exportBtn}
+                    disabled={filteredMistakeNotes.length === 0}
+                    onClick={exportMistakeNotesMd}
+                  >
+                    Export Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.exportBtn}
+                    disabled={filteredMistakeNotes.length === 0}
+                    onClick={exportMistakeNotesCsv}
+                  >
+                    Export CSV (.csv)
+                  </button>
+                </div>
                 <div
                   className={styles.mistakeFilters}
                   role="group"
@@ -893,172 +1402,190 @@ export default function StudyDesk({
                     </button>
                   ))}
                 </div>
-                <div className={styles.mistakeList}>
-                  {filteredMistakeNotes.map(entry => {
-                    const miss = missesByQuestionId.get(entry.questionId);
-                    const isEditingNote = editingNoteQuestionId === entry.questionId;
-                    const entrySources =
-                      sanitizeStudySources(
-                        entry.item.sources && entry.item.sources.length > 0
-                          ? entry.item.sources
-                          : miss?.sourceHref
-                            ? [{ label: miss.sourceLabel || 'Source', href: miss.sourceHref }]
-                            : [],
-                      ) ?? [];
-                    const reviewHref =
-                      resolveMistakeNoteHref(course, entry.item) ??
-                      (miss
-                        ? attemptLink(course, miss.attemptId, { review: true }) +
-                          '&question=' +
-                          encodeURIComponent(entry.questionId)
-                        : undefined);
-                    const updatedDate = formatNoteDate(entry.item.updatedAt);
-                    const hasCustomDraftCategory =
-                      Boolean(noteCategoryDraft) &&
-                      !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(noteCategoryDraft);
+                <FilterStatusRegion message={mistakeFilterStatus} />
+                {!filteredMistakeNotes.length ? (
+                  <Empty title="No mistake notes match this filter">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      onClick={() => setNoteFilter(MISTAKE_FILTER_ALL)}
+                    >
+                      Show all notes
+                    </button>
+                  </Empty>
+                ) : (
+                  <div className={styles.mistakeList}>
+                    {filteredMistakeNotes.map(entry => {
+                      const miss = missesByQuestionId.get(entry.questionId);
+                      const noteTitle = entry.item.title || miss?.stem || `Question ${entry.questionId}`;
+                      const isEditingNote = editingNoteQuestionId === entry.questionId;
+                      const entrySources =
+                        sanitizeStudySources(
+                          entry.item.sources && entry.item.sources.length > 0
+                            ? entry.item.sources
+                            : miss?.sourceHref
+                              ? [{ label: miss.sourceLabel || 'Source', href: miss.sourceHref }]
+                              : [],
+                        ) ?? [];
+                      const reviewHref =
+                        resolveMistakeNoteHref(course, entry.item) ??
+                        (miss
+                          ? attemptLink(course, miss.attemptId, { review: true }) +
+                            '&question=' +
+                            encodeURIComponent(entry.questionId)
+                          : undefined);
+                      const updatedDate = formatNoteDate(entry.item.updatedAt);
+                      const hasCustomDraftCategory =
+                        Boolean(noteCategoryDraft) &&
+                        !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(noteCategoryDraft);
 
-                    return (
-                      <article
-                        className={styles.mistakeEntry}
-                        key={entry.canonicalId}
-                        data-mistake-note={entry.canonicalId}
-                      >
-                        <h3 className={styles.mistakeStem}>
-                          {entry.item.title || miss?.stem || `Question ${entry.questionId}`}
-                        </h3>
-                        <div className={styles.mistakeMeta}>
-                          {entry.item.category?.trim() && (
-                            <span className={styles.mistakeCategory}>
-                              {resolveMistakeCategoryBucket(entry.item.category)}
-                            </span>
+                      return (
+                        <article
+                          className={styles.mistakeEntry}
+                          key={entry.canonicalId}
+                          data-mistake-note={entry.canonicalId}
+                        >
+                          <h3 className={styles.mistakeStem}>
+                            {noteTitle}
+                          </h3>
+                          <div className={styles.mistakeMeta}>
+                            {entry.item.category?.trim() && (
+                              <span className={styles.mistakeCategory}>
+                                {resolveMistakeCategoryBucket(entry.item.category)}
+                              </span>
+                            )}
+                            {updatedDate && (
+                              <span className={styles.mistakeDate}>Updated {updatedDate}</span>
+                            )}
+                          </div>
+                          {isEditingNote ? (
+                            <div className={styles.mistakeEditor}>
+                              <label className={styles.noteField}>
+                                Error category
+                                <select
+                                  value={noteCategoryDraft}
+                                  onChange={e => setNoteCategoryDraft(e.target.value)}
+                                >
+                                  <option value="">Choose a category</option>
+                                  {hasCustomDraftCategory && (
+                                    <option value={noteCategoryDraft}>{noteCategoryDraft}</option>
+                                  )}
+                                  {MISTAKE_ERROR_CATEGORIES.map(category => (
+                                    <option key={category} value={category}>
+                                      {category}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className={styles.noteField}>
+                                My note
+                                <textarea
+                                  rows={3}
+                                  value={noteBodyDraft}
+                                  onChange={e => setNoteBodyDraft(e.target.value)}
+                                  placeholder="What will you remember?"
+                                />
+                              </label>
+                              <div className={styles.mistakeEditorActions}>
+                                <button
+                                  type="button"
+                                  className={styles.mistakeSaveBtn}
+                                  onClick={() => {
+                                    const nextItem: StudyItem = {
+                                      ...entry.item,
+                                      id: entry.canonicalId,
+                                      kind: 'note',
+                                      title: noteTitle,
+                                      category: noteCategoryDraft,
+                                      body: noteBodyDraft,
+                                      sources: sanitizeStudySources(
+                                        entrySources.length ? entrySources : entry.item.sources,
+                                      ),
+                                      href: sanitizeStudyHref(reviewHref ?? entry.item.href),
+                                      objectiveIds: sanitizeObjectiveIds(entry.item.objectiveIds),
+                                      updatedAt: timestamp(),
+                                    };
+                                    if (save(nextItem)) {
+                                      for (const legacyId of entry.legacyIds) {
+                                        if (legacyId !== entry.canonicalId) remove(legacyId);
+                                      }
+                                      setEditingNoteQuestionId(null);
+                                    }
+                                  }}
+                                >
+                                  Save note
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingNoteQuestionId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            entry.item.body.trim() && (
+                              <p className={`${styles.mistakeBody} ${styles.pre}`}>
+                                {entry.item.body}
+                              </p>
+                            )
                           )}
-                          {updatedDate && (
-                            <span className={styles.mistakeDate}>Updated {updatedDate}</span>
-                          )}
-                        </div>
-                        {isEditingNote ? (
-                          <div className={styles.mistakeEditor}>
-                            <label className={styles.noteField}>
-                              Error category
-                              <select
-                                value={noteCategoryDraft}
-                                onChange={e => setNoteCategoryDraft(e.target.value)}
-                              >
-                                <option value="">Choose a category</option>
-                                {hasCustomDraftCategory && (
-                                  <option value={noteCategoryDraft}>{noteCategoryDraft}</option>
+                          <div className={styles.mistakeFooter}>
+                            {entrySources.length > 0 && (
+                              <div className={styles.links}>
+                                {entrySources.map((source, index) =>
+                                  renderSourceLink(source.href, source.label, index),
                                 )}
-                                {MISTAKE_ERROR_CATEGORIES.map(category => (
-                                  <option key={category} value={category}>
-                                    {category}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className={styles.noteField}>
-                              My note
-                              <textarea
-                                aria-label="Edit mistake note"
-                                rows={3}
-                                value={noteBodyDraft}
-                                onChange={e => setNoteBodyDraft(e.target.value)}
-                                placeholder="What will you remember?"
-                              />
-                            </label>
-                            <div className={styles.mistakeEditorActions}>
+                              </div>
+                            )}
+                            <div className={styles.mistakeActions}>
                               <button
                                 type="button"
-                                className={styles.mistakeSaveBtn}
+                                className={styles.mistakeAction}
                                 onClick={() => {
-                                  const nextItem: StudyItem = {
-                                    ...entry.item,
-                                    id: entry.canonicalId,
-                                    kind: 'note',
-                                    title: entry.item.title || miss?.stem || `Question ${entry.questionId}`,
-                                    category: noteCategoryDraft,
-                                    body: noteBodyDraft,
-                                    sources: sanitizeStudySources(
-                                      entrySources.length ? entrySources : entry.item.sources,
-                                    ),
-                                    href: sanitizeStudyHref(reviewHref ?? entry.item.href),
-                                    objectiveIds: sanitizeObjectiveIds(entry.item.objectiveIds),
-                                    updatedAt: timestamp(),
-                                  };
-                                  if (save(nextItem)) {
-                                    for (const legacyId of entry.legacyIds) {
-                                      if (legacyId !== entry.canonicalId) remove(legacyId);
-                                    }
+                                  if (isEditingNote) {
                                     setEditingNoteQuestionId(null);
+                                  } else {
+                                    setEditingNoteQuestionId(entry.questionId);
+                                    setNoteCategoryDraft(entry.item.category ?? '');
+                                    setNoteBodyDraft(entry.item.body ?? '');
                                   }
                                 }}
                               >
-                                Save note
+                                {isEditingNote ? 'Close' : 'Edit'}
                               </button>
+                              {reviewHref && (
+                                <a className={styles.mistakeActionPrimary} href={reviewHref}>
+                                  Review question
+                                </a>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => setEditingNoteQuestionId(null)}
+                                className={styles.mistakeActionDanger}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'mistake-note',
+                                    questionId: entry.questionId,
+                                    ids: entry.allIds,
+                                    title: noteTitle,
+                                  })
+                                }
                               >
-                                Cancel
+                                Delete
                               </button>
                             </div>
                           </div>
-                        ) : (
-                          entry.item.body.trim() && (
-                            <p className={`${styles.mistakeBody} ${styles.pre}`}>
-                              {entry.item.body}
-                            </p>
-                          )
-                        )}
-                        <div className={styles.mistakeFooter}>
-                          {entrySources.length > 0 && (
-                            <div className={styles.links}>
-                              {entrySources.map((source, index) =>
-                                renderSourceLink(source.href, source.label, index),
-                              )}
-                            </div>
-                          )}
-                          <div className={styles.mistakeActions}>
-                            <button
-                              type="button"
-                              className={styles.mistakeAction}
-                              onClick={() => {
-                                if (isEditingNote) {
-                                  setEditingNoteQuestionId(null);
-                                } else {
-                                  setEditingNoteQuestionId(entry.questionId);
-                                  setNoteCategoryDraft(entry.item.category ?? '');
-                                  setNoteBodyDraft(entry.item.body ?? '');
-                                }
-                              }}
-                            >
-                              {isEditingNote ? 'Close' : 'Edit'}
-                            </button>
-                            {reviewHref && (
-                              <a className={styles.mistakeActionPrimary} href={reviewHref}>
-                                Review question
-                              </a>
-                            )}
-                            <button
-                              type="button"
-                              className={styles.mistakeActionDanger}
-                              onClick={() => {
-                                for (const id of entry.allIds) remove(id);
-                                if (isEditingNote) setEditingNoteQuestionId(null);
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </>
             )}
           </div>
         </details>
       </div>
+      <StatusAnnouncer message={exportStatus} srOnly />
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={deleteTarget ? `Delete ${deleteItemType}?` : 'Delete saved item?'}
@@ -1071,7 +1598,14 @@ export default function StudyDesk({
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => {
           if (!deleteTarget) return;
-          remove(deleteTarget.id);
+          if (deleteTarget.kind === 'mistake-note') {
+            for (const id of deleteTarget.ids) remove(id);
+            if (editingNoteQuestionId === deleteTarget.questionId) {
+              setEditingNoteQuestionId(null);
+            }
+          } else {
+            remove(deleteTarget.id);
+          }
         }}
       />
     </section>

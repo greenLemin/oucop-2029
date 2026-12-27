@@ -611,4 +611,72 @@ for (const variant of [
 assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 u/kg/day"), "Expected u/kg/day to remain distinct from units/kg/day");
 assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 units/kg*day"), "Expected inverted day factor to fail for units/kg/day");
 
+// 15. BigInt decimal comparison regressions: half-ULP boundaries across decimals, exactPrecision equivalents,
+// scientific notation, leading/trailing decimals, negative zero, non-finite/non-integer decimals, and DoS exponents.
+const dec1Field = numericField("mg", "12.3", 1);
+assert.ok(fieldCorrect(dec1Field, "12.25"));
+assert.ok(fieldCorrect(dec1Field, "12.35"));
+assert.ok(!fieldCorrect(dec1Field, "12.2499"));
+assert.ok(!fieldCorrect(dec1Field, "12.3501"));
+
+const dec3Field = numericField("h⁻¹", "0.125", 3);
+assert.ok(fieldCorrect(dec3Field, "0.1245"));
+assert.ok(fieldCorrect(dec3Field, "0.1255"));
+assert.ok(!fieldCorrect(dec3Field, "0.12449"));
+assert.ok(!fieldCorrect(dec3Field, "0.12551"));
+
+const negDec1Field = numericField("mg", "100", -1);
+assert.ok(fieldCorrect(negDec1Field, "95"));
+assert.ok(fieldCorrect(negDec1Field, "105"));
+assert.ok(!fieldCorrect(negDec1Field, "94.99"));
+assert.ok(!fieldCorrect(negDec1Field, "105.01"));
+
+const negDec2Field = numericField("mg", "1000", -2);
+assert.ok(fieldCorrect(negDec2Field, "950"));
+assert.ok(fieldCorrect(negDec2Field, "1050"));
+assert.ok(!fieldCorrect(negDec2Field, "949.99"));
+assert.ok(!fieldCorrect(negDec2Field, "1050.01"));
+
+// exactPrecision equivalent representations
+for (const variant of ["126", "126.0", "1.26e2", "1.26E+2", "+126.00", "00126.000", "126.", "12600e-2"]) {
+  assert.ok(fieldCorrect(exactField, variant), `Expected exactPrecision variant "${variant}" to match 126`);
+}
+const zeroExactField = numericField("", "0", 0, { exactPrecision: true });
+for (const variant of ["0", "-0", "+0", "0.0", "-0.00", ".0", "0.", "0e5", "-0e-3"]) {
+  assert.ok(fieldCorrect(zeroExactField, variant), `Expected exactPrecision zero variant "${variant}" to match 0`);
+}
+const halfExactField = numericField("", "0.5", 1, { exactPrecision: true });
+for (const variant of [".5", "+.5", "0.50", "5e-1", "50e-2"]) {
+  assert.ok(fieldCorrect(halfExactField, variant), `Expected exactPrecision variant "${variant}" to match 0.5`);
+}
+const negHalfExactField = numericField("", "-0.5", 1, { exactPrecision: true });
+assert.ok(fieldCorrect(negHalfExactField, "-.5"));
+assert.ok(fieldCorrect(negHalfExactField, "-5e-1"));
+assert.ok(!fieldCorrect(negHalfExactField, ".5"));
+
+// Scientific notation equivalence and leading/trailing decimals
+for (const variant of ["2.07e0", "207e-2", "0.0207e2", "207E-2", "0.0207E+2", "+2.07", "2.065e0", "2.075e0"]) {
+  assert.ok(fieldCorrect(clearanceField, variant), `Expected scientific variant "${variant}" to pass for 2.07`);
+}
+assert.ok(fieldCorrect(numericField("", "0.0015", 4), "1.5E-3"));
+assert.ok(fieldCorrect(numericField("", "100", 0), "1e+2"));
+assert.ok(fieldCorrect(numericField("", "0.5", 1), ".5"));
+assert.ok(fieldCorrect(numericField("", "5", 0), "5."));
+
+// Non-integer and non-finite decimals rejected safely
+for (const badDecimals of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, -0.5]) {
+  assert.ok(!fieldCorrect(numericField("mg", "10", badDecimals), "10"), `Expected decimals=${badDecimals} to return false`);
+}
+
+// Adversarial / extreme exponent DoS inputs return false quickly without throwing
+const dosStart = performance.now();
+for (const extreme of ["1e100000000", "1e-100000000", "1e999999999", "1e-999999999", "1e999999999999999999999", "0e100000000"]) {
+  assert.doesNotThrow(() => {
+    assert.ok(!fieldCorrect(clearanceField, extreme), `Expected extreme exponent "${extreme}" to return false`);
+    assert.ok(!fieldCorrect(exactField, extreme), `Expected extreme exponent "${extreme}" to return false for exactPrecision`);
+    assert.ok(!fieldCorrect(zeroExactField, extreme), `Expected extreme exponent "${extreme}" to return false for zero exactPrecision`);
+  });
+}
+assert.ok(performance.now() - dosStart < 100, "Expected extreme exponent rejection to run in O(n) (< 100ms)");
+
 console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
