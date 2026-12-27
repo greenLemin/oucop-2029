@@ -6,12 +6,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
-import { calculationDrill } from "@/lib/finals/calculation-templates";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
+import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
+import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -99,6 +100,10 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  useEffect(() => {
+    markLocalGuestDataPresent();
+  }, []);
+
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
@@ -277,7 +282,10 @@ export function GuestPractice({
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
-      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+      "calculation", async () => {
+        const { calculationDrill } = await import("@/lib/finals/calculation-templates");
+        return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
+      },
       { kind: "calculation-drill" });
   };
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
@@ -320,7 +328,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -569,7 +577,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
@@ -656,6 +664,7 @@ export function GuestPractice({
               busy={busy}
               customOnly={customOnly}
               showStudyPlan
+              onOpenStudyDesk={() => navigate("desk")}
               headingId="guest-objectives-title"
               onPractice={startQuickDrill}
             />

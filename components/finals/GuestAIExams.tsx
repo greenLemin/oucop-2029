@@ -7,7 +7,7 @@ import { CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
-import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/calculation-selection";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, renameGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, summarizeGuestAIAttempts, type GuestAIRecord, type GuestAttemptSummary } from "@/lib/finals/guest-store";

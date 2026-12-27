@@ -11,19 +11,19 @@ import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 const answerSchema = z.union([z.enum(["A", "B", "C", "D", "E"]), z.record(z.string().min(1).max(40), z.string().max(140))]);
-const attemptSchema = z.object({
-  id: z.string().uuid(), guestAIId: z.string().uuid(), mode: z.enum(["exam", "study"]),
+const attemptSchema = z.strictObject({
+  id: z.uuid(), guestAIId: z.uuid(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
   deadline: z.number().int().positive().nullable(), submittedAt: z.number().int().positive().nullable(),
   answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(100),
   checked: z.array(z.string().min(1).max(100)).max(100), cursor: z.number().int().nonnegative().max(999),
-}).strict();
-const importBodySchema = z.object({
+});
+const importBodySchema = z.strictObject({
   artifact: z.string().min(1).max(1_400_000),
   attempts: z.array(attemptSchema).max(20).optional(),
   title: z.string().trim().min(1).max(80).optional(),
-}).strict();
+});
 
 async function importId(userId: string, token: string) {
   return stableUuidV5(userId + "\0exam\0" + token);
