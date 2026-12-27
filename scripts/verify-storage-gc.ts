@@ -1917,10 +1917,10 @@ async function main() {
     assert.equal(db.chatUploadSessions.length, 0, "successful retry deletes session row");
   }
 
-  // 16. Migration 202612180014_storage_gc_cursors.sql creates table, grants, indexes, and study_batch allowlist (verified in PGlite)
+  // 16. Migration 202612180020_storage_gc_cursors.sql creates table, grants, indexes, and study_batch allowlist (verified in PGlite)
   {
     const cursorMigrationSql = readFileSync(
-      new URL("../supabase/migrations/202612180014_storage_gc_cursors.sql", import.meta.url),
+      new URL("../supabase/migrations/202612180020_storage_gc_cursors.sql", import.meta.url),
       "utf8",
     );
     assert.match(cursorMigrationSql, /create\s+table\s+if\s+not\s+exists\s+study\.storage_gc_cursors/i);
