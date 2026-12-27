@@ -33,7 +33,7 @@
   padding: 0;
   border: 0;
   border-top: 1px solid var(--line);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-float);
@@ -63,7 +63,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.65rem 0.85rem 0.65rem 1rem;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
   border-bottom: 1px solid var(--line);
   flex: none;
 }
@@ -71,7 +71,7 @@
 .titleRow {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.5rem;
   min-width: 0;
 }
 
@@ -97,7 +97,7 @@
   min-height: var(--target-min, 2.75rem);
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -116,7 +116,7 @@
 .controls {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 0.75rem;
   padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--line);
   flex: none;
@@ -138,7 +138,7 @@
 .searchInput {
   width: 100%;
   min-height: var(--target-min, 2.75rem);
-  padding: 0.45rem 2.4rem 0.45rem 2.25rem;
+  padding: 0.5rem 2.5rem 0.5rem 2.25rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -167,7 +167,7 @@
   width: 2rem;
   height: 2rem;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -195,9 +195,9 @@
 
 .unitButton {
   min-height: 2.25rem;
-  padding: 0.35rem 0.5rem;
+  padding: 0.25rem 0.5rem;
   border: 1px solid transparent;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
   font-size: var(--type-label-md);
@@ -225,12 +225,12 @@
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.25rem;
 }
 
 .chip {
   min-height: 2rem;
-  padding: 0.25rem 0.65rem;
+  padding: 0.25rem 0.75rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -276,7 +276,7 @@
   top: 0;
   z-index: 1;
   background: var(--surface);
-  padding: 0.65rem 0 0.5rem;
+  padding: 0.75rem 0 0.5rem;
   border-bottom: 1px solid var(--line-strong);
   color: var(--muted);
   font-size: var(--type-label-sm);
@@ -306,7 +306,7 @@
 }
 
 .analyteCell {
-  padding: 0.6rem 0.5rem 0.6rem 0.25rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.25rem;
   vertical-align: top;
 }
 
@@ -327,7 +327,7 @@
 }
 
 .rangeCell {
-  padding: 0.6rem 0.25rem 0.6rem 0.35rem;
+  padding: 0.5rem 0.25rem 0.5rem 0.25rem;
   vertical-align: top;
   text-align: right;
   color: var(--ink);
@@ -344,7 +344,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.75rem;
   padding: 2rem 0.75rem;
   text-align: center;
   color: var(--muted);
@@ -357,7 +357,7 @@
 
 .resetButton {
   min-height: var(--target-min, 2.75rem);
-  padding: 0.45rem 0.9rem;
+  padding: 0.5rem 1rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-md);
   background: var(--surface);
