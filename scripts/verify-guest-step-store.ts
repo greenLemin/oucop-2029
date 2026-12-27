@@ -26,12 +26,12 @@ sqlite.exec(`
   );
   CREATE UNIQUE INDEX finals_guest_step_continuation
     ON finals_guest_steps (session_hash, build_id, continuation_hash);
-  CREATE TABLE finals_ai_admissions (
-    call_id TEXT NOT NULL,
+  CREATE TABLE finals_ai_rate_counters (
     scope_key TEXT NOT NULL,
     window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    PRIMARY KEY(call_id, scope_key)
+    PRIMARY KEY(scope_key, window_start)
   );
 `);
 
@@ -163,17 +163,80 @@ const stubEnv: {
   FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
+  FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
+  FINALS_GUEST_STEPS_IP_PER_DAY?: string;
 } = {
   FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
   COURSE_PDFS: stubBucket,
 };
 
+const stubDatabase = {
+  async rpc(name: string, args: Record<string, unknown>) {
+    if (name !== "admit_rate_scopes") {
+      return { data: null, error: { code: "P0001", message: `Unsupported RPC: ${name}` } };
+    }
+    const scopes = (args.p_scopes as {
+      scope_key: string;
+      limit: number;
+      window_start?: number;
+      expires_at?: number;
+    }[]) ?? [];
+    const defaultWindowStart = Number(args.p_window_start);
+    const defaultExpiresAt = Number(args.p_expires_at);
+    const normalized = scopes
+      .map((s) => ({
+        scope_key: s.scope_key.trim(),
+        limit: Number(s.limit),
+        window_start: s.window_start !== undefined ? Number(s.window_start) : defaultWindowStart,
+        expires_at: s.expires_at !== undefined ? Number(s.expires_at) : defaultExpiresAt,
+      }))
+      .sort((a, b) => a.scope_key.localeCompare(b.scope_key) || a.window_start - b.window_start);
+
+    sqlite.exec("BEGIN");
+    try {
+      for (const scope of normalized) {
+        if (scope.limit <= 0) {
+          sqlite.exec("ROLLBACK");
+          return { data: { admitted: false, scope: scope.scope_key }, error: null };
+        }
+        const existing = sqlite
+          .prepare("SELECT count, expires_at FROM finals_ai_rate_counters WHERE scope_key = ? AND window_start = ?")
+          .get(scope.scope_key, scope.window_start) as { count: number; expires_at: number } | undefined;
+        if (existing) {
+          if (existing.count >= scope.limit) {
+            sqlite.exec("ROLLBACK");
+            return { data: { admitted: false, scope: scope.scope_key }, error: null };
+          }
+          sqlite
+            .prepare(
+              "UPDATE finals_ai_rate_counters SET count = count + 1, expires_at = MAX(expires_at, ?) WHERE scope_key = ? AND window_start = ?",
+            )
+            .run(scope.expires_at, scope.scope_key, scope.window_start);
+        } else {
+          sqlite
+            .prepare(
+              "INSERT INTO finals_ai_rate_counters (scope_key, window_start, count, expires_at) VALUES (?, ?, 1, ?)",
+            )
+            .run(scope.scope_key, scope.window_start, scope.expires_at);
+        }
+      }
+      sqlite.exec("COMMIT");
+      return { data: { admitted: true }, error: null };
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  },
+};
+
 const globalState = globalThis as unknown as {
   __verifyGuestStepEnv?: typeof stubEnv;
   __verifyGuestStepStudy?: typeof stubStudy;
+  __verifyGuestStepDatabase?: typeof stubDatabase;
 };
 globalState.__verifyGuestStepEnv = stubEnv;
 globalState.__verifyGuestStepStudy = stubStudy;
+globalState.__verifyGuestStepDatabase = stubDatabase;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -194,7 +257,7 @@ registerHooks({
       return {
         shortCircuit: true,
         format: "module",
-        source: "export const study = globalThis.__verifyGuestStepStudy; export function database() { throw new Error('unused'); }",
+        source: "export const study = globalThis.__verifyGuestStepStudy; export function database() { return globalThis.__verifyGuestStepDatabase; }",
       };
     }
     if (url.endsWith("/app/account.ts")) {
@@ -214,6 +277,7 @@ const {
   deleteGuestStepResults,
   releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
+const { admitGuestStepClaim } = await import("../lib/finals/ai-admission");
 const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
@@ -1367,6 +1431,92 @@ try {
   delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;
+
+  // 13. admitGuestStepClaim enforces per-IP minute, daily, and missing-IP caps with 429 + Retry-After.
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
+  clock = Math.floor(clock / 86_400_000) * 86_400_000 + 86_400_000;
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE = "3";
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY = "5";
+
+  const ipA = "203.0.113.10";
+  const ipB = "198.51.100.20";
+  for (let i = 0; i < 3; i += 1) {
+    await admitGuestStepClaim({ clientIp: ipA });
+  }
+  const totalCountBeforeMinuteDeny = (sqlite
+    .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM finals_ai_rate_counters")
+    .get() as { total: number }).total;
+  assert.equal(totalCountBeforeMinuteDeny, 6, "3 admitted claims increment minute + day counters to 6 total");
+
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "admitGuestStepClaim rejects 4th claim in same minute with HTTP 429 and minute Retry-After",
+  );
+  const totalCountAfterMinuteDeny = (sqlite
+    .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM finals_ai_rate_counters")
+    .get() as { total: number }).total;
+  assert.equal(totalCountAfterMinuteDeny, 6, "minute denial leaves counters unchanged (atomic rollback)");
+
+  // A different IP has an independent bucket.
+  await admitGuestStepClaim({ clientIp: ipB });
+
+  // Advance past the 1-minute window; ipA can use its remaining 2 daily claims (total 5), then hits daily cap.
+  clock += 61_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+  await admitGuestStepClaim({ clientIp: ipA });
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "admitGuestStepClaim rejects 6th claim in 24h with HTTP 429 and daily Retry-After",
+  );
+
+  // Advance past the 24-hour window; new daily bucket opens and ipA is admitted again.
+  clock += 24 * 60 * 60 * 1000 + 1_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+
+  // Missing/blank IP uses stricter shared caps (10/min, 20/day) under default env limits.
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE;
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY;
+  clock = Math.floor(clock / 86_400_000) * 86_400_000 + 86_400_000;
+
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({ clientIp: i % 2 === 0 ? undefined : "   " });
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "missing-IP bucket enforces 10/min cap with HTTP 429 and Retry-After",
+  );
+
+  // Next minute: 10 more succeed (20 total in 24h), then 21st hits the 20/day missing-IP cap.
+  clock += 61_000;
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({});
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "missing-IP bucket enforces 20/day cap with HTTP 429 and daily Retry-After",
+  );
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
 } finally {
   Date.now = realDateNow;
 }
