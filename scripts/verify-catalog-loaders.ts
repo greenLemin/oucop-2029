@@ -150,7 +150,6 @@ const bundled = await build({
       export { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
       export { fileAvailable, listCoursePdfKeys, importPdf } from "./lib/finals/files";
       export { pdfObjectKey, sha256Hex } from "./lib/finals/pdf-serving";
-      export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
       export { backfillPublicHealthScores, reconcileScore } from "./lib/finals/attempts";
       export { inspectQuestionReport, probeQuestionReport, reportQuestion, retryQuestionReport } from "./lib/finals/question-reports";
@@ -385,7 +384,6 @@ type CatalogModule = {
   importPdf(course: string, document: CourseData["documents"][number], request: Request): Promise<void>;
   pdfObjectKey(course: string, document: Pick<CourseData["documents"][number], "id" | "sha256">): string;
   sha256Hex(bytes: BufferSource): Promise<string>;
-  isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
   importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
   backfillPublicHealthScores(cursor?: string): Promise<{ updated: number; scanned: number; next: string | null }>;
   reconcileScore(
@@ -446,7 +444,6 @@ const {
   importPdf,
   pdfObjectKey,
   sha256Hex,
-  isSharedQuestion,
   importGuestRecords,
   backfillPublicHealthScores,
   reconcileScore,
@@ -935,7 +932,7 @@ try {
     assert.ok(partialRevisions.V1 && partialRevisions.V2);
   }
 
-  // 7. Archived/excluded drill report classification follows drillPool + exam bank predicate.
+  // 7. Archived/excluded drill report classification follows isCourseSharedQuestion.
   {
     const biotech = localCourse("pharmaceutical-biotechnology");
     const examIds = new Set(allQuestions(biotech).map(({ id }) => id));
@@ -948,13 +945,11 @@ try {
     const excludedDrill = drills.find(({ archived, objectiveIds, id }) => !archived && !examIds.has(id) &&
       objectiveIds.some((objectiveId) => biotech.finalScope?.excludedObjectiveIds.includes(objectiveId)));
     assert.ok(excludedDrill, "biotech has a non-archived excluded-objective drill");
-    const activePool = drillPool(biotech);
-    const examBank = allQuestions(biotech);
-    assert.equal(isSharedQuestion(activePool, examBank, archivedDrill.id), false, "archived drill stays a personal report subject");
-    assert.equal(isSharedQuestion(activePool, examBank, excludedDrill.id), false, "excluded drill stays a personal report subject");
-    assert.equal(isSharedQuestion(activePool, examBank, activeDrill.id), true, "active drill is shared");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", archivedDrill.id, biotech), false, "archived drill stays a personal report subject");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", excludedDrill.id, biotech), false, "excluded drill stays a personal report subject");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", activeDrill.id, biotech), true, "active drill is shared");
     const examQuestion = biotech.exams.V1[0];
-    assert.equal(isSharedQuestion(activePool, examBank, examQuestion.id), true, "exam question is shared");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", examQuestion.id, biotech), true, "exam question is shared");
   }
 
   // 8. Slim Worker guest-bank route flows: exam RPC, cache hit, drill pool, invalid versions.
