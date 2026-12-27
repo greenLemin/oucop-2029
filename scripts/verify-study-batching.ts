@@ -144,6 +144,18 @@ const bundled = await build({
           `,
           loader: "js",
         }));
+        builder.onResolve({ filter: /^next\/headers$/ }, () => ({
+          path: "next/headers",
+          namespace: "fixture",
+        }));
+        builder.onLoad({ filter: /^next\/headers$/, namespace: "fixture" }, () => ({
+          contents: `
+            export async function headers() {
+              return new Headers({ cookie: globalThis.__studyBatchCookie ?? "" });
+            }
+          `,
+          loader: "js",
+        }));
         builder.onResolve({ filter: /^\.\/account$/ }, (args) => {
           if (args.importer.endsWith("app/page.tsx")) {
             return { path: "account", namespace: "fixture" };
