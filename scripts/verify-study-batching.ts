@@ -326,6 +326,11 @@ try {
   // 1. Homepage SSR (Launcher)
   authState.userId = user;
   const home = await measure(() => api.Launcher());
+  // Steady-state launcher summary/readiness before pending guest-drill imports.
+  const steadySummaryRun = await measure(() => api.launcherSummary(user));
+  const steadyReadiness = await measure(() => api.launcherReadiness(user));
+  const steadyLauncherPractice = await api.latestLauncherPractice(user);
+  const steadyLauncherResult = await api.latestLauncherResult(user);
 
   // 2. Course SSR (latestCoursePractice)
   const courseSsr = await measure(() => api.latestCoursePractice(scope));
@@ -404,18 +409,17 @@ try {
     assert.deepEqual(drillReimport.result.acknowledgedIds, drillRecords.map((r) => r.id));
 
     // Edge case 2: Exported launcher helpers match launcherSummary and launcherReadiness takes 1 RPC
-    const summaryRun = await measure(() => api.launcherSummary(user));
-    assert.equal(summaryRun.studyBatches.length, 1, "launcherSummary must issue 1 study_batch RPC");
-    const lp = await api.latestLauncherPractice(user);
-    const lr = await api.latestLauncherResult(user);
-    const readiness = await measure(() => api.launcherReadiness(user));
+    assert.equal(steadySummaryRun.studyBatches.length, 1, "launcherSummary must issue 1 study_batch RPC");
+    const lp = steadyLauncherPractice;
+    const lr = steadyLauncherResult;
+    const readiness = steadyReadiness;
     assert.equal(lp?.attempt.id, openId);
-    assert.equal(summaryRun.result.resume?.attempt.id, lp?.attempt.id);
+    assert.equal(steadySummaryRun.result.resume?.attempt.id, lp?.attempt.id);
     assert.equal(lr?.course, course);
-    assert.deepEqual(summaryRun.result.recent, lr);
+    assert.deepEqual(steadySummaryRun.result.recent, lr);
     assert.equal(readiness.studyBatches.length, 1, "launcherReadiness should batch due + latest scores in 1 RPC");
     assert.equal(readiness.result[course]?.due, 1);
-    assert.deepEqual(summaryRun.result.readiness, readiness.result);
+    assert.deepEqual(steadySummaryRun.result.readiness, readiness.result);
 
     // Edge case 2b: launcherSummary preserves resume/recent when readiness statements fail
     failLauncherReadinessOnce = true;

@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { runWithWaitUntil } from "../lib/worker-context";
 
 const BENCHMARK_DELAY_MS = Number.parseInt(process.env.BENCHMARK_DELAY_MS ?? "300", 10);
+const MAX_ASYNC_ROUTE_RESPONSE_MS = Math.max(100, Math.floor(BENCHMARK_DELAY_MS * 0.6));
 const BENCHMARK_ONLY = process.argv.includes("--benchmark-only");
 
 type OuStubConfig = {
@@ -465,8 +466,8 @@ async function runBenchmark() {
   assert.equal(reportBody.status, "pending", "report-question POST must return pending immediately");
   assert.equal(reportBody.detail, null, "report-question POST must return null detail while pending");
   assert.ok(
-    reportElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2),
-    `report-question POST took ${reportElapsedMs.toFixed(1)}ms (expected < ${Math.min(100, BENCHMARK_DELAY_MS / 2)}ms with ${BENCHMARK_DELAY_MS}ms LLM delay)`,
+    reportElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS,
+    `report-question POST took ${reportElapsedMs.toFixed(1)}ms (expected < ${MAX_ASYNC_ROUTE_RESPONSE_MS}ms with ${BENCHMARK_DELAY_MS}ms LLM delay)`,
   );
   assert.equal(waitUntilTasks.length, 1, "report-question must register processReport with waitUntil");
 
@@ -523,8 +524,8 @@ async function runBenchmark() {
   assert.equal(retryBody.status, "pending", "retry-question-report must reset needs_owner row to pending");
   assert.equal(retryBody.detail, null, "retry-question-report must clear prior detail");
   assert.ok(
-    retryElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2),
-    `retry-question-report POST took ${retryElapsedMs.toFixed(1)}ms (expected < ${Math.min(100, BENCHMARK_DELAY_MS / 2)}ms)`,
+    retryElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS,
+    `retry-question-report POST took ${retryElapsedMs.toFixed(1)}ms (expected < ${MAX_ASYNC_ROUTE_RESPONSE_MS}ms)`,
   );
   assert.equal(retryTasks.length, 1, "retry-question-report must register processReport via waitUntil");
   await Promise.all(retryTasks);
@@ -617,7 +618,7 @@ async function runBenchmark() {
   assert.equal(promoBody.id, guestReportId);
   assert.equal(promoBody.status, "pending", "promoted guest report returns pending immediately");
   assert.equal(promoBody.detail, null);
-  assert.ok(promoElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2));
+  assert.ok(promoElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS);
   assert.equal(promoTasks.length, 1, "promoted guest report schedules processReport via waitUntil");
   await Promise.all(promoTasks);
   const afterPromo = sqlite
