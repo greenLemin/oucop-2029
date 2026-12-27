@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { serializeSummary, type BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
@@ -11,15 +11,15 @@ import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 const answerSchema = z.union([z.enum(["A", "B", "C", "D", "E"]), z.record(z.string().min(1).max(40), z.string().max(140))]);
-const attemptSchema = z.object({
-  id: z.string().uuid(), guestAIId: z.string().uuid(), mode: z.enum(["exam", "study"]),
+const attemptSchema = z.strictObject({
+  id: z.uuid(), guestAIId: z.uuid(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
   deadline: z.number().int().positive().nullable(), submittedAt: z.number().int().positive().nullable(),
   answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(100),
   checked: z.array(z.string().min(1).max(100)).max(100), cursor: z.number().int().nonnegative().max(999),
-}).strict();
-const importBodySchema = z.object({ artifact: z.string().min(1).max(1_400_000), attempts: z.array(attemptSchema).max(20).optional() }).strict();
+});
+const importBodySchema = z.strictObject({ artifact: z.string().min(1).max(1_400_000), attempts: z.array(attemptSchema).max(20).optional() });
 
 async function importId(userId: string, token: string) {
   return stableUuidV5(userId + "\0exam\0" + token);
@@ -56,12 +56,13 @@ export async function POST(request: Request) {
     const id = await importId(user.userId, canonicalToken);
     const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
     const serialized = JSON.stringify(state);
+    const summaryJson = serializeSummary(state);
     const database = db();
     type StoredExam = { user_id: string; course: string; title: string; status: string; state: string };
     const [, examResult] = await database.batch<StoredExam>([
-      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,updated_at)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .bind(id, user.userId, catalog.id, artifact.title, "ready", serialized, Date.now()),
+      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+        .bind(id, user.userId, catalog.id, artifact.title, "ready", serialized, summaryJson, Date.now()),
       database.prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
         .bind(id),
     ]);

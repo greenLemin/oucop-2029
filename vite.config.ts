@@ -15,6 +15,9 @@ const VIRTUAL_PDFJS_WORKER_URL_ID = "\0ssr-stub:extraction-worker-url";
 const VIRTUAL_PDFJS_SUBPATH_PREFIX = "\0ssr-stub:extraction-subpath:";
 const VIRTUAL_TESSERACT_ID = "\0ssr-stub:extraction-ocr";
 const VIRTUAL_OFFICE_WORKER_ID = "\0ssr-stub:extraction-office-worker";
+const VIRTUAL_EXTRACT_MODULE_ID = "\0ssr-stub:extraction-module";
+const VIRTUAL_OFFICE_ARCHIVE_ID = "\0ssr-stub:extraction-office-archive";
+const VIRTUAL_FFLATE_ID = "\0ssr-stub:extraction-fflate";
 const VIRTUAL_REACT_MARKDOWN_ID = "\0ssr-stub:chat-react-markdown";
 const VIRTUAL_CHAT_MARKDOWN_MODULE_ID = "\0ssr-stub:chat-markdown-module";
 const VIRTUAL_CHAT_PLUGIN_NOOP_ID = "\0ssr-stub:chat-plugin-noop";
@@ -102,10 +105,26 @@ function ssrExtractionStubs(): Plugin {
     apply: "build",
     resolveId: {
       filter: {
-        id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?|\.{1,2}\/.*office-extract\.worker(?:\.ts)?\?worker)$/,
+        id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?|fflate(?:\/.*)?|\.{1,2}\/.*office-extract\.worker(?:\.ts)?\?worker|\.\/extract(?:\.ts)?|\.\/office-archive(?:\.ts)?)$/,
       },
-      handler(source) {
+      handler(source, importer) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        const normalizedImporter = importer?.replace(/\\/g, "/");
+        if (
+          (source === "./extract" || source === "./extract.ts") &&
+          normalizedImporter?.endsWith("/components/chat/ChatDesk.tsx")
+        ) {
+          return VIRTUAL_EXTRACT_MODULE_ID;
+        }
+        if (
+          (source === "./office-archive" || source === "./office-archive.ts") &&
+          normalizedImporter?.includes("/components/chat/")
+        ) {
+          return VIRTUAL_OFFICE_ARCHIVE_ID;
+        }
+        if (source === "fflate" || source.startsWith("fflate/")) {
+          return VIRTUAL_FFLATE_ID;
+        }
         if (
           source.endsWith("office-extract.worker?worker") ||
           source.endsWith("office-extract.worker.ts?worker")
@@ -135,6 +154,39 @@ function ssrExtractionStubs(): Plugin {
           return {
             code: `export default function OfficeExtractWorker() {
   throw new Error("office-extract.worker is only available in the browser");
+}
+`,
+            map: null,
+          };
+        }
+        if (id === VIRTUAL_EXTRACT_MODULE_ID) {
+          return {
+            code: `export async function uploadExtraction() {
+  throw new Error("chat extraction is only available in the browser");
+}
+export async function videoDuration() {
+  throw new Error("videoDuration is only available in the browser");
+}
+`,
+            map: null,
+          };
+        }
+        if (id === VIRTUAL_OFFICE_ARCHIVE_ID) {
+          return {
+            code: `export function extractOfficeXmlEntries() {
+  throw new Error("office-archive is only available in the browser");
+}
+`,
+            map: null,
+          };
+        }
+        if (id === VIRTUAL_FFLATE_ID) {
+          return {
+            code: `export function unzipSync() {
+  throw new Error("archive extraction is only available in the browser");
+}
+export function strFromU8() {
+  throw new Error("archive extraction is only available in the browser");
 }
 `,
             map: null,

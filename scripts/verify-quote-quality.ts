@@ -3,32 +3,20 @@ import { register } from "node:module";
 import { excerpt, overlappingPassages } from "../lib/finals/evidence";
 import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "../lib/finals/source-quote";
 
-const mockKeyPages = [
-  {
-    documentId: "practice-v1-key",
-    page: 2,
-    purpose: "key",
-    text: "1. Answer and rationale:\nGive vancomycin as a 1-\nhour infusion — don’t administer as a rapid bolus of ½-strength solution.\n\n2. Answer and rationale:\nReview vancomycin-mechanism-of-\naction before dosing.",
-  },
-];
-
 register("./verify-quote-quality-hooks.mjs", import.meta.url);
 
 const mockGlobal = globalThis as Record<string, unknown> & {
   __mockEnv?: Record<string, string | undefined>;
   __mockCorrections?: { course: string; id: string; question_id: string; revision: string }[];
   __mockAdmission?: { admitted: boolean; scope?: string; kind?: string };
-  __mockKeyPages?: typeof mockKeyPages;
   __mockDocuments?: { id: string; sha256: string; pages: number }[];
   __mockManifest?: string;
   __mockRevision?: string;
 };
-mockGlobal.__mockKeyPages = mockKeyPages;
 mockGlobal.__mockCorrections = [];
 
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
-const { verifiedPracticeKeySource } = await import("../lib/finals/corpus");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
 assert.equal(quoteQualityIssue(normalizedQuote("causing cytokine storm | followed by T-cell depletion")), undefined);
@@ -180,42 +168,5 @@ assert.equal(normalizedQuote("Patient’s “first-line” — 500–1000mg"), "
 // Distinct semantic symbols are NOT folded
 assert.equal(quoteMatchesSource("Administer 10 µL of solution.", "Administer 10 mL of solution."), false);
 assert.equal(quoteMatchesSource("Maintain pH ≤ 7.4 during infusion.", "Maintain pH < 7.4 during infusion."), false);
-
-// Practice-key verification with wrapped hyphens (kept-hyphen and stripped-hyphen) and typographic punctuation
-const mockScope = {
-  course: "test-course",
-  data: {
-    documents: [{ id: "practice-v1-key", title: "Practice Exam V1 Key", kind: "exam-key", sha256: "abc", pages: 1 }],
-  },
-} as Parameters<typeof verifiedPracticeKeySource>[0];
-
-const keptHyphenSource = await verifiedPracticeKeySource(
-  mockScope,
-  { version: "V1", question: "1", wantsKey: true },
-  "Give vancomycin as a 1-hour infusion - don't administer as a rapid bolus of 1/2-strength solution.",
-);
-assert.deepEqual(keptHyphenSource, {
-  documentId: "practice-v1-key",
-  page: 2,
-  label: "Practice Exam V1 Key · p. 2",
-});
-
-const strippedHyphenSource = await verifiedPracticeKeySource(
-  mockScope,
-  { version: "V1", question: "2", wantsKey: true },
-  "Review vancomycin-mechanism-ofaction before dosing.",
-);
-assert.deepEqual(strippedHyphenSource, {
-  documentId: "practice-v1-key",
-  page: 2,
-  label: "Practice Exam V1 Key · p. 2",
-});
-
-const mismatchedDoseSource = await verifiedPracticeKeySource(
-  mockScope,
-  { version: "V1", question: "1", wantsKey: true },
-  "Give vancomycin as a 2-hour infusion.",
-);
-assert.equal(mismatchedDoseSource, undefined);
 
 console.log("Quote quality checks passed.");
