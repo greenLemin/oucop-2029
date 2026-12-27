@@ -55,6 +55,7 @@
     "verify:attempt-projection": "npx tsx scripts/verify-attempt-summary-projection.ts",
     "verify:study-batching": "npx tsx scripts/verify-study-batching.ts",
     "verify:study-rpc-coalescing": "npx tsx scripts/verify-study-rpc-coalescing.ts",
+    "verify:exam-write-batching": "npx tsx scripts/verify-exam-write-batching.ts",
     "verify:chat-retrieval-concurrency": "npx tsx scripts/verify-chat-retrieval-concurrency.ts",
     "verify:quiz-eligibility": "npx tsx scripts/verify-quiz-eligibility.ts",
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",

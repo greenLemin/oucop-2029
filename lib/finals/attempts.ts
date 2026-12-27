@@ -62,7 +62,7 @@ async function summary(row: AttemptRow, course: string, data: CourseData, parsed
 type QuestionContext = {
   corrections?: Corrections;
   hydratedData?: CourseData;
-  customExams?: ReadonlyMap<string, Question[]>;
+  customExams?: Map<string, Question[]>;
 };
 
 async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptState, ctx?: QuestionContext) {
@@ -72,6 +72,10 @@ async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptSt
     if (cached) return cached;
     const questions = (await readySets(scope, [row.custom_exam_id])).get(row.custom_exam_id);
     if (!questions) throw new FinalsError("Exam questions are unavailable.", 404);
+    if (ctx) {
+      ctx.customExams ??= new Map();
+      ctx.customExams.set(row.custom_exam_id, questions);
+    }
     return questions;
   }
   return loadResolveQuestions(scope.course, ctx?.hydratedData ?? scope.data, state.questionIds, row.version);
@@ -356,20 +360,29 @@ async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
   return updated;
 }
 
-export async function getAttempt(scope: Scope, id: string) {
+async function requiredWithContext(scope: Scope, id: string): Promise<{ row: AttemptRow; ctx: QuestionContext }> {
   const [attemptRes, correctionsRes] = await db().batch([
     findAttemptStatement(scope, id),
     questionCorrectionsStatement(scope),
   ]);
-  let row = (attemptRes.results[0] as unknown as AttemptRow | undefined) ?? null;
+  const row = (attemptRes.results[0] as unknown as AttemptRow | undefined) ?? null;
   if (!row) throw new FinalsError("This attempt could not be found.", 404);
   const ctx: QuestionContext = {
     corrections: correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]),
   };
+  return { row, ctx };
+}
+
+async function viewAttemptWithExpiry(scope: Scope, row: AttemptRow, ctx: QuestionContext) {
   if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) {
     row = await finalize(scope, row, ctx);
   }
   return view(row, scope, ctx);
+}
+
+export async function getAttempt(scope: Scope, id: string) {
+  const { row, ctx } = await requiredWithContext(scope, id);
+  return viewAttemptWithExpiry(scope, row, ctx);
 }
 
 function listAttemptsStatement(scope: Scope, offset: number) {
@@ -1470,15 +1483,15 @@ export async function startAttempt(scope: Scope, input: Start) {
 }
 
 export async function saveAttempt(scope: Scope, input: Save) {
-  const row = await required(scope, input.id);
-  if (row.submitted_at !== null) return view(row, scope);
+  const { row, ctx } = await requiredWithContext(scope, input.id);
+  if (row.submitted_at !== null) return view(row, scope, ctx);
   const now = Date.now();
   const finalSync = Boolean(input.finalSync && input.qid && typeof input.answer === "object" &&
     input.cursor === undefined && input.flagged === undefined && !input.check);
-  if (input.finalSync && !finalSync) return view(row, scope);
+  if (input.finalSync && !finalSync) return view(row, scope, ctx);
   const grace = finalSync ? FINAL_SYNC_MS : 0;
-  if (row.deadline !== null && now >= row.deadline + grace) return getAttempt(scope, input.id);
-  if (row.revision !== input.revision) return view(row, scope);
+  if (row.deadline !== null && now >= row.deadline + grace) return viewAttemptWithExpiry(scope, row, ctx);
+  if (row.revision !== input.revision) return view(row, scope, ctx);
   const state = parse(row);
   if (input.cursor !== undefined) {
     if (input.cursor < 0 || input.cursor >= state.questionIds.length) throw new FinalsError("That question is unavailable.");
@@ -1489,11 +1502,11 @@ export async function saveAttempt(scope: Scope, input: Save) {
     const qid = input.qid;
     const checked = state.checked.includes(qid);
     const question = !checked && (input.answer !== undefined || input.check)
-      ? (await questionsFor(scope, row, state)).questions.find(({ id }) => id === qid)
+      ? (await questionsFor(scope, row, state, ctx)).questions.find(({ id }) => id === qid)
       : undefined;
     if (input.answer !== undefined && !checked) {
       if (!question) throw new FinalsError("That question is unavailable.", 404);
-      if (finalSync && !question.fields?.length) return view(row, scope);
+      if (finalSync && !question.fields?.length) return view(row, scope, ctx);
       const answer = sanitizeAnswer(question, input.answer);
       if (answer === undefined) throw new FinalsError("That response does not match the question.");
       if (typeof answer === "object" && !Object.keys(answer).length) delete state.answers[qid];
@@ -1509,20 +1522,20 @@ export async function saveAttempt(scope: Scope, input: Save) {
     }
   }
   const writeTime = Date.now();
-  if (row.deadline !== null && writeTime >= row.deadline + grace) return getAttempt(scope, row.id);
+  if (row.deadline !== null && writeTime >= row.deadline + grace) return viewAttemptWithExpiry(scope, row, ctx);
   const updated = await db().prepare(`
     UPDATE finals_attempts SET state=?,updated_at=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL AND (deadline IS NULL OR deadline>?)
     RETURNING *
   `).bind(JSON.stringify(state), writeTime, row.id, scope.user, scope.course, row.revision, writeTime - grace).first<AttemptRow>();
-  return updated ? view(updated, scope) : getAttempt(scope, row.id);
+  return updated ? view(updated, scope, ctx) : viewAttemptWithExpiry(scope, await required(scope, row.id), ctx);
 }
 
 export async function submitAttempt(scope: Scope, id: string, revision: number) {
-  const row = await required(scope, id);
+  const { row, ctx } = await requiredWithContext(scope, id);
   if (row.revision !== revision && row.submitted_at === null && (row.deadline === null || row.deadline > Date.now()))
     throw new FinalsError("This attempt was updated on another device. Reload it before submitting.", 409);
-  return view(await finalize(scope, row), scope);
+  return view(await finalize(scope, row, ctx), scope, ctx);
 }
 
 export async function gradedQuestion(scope: Scope, attemptId: string, qid: string) {
