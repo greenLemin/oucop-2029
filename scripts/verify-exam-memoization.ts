@@ -52,13 +52,13 @@ assert.match(
 );
 assert.match(
   examSource,
-  /role="timer"[\s\S]*?aria-label="Time remaining"/,
-  "ExamClock must preserve role='timer' and aria-label='Time remaining'",
+  /getTimerPresentation\(seconds,\s*timerHidden\)/,
+  "ExamClock must delegate timer presentation and urgent threshold to getTimerPresentation",
 );
 assert.match(
   examSource,
-  /seconds < 300 \? "timer urgent" : "timer"/,
-  "ExamClock must preserve the urgent class threshold below 300 seconds",
+  /aria-pressed=\{timerHidden\}[\s\S]*?aria-label=\{timerPresentation\.ariaLabel\}/,
+  "ExamClock must preserve accessible timer toggle button attributes",
 );
 assert.match(
   examSource,
@@ -744,11 +744,12 @@ try {
     );
   });
 
-  // Initial timer badge at 5:02 (302s) must not be urgent.
-  const initialBadge = optimizedContainer.querySelectorAllByAttr("role", "timer")[0];
-  assert.ok(initialBadge, "ExamClock must render a role='timer' badge");
-  assert.equal(initialBadge.className, "timer", "ExamClock must use 'timer' class at >= 300s");
+  // Initial timer toggle button at 5:02 (302s) must not be urgent.
+  const initialBadge = optimizedContainer.querySelectorAllByAttr("aria-pressed", "false")[0];
+  assert.ok(initialBadge, "ExamClock must render an accessible timer toggle button");
+  assert.equal(initialBadge.className, "timer timer-toggle", "ExamClock must use 'timer timer-toggle' class at >= 300s");
   assert.equal(initialBadge.textContent, "5:02", "ExamClock must display 5:02 initially");
+  assert.match(initialBadge.getAttribute("aria-label") ?? "", /does not pause the server clock/i);
 
   trackingOptimizedTicks = true;
   const optimizedStart = realPerfNow();
@@ -772,9 +773,9 @@ try {
   );
   assert.equal(expireCalls, 0, "ExamClock must not fire onExpire before reaching 0:00");
 
-  const after5sBadge = optimizedContainer.querySelectorAllByAttr("role", "timer")[0];
+  const after5sBadge = optimizedContainer.querySelectorAllByAttr("aria-pressed", "false")[0];
   assert.equal(after5sBadge?.textContent, "4:57", "ExamClock must display 4:57 after 5 seconds");
-  assert.equal(after5sBadge?.className, "timer urgent", "ExamClock must apply 'timer urgent' below 300s");
+  assert.equal(after5sBadge?.className, "timer timer-toggle urgent", "ExamClock must apply 'timer timer-toggle urgent' below 300s");
 
   // Advance to deadline expiration and verify onExpire fires exactly once.
   act(() => {
@@ -782,7 +783,7 @@ try {
   });
   assert.equal(expireCalls, 1, "ExamClock must fire onExpire once when remaining seconds reach 0");
   assert.equal(
-    optimizedContainer.querySelectorAllByAttr("role", "timer")[0]?.textContent,
+    optimizedContainer.querySelectorAllByAttr("aria-pressed", "false")[0]?.textContent,
     "0:00",
     "ExamClock must display 0:00 at expiration",
   );
@@ -815,7 +816,7 @@ try {
   });
   assert.equal(initialExpireCalls, 1, "ExamClock must invoke onExpire once when initially expired");
   assert.equal(
-    expiredContainer.querySelectorAllByAttr("role", "timer")[0]?.textContent,
+    expiredContainer.querySelectorAllByAttr("aria-pressed", "false")[0]?.textContent,
     "0:00",
     "Initially expired ExamClock must display 0:00",
   );
