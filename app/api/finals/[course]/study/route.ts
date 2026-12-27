@@ -8,7 +8,7 @@ export const dynamic="force-dynamic";
 type Context={params:Promise<{course:string}>};
 const MAX_STUDY_BODY_BYTES=500_000;
 const link=z.string().max(1900).refine(safeStudyLink);
-const stamp=z.number().int().nonnegative().safe();
+const stamp=z.number().int().nonnegative();
 const item=z.object({
   id:z.string().min(1).max(260),kind:z.enum(["card","guide","quiz","note","plan"]),
   title:z.string().max(4000),body:z.string().max(65000),href:link.optional(),

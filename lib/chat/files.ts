@@ -5,6 +5,7 @@ import {
   activeGuestAttachmentSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaLockScopeForTier,
   quotaPolicyForTier,
   type ChatQuotaTier,
   type QuotaSql,
@@ -229,7 +230,7 @@ export async function reserveAttachmentSlot({
         : [];
     reservation = (
       await db().batch([
-        guestQuotaLock(),
+        guestQuotaLock(quotaLockScopeForTier(policy.tier)),
         db()
           .prepare(
             `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
@@ -822,6 +823,7 @@ function chunkQuotaSql(
 }
 
 function guestChunksInsert(
+  tier: "guest" | "tutor-account",
   attachmentId: string,
   rows: {
     id: string;
@@ -854,7 +856,7 @@ function guestChunksInsert(
        ON CONFLICT(attachment_id,ordinal) DO UPDATE SET content=excluded.content,locator=excluded.locator`,
     )
     .bind(...rowArgs, ...quota.args);
-  return db().batch([guestQuotaLock(), incoming]);
+  return db().batch([guestQuotaLock(quotaLockScopeForTier(tier)), incoming]);
 }
 
 export async function saveExtractedPages(
@@ -930,7 +932,7 @@ export async function saveExtractedPages(
       pages.length,
       chars,
     );
-    const result = await guestChunksInsert(id, rows, quota);
+    const result = await guestChunksInsert(policy.tier, id, rows, quota);
     if (Number(result[1]?.meta.changes ?? 0) !== pages.length)
       throw new FinalsError(
         tier === "guest"
@@ -1019,7 +1021,7 @@ export async function indexTextAttachment(
         chunks.length,
         chars,
       );
-      const result = await guestChunksInsert(id, rows, quota);
+      const result = await guestChunksInsert(quotaScope.tier, id, rows, quota);
       if (Number(result[1]?.meta.changes ?? 0) !== chunks.length)
         throw new FinalsError(
           quotaScope.tier === "guest"

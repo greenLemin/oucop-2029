@@ -5,6 +5,7 @@ import {courseApi} from "@/lib/finals/links";
 import {
   GUEST_MERGE_COMPLETE_EVENT,
   isPermanentHttpStatus,
+  markLocalGuestDataPresent,
   PermanentMergeError,
   shouldRefreshForGuestMerge,
   TransientMergeError,
@@ -107,7 +108,10 @@ async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<nu
   });
 }
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
-const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
+  if(owner===guest)markLocalGuestDataPresent();
+  return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+};
 const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
 function canonicalStudyItem(item:StudyItem):string{
   const rest:Record<string,unknown>={...item};

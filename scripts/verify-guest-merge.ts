@@ -10,18 +10,23 @@ import {
   computeRetryDelayMs,
   createGuestMergeRetryScheduler,
   dispatchGuestMergeComplete,
+  GUEST_DB_NAME,
   GUEST_MERGE_COMPLETE_EVENT,
   type GuestMergeEventDetail,
   isGuestDraftContinuationExpired,
   isPermanentHttpStatus,
   isRetryableConflict,
   isTransientHttpStatus,
+  markLocalGuestDataEmpty,
+  markLocalGuestDataPresent,
   MAX_AUTO_RETRIES,
+  mightHaveLocalGuestData,
   parseRetryAfterMs,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
   shouldRefreshForGuestMerge,
+  STUDY_DB_NAME,
   TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
@@ -423,7 +428,89 @@ assert.ok(!catchBlock.includes("writeBlockedFingerprint"), "GuestMerge must neve
 
 assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students to reload on failure");
 
-// 12. Course-scoped guest-merge completion event contract and panel filtering
+// 12. Lightweight guest data presence probe (indexedDB.databases + localStorage fallback)
+{
+  const probeStorage = createMemoryStorage();
+  const emptyIdb = { databases: async () => [] };
+  const guestDbIdb = { databases: async () => [{ name: GUEST_DB_NAME, version: 6 }] };
+  const studyDbIdb = { databases: async () => [{ name: STUDY_DB_NAME, version: 1 }] };
+  const otherDbIdb = { databases: async () => [{ name: "unrelated-db", version: 1 }] };
+  const throwingIdb = { databases: async () => { throw new Error("SecurityError"); } };
+  const legacyIdb = {} as Pick<IDBFactory, "databases">;
+
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb }),
+    false,
+    "signed-in user with no markers and empty indexedDB skips guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: otherDbIdb }),
+    false,
+    "unrelated IndexedDB databases do not trigger guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: true, storage: probeStorage, indexedDB: emptyIdb }),
+    true,
+    "guest tutor marker triggers guest-store check",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: guestDbIdb }),
+    true,
+    "existing p2-finals-guest-v1 database triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: studyDbIdb }),
+    true,
+    "existing finals-study-v1 database triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: throwingIdb }),
+    true,
+    "failing indexedDB.databases() fails safe and triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: legacyIdb }),
+    true,
+    "browsers without indexedDB.databases() fail safe when marker is unset",
+  );
+  markLocalGuestDataEmpty(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: legacyIdb }),
+    false,
+    "browsers without indexedDB.databases() skip guest-store once verified empty",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: studyDbIdb }),
+    false,
+    "empty marker skips guest-store even when the shared signed-in finals-study-v1 database exists",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: guestDbIdb }),
+    false,
+    "empty marker skips guest-store even when an empty p2-finals-guest-v1 database remains",
+  );
+  markLocalGuestDataPresent(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb }),
+    true,
+    "explicit localStorage presence marker triggers guest-store",
+  );
+  markLocalGuestDataEmpty(probeStorage);
+  writeBlockedFingerprint(fpBase, probeStorage, t0);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb, now: t0 + 1_000 }),
+    true,
+    "active blocked fingerprint triggers guest-store",
+  );
+  clearBlockedFingerprint(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: null }),
+    false,
+    "missing indexedDB without markers skips guest-store",
+  );
+}
+
+// 13. Course-scoped guest-merge completion event contract and panel filtering
 {
   const target = new EventTarget();
   const received: CustomEvent<GuestMergeEventDetail>[] = [];
@@ -487,16 +574,16 @@ assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students t
   assert.equal(shouldRefreshForGuestMerge(bareEvent, "", ["study"]), false, "bare event does not refresh empty course");
 
   // Source wiring invariants across GuestMerge, Review, CustomExams, and useStudy
-  const practiceSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/Practice.tsx"), "utf8");
+  const reviewSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/Review.tsx"), "utf8");
   const customExamsSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/CustomExams.tsx"), "utf8");
   const useStudySrc = fs.readFileSync(path.join(process.cwd(), "components/finals/useStudy.ts"), "utf8");
 
   assert.ok(guestMergeSrc.includes("dispatchGuestMergeComplete"), "GuestMerge must dispatch guest-merge completion event");
   assert.ok(guestMergeSrc.includes("router.refresh()"), "GuestMerge must keep router.refresh()");
   assert.ok(catchBlock.includes("notifyImported()"), "GuestMerge catch block must notify panels on partial import");
-  assert.ok(practiceSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && practiceSrc.includes("shouldRefreshForGuestMerge"), "Review must subscribe to GUEST_MERGE_COMPLETE_EVENT");
+  assert.ok(reviewSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && reviewSrc.includes("shouldRefreshForGuestMerge"), "Review must subscribe to GUEST_MERGE_COMPLETE_EVENT");
   assert.ok(customExamsSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && customExamsSrc.includes("shouldRefreshForGuestMerge"), "CustomExams must subscribe to GUEST_MERGE_COMPLETE_EVENT");
   assert.ok(useStudySrc.includes("GUEST_MERGE_COMPLETE_EVENT") && useStudySrc.includes("shouldRefreshForGuestMerge"), "useStudy must subscribe to GUEST_MERGE_COMPLETE_EVENT");
 }
 
-console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, merge event, and inline banner checks passed.");
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, merge event, and inline banner checks passed.");

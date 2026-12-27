@@ -168,6 +168,95 @@ assert.equal(isSameGuestDrill({ ...drillRow, title: "Different Drill" }, drillRe
 assert.equal(isSameGuestDrill({ ...drillRow, state: JSON.stringify({ ...reorderedStoredState, flags: [] }) }, drillRecord, drillState, drillTargetId), false,
   "isSameGuestDrill must reject changed flags");
 
+// Snapshot normalization: ignore correction-mutable fields (answer, rationale, sources) while keeping structural fields strict.
+const mcSnapshotQuestion: Question = {
+  id: "q1",
+  number: 1,
+  stem: "Which parameter governs steady-state concentration?",
+  options: ["Clearance", "Volume of distribution", "Bioavailability", "Half-life"],
+  answer: "A",
+  rationale: "Initial rationale",
+  objectiveIds: ["obj-1"],
+  sources: [{ documentId: "doc-1", page: 1, label: "Slide 1" }],
+};
+const calcSnapshotQuestion: Question = {
+  id: "custom-00000000-0000-4000-8000-000000000001",
+  number: 2,
+  stem: "Calculate AUC for steady-state concentration 16 mg/L.",
+  options: [],
+  fields: [{ id: "result", label: "AUC", unit: "mg*h/L", expected: "384.0" }],
+  rationale: "AUC = Css * 24",
+  objectiveIds: ["obj-2"],
+  sources: [{ documentId: "doc-2", page: 2, label: "Formula 2" }],
+  calculationSource: { templateId: "vancomycin-continuous-auc", inputs: { steadyConc: 16 } },
+};
+const snapshotDrillState: AttemptState = {
+  ...drillState,
+  questionIds: [mcSnapshotQuestion.id, calcSnapshotQuestion.id],
+  answers: { [mcSnapshotQuestion.id]: "B", [calcSnapshotQuestion.id]: { result: "384.0" } },
+  flags: [],
+  checked: [mcSnapshotQuestion.id],
+  requiredFields: { [mcSnapshotQuestion.id]: [], [calcSnapshotQuestion.id]: ["result"] },
+  snapshot: [mcSnapshotQuestion, calcSnapshotQuestion],
+  gradingRevisions: undefined,
+};
+const snapshotDrillRow: StoredGuestDrill = {
+  ...drillRow,
+  state: JSON.stringify(snapshotDrillState),
+};
+const correctedSnapshotState: AttemptState = {
+  ...snapshotDrillState,
+  snapshot: [
+    {
+      ...mcSnapshotQuestion,
+      answer: "B",
+      rationale: "Corrected rationale after review",
+      sources: [{ documentId: "doc-1", page: 4, label: "Updated Slide 4" }],
+    },
+    calcSnapshotQuestion,
+  ],
+  gradingRevisions: { [mcSnapshotQuestion.id]: "corr-rev-2" },
+};
+assert.equal(isSameGuestDrill(snapshotDrillRow, drillRecord, correctedSnapshotState, drillTargetId), true,
+  "isSameGuestDrill must ignore answer, rationale, and sources changes inside snapshot");
+assert.equal(
+  isSameGuestDrill(
+    snapshotDrillRow,
+    drillRecord,
+    {
+      ...snapshotDrillState,
+      snapshot: [
+        mcSnapshotQuestion,
+        { ...calcSnapshotQuestion, calculationSource: { templateId: "vancomycin-continuous-auc", inputs: { steadyConc: 20 } } },
+      ],
+    },
+    drillTargetId,
+  ),
+  false,
+  "isSameGuestDrill must reject altered calculationSource inputs in snapshot",
+);
+assert.equal(
+  isSameGuestDrill(
+    snapshotDrillRow,
+    drillRecord,
+    {
+      ...snapshotDrillState,
+      snapshot: [
+        mcSnapshotQuestion,
+        { ...calcSnapshotQuestion, fields: [{ id: "result", label: "AUC", unit: "mg*h/L", expected: "480.0" }] },
+      ],
+    },
+    drillTargetId,
+  ),
+  false,
+  "isSameGuestDrill must reject altered fields in snapshot",
+);
+assert.equal(
+  isSameGuestDrill(snapshotDrillRow, drillRecord, { ...snapshotDrillState, snapshot: undefined }, drillTargetId),
+  false,
+  "isSameGuestDrill must reject missing snapshot when stored row has snapshot",
+);
+
 // Shared server-only legacy migration SQL helper: guards and bind order for submitted and open attempts
 const recordedStatements: Array<{ sql: string; values: unknown[] }> = [];
 const mockDatabase = {
