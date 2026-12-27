@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -295,4 +296,367 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-console.log("All finals disclosure ARIA and exam card label checks passed.");
+// 5. Chat lucide-react decorative icon guardrail (WCAG 1.1.1 / F38)
+type IconViolation = {
+  file: string;
+  line: number;
+  icon: string;
+};
+
+function getJsxAttribute(
+  attributes: ts.JsxAttributes,
+  name: string,
+): ts.JsxAttribute | undefined {
+  for (const prop of attributes.properties) {
+    if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === name) {
+      return prop;
+    }
+  }
+  return undefined;
+}
+
+function getStaticStringValue(attr: ts.JsxAttribute): string | undefined {
+  if (!attr.initializer) return undefined;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text;
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text;
+    }
+  }
+  return undefined;
+}
+
+function isAriaHiddenTrue(attributes: ts.JsxAttributes): boolean {
+  const attr = getJsxAttribute(attributes, "aria-hidden");
+  if (!attr) return false;
+  if (!attr.initializer) return true;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text === "true";
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text === "true";
+    }
+  }
+  return false;
+}
+
+function hasNonEmptyAccessibleLabel(attributes: ts.JsxAttributes): boolean {
+  for (const name of ["aria-label", "aria-labelledby"] as const) {
+    const attr = getJsxAttribute(attributes, name);
+    if (!attr || !attr.initializer) continue;
+    if (ts.isStringLiteral(attr.initializer)) {
+      if (attr.initializer.text.trim().length > 0) return true;
+      continue;
+    }
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      const expr = attr.initializer.expression;
+      if (
+        expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+        expr.kind === ts.SyntaxKind.NullKeyword ||
+        expr.kind === ts.SyntaxKind.FalseKeyword
+      ) {
+        continue;
+      }
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        if (expr.text.trim().length > 0) return true;
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInformativeIconLabel(attributes: ts.JsxAttributes): boolean {
+  const roleAttr = getJsxAttribute(attributes, "role");
+  if (!roleAttr || getStaticStringValue(roleAttr) !== "img") {
+    return false;
+  }
+  return hasNonEmptyAccessibleLabel(attributes);
+}
+
+function findUnhiddenLucideIconsInSource(
+  relPath: string,
+  sourceText: string,
+): IconViolation[] {
+  const scriptKind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.TSX;
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+
+  const namedIcons = new Set<string>();
+  const namespaceImports = new Set<string>();
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(stmt) ||
+      !ts.isStringLiteral(stmt.moduleSpecifier) ||
+      stmt.moduleSpecifier.text !== "lucide-react"
+    ) {
+      continue;
+    }
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
+    if (ts.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        if (!spec.isTypeOnly) {
+          namedIcons.add(spec.name.text);
+        }
+      }
+    } else if (ts.isNamespaceImport(clause.namedBindings)) {
+      namespaceImports.add(clause.namedBindings.name.text);
+    }
+  }
+
+  if (namedIcons.size === 0 && namespaceImports.size === 0) {
+    return [];
+  }
+
+  const violations: IconViolation[] = [];
+
+  function matchIconName(tagName: ts.JsxTagNameExpression): string | undefined {
+    if (ts.isIdentifier(tagName) && namedIcons.has(tagName.text)) {
+      return tagName.text;
+    }
+    if (
+      ts.isPropertyAccessExpression(tagName) &&
+      ts.isIdentifier(tagName.expression) &&
+      namespaceImports.has(tagName.expression.text)
+    ) {
+      return tagName.getText(sourceFile);
+    }
+    return undefined;
+  }
+
+  function checkElement(
+    element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+    hiddenByAncestor: boolean,
+  ): void {
+    const iconName = matchIconName(element.tagName);
+    if (!iconName) return;
+    if (
+      hiddenByAncestor ||
+      isAriaHiddenTrue(element.attributes) ||
+      hasInformativeIconLabel(element.attributes)
+    ) {
+      return;
+    }
+    const { line } = sourceFile.getLineAndCharacterOfPosition(
+      element.getStart(sourceFile),
+    );
+    violations.push({
+      file: relPath,
+      line: line + 1,
+      icon: iconName,
+    });
+  }
+
+  function visit(node: ts.Node, hiddenByAncestor: boolean): void {
+    if (ts.isJsxSelfClosingElement(node)) {
+      checkElement(node, hiddenByAncestor);
+      ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+      return;
+    }
+    if (ts.isJsxElement(node)) {
+      checkElement(node.openingElement, hiddenByAncestor);
+      const nextHidden =
+        hiddenByAncestor || isAriaHiddenTrue(node.openingElement.attributes);
+      ts.forEachChild(node.openingElement, (child) =>
+        visit(child, hiddenByAncestor),
+      );
+      for (const child of node.children) {
+        visit(child, nextHidden);
+      }
+      return;
+    }
+    ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+  }
+
+  visit(sourceFile, false);
+  return violations;
+}
+
+function collectJsxFiles(relDir: string): string[] {
+  const absDir = path.join(root, relDir);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectJsxFiles(childRel));
+    } else if (entry.name.endsWith(".tsx") || entry.name.endsWith(".jsx")) {
+      files.push(childRel);
+    }
+  }
+  return files.sort();
+}
+
+// Self-check the static guardrail against positive and negative fixtures
+{
+  const fixtureViolations = findUnhiddenLucideIconsInSource(
+    "components/chat/__fixture__.tsx",
+    [
+      'import { Check, Image as ImageIcon, Pin, X } from "lucide-react";',
+      "export function Fixture({ selected }: { selected: boolean }) {",
+      "  return (",
+      "    <div>",
+      '      <X size={16} aria-hidden="true" />',
+      '      <span aria-hidden="true">{selected ? <Check size={15} /> : null}</span>',
+      '      <Pin size={13} role="img" aria-label="Pinned" />',
+      "      <X size={16} />",
+      '      <ImageIcon size={14} aria-hidden="false" />',
+      "    </div>",
+      "  );",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    fixtureViolations,
+    [
+      { file: "components/chat/__fixture__.tsx", line: 8, icon: "X" },
+      { file: "components/chat/__fixture__.tsx", line: 9, icon: "ImageIcon" },
+    ],
+    "static lucide-react guardrail must allow hidden/ancestor-hidden/informative icons and flag unhidden ones",
+  );
+}
+
+const chatIconViolations = collectJsxFiles("components/chat").flatMap((relPath) =>
+  findUnhiddenLucideIconsInSource(relPath, read(relPath)),
+);
+
+assert.equal(
+  chatIconViolations.length,
+  0,
+  [
+    "Found lucide-react icons in components/chat/ without aria-hidden=\"true\", a hidden ancestor, or role=\"img\" + aria-label (WCAG 1.1.1 / F38):",
+    ...chatIconViolations.map((v) => `  - ${v.file}:${v.line} <${v.icon}>`),
+  ].join("\n"),
+);
+
+// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+const popoverConsumerFiles = [
+  "components/finals/Shell.tsx",
+  "components/finals/Materials.tsx",
+  "components/finals/Appearance.tsx",
+  "components/finals/Bookshelf.tsx",
+  "components/finals/SavedExamActions.tsx",
+  "components/chat/ComposerPlusMenu.tsx",
+  "components/chat/ModelThinkingPicker.tsx",
+  "components/chat/ChatComposer.tsx",
+];
+
+for (const relPath of popoverConsumerFiles) {
+  const source = read(relPath);
+  const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+  assert.ok(targetMatches.length > 0, `${relPath} should declare at least one popoverTarget`);
+  for (const match of targetMatches) {
+    const idExpr = match[1].trim();
+    assert.ok(
+      source.includes(`aria-controls={${idExpr}}`),
+      `${relPath} trigger with popoverTarget={${idExpr}} must expose aria-controls={${idExpr}}`,
+    );
+  }
+}
+
+// 6. Home page heading order: <h1> inside <main> before GuestMerge and Bookshelf, no duplicate <h1> in Bookshelf (WCAG 1.3.1)
+const homePageSource = read("app/page.tsx");
+const homeMainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(homePageSource);
+assert.ok(homeMainMatch, "app/page.tsx must render a <main> landmark");
+const homeMainBody = homeMainMatch[1];
+const homeH1Index = homeMainBody.indexOf('<h1 className="sr-only">Study library</h1>');
+const authOutageIndex = homeMainBody.indexOf("<AuthOutageNotice");
+const guestMergeIndex = homeMainBody.indexOf("<GuestMerge");
+const bookshelfIndex = homeMainBody.indexOf("<Bookshelf");
+assert.ok(homeH1Index >= 0, 'app/page.tsx must render <h1 className="sr-only">Study library</h1> inside <main>');
+assert.ok(
+  authOutageIndex > homeH1Index && guestMergeIndex > homeH1Index && bookshelfIndex > homeH1Index,
+  "app/page.tsx must render <h1> before AuthOutageNotice, GuestMerge, and Bookshelf",
+);
+
+const bookshelfSource = read("components/finals/Bookshelf.tsx");
+assert.doesNotMatch(
+  bookshelfSource,
+  /<h1\b/,
+  "Bookshelf.tsx must not render a duplicate <h1>",
+);
+
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+const guestMergeSource = read("components/finals/GuestMerge.tsx");
+const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
+  guestMergeSource,
+);
+assert.ok(importSectionMatch, 'GuestMerge.tsx must render <section className="import-status">');
+const importSectionOpenTag = importSectionMatch[0].slice(0, importSectionMatch[0].indexOf(">") + 1);
+assert.doesNotMatch(
+  importSectionOpenTag,
+  /\baria-live=/,
+  'GuestMerge.tsx outer <section className="import-status"> must not set aria-live',
+);
+const importSectionBody = importSectionMatch[1];
+const alertBannerMatch = /<div\b[^>]*className="import-error-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+  importSectionBody,
+);
+assert.ok(alertBannerMatch, "GuestMerge.tsx must render .import-error-banner in the error branch");
+const alertBannerOpenTag = alertBannerMatch[0].slice(0, alertBannerMatch[0].indexOf(">") + 1);
+assert.match(
+  alertBannerOpenTag,
+  /\brole="alert"/,
+  'GuestMerge.tsx .import-error-banner must retain role="alert"',
+);
+assert.doesNotMatch(
+  alertBannerMatch[1],
+  /\b(?:role="(?:status|alert)"|aria-live=)/,
+  'GuestMerge.tsx role="alert" error banner must not nest role="status", role="alert", or aria-live',
+);
+assert.match(
+  alertBannerMatch[1],
+  /<p className="import-partial-status">\{status\}<\/p>/,
+  "GuestMerge.tsx partial status paragraph inside role=\"alert\" must omit role=\"status\"",
+);
+assert.match(
+  importSectionBody,
+  /:\s*status\s*\?\s*<p role="status">\{status\}<\/p>\s*:\s*<p role="status">/,
+  'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
+);
+
+// 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
+const guestAiExamsSource = read("components/finals/GuestAIExams.tsx");
+assert.match(
+  guestAiExamsSource,
+  /<h2 id="guest-ai-list-title">Saved AI exams &amp; drafts<\/h2>/,
+  'GuestAIExams.tsx must render <h2 id="guest-ai-list-title">Saved AI exams &amp; drafts</h2>',
+);
+assert.doesNotMatch(
+  guestAiExamsSource,
+  /<h3\b[^>]*id="guest-ai-list-title"/,
+  'GuestAIExams.tsx must not use <h3> for id="guest-ai-list-title"',
+);
+
+// 9. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
+const examSource = read("components/finals/Exam.tsx");
+const focusModePillMatch = /<span\b[^>]*className="meta-pill focus-mode-pill"[^>]*>([\s\S]*?)<\/span>\s*\n\s*<\/>/.exec(
+  examSource,
+);
+assert.ok(focusModePillMatch, 'Exam.tsx must render <span className="meta-pill focus-mode-pill"> in focus header');
+const focusModePillOpenTag = focusModePillMatch[0].slice(0, focusModePillMatch[0].indexOf(">") + 1);
+assert.doesNotMatch(
+  focusModePillOpenTag,
+  /\baria-label=/,
+  'Exam.tsx generic <span className="meta-pill focus-mode-pill"> must not use prohibited aria-label',
+);
+assert.match(
+  focusModePillMatch[1],
+  /<span className="sr-only">\{FEEDBACK_FIELD_LABEL\}:\s*<\/span>\s*\{feedbackModeLabel\(attempt\.mode\)\}/,
+  "Exam.tsx focus-mode pill must expose FEEDBACK_FIELD_LABEL in an .sr-only span before feedbackModeLabel(attempt.mode)",
+);
+
+console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
