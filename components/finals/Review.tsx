@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
@@ -29,7 +30,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
-  const { section, filter, navigate } = useReviewNavigation();
+  const { section, filter, deskIntent, navigate } = useReviewNavigation();
   const [reviewError, setReviewError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [reviewRetry, setReviewRetry] = useState(0);
@@ -169,11 +170,11 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
   }, [objectives, review?.coverage]);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={studyDeskCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}
@@ -223,7 +224,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
       <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} initialSection={deskIntent} />
     </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
@@ -235,7 +236,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan
-          onOpenStudyDesk={() => navigate("desk")}
+          onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
           headingId="objectives-title"
           onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />

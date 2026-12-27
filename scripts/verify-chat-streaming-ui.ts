@@ -7,6 +7,13 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
+import {
+  __setChatMarkdownLoaderForTests,
+  ChatMarkdown as LazyChatMarkdown,
+  MarkdownErrorBoundary,
+  preloadChatMarkdown,
+  QuizText as LazyQuizText,
+} from "../components/chat/LazyChatMarkdown";
 import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
@@ -20,6 +27,7 @@ import {
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
+  upsertThread,
 } from "../components/chat/reconciliation";
 import {
   shouldCaptureCitationEscape,
@@ -45,18 +53,26 @@ import {
 import {
   ChatRequestError,
   chatErrorFromResponse,
+  isAbortError,
   isAuthExpiredError,
   parseChatResponse,
 } from "../components/chat/chat-errors";
+import { SkillsDialog, SourcesDialog } from "../components/chat/ChatDialogs";
+import { ChatSidebar } from "../components/chat/ChatSidebar";
 import {
   classifyStudySyncStatus,
   resolveFollowUpAction,
 } from "../components/chat/tutor-status";
 import {
-  extractHighlightQuery,
+  CITATION_SCAN_OVERLAP,
+  advanceCitationScan,
+  createCitationScanState,
   filterReferencedCitations,
+  filterReferencedCitationsIncremental,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
+import { splitStreamingMarkdownBlocks } from "../components/chat/markdown-blocks";
+import { extractHighlightQuery } from "../lib/finals/citation-navigation";
 import { accountSignInPath } from "../lib/account-links";
 import { initialPreferences } from "../lib/chat/study";
 import {
@@ -71,6 +87,10 @@ import {
   type ThreadDraft,
 } from "../components/chat/drafts";
 import { remarkCitationLinks } from "../components/chat/citations";
+import {
+  decideOlderMessagesPage,
+  resolvePrependScrollAnchor,
+} from "../components/chat/scroll-anchor";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -330,6 +350,56 @@ assert.deepEqual(patchThreadAfterDirect(thread, "new-assistant"), {
   ...thread,
   headId: "new-assistant",
 });
+
+// 2b. Sidebar thread upsert preserves pinned order and avoids duplicates.
+const pinnedThread = {
+  id: "thread-pinned",
+  title: "Pinned chat",
+  updatedAt: "2",
+  pinned: 1,
+};
+const existingRecent = {
+  id: "thread-recent",
+  title: "Older chat",
+  updatedAt: "1",
+};
+const createdThread = {
+  id: "thread-new",
+  title: "New chat",
+  updatedAt: "3",
+};
+assert.deepEqual(upsertThread([], createdThread), [createdThread]);
+assert.deepEqual(
+  upsertThread([existingRecent], createdThread).map((t) => t.id),
+  ["thread-new", "thread-recent"],
+  "new unpinned thread is prepended when no threads are pinned",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new", "thread-recent"],
+  "new unpinned thread is inserted after pinned threads",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new"],
+  "new unpinned thread is appended when all existing threads are pinned",
+);
+const updatedRecent = upsertThread(
+  [pinnedThread, existingRecent],
+  { id: "thread-recent", title: "Renamed chat", updatedAt: "4" },
+);
+assert.equal(updatedRecent.length, 2, "upserting an existing thread does not duplicate it");
+assert.equal(updatedRecent[1].title, "Renamed chat");
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], {
+    id: "thread-pinned-2",
+    title: "Newest pinned",
+    updatedAt: "5",
+    pinned: 1,
+  }).map((t) => t.id),
+  ["thread-pinned-2", "thread-pinned", "thread-recent"],
+  "pinned thread upsert stays at the top",
+);
 
 // 3. Edit/regenerate branches become switchable immediately after open refreshes them.
 const regeneratedBranches: BranchRef[] = [
@@ -963,8 +1033,8 @@ assert.match(
 );
 assert.match(
   messageList,
-  /const displayedCitations = useMemo\([\s\S]*?filterReferencedCitations\(m\.text, m\.citations\)/,
-  "streaming citations preserve 239's referenced-citation filtering",
+  /const displayedCitations = useMemo\([\s\S]*?filterReferencedCitationsIncremental\(m\.id, m\.text, m\.citations\)/,
+  "streaming citations preserve referenced-citation filtering via incremental delta scanning",
 );
 const citationGroupStart = messageList.indexOf('<div className="chat-citations"');
 const citationGroupEnd = messageList.indexOf("{m.quiz &&", citationGroupStart);
@@ -1237,6 +1307,393 @@ assert.equal(
   "/api/finals/pk/file/l1#page=2",
 );
 
+// 8b. Streaming Markdown block splitter unit tests (fences, math, tables, lists).
+{
+  // Backtick fenced code block with internal blank lines stays intact.
+  const backtickDoc = [
+    "Intro paragraph.",
+    "",
+    "```ts",
+    "function calc(x: number) {",
+    "",
+    "  return x * 2;",
+    "}",
+    "```",
+    "",
+    "Tail paragraph.",
+  ].join("\n");
+  const splitBacktick = splitStreamingMarkdownBlocks(backtickDoc);
+  assert.deepEqual(splitBacktick.completed, [
+    "Intro paragraph.",
+    "```ts\nfunction calc(x: number) {\n\n  return x * 2;\n}\n```",
+  ]);
+  assert.equal(splitBacktick.tail, "Tail paragraph.");
+
+  // Unclosed backtick fence with blank lines remains in tail without splitting.
+  const unclosedFence = "Header\n\n```py\ndef f():\n\n    return 1\n\n    # still open";
+  const splitUnclosed = splitStreamingMarkdownBlocks(unclosedFence);
+  assert.deepEqual(splitUnclosed.completed, ["Header"]);
+  assert.equal(
+    splitUnclosed.tail,
+    "```py\ndef f():\n\n    return 1\n\n    # still open",
+  );
+
+  // Tilde fence containing backticks stays intact.
+  const tildeDoc = [
+    "Before tilde.",
+    "",
+    "~~~~md",
+    "```js",
+    "",
+    "console.log(1);",
+    "```",
+    "~~~~",
+    "",
+    "After tilde.",
+  ].join("\n");
+  const splitTilde = splitStreamingMarkdownBlocks(tildeDoc);
+  assert.deepEqual(splitTilde.completed, [
+    "Before tilde.",
+    "~~~~md\n```js\n\nconsole.log(1);\n```\n~~~~",
+  ]);
+  assert.equal(splitTilde.tail, "After tilde.");
+
+  // Multi-line $$ KaTeX block with internal blank lines stays intact; single-line $$ splits normally.
+  const mathDoc = [
+    "Single-line math:",
+    "",
+    "$$E = mc^2$$",
+    "",
+    "$$",
+    "CL = k_e \\cdot V_d",
+    "",
+    "t_{1/2} = \\frac{\\ln 2}{k_e}",
+    "$$",
+    "",
+    "Post-math text.",
+  ].join("\n");
+  const splitMath = splitStreamingMarkdownBlocks(mathDoc);
+  assert.deepEqual(splitMath.completed, [
+    "Single-line math:",
+    "$$E = mc^2$$",
+    "$$\nCL = k_e \\cdot V_d\n\nt_{1/2} = \\frac{\\ln 2}{k_e}\n$$",
+  ]);
+  assert.equal(splitMath.tail, "Post-math text.");
+
+  // Unclosed $$ math block with blank lines stays in tail.
+  const unclosedMath = "Intro\n\n$$\na = 1\n\nb = 2";
+  const splitUnclosedMath = splitStreamingMarkdownBlocks(unclosedMath);
+  assert.deepEqual(splitUnclosedMath.completed, ["Intro"]);
+  assert.equal(splitUnclosedMath.tail, "$$\na = 1\n\nb = 2");
+
+  // GFM table stays intact and commits once followed by blank line + next block.
+  const tableDoc = [
+    "Summary table:",
+    "",
+    "| Drug | Route | Half-life |",
+    "| --- | --- | --- |",
+    "| Vancomycin | IV | 6 h |",
+    "| Gentamicin | IV | 2 h |",
+    "",
+    "Clinical note.",
+  ].join("\n");
+  const splitTable = splitStreamingMarkdownBlocks(tableDoc);
+  assert.deepEqual(splitTable.completed, [
+    "Summary table:",
+    "| Drug | Route | Half-life |\n| --- | --- | --- |\n| Vancomycin | IV | 6 h |\n| Gentamicin | IV | 2 h |",
+  ]);
+  assert.equal(splitTable.tail, "Clinical note.");
+
+  // Lists with indented continuation paragraphs stay attached to their item
+  // and loose-list sibling items remain part of the same list block.
+  const listDoc = [
+    "- First item",
+    "",
+    "  Indented continuation of first item.",
+    "",
+    "- Second item",
+    "",
+    "Closing paragraph.",
+  ].join("\n");
+  const splitList = splitStreamingMarkdownBlocks(listDoc);
+  assert.deepEqual(splitList.completed, [
+    "- First item\n\n  Indented continuation of first item.\n\n- Second item",
+  ]);
+  assert.equal(splitList.tail, "Closing paragraph.");
+
+  // Loose ordered lists keep blank-line-separated items in one block.
+  const looseOrdered = [
+    "1. First point",
+    "",
+    "2. Second point",
+    "",
+    "3. Third point",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitLooseOrdered = splitStreamingMarkdownBlocks(looseOrdered);
+  assert.deepEqual(splitLooseOrdered.completed, [
+    "1. First point\n\n2. Second point\n\n3. Third point",
+  ]);
+  assert.equal(splitLooseOrdered.tail, "After list.");
+
+  // Repeated `1.` numbering stays in one list block while streaming.
+  const repeatedOrdered = [
+    "1. First",
+    "",
+    "1. Second",
+    "",
+    "1. Third",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitRepeatedOrdered = splitStreamingMarkdownBlocks(repeatedOrdered);
+  assert.deepEqual(splitRepeatedOrdered.completed, [
+    "1. First\n\n1. Second\n\n1. Third",
+  ]);
+  assert.equal(splitRepeatedOrdered.tail, "After list.");
+
+  // Loose unordered lists and multi-paragraph items stay grouped.
+  const looseUnordered = [
+    "- one",
+    "",
+    "- two",
+    "",
+    "- three",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitLooseUnordered = splitStreamingMarkdownBlocks(looseUnordered);
+  assert.deepEqual(splitLooseUnordered.completed, [
+    "- one\n\n- two\n\n- three",
+  ]);
+  assert.equal(splitLooseUnordered.tail, "After list.");
+
+  const multiParagraphList = [
+    "- one",
+    "",
+    "  more detail",
+    "",
+    "- two",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitMultiParagraphList =
+    splitStreamingMarkdownBlocks(multiParagraphList);
+  assert.deepEqual(splitMultiParagraphList.completed, [
+    "- one\n\n  more detail\n\n- two",
+  ]);
+  assert.equal(splitMultiParagraphList.tail, "After list.");
+
+  // `$$...$$` with trailing prose/punctuation is a closed single-line math
+  // block, not an unclosed multi-line math opener.
+  const inlineDollarProse = "$$E = mc^2$$ where m is mass.\n\nNext block.";
+  const splitInlineDollarProse =
+    splitStreamingMarkdownBlocks(inlineDollarProse);
+  assert.deepEqual(splitInlineDollarProse.completed, [
+    "$$E = mc^2$$ where m is mass.",
+  ]);
+  assert.equal(splitInlineDollarProse.tail, "Next block.");
+  assert.deepEqual(
+    splitStreamingMarkdownBlocks("$$E = mc^2$$.\n\nNext block.").completed,
+    ["$$E = mc^2$$."],
+  );
+
+  // Indented code blocks with internal blank lines stay intact.
+  const indentedCode = "    code1\n\n    code2\n\nnext";
+  const splitIndentedCode = splitStreamingMarkdownBlocks(indentedCode);
+  assert.deepEqual(splitIndentedCode.completed, [
+    "    code1\n\n    code2",
+  ]);
+  assert.equal(splitIndentedCode.tail, "next");
+
+  // Fenced code nested under list indentation (4+ spaces) stays intact.
+  const nestedFence = [
+    "- item",
+    "",
+    "    ```ts",
+    "    const a = 1;",
+    "",
+    "    const b = 2;",
+    "    ```",
+    "",
+    "After.",
+  ].join("\n");
+  const splitNestedFence = splitStreamingMarkdownBlocks(nestedFence);
+  assert.deepEqual(splitNestedFence.completed, [
+    "- item\n\n    ```ts\n    const a = 1;\n\n    const b = 2;\n    ```",
+  ]);
+  assert.equal(splitNestedFence.tail, "After.");
+}
+
+// 8c. Incremental citation scanner unit & complexity regression tests.
+{
+  // Split grouped citation `[S1, S2]` across chunk boundaries.
+  const scanKey = "test-stream-split-citation";
+  const chunk1 = "Loading dose calculation follows standard guidelines [S1, ";
+  const chunk2 = chunk1 + "S2] and trough monitoring [s3].";
+  assert.deepEqual(
+    filterReferencedCitationsIncremental(scanKey, chunk1, candidateSources),
+    [],
+    "incomplete grouped citation is not prematurely matched",
+  );
+  assert.deepEqual(
+    filterReferencedCitationsIncremental(scanKey, chunk2, candidateSources),
+    candidateSources,
+    "grouped citation split across streaming boundary is detected via overlap window",
+  );
+
+  // Linear O(N) total scanned characters across 300 streaming frames (not O(F * N)).
+  const scanState = createCitationScanState();
+  const baseParagraph = "Pharmacokinetic dosing review with steady-state kinetics. ";
+  const totalFrames = 300;
+  let accumulated = "";
+  let totalScannedChars = 0;
+  for (let frame = 0; frame < totalFrames; frame += 1) {
+    const marker = frame === 150 ? " [S1, S3]" : "";
+    accumulated += baseParagraph + marker;
+    const { scannedChars } = advanceCitationScan(scanState, accumulated);
+    totalScannedChars += scannedChars;
+  }
+  const quadraticCost = (totalFrames * accumulated.length) / 2;
+  assert.ok(
+    totalScannedChars <= accumulated.length + totalFrames * CITATION_SCAN_OVERLAP,
+    `incremental scanner must stay linear O(N + F*overlap), scanned ${totalScannedChars} chars`,
+  );
+  assert.ok(
+    totalScannedChars < quadraticCost * 0.05,
+    `incremental scanner scanned ${totalScannedChars} vs quadratic ${quadraticCost}`,
+  );
+  assert.deepEqual([...scanState.referencedIds].sort(), ["S1", "S3"]);
+
+  // Reset/replacement falls back cleanly to full scan.
+  advanceCitationScan(scanState, "Replaced answer citing only [S2].");
+  assert.deepEqual([...scanState.referencedIds], ["S2"]);
+
+  // Empty text clears cached scan state so unrelated reused keys cannot leak IDs.
+  {
+    const resetKey = "test-stream-empty-reset";
+    const resetPrefix = "a".repeat(40);
+    const resetSuffix = "b".repeat(140);
+    const resetFirst = resetPrefix + "[S1]" + "c".repeat(40) + resetSuffix;
+    const resetSecond =
+      resetPrefix + "d".repeat(46) + resetSuffix + " [S2]";
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        resetKey,
+        resetFirst,
+        candidateSources,
+      ),
+      [candidateSources[0]],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(resetKey, "", candidateSources),
+      [],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        resetKey,
+        resetSecond,
+        candidateSources,
+      ),
+      [candidateSources[1]],
+      "empty text must clear cached citation IDs for that key",
+    );
+  }
+
+  // Same-length middle replacement must invalidate the incremental cache.
+  {
+    const replacementKey = "test-stream-same-length-replacement";
+    const replacementHead = "h".repeat(40);
+    const replacementMid = "m".repeat(40);
+    const replacementTail = "t".repeat(140);
+    const replacementS1 = replacementHead + "[S1]" + replacementMid + replacementTail;
+    const replacementS2 = replacementHead + "[S2]" + replacementMid + replacementTail;
+    assert.equal(replacementS1.length, replacementS2.length);
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        replacementKey,
+        replacementS1,
+        candidateSources,
+      ),
+      [candidateSources[0]],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        replacementKey,
+        replacementS2,
+        candidateSources,
+      ),
+      [candidateSources[1]],
+      "same-length middle replacement must not reuse stale citation IDs",
+    );
+  }
+
+  // A partial citation marker longer than CITATION_SCAN_OVERLAP must still be
+  // included when its closing chunk arrives.
+  {
+    const longPartialState = createCitationScanState();
+    const longPartialBase =
+      "Intro text ".repeat(5) + "[S1," + " ".repeat(160);
+    advanceCitationScan(longPartialState, longPartialBase);
+    assert.deepEqual([...longPartialState.referencedIds], []);
+    advanceCitationScan(longPartialState, longPartialBase + "S2]");
+    assert.deepEqual(
+      [...longPartialState.referencedIds].sort(),
+      ["S1", "S2"],
+      "partial citation marker beyond the overlap window extends the rescan boundary",
+    );
+  }
+
+  assert.doesNotMatch(
+    messageList,
+    /const lastAssistantId = props\.messages\.at\(-1\)\?\.id;/,
+    "ChatMessageList must not infer streaming state from the last assistant message",
+  );
+  assert.match(
+    messageList,
+    /const isStreamingThis =\s*props\.busy &&\s*m\.role === "assistant" &&\s*m\.id === props\.streamingMessageId;/,
+    "ChatMessageList streams only the explicitly tracked streaming message id",
+  );
+  assert.match(
+    desk,
+    /const \[streamingAssistantId, setStreamingAssistantId\] = useState<[\s\S]*?>\(null\);/,
+    "ChatDesk tracks the active streaming assistant id explicitly",
+  );
+  assert.match(
+    desk,
+    /streamingMessageId=\{streamingAssistantId\}/,
+    "ChatDesk passes the active streaming assistant id to ChatMessageList",
+  );
+  assert.match(
+    desk,
+    /if \(event === "start"\) \{[\s\S]{0,220}setStreamingAssistantId\(d\.assistantId\);/,
+    "ChatDesk sets the streaming assistant id on the stream start event",
+  );
+  assert.match(
+    desk,
+    /if \(event === "error" \|\| event === "done"\) \{[\s\S]{0,160}setStreamingAssistantId\(null\);/,
+    "ChatDesk clears the streaming assistant id on done or error events",
+  );
+  assert.match(
+    desk,
+    /setBusy\(false\);\s*setStreamingAssistantId\(null\);\s*setStatus\(""\);/,
+    "ChatDesk clears the streaming assistant id on every stream completion or abort",
+  );
+
+  // Verify hiddenCheckpoints uses visibleMessageIdKey + Set<string> (not nested .some()).
+  assert.match(
+    messageList,
+    /const visibleMessageIdKey = props\.messages\.map\(\(m\) => m\.id\)\.join\("\\0"\);/,
+    "ChatMessageList derives a stable message-ID key independent of streaming text",
+  );
+  assert.match(
+    messageList,
+    /const hiddenCheckpoints = useMemo\([\s\S]*?!visibleMessageIds\.has\(c\.messageId\)[\s\S]*?\[props\.checkpoints, visibleMessageIds\]/,
+    "hiddenCheckpoints uses Set.has() and depends only on checkpoints and visibleMessageIds",
+  );
+}
+
 // 9. Stop flushes stream buffers locally without calling open(), and status badges render.
 const stopStart = desk.indexOf("const stop = () => {");
 const stopEnd = desk.indexOf("const togglePin", stopStart);
@@ -1246,7 +1703,52 @@ assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame
 assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
 assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
 assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.match(
+  stopBody,
+  /\.finally\(\(\) => \{\s*if \(mountedRef\.current\) void refresh\(\);\s*\}\)/,
+  "stop() refreshes sidebar history after DELETE settles when mounted",
+);
+assert.match(
+  stopBody,
+  /else if \(threadId && mountedRef\.current\) \{\s*void refresh\(\);\s*\}/,
+  "stop() refreshes sidebar history directly when runId is absent",
+);
 assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+// 9b. executeSend inserts newly created threads into sidebar state when search is empty.
+const createThreadStart = desk.indexOf('api<CreateThreadResponse>("/threads"');
+const createThreadEnd = desk.indexOf("const threadId = pending.threadId;", createThreadStart);
+assert.ok(createThreadStart > 0 && createThreadEnd > createThreadStart);
+const createThreadBody = desk.slice(createThreadStart, createThreadEnd);
+assert.match(
+  createThreadBody,
+  /if \(!searchRef\.current\.trim\(\)\) \{\s*setThreads\(\(prev\) => upsertThread\(prev, created\)\);\s*\}/,
+  "executeSend upserts newly created thread into sidebar state when search filter is empty",
+);
+
+// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
+const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
+assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
+const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
+assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
+assert.match(cancelEditBody, /markDraftEdited\(\);/);
+assert.match(cancelEditBody, /setEditing\(null\);/);
+assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
+assert.match(cancelEditBody, /setText\(""\);/);
+for (const forbidden of [
+  "clearDraftFor",
+  "setFiles",
+  "setSelectedAttachments",
+  "setSkillIds",
+  "setSourceIds",
+  "setEvidenceOnly",
+]) {
+  assert.ok(
+    !cancelEditBody.includes(forbidden),
+    `onCancelEdit must not call ${forbidden}`,
+  );
+}
 
 const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
 const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
@@ -1321,6 +1823,570 @@ assert.match(
   /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
   "virtual ChatMarkdown SSR module uses the shared fallback stub code",
 );
+
+// 10. Thread-fetch cancellation guards, loading states, and dialog retry states.
+assert.equal(
+  isAbortError(new DOMException("Aborted", "AbortError")),
+  true,
+  "DOMException AbortError is detected",
+);
+assert.equal(
+  isAbortError(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+  true,
+  "Error with name AbortError is detected",
+);
+assert.equal(isAbortError(new Error("Network failed")), false);
+assert.equal(isAbortError(null), false);
+
+const noop = () => {};
+const noopAsync = async () => {};
+
+const skillsLoadingMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "loading",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsLoadingMarkup, /Loading custom skills…/);
+assert.match(skillsLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  skillsLoadingMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy while loading",
+);
+
+const skillsErrorMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "error",
+    error: "Could not reach skills service.",
+    onRetry: noop,
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsErrorMarkup, /role="alert"/);
+assert.match(skillsErrorMarkup, /Could not reach skills service\./);
+assert.match(skillsErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  skillsErrorMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy on error",
+);
+
+const skillsEmptyMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "ready",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsEmptyMarkup, /No custom skills yet\./);
+
+const sourcesLoadingMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "loading",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesLoadingMarkup, /Loading course materials…/);
+assert.match(sourcesLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  sourcesLoadingMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy while loading",
+);
+
+const sourcesErrorMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "error",
+    error: "Could not reach course materials.",
+    onRetry: noop,
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesErrorMarkup, /role="alert"/);
+assert.match(sourcesErrorMarkup, /Could not reach course materials\./);
+assert.match(sourcesErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  sourcesErrorMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy on error",
+);
+
+const sourcesEmptyMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesEmptyMarkup, /No course materials available\./);
+
+const sidebarLoadingMarkup = renderToStaticMarkup(
+  createElement(ChatSidebar, {
+    busy: false,
+    loadingThreads: false,
+    loadingThreadId: "t2",
+    open: true,
+    mobileOpen: false,
+    onClose: noop,
+    threads: [
+      { id: "t1", title: "Thread A", updatedAt: "1" },
+      { id: "t2", title: "Thread B", updatedAt: "2" },
+    ],
+    currentId: "t1",
+    search: "",
+    onSearchChange: noop,
+    onNewChat: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onRequestRename: noop,
+    onRequestDelete: noop,
+    owner: false,
+    models: [],
+    onOpenModelStatus: noop,
+  }),
+);
+assert.match(sidebarLoadingMarkup, /chat-thread-row is-loading/);
+assert.match(sidebarLoadingMarkup, /aria-busy="true"/);
+assert.match(sidebarLoadingMarkup, /Loading chat…/);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-new-btn"[^>]*disabled/,
+  "New chat remains clickable while a thread fetch is loading",
+);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-thread-open"[^>]*disabled/,
+  "Thread buttons remain clickable while a thread fetch is loading",
+);
+
+const openStart = desk.indexOf("const open = async (");
+const openEnd = desk.indexOf("useEffect(() => {\n    openRef.current = open;", openStart);
+assert.ok(openStart > 0 && openEnd > openStart);
+const openBody = desk.slice(openStart, openEnd);
+assert.match(openBody, /threadLoadAbortRef\.current\?\.abort\(\)/);
+assert.match(openBody, /const controller = new AbortController\(\)/);
+assert.match(openBody, /const seq = \+\+threadLoadSeqRef\.current/);
+assert.match(openBody, /signal:\s*controller\.signal/);
+assert.match(openBody, /seq !== threadLoadSeqRef\.current/);
+assert.match(openBody, /isAbortError\(e\)/);
+assert.match(openBody, /setLoadingThreadId\(switching \? id : null\)/);
+
+const createStart = desk.indexOf("const create = (archived?: string) => {");
+const createEnd = desk.indexOf("const executeSend = async", createStart);
+assert.ok(createStart > 0 && createEnd > createStart);
+const createBody = desk.slice(createStart, createEnd);
+assert.match(
+  createBody,
+  /invalidateThreadLoad\(\)/,
+  "create() cancels any pending thread fetch",
+);
+
+const retryInitialStart = desk.indexOf("const retryInitial = async () => {");
+const retryInitialEnd = desk.indexOf("useEffect(() => {\n    retryInitialRef.current = retryInitial;", retryInitialStart);
+assert.ok(retryInitialStart > 0 && retryInitialEnd > retryInitialStart);
+const retryInitialBody = desk.slice(retryInitialStart, retryInitialEnd);
+assert.match(
+  retryInitialBody,
+  /sourcesStatusRef\.current === "error"[\s\S]*?loadSources\(\)/,
+  "retryInitial() retries failed /sources loads",
+);
+assert.match(
+  retryInitialBody,
+  /skillsStatusRef\.current === "error"[\s\S]*?loadSkills\(\)/,
+  "retryInitial() retries failed /skills loads",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SourcesResponse>\("\/sources"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /sources errors",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SkillsResponse>\("\/skills"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /skills errors",
+);
+assert.match(
+  messageList,
+  /props\.loadingThread \?[\s\S]*?chat-thread-loading[\s\S]*?role="status"[\s\S]*?Loading chat…/,
+  "ChatMessageList renders an accessible loading state while switching threads",
+);
+// 10. Prepend scroll anchor restoration and stale/empty older-page guards.
+const anchor = {
+  scrollHeight: 1200,
+  scrollTop: 48,
+  firstId: "m10",
+  lastId: "m20",
+};
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: true,
+  }),
+  { action: "keep" },
+  "in-flight load keeps pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 1448 },
+  "prepended messages shift scrollTop by scrollHeight delta",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: { scrollHeight: 400, scrollTop: 0, firstId: "m10", lastId: "m20" },
+    firstId: "m9",
+    lastId: "m20",
+    scrollHeight: 360,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 0 },
+  "short byte-capped prepend clamps restored scrollTop at 0",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: false,
+  }),
+  { action: "clear" },
+  "empty or failed older-page load clears pending anchor without scrolling",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "t2-m1",
+    lastId: "t2-m5",
+    scrollHeight: 900,
+    loadingOlder: true,
+  }),
+  { action: "clear" },
+  "thread switch or appended message discards pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: null,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "keep" },
+  "no-op when no prepend anchor is pending",
+);
+
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 12,
+  }),
+  "prepend",
+  "matching thread with older messages prepends",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 0,
+  }),
+  "metadata-only",
+  "empty older page skips setMessages while updating older metadata",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-b",
+    incomingCount: 12,
+  }),
+  "ignore",
+  "stale older page after thread switch is ignored",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: undefined,
+    incomingCount: 5,
+  }),
+  "ignore",
+  "stale older page after clearing active thread is ignored",
+);
+
+const chatCss = read("components/chat/chat.css");
+assert.match(
+  chatCss,
+  /\.chat-scroll-region\s*\{[^}]*overflow-anchor:\s*none;/,
+  ".chat-scroll-region disables native browser scroll anchoring",
+);
+assert.match(
+  messageList,
+  /useLayoutEffect/,
+  "ChatMessageList imports useLayoutEffect for synchronous scroll restoration",
+);
+assert.match(
+  messageList,
+  /resolvePrependScrollAnchor\(/,
+  "ChatMessageList restores prepend scroll offset via resolvePrependScrollAnchor",
+);
+assert.match(
+  messageList,
+  /following\.current = false;/,
+  "ChatMessageList disables auto-follow when loading earlier messages",
+);
+assert.match(
+  desk,
+  /decideOlderMessagesPage\(/,
+  "ChatDesk guards older-message prepends against stale threads and empty pages",
+);
+
+// 11. Local markdown error boundary, inline fallback guardrails, preload rejection safety, and retry recovery.
+assert.match(
+  lazyMarkdown,
+  /import\("\.\/ChatMarkdown"\)/,
+  "LazyChatMarkdown must keep dynamic import('./ChatMarkdown') for the Vite SSR stub plugin",
+);
+assert.match(
+  lazyMarkdown,
+  /<MarkdownErrorBoundary fallback=\{fallback\} allowRetry=\{!props\.inline\}>/,
+  "ChatMarkdown wraps Suspense in MarkdownErrorBoundary with retry disabled for inline contexts",
+);
+assert.match(
+  lazyMarkdown,
+  /<MarkdownErrorBoundary fallback=\{fallback\} allowRetry=\{false\}>/,
+  "QuizText wraps Suspense in MarkdownErrorBoundary with retry disabled",
+);
+assert.match(
+  messageList,
+  /void preloadChatMarkdown\(\)\.catch\(\(\) => \{\}\);/,
+  "ChatMessageList guards background preloadChatMarkdown against unhandled rejections",
+);
+
+// Verify error boundary degraded markup for block vs inline contexts.
+// Simulate a chunk-load failure so retry is available for the block fallback.
+__setChatMarkdownLoaderForTests(async () => {
+  throw new Error("Simulated markdown chunk failure");
+});
+await preloadChatMarkdown();
+const chunkFailureState = MarkdownErrorBoundary.getDerivedStateFromError();
+__setChatMarkdownLoaderForTests(null);
+assert.equal(
+  chunkFailureState.canRetry,
+  true,
+  "chunk-load failures expose the Retry formatting control",
+);
+assert.equal(
+  chunkFailureState.statusMessage,
+  "",
+  "getDerivedStateFromError clears stale status before re-announcing",
+);
+
+const blockBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Line 1\nLine 2",
+    inline: false,
+    className: "chat-markdown",
+  }),
+  allowRetry: true,
+  children: createElement("div", null, "rich"),
+});
+Object.assign(blockBoundary.state, chunkFailureState);
+const blockDegradedHtml = renderToStaticMarkup(
+  blockBoundary.render() as React.ReactElement,
+);
+assert.match(
+  blockDegradedHtml,
+  /<div class="chat-markdown" style="white-space:pre-wrap">Line 1\nLine 2<\/div>/,
+  "block error fallback preserves plain-text pre-wrap layout",
+);
+assert.match(
+  blockDegradedHtml,
+  /<button[^>]*class="chat-markdown-retry-btn"[^>]*>Retry formatting<\/button>/,
+  "block error fallback renders an accessible inline Retry formatting button",
+);
+assert.match(
+  blockDegradedHtml,
+  /role="status"[^>]*aria-live="polite"/,
+  "block error fallback includes a polite status announcer",
+);
+
+// Render errors after the module has loaded must not advertise a futile retry.
+const renderErrorBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Broken **markdown**",
+    inline: false,
+    className: "chat-markdown",
+  }),
+  allowRetry: true,
+  children: createElement("div", null, "rich"),
+});
+Object.assign(
+  renderErrorBoundary.state,
+  MarkdownErrorBoundary.getDerivedStateFromError(),
+);
+const renderErrorHtml = renderToStaticMarkup(
+  renderErrorBoundary.render() as React.ReactElement,
+);
+assert.match(
+  renderErrorHtml,
+  /Rich formatting unavailable\./,
+  "render errors show the unavailable notice",
+);
+assert.doesNotMatch(
+  renderErrorHtml,
+  /chat-markdown-retry-btn/,
+  "render errors after module load hide the futile Retry formatting button",
+);
+
+const inlineBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Flashcard front",
+    inline: true,
+    className: "chat-inline",
+  }),
+  allowRetry: false,
+  children: createElement("span", null, "rich"),
+});
+Object.assign(inlineBoundary.state, MarkdownErrorBoundary.getDerivedStateFromError());
+const inlineDegradedHtml = renderToStaticMarkup(
+  inlineBoundary.render() as React.ReactElement,
+);
+assert.equal(
+  inlineDegradedHtml,
+  '<span class="chat-inline">Flashcard front</span>',
+  "inline error fallback renders plain span without nested buttons",
+);
+assert.doesNotMatch(
+  inlineDegradedHtml,
+  /<button\b/i,
+  "inline error fallback must never render interactive buttons inside summary/legend/label",
+);
+
+// Verify preloadChatMarkdown suppresses unhandled rejections and allows subsequent retry recovery.
+async function verifyLazyMarkdownRetryRecovery() {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    let attempts = 0;
+    const mockRichModule = {
+      ChatMarkdown: ({ text }: { text: string }) =>
+        createElement("div", { className: "rich-md-recovered" }, `RICH:${text}`),
+      QuizText: ({ text }: { text: string }) =>
+        createElement("span", { className: "rich-quiz-recovered" }, `QUIZ:${text}`),
+    } as unknown as typeof import("../components/chat/ChatMarkdown");
+
+    __setChatMarkdownLoaderForTests(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Simulated chunk network failure");
+      }
+      return mockRichModule;
+    });
+
+    const firstAttempt = await preloadChatMarkdown();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      firstAttempt,
+      null,
+      "preloadChatMarkdown returns null instead of rejecting on chunk failure",
+    );
+    assert.equal(
+      unhandled.length,
+      0,
+      "preloadChatMarkdown produces zero unhandled promise rejections on chunk failure",
+    );
+
+    const secondAttempt = await preloadChatMarkdown();
+    assert.equal(
+      attempts,
+      2,
+      "subsequent load after chunk failure re-attempts the dynamic import",
+    );
+    assert.equal(
+      secondAttempt,
+      mockRichModule,
+      "subsequent load resolves the recovered markdown module",
+    );
+
+    const recoveredBlockHtml = renderToStaticMarkup(
+      createElement(LazyChatMarkdown, { text: "**Recovered**" }),
+    );
+    assert.equal(
+      recoveredBlockHtml,
+      '<div class="rich-md-recovered">RICH:**Recovered**</div>',
+      "ChatMarkdown renders rich markdown after recovery",
+    );
+
+    const recoveredQuizHtml = renderToStaticMarkup(
+      createElement(LazyQuizText, { text: "$t_{1/2}$" }),
+    );
+    assert.equal(
+      recoveredQuizHtml,
+      '<span class="rich-quiz-recovered">QUIZ:$t_{1/2}$</span>',
+      "QuizText renders rich math after recovery",
+    );
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    __setChatMarkdownLoaderForTests(null);
+  }
+}
+
+await verifyLazyMarkdownRetryRecovery();
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, and auth recovery assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, and markdown error boundary assertions passed.",
 );

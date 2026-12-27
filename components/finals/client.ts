@@ -66,19 +66,33 @@ export async function postData<T>(course: string, body: Record<string, unknown>,
   return readData(response);
 }
 
-export async function readData<T>(response: Response): Promise<T> {
+export type ReadDataMessages = {
+  unreadable?: string;
+  nonJsonError?: string;
+  fallback?: string;
+};
+
+export async function readData<T>(response: Response, messages?: ReadDataMessages): Promise<T> {
   let value: unknown;
   try { value = await response.json(); }
   catch {
     const retryable = response.status >= 500 || [408, 429].includes(response.status) ||
       !response.headers.get("content-type")?.toLowerCase().includes("application/json");
-    throw requestError(response.ok ? "The app returned an unreadable response. Try again." : "Sign in or reload the page to continue.",
-      response.status, retryable);
+    throw requestError(
+      response.ok
+        ? (messages?.unreadable ?? "The app returned an unreadable response. Try again.")
+        : (messages?.nonJsonError ?? "Sign in or reload the page to continue."),
+      response.status,
+      retryable,
+    );
   }
   if (!response.ok) {
     const detail = value && typeof value === "object" && "error" in value && typeof value.error === "string" ? value.error : "";
-    throw requestError(detail || "This request couldn’t be completed. Try again.",
-      response.status, response.status >= 500 || [408, 429].includes(response.status));
+    throw requestError(
+      detail || (messages?.fallback ?? "This request couldn’t be completed. Try again."),
+      response.status,
+      response.status >= 500 || [408, 429].includes(response.status),
+    );
   }
   return value as T;
 }
