@@ -15,6 +15,7 @@ export const CHAT_RUN_LEASE_MS = 125_000;
 export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const GUEST_CHAT_OWNER_LIKE = "tutor:%:guest:%";
 export const REPORT_RETENTION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+export const CORPUS_SNAPSHOT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 // Keep each cron invocation safely below Cloudflare's 50 subrequest free-tier cap.
 export const SAFE_SUBREQUEST_BUDGET = 45;
 // The catalog fallback loader performs two Supabase queries in parallel.
@@ -293,6 +294,12 @@ export function activeFinalsSnapshotKey(course: string, revision: string): strin
 
 export function isCorpusSnapshotKey(key: string): boolean {
   return SNAPSHOT_KEY_PATTERN.test(key);
+}
+
+function corpusSnapshotCoursePrefix(key: string): string | null {
+  if (!isCorpusSnapshotKey(key)) return null;
+  const secondSlash = key.indexOf("/", FINALS_R2_PREFIX.length);
+  return secondSlash > FINALS_R2_PREFIX.length ? key.slice(0, secondSlash + 1) : null;
 }
 
 export function buildActiveFinalsPdfAllowlist(
@@ -1979,6 +1986,19 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
     return { deleted: 0, skippedReason: "empty_allowlist" };
   }
 
+  const requestedNow = options?.now ?? Date.now();
+  const nowIsFinite = Number.isFinite(requestedNow);
+  const now = nowIsFinite ? requestedNow : Date.now();
+  // Non-finite caller clocks must never bypass the snapshot age gate.
+  const snapshotCutoff = nowIsFinite
+    ? now - CORPUS_SNAPSHOT_RETENTION_GRACE_MS
+    : Number.NaN;
+  const verifiedSnapshotPrefixes = new Set<string>();
+  for (const snapshotKey of snapshots) {
+    const prefix = corpusSnapshotCoursePrefix(snapshotKey);
+    if (prefix) verifiedSnapshotPrefixes.add(prefix);
+  }
+
   const standaloneDb = !options?.cursorContext ? options?.db : undefined;
   const cursors = options?.cursorContext
     ? options.cursorContext.cursors
@@ -2034,11 +2054,19 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
       let hitDeleteCap = false;
       for (const object of listed.objects) {
         if (!object.key.startsWith(FINALS_R2_PREFIX)) continue;
-        // Corpus snapshots are content-addressed and may be written just before
-        // replace_corpus commits the new courses.revision. Never delete any
-        // corpus-*.json without a provably stale/retired artifact rule.
-        if (isCorpusSnapshotKey(object.key)) continue;
         if (snapshots.has(object.key) || allowlist.has(object.key)) continue;
+        if (isCorpusSnapshotKey(object.key)) {
+          // Corpus snapshots are content-addressed and may be written just before
+          // replace_corpus commits the new courses.revision. Only delete retired
+          // snapshots for courses with a verified active snapshot once they are
+          // older than CORPUS_SNAPSHOT_RETENTION_GRACE_MS.
+          const coursePrefix = corpusSnapshotCoursePrefix(object.key);
+          if (!coursePrefix || !verifiedSnapshotPrefixes.has(coursePrefix)) continue;
+          if (!Number.isFinite(snapshotCutoff)) continue;
+          if (!(object.uploaded instanceof Date)) continue;
+          const uploadedMs = object.uploaded.getTime();
+          if (!Number.isFinite(uploadedMs) || uploadedMs >= snapshotCutoff) continue;
+        }
         let protectedCourse = false;
         for (const prefix of protectedPrefixes) {
           if (object.key.startsWith(prefix)) {
@@ -2104,7 +2132,7 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
       await persistStorageGcCursors(
         standaloneDb,
         pendingUpdates,
-        options?.now ?? Date.now(),
+        now,
         dryRun,
         budget,
         logger,

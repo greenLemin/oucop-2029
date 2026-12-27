@@ -1,19 +1,69 @@
 import { initialPreferences, type Preferences } from "@/lib/chat/study";
 import type { Message } from "./types";
 
+export type EditDraftStash = {
+  text: string;
+  studyContext?: Message["studyContext"];
+};
+
 export type ThreadDraft = {
   text: string;
   files: File[];
   preferences: Preferences;
   studyContext?: Message["studyContext"];
   editing: string | null;
+  editStash?: EditDraftStash;
   skillIds: string[];
+  threadSkillIds?: string[];
   sourceIds: string[];
   evidenceOnly: boolean;
   selectedAttachments: string[];
 };
 
-export type StoredDraft = Omit<ThreadDraft, "files" | "editing">;
+export type StoredDraft = Omit<ThreadDraft, "files" | "editing" | "editStash">;
+
+export function beginEditDraft(
+  current: {
+    editing: string | null;
+    editStash?: EditDraftStash;
+    text: string;
+    studyContext?: Message["studyContext"];
+  },
+  message: Pick<Message, "id" | "text" | "studyContext">,
+): {
+  editing: string;
+  editStash: EditDraftStash;
+  text: string;
+  studyContext?: Message["studyContext"];
+} {
+  const editStash: EditDraftStash =
+    current.editing !== null
+      ? (current.editStash ?? { text: "", studyContext: undefined })
+      : {
+          text: current.text,
+          studyContext: current.studyContext,
+        };
+  return {
+    editing: message.id,
+    editStash,
+    text: message.text,
+    studyContext: message.studyContext,
+  };
+}
+
+export function cancelEditDraft(editStash?: EditDraftStash): {
+  editing: null;
+  editStash: undefined;
+  text: string;
+  studyContext?: Message["studyContext"];
+} {
+  return {
+    editing: null,
+    editStash: undefined,
+    text: editStash?.text ?? "",
+    studyContext: editStash?.studyContext,
+  };
+}
 
 export function draftKey(id?: string | null) {
   return id || "new";
@@ -35,7 +85,10 @@ export function hasDraftContent(d: ThreadDraft) {
       !isDefaultPreferences(d.preferences) ||
       d.studyContext ||
       d.editing ||
+      d.editStash?.text.trim() ||
+      d.editStash?.studyContext ||
       d.skillIds.length > 0 ||
+      (d.threadSkillIds?.length ?? 0) > 0 ||
       d.sourceIds.length > 0 ||
       d.evidenceOnly ||
       d.selectedAttachments.length > 0,
@@ -43,11 +96,18 @@ export function hasDraftContent(d: ThreadDraft) {
 }
 
 export function toStoredDraft(draft: ThreadDraft): StoredDraft {
+  const text = draft.editing ? (draft.editStash?.text ?? "") : draft.text;
+  const studyContext = draft.editing
+    ? draft.editStash?.studyContext
+    : draft.studyContext;
   return {
-    text: draft.text,
+    text,
     preferences: draft.preferences,
-    studyContext: draft.studyContext,
+    studyContext,
     skillIds: draft.skillIds,
+    ...(draft.threadSkillIds?.length
+      ? { threadSkillIds: draft.threadSkillIds }
+      : {}),
     sourceIds: draft.sourceIds,
     evidenceOnly: draft.evidenceOnly,
     selectedAttachments: draft.selectedAttachments,
@@ -96,6 +156,11 @@ export function restoreThreadDrafts(
     if (!parsed || typeof parsed !== "object") return next;
     for (const [key, draft] of Object.entries(parsed)) {
       if (draft && typeof draft.text === "string") {
+        const restoredThreadSkillIds = Array.isArray(draft.threadSkillIds)
+          ? draft.threadSkillIds.filter(
+              (item): item is string => typeof item === "string",
+            )
+          : [];
         next.set(key, {
           text: draft.text,
           files: [],
@@ -103,6 +168,9 @@ export function restoreThreadDrafts(
           studyContext: draft.studyContext,
           editing: null,
           skillIds: Array.isArray(draft.skillIds) ? draft.skillIds : [],
+          ...(restoredThreadSkillIds.length
+            ? { threadSkillIds: restoredThreadSkillIds }
+            : {}),
           sourceIds: Array.isArray(draft.sourceIds) ? draft.sourceIds : [],
           evidenceOnly: Boolean(draft.evidenceOnly),
           selectedAttachments: Array.isArray(draft.selectedAttachments)
