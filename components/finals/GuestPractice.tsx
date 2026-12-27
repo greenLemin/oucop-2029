@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 "use client";
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
@@ -292,6 +293,7 @@ export function GuestPractice({
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", async () => {
+        if (import.meta.env.SSR) return [];
         const { calculationDrill } = await import("@/lib/finals/calculation-templates");
         return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
       },
