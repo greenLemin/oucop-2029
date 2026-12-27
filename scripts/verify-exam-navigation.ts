@@ -15,6 +15,12 @@ import {
   MASTERY_THRESHOLD,
   accuracyTone,
 } from "../lib/finals/objectives-mastery";
+import {
+  FOCUS_RING_CLEARANCE_PX,
+  STICKY_CHROME_SKIP_SELECTOR,
+  computeFocusClearanceDelta,
+} from "../lib/finals/exam-focus-clearance";
+import { countStudyDeskBadge, type StudyItem } from "../lib/finals/study-items";
 
 // 1. Post-submit lifecycle: exit exam focus, switch title/tab to Review, and
 //    rewrite the URL to view=review while preserving review query context.
@@ -116,4 +122,125 @@ const workspaceSource = source("../components/finals/CourseWorkspace.tsx");
 assert.match(workspaceSource, /resolveCourseWorkspaceKind\(view, attempt\)/);
 assert.match(workspaceSource, /kind === "exam" && attempt/);
 
-console.log("Exam navigation, focus, objective tone, and CourseWorkspace checks passed.");
+// 7. Mobile Exam Focus focusin scroll clearance math (WCAG 2.2 SC 2.4.11).
+assert.equal(FOCUS_RING_CLEARANCE_PX >= 4, true, "clearance buffer covers 2px focus ring + 2px offset");
+assert.match(STICKY_CHROME_SKIP_SELECTOR, /\.site-header/);
+assert.match(STICKY_CHROME_SKIP_SELECTOR, /\.exam-status-bar/);
+assert.match(STICKY_CHROME_SKIP_SELECTOR, /\.question-controls/);
+assert.match(STICKY_CHROME_SKIP_SELECTOR, /dialog\[open\]/);
+
+// Top obstruction: Flag button at y=4 under a 68px sticky focus-header.
+const topDelta = computeFocusClearanceDelta({
+  targetRect: { top: 4, bottom: 48, width: 84, height: 44 },
+  viewportHeight: 844,
+  topObstructionBottom: 68,
+  bottomObstructionTop: 724,
+});
+assert.equal(topDelta, 4 - (68 + FOCUS_RING_CLEARANCE_PX), "scrolls up by minimal delta to clear top sticky header + focus ring");
+assert.equal(4 - topDelta >= 68 + FOCUS_RING_CLEARANCE_PX, true);
+
+// Bottom obstruction: Strike-through button at y=706..750 behind sticky .question-controls starting at y=720.
+const bottomDelta = computeFocusClearanceDelta({
+  targetRect: { top: 706, bottom: 750, width: 44, height: 44 },
+  viewportHeight: 844,
+  topObstructionBottom: 68,
+  bottomObstructionTop: 720,
+});
+assert.equal(bottomDelta, 750 - (720 - FOCUS_RING_CLEARANCE_PX), "scrolls down by minimal delta to clear sticky footer + focus ring");
+assert.equal(750 - bottomDelta <= 720 - FOCUS_RING_CLEARANCE_PX, true);
+
+// Already unobstructed control inside safe band: zero scroll.
+assert.equal(
+  computeFocusClearanceDelta({
+    targetRect: { top: 200, bottom: 260, width: 320, height: 60 },
+    viewportHeight: 844,
+    topObstructionBottom: 68,
+    bottomObstructionTop: 720,
+  }),
+  0,
+  "unobstructed control does not scroll",
+);
+
+// Tall control exceeding safe band: aligns top to safeTop without pushing top under header.
+const tallDelta = computeFocusClearanceDelta({
+  targetRect: { top: 150, bottom: 900, width: 350, height: 750 },
+  viewportHeight: 844,
+  topObstructionBottom: 68,
+  bottomObstructionTop: 720,
+});
+assert.equal(tallDelta, 150 - (68 + FOCUS_RING_CLEARANCE_PX), "tall element clamps scroll so top stays below sticky header");
+
+// Desktop non-sticky footer (bottomObstructionTop === viewportHeight): no false footer scroll.
+assert.equal(
+  computeFocusClearanceDelta({
+    targetRect: { top: 760, bottom: 820, width: 600, height: 60 },
+    viewportHeight: 900,
+    topObstructionBottom: 56,
+    bottomObstructionTop: 900,
+  }),
+  0,
+  "desktop viewport without sticky footer does not scroll visible lower controls",
+);
+
+// 8. Verify Exam.tsx wires focusin clearance + ResizeObserver re-attachment and Exam.module.css sizes .review-actions summary.
+assert.match(examSource, /document\.addEventListener\("focusin", handleFocusIn\)/);
+assert.match(examSource, /window\.scrollBy\(\{ top: delta, behavior: "instant" \}\)/);
+assert.match(examSource, /\[examFocusActive, attemptId, activeQuestionId, hasUnifiedHeader\]/);
+
+const examCss = source("../components/finals/Exam.module.css");
+assert.match(examCss, /\.review-actions summary[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\)/);
+
+// 9. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
+//    while excluding default plan records, notes, suspended/future cards, and deleted items.
+const now = 1_700_000_000_000;
+const planOnly: StudyItem[] = [
+  { id: "study-plan", kind: "plan", title: "Study plan", body: "", minutes: 20, updatedAt: now },
+];
+assert.equal(countStudyDeskBadge(planOnly, now), 0, "default plan record does not increment Study desk badge");
+
+const mixedDeskItems: StudyItem[] = [
+  ...planOnly,
+  { id: "card-due", kind: "card", title: "Due card", body: "Back", dueAt: now - 1000, updatedAt: now },
+  { id: "card-no-due", kind: "card", title: "Immediate card", body: "Back", updatedAt: now },
+  { id: "card-future", kind: "card", title: "Future card", body: "Back", dueAt: now + 60_000, updatedAt: now },
+  { id: "card-suspended", kind: "card", title: "Suspended card", body: "Back", dueAt: now - 1000, suspended: true, updatedAt: now },
+  { id: "guide-1", kind: "guide", title: "Saved guide", body: "Notes", updatedAt: now },
+  { id: "quiz-1", kind: "quiz", title: "Saved quiz", body: "Questions", updatedAt: now },
+  { id: "note-1", kind: "note", title: "Note", body: "Text", updatedAt: now },
+  { id: "guide-deleted", kind: "guide", title: "Deleted guide", body: "Gone", deleted: true, updatedAt: now },
+];
+assert.equal(
+  countStudyDeskBadge(mixedDeskItems, now),
+  4,
+  "badge counts due non-suspended cards (2) plus saved guide (1) and quiz (1)",
+);
+assert.equal(
+  countStudyDeskBadge([{ id: "guide-only", kind: "guide", title: "Guide", body: "Body", updatedAt: now }], now),
+  1,
+  "saving a guide with 0 due flashcards produces badge count 1",
+);
+
+// 10. Verify aligned review handoffs, desk badge wiring, and labels across components.
+const chatDeskSource = source("../components/chat/ChatDesk.tsx");
+assert.match(chatDeskSource, /review:\s*courseHref \+ "\?view=review&section=desk"/);
+
+const studyOptionsSource = source("../components/chat/StudyOptions.tsx");
+assert.match(studyOptionsSource, /<a href=\{library\.review\}>Saved in Study desk<\/a>/);
+
+const reviewNavSource = source("../components/finals/ReviewNavigation.tsx");
+assert.match(reviewNavSource, /setSection\(s === "desk" \|\| s === "history" \|\| s === "objectives" \? s : "queue"\)/);
+
+const reviewSource = source("../components/finals/Review.tsx");
+assert.match(reviewSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
+assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
+
+const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
+assert.match(guestPracticeSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
+assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
+
+assert.match(examSource, /href=\{tutor \+ "&focus=plan"\}[^>]*>Ask Tutor for study plan<\/a>/);
+
+const chatSidebarSource = source("../components/chat/ChatSidebar.tsx");
+assert.match(chatSidebarSource, /\{backHref \? "Back to course" : "Courses"\}/);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, CourseWorkspace, and review handoff checks passed.");

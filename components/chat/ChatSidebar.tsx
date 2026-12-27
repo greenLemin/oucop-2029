@@ -113,7 +113,7 @@ export function ChatSidebar({
             /* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */
             <a href={backHref ?? "/"} className="chat-back">
               <ArrowLeft size={16} aria-hidden="true" />
-              <span>{backHref ? "Back to course" : "Study desk"}</span>
+              <span>{backHref ? "Back to course" : "Courses"}</span>
             </a>
           )}
           <button

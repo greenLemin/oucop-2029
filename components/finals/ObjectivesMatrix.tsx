@@ -157,7 +157,7 @@ export function ObjectivesMatrix({
         {showStudyPlan && (
           <a
             className={styles.studyPlanLink}
-            href={`${coursePath}?view=review&section=desk`}
+            href={`${coursePath}?view=review&section=desk&desk=plan`}
             onClick={(event) => {
               if (!onOpenStudyDesk || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
               event.preventDefault();
@@ -251,7 +251,7 @@ export function ObjectivesMatrix({
                   type="button"
                   className={styles.topicTrigger}
                   aria-expanded={isOpen}
-                  aria-controls={contentId}
+                  aria-controls={isOpen ? contentId : undefined}
                   onClick={() => toggleTopic(group.topic, isOpen)}
                 >
                   <span className={styles.topicTitleWrap}>

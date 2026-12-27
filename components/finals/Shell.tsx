@@ -130,7 +130,7 @@ function OwnerToolsMenu({
         className="app-popover app-popover-menu"
         data-placement="bottom"
         data-align="end"
-        aria-label="Owner tools"
+        aria-label="Owner tools menu"
       >
         <div className="app-popover-heading">Owner tools</div>
         {showCourseSetup && (
@@ -162,7 +162,7 @@ export function OwnerToolsNav({
   current: "course-files" | "question-reports";
 }) {
   return (
-    <nav className="course-nav owner-settings-nav" aria-label="Owner tools">
+    <nav className="course-nav owner-settings-nav" aria-label="Owner settings sections">
       <a
         href="/settings/course-files"
         aria-current={current === "course-files" ? "page" : undefined}

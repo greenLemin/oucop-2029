@@ -155,8 +155,9 @@ try {
   emptyAfterProposalCount = 1;
   const partialSettings = { total: 5, multipleChoice: 5, calculations: 0, mode: "study",
     focus: { kind: "objectives", ids: [hybridData.objectives[0].id] } };
+  const partialId = crypto.randomUUID();
   const partialCreate = await post(guestEndpoint(hybridCourse), {
-    action: "create", id: crypto.randomUUID(), title: "Source-limited guest exam", settings: partialSettings,
+    action: "create", id: partialId, title: "Source-limited guest exam", settings: partialSettings,
   }, { status: 201 });
   const partialCookie = cookieFrom(partialCreate.response);
   let partialContinuation = partialCreate.body.continuation;
@@ -173,12 +174,20 @@ try {
   }
   const acceptedGuestPartial = await post(guestEndpoint(hybridCourse), {
     action: "shorten", continuation: partialContinuation,
-  }, { cookie: partialCookie, status: 201 });
+  }, { cookie: partialCookie, status: 200 });
+  assert.equal(acceptedGuestPartial.body.id, partialId, "Keeping a guest partial exam must preserve the original draft ID");
   assert.equal(acceptedGuestPartial.body.build.status, "ready");
   assert.equal(acceptedGuestPartial.body.build.readyCount, 1);
   assert.equal(acceptedGuestPartial.body.build.settings.total, 1);
+  assert.equal(acceptedGuestPartial.body.build.issue, null);
+  assert.equal(acceptedGuestPartial.body.build.pause, undefined);
   const guestPartialArtifact = JSON.parse(Buffer.from(acceptedGuestPartial.body.artifact.split(".")[0], "base64url").toString("utf8"));
+  assert.equal(guestPartialArtifact.id, partialId);
+  assert.equal(guestPartialArtifact.title, "Source-limited guest exam");
   assert.equal(guestPartialArtifact.questions.length, 1);
+  const remainingPartialSteps = await db.prepare("SELECT COUNT(*) AS total FROM finals_guest_steps WHERE build_id=?")
+    .bind(partialId).first();
+  assert.equal(Number(remainingPartialSteps?.total ?? 0), 0, "Finalizing a guest partial exam must clear pending step rows");
   emptyAfterProposalCount = Number.POSITIVE_INFINITY;
   proposalCallsByObjective.clear();
 
