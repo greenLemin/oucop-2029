@@ -1,6 +1,9 @@
-import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
 import { resolveTargetUrl } from "../lib/smoke-config.mjs";
+import {
+  createAuthClient,
+  createPostgrestClient,
+} from "./supabase-clients.mjs";
 import { verificationTarget } from "./verification-target.mjs";
 
 const base = verificationTarget(resolveTargetUrl({ mode: "mutating" }));
@@ -10,8 +13,14 @@ const {
   SUPABASE_PUBLISHABLE_KEY: pub,
 } = process.env;
 assert.equal(url, "https://yeixenfglbqgzbyxfsoe.supabase.co");
-const db = createClient(url, key),
-  anon = createClient(url, pub);
+const rest = createPostgrestClient(url, key),
+  auth = createAuthClient(url, key),
+  db = {
+    from: rest.from.bind(rest),
+    rpc: rest.rpc.bind(rest),
+    auth,
+  },
+  anon = createPostgrestClient(url, pub);
 const email = "migration-" + crypto.randomUUID() + "@example.com",
   password = crypto.randomUUID() + "A3!";
 const {
