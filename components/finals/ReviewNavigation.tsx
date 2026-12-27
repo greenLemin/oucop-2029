@@ -13,10 +13,11 @@ export function useReviewNavigation() {
   useEffect(() => {
     const restore = () => {
       const params = new URLSearchParams(location.search);
-      const s = params.get("section"), f = params.get("filter"), d = params.get("desk");
+      const rawSection = params.get("section"), f = params.get("filter"), d = params.get("desk");
+      const s = rawSection === "plan" ? "desk" : rawSection;
       setSection(s === "desk" || s === "history" || s === "objectives" ? s : "queue");
       setFilter(f === "missed" || f === "flagged" || f === "due" || f === "unsure" ? f : "all");
-      setDeskIntent(s === "desk" && d === "plan" ? "plan" : undefined);
+      setDeskIntent(rawSection === "plan" || (s === "desk" && d === "plan") ? "plan" : undefined);
     };
     restore(); window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);

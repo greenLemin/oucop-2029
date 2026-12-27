@@ -30,12 +30,39 @@ function isCloudflareWorkers(): boolean {
   );
 }
 
+export const SUPABASE_FETCH_TIMEOUT_MS = 15_000;
+export const SUPABASE_AUTH_TIMEOUT_MS = 5_000;
+
+function isAbortOrTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function composeSupabaseSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): AbortSignal | undefined {
+  const timeoutSignal =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  if (callerSignal && timeoutSignal) {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal ?? timeoutSignal;
+}
+
 export function supabaseFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  timeoutMs = SUPABASE_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
+  const callerSignal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const signal = composeSupabaseSignal(callerSignal, timeoutMs);
   if (!isCloudflareWorkers()) {
-    return trackedFetch(input, init);
+    return trackedFetch(input, { ...init, signal });
   }
   const headers = new Headers(
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
@@ -43,8 +70,37 @@ export function supabaseFetch(
   if (!headers.has("Accept-Encoding")) {
     headers.set("Accept-Encoding", "gzip");
   }
-  return trackedFetch(input, { ...init, headers });
+  return trackedFetch(input, { ...init, headers, signal });
 }
+
+export async function supabaseAuthFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = SUPABASE_AUTH_TIMEOUT_MS,
+): Promise<Response> {
+  const callerSignal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  try {
+    return await supabaseFetch(input, init, timeoutMs);
+  } catch (error) {
+    // AuthClient.refreshSession retries AuthRetryableFetchError (thrown when
+    // fetch rejects) with exponential backoff for up to 30s. Converting a
+    // timeout rejection into HTTP 408 stops retry backoff immediately while
+    // preserving isAuthOutageError(error) === true.
+    if (!callerSignal?.aborted && isAbortOrTimeoutError(error)) {
+      return new Response(
+        JSON.stringify({ message: "Auth request timed out" }),
+        {
+          status: 408,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+    throw error;
+  }
+}
+
+supabaseFetch.auth = supabaseAuthFetch;
 
 function createDatabaseClient(url: string, key: string) {
   const baseUrl = normalizeSupabaseBaseUrl(url);
@@ -60,7 +116,7 @@ function createDatabaseClient(url: string, key: string) {
   const auth = new AuthClient({
     url: `${baseUrl}/auth/v1`,
     headers,
-    fetch: supabaseFetch,
+    fetch: supabaseFetch.auth,
     persistSession: false,
     autoRefreshToken: false,
     detectSessionInUrl: false,
@@ -94,10 +150,21 @@ export function database() {
 
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
 export type BatchLock = { readonly lockKey: string };
-export type BatchItem = Statement | BatchLock;
+export type BatchGate = { readonly gate: Statement };
+export type BatchItem = Statement | BatchLock | BatchGate;
 
 function isBatchLock(item: BatchItem): item is BatchLock {
   return "lockKey" in item && typeof item.lockKey === "string";
+}
+
+function isBatchGate(item: BatchItem): item is BatchGate {
+  return (
+    "gate" in item &&
+    item.gate != null &&
+    typeof item.gate === "object" &&
+    "compile" in item.gate &&
+    typeof item.gate.compile === "function"
+  );
 }
 
 export class Statement {
@@ -161,14 +228,19 @@ async function batch<T = Record<string, unknown>>(
   if (!items.length) return [];
   const lockKeys: string[] = [];
   const compiled: ReturnType<Statement["compile"]>[] = [];
-  const lockIndices = new Set<number>();
+  const placeholderIndices = new Set<number>();
+  let compiledGate: ReturnType<Statement["compile"]> | undefined;
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (isBatchLock(item)) {
       const key = item.lockKey.trim();
       if (!key) throw Error("Study batch lock key must be non-empty");
       lockKeys.push(key);
-      lockIndices.add(i);
+      placeholderIndices.add(i);
+    } else if (isBatchGate(item)) {
+      if (compiledGate) throw Error("Study batch supports at most one gate");
+      compiledGate = item.gate.compile();
+      placeholderIndices.add(i);
     } else {
       compiled.push(item.compile());
     }
@@ -179,9 +251,13 @@ async function batch<T = Record<string, unknown>>(
   const payload: {
     statements: ReturnType<Statement["compile"]>[];
     lock_keys?: string[];
+    gate?: ReturnType<Statement["compile"]>;
   } = { statements: compiled };
   if (lockKeys.length) {
     payload.lock_keys = [...new Set(lockKeys)].sort();
+  }
+  if (compiledGate) {
+    payload.gate = compiledGate;
   }
   const { data, error } = await database().rpc("study_batch", payload);
   if (error) {
@@ -190,11 +266,11 @@ async function batch<T = Record<string, unknown>>(
     if (error.code) wrapped.code = error.code;
     throw wrapped;
   }
-  if (!lockIndices.size) return data;
+  if (!placeholderIndices.size) return data;
   const out: Result<T>[] = [];
   let dataIdx = 0;
   for (let i = 0; i < items.length; i += 1) {
-    if (lockIndices.has(i)) {
+    if (placeholderIndices.has(i)) {
       out.push({ results: [], meta: { changes: 0 }, success: true });
     } else {
       out.push(data[dataIdx++]);

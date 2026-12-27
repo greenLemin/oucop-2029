@@ -170,8 +170,15 @@ const stubEnv: {
   COURSE_PDFS: stubBucket,
 };
 
+let nextRpcError: { code: string; message: string } | null = null;
+
 const stubDatabase = {
   async rpc(name: string, args: Record<string, unknown>) {
+    if (nextRpcError) {
+      const error = nextRpcError;
+      nextRpcError = null;
+      return { data: null, error };
+    }
     if (name !== "admit_rate_scopes") {
       return { data: null, error: { code: "P0001", message: `Unsupported RPC: ${name}` } };
     }
@@ -277,7 +284,7 @@ const {
   deleteGuestStepResults,
   releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
-const { admitGuestStepClaim } = await import("../lib/finals/ai-admission");
+const { admitGuestStepClaim, admitRateScopes, positiveLimit } = await import("../lib/finals/ai-admission");
 const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
@@ -1517,6 +1524,45 @@ try {
     "missing-IP bucket enforces 20/day cap with HTTP 429 and daily Retry-After",
   );
   sqlite.exec("DELETE FROM finals_ai_rate_counters");
+
+  // 14. positiveLimit edge cases and admitRateScopes error forwarding.
+  assert.equal(positiveLimit(undefined, 15), 15, "undefined falls back");
+  assert.equal(positiveLimit("", 15), 15, "empty string falls back");
+  assert.equal(positiveLimit("0", 15), 15, "zero falls back");
+  assert.equal(positiveLimit("0.5", 15), 15, "fractional value < 1 falls back instead of returning 0");
+  assert.equal(positiveLimit("10.9", 15), 10, "fractional value >= 1 floors to integer");
+  assert.equal(positiveLimit("10abc", 15), 15, "trailing non-numeric text falls back");
+  assert.equal(positiveLimit("25", 15), 25, "valid positive integer string parses");
+  assert.equal(positiveLimit("-3", 15), 15, "negative number falls back");
+  assert.equal(positiveLimit("Infinity", 15), 15, "Infinity falls back");
+
+  nextRpcError = { code: "40001", message: "Simulated admit_rate_scopes RPC failure" };
+  const loggedErrors: unknown[][] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    loggedErrors.push(args);
+  };
+  try {
+    await assert.rejects(
+      () =>
+        admitRateScopes({
+          scopes: [{ scope_key: "test:error", limit: 1 }],
+          now: clock,
+          windowStart: clock,
+          expiresAt: clock + 60_000,
+        }),
+      (error: unknown) =>
+        error instanceof Error && error.message === "Simulated admit_rate_scopes RPC failure",
+      "admitRateScopes forwards RPC error message",
+    );
+  } finally {
+    console.error = origConsoleError;
+  }
+  assert.deepEqual(
+    loggedErrors,
+    [["admit_rate_scopes", "40001"]],
+    "admitRateScopes logs error.code before throwing",
+  );
 } finally {
   Date.now = realDateNow;
 }

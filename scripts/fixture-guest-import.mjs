@@ -39,12 +39,23 @@ function executeStatement(query, args = []) {
   return { results: [], meta: { changes: Number(info.changes ?? 0) }, success: true };
 }
 
-function runStudyBatch(statements) {
+function runStudyBatch(statements, gate = null) {
   if (statements.length > 500) throw new Error("Batch too large");
   const out = [];
   sqlite.exec("BEGIN");
   try {
-    for (const { query, args } of statements) out.push(executeStatement(query, args));
+    let gatePassed = true;
+    if (gate != null) {
+      const gateResult = executeStatement(gate.query, gate.args);
+      gatePassed = gateResult.results.length > 0;
+    }
+    for (const { query, args } of statements) {
+      if (!gatePassed && !/^\s*select\s/i.test(query)) {
+        out.push({ results: [], meta: { changes: 0 }, success: true });
+        continue;
+      }
+      out.push(executeStatement(query, args));
+    }
     sqlite.exec("COMMIT");
     return out;
   } catch (error) {
@@ -97,9 +108,9 @@ export async function createGuestStudyFixture() {
     async outboundService(request) {
       const url = new URL(request.url);
       if (url.pathname === "/rest/v1/rpc/study_batch") {
-        const { statements } = await request.json();
+        const { statements, gate = null } = await request.json();
         if (beforeStudyBatch) await beforeStudyBatch(statements);
-        return Response.json(runStudyBatch(statements));
+        return Response.json(runStudyBatch(statements, gate));
       }
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
         const { course_id: course, exam_version: version } = await request.json();
