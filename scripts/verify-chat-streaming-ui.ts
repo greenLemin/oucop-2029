@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { createElement } from "react";
+import { createElement, Fragment, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { StatusAnnouncer } from "../components/ui/status-announcer";
 import {
   ChatMarkdownFallback,
   QuizTextFallback,
@@ -2407,6 +2408,74 @@ assert.match(
   "block error fallback includes a polite status announcer",
 );
 
+// Verify MarkdownErrorBoundary keeps one StatusAnnouncer at the same Fragment child index across
+// initial, error, and recovery transitions so the DOM live region node never unmounts/remounts.
+{
+  const persistentBoundary = new MarkdownErrorBoundary({
+    fallback: createElement(ChatMarkdownFallback, {
+      text: "Line 1",
+      inline: false,
+      className: "chat-markdown",
+    }),
+    allowRetry: true,
+    children: createElement("div", { className: "rich" }, "rich"),
+  });
+
+  const assertPersistentAnnouncer = (expectedMessage: string, label: string) => {
+    const rendered = persistentBoundary.render();
+    assert.ok(isValidElement(rendered), `${label}: renders a React element`);
+    assert.equal(rendered.type, Fragment, `${label}: renders a stable Fragment wrapper`);
+    const children = (rendered.props as { children: unknown[] }).children;
+    assert.equal(children.length, 2, `${label}: Fragment keeps 2 positional children`);
+    const announcer = children[1];
+    assert.ok(isValidElement(announcer), `${label}: second child is a React element`);
+    assert.equal(
+      announcer.type,
+      StatusAnnouncer,
+      `${label}: second child is always StatusAnnouncer`,
+    );
+    assert.equal(
+      (announcer.props as { srOnly?: boolean; message?: string }).srOnly,
+      true,
+      `${label}: StatusAnnouncer is srOnly`,
+    );
+    assert.equal(
+      (announcer.props as { srOnly?: boolean; message?: string }).message,
+      expectedMessage,
+      `${label}: StatusAnnouncer message matches state`,
+    );
+  };
+
+  assertPersistentAnnouncer("", "initial mount");
+  Object.assign(persistentBoundary.state, {
+    hasError: true,
+    canRetry: true,
+    retrying: false,
+    retryFailed: false,
+    statusMessage: "Rich formatting unavailable. Showing plain text.",
+  });
+  assertPersistentAnnouncer(
+    "Rich formatting unavailable. Showing plain text.",
+    "degraded error state",
+  );
+  Object.assign(persistentBoundary.state, {
+    hasError: false,
+    canRetry: false,
+    retrying: false,
+    retryFailed: false,
+    statusMessage: "Rich formatting restored.",
+  });
+  assertPersistentAnnouncer("Rich formatting restored.", "recovered state");
+  const restoredHtml = renderToStaticMarkup(
+    persistentBoundary.render() as React.ReactElement,
+  );
+  assert.match(
+    restoredHtml,
+    /<span role="status" aria-live="polite" aria-atomic="true" class="sr-only">Rich formatting restored\.<\/span>/,
+    "recovered state populates the persistent live region with 'Rich formatting restored.'",
+  );
+}
+
 // Render errors after the module has loaded must not advertise a futile retry.
 const renderErrorBoundary = new MarkdownErrorBoundary({
   fallback: createElement(ChatMarkdownFallback, {
@@ -2513,8 +2582,8 @@ async function verifyLazyMarkdownRetryRecovery() {
     );
     assert.equal(
       recoveredBlockHtml,
-      '<div class="rich-md-recovered">RICH:**Recovered**</div>',
-      "ChatMarkdown renders rich markdown after recovery",
+      '<div class="rich-md-recovered">RICH:**Recovered**</div><span role="status" aria-live="polite" aria-atomic="true" class="sr-only"></span>',
+      "ChatMarkdown renders rich markdown with pre-mounted persistent StatusAnnouncer after recovery",
     );
 
     const recoveredQuizHtml = renderToStaticMarkup(

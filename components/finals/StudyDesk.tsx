@@ -24,7 +24,11 @@ import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
 import type { useStudy } from './useStudy';
-import { StatusAnnouncer } from '@/components/ui/status-announcer';
+import {
+  FilterStatusRegion,
+  StatusAnnouncer,
+  useFilterStatusAnnouncement,
+} from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
@@ -458,6 +462,14 @@ export default function StudyDesk({
           ),
     [effectiveNoteFilter, mistakeNotes],
   );
+  const mistakeFilterStatus = useFilterStatusAnnouncement({
+    count: filteredMistakeNotes.length,
+    singular: 'mistake note',
+    plural: 'mistake notes',
+    emptyMessage: 'No matching mistake notes.',
+    filterKey: effectiveNoteFilter,
+    enabled: mistakeNotes.length > 0,
+  });
   const priorities = useMemo(
     () => studyPriorities(coverage, misses, confidence, clock || undefined),
     [coverage, misses, confidence, clock],
@@ -854,6 +866,7 @@ export default function StudyDesk({
                     </button>
                   ))}
                 </div>
+                <FilterStatusRegion message={mistakeFilterStatus} />
                 <div className={styles.mistakeList}>
                   {filteredMistakeNotes.map(entry => {
                     const miss = missesByQuestionId.get(entry.questionId);

@@ -11,7 +11,21 @@ const read = (relPath: string) =>
   fs.readFileSync(path.join(root, relPath), "utf8");
 
 const styleStubHook = module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/navigation") {
+      return { url: "stub:next/navigation", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
   load(url, context, nextLoad) {
+    if (url === "stub:next/navigation") {
+      return {
+        format: "module",
+        source:
+          "export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} });",
+        shortCircuit: true,
+      };
+    }
     if (url.endsWith(".css")) {
       return {
         format: "module",
@@ -30,16 +44,25 @@ const importFromRoot = (relPath: string) =>
 let ObjectivesMatrix: typeof import("../components/finals/ObjectivesMatrix").ObjectivesMatrix;
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePicker;
+let Materials: typeof import("../components/finals/Materials").Materials;
+let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
+let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
 
 try {
-  const [objectivesMod, studyDeskMod, premadeMod] = await Promise.all([
+  const [objectivesMod, studyDeskMod, premadeMod, materialsMod, examBuilderMod, statusAnnouncerMod] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
     importFromRoot("components/finals/PremadePicker.tsx"),
+    importFromRoot("components/finals/Materials.tsx"),
+    importFromRoot("components/finals/ExamBuilderControls.tsx"),
+    importFromRoot("components/ui/status-announcer.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
   PremadePicker = premadeMod.PremadePicker;
+  Materials = materialsMod.Materials;
+  ExamBuilderControls = examBuilderMod.ExamBuilderControls;
+  formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
 } finally {
   styleStubHook.deregister();
 }
@@ -295,4 +318,179 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-console.log("All finals disclosure ARIA and exam card label checks passed.");
+// 5. WCAG 4.1.3: pre-mounted polite status live regions in Materials, ExamBuilderControls, and StudyDesk
+const politeStatusSpanRe = /<span\b[^>]*role="status"[^>]*>([\s\S]*?)<\/span>/g;
+function extractStatusRegions(html: string) {
+  return Array.from(html.matchAll(politeStatusSpanRe), (match) => {
+    const tag = match[0].slice(0, match[0].indexOf(">") + 1);
+    return {
+      tag,
+      role: getAttr(tag, "role"),
+      ariaLive: getAttr(tag, "aria-live"),
+      ariaAtomic: getAttr(tag, "aria-atomic"),
+      className: getAttr(tag, "class"),
+      text: match[1].trim(),
+    };
+  });
+}
+
+// 5a. formatFilterStatusMessage produces polite singular, plural, and empty status messages
+assert.equal(
+  formatFilterStatusMessage({ count: 1, singular: "PDF", plural: "PDFs" }),
+  "Showing 1 PDF.",
+);
+assert.equal(
+  formatFilterStatusMessage({ count: 4, singular: "PDF", plural: "PDFs" }),
+  "Showing 4 PDFs.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 0,
+    singular: "PDF",
+    plural: "PDFs",
+    emptyMessage: "No matching PDFs.",
+  }),
+  "No matching PDFs.",
+);
+
+// 5b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
+const materialsHtml = renderToStaticMarkup(
+  React.createElement(Materials, {
+    course: "pharmacokinetics",
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+      {
+        id: "doc-2",
+        title: "Renal Clearance Handout",
+        group: "Handouts",
+        kind: "handout",
+        pages: 8,
+      },
+    ],
+  }),
+);
+const materialsStatusRegions = extractStatusRegions(materialsHtml);
+assert.equal(
+  materialsStatusRegions.length,
+  2,
+  "Materials must pre-mount both PDF FilterStatusRegion and course text StatusAnnouncer on initial render",
+);
+for (const region of materialsStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "Materials live regions must be empty on initial mount");
+}
+const materialsSource = read("components/finals/Materials.tsx");
+assert.doesNotMatch(
+  materialsSource,
+  /<p\s+className="sr-only"\s+role="status">/,
+  "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
+);
+
+// 5c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
+const examBuilderHtml = renderToStaticMarkup(
+  React.createElement(ExamBuilderControls, {
+    course: "pharmacokinetics",
+    objectives: [
+      { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+      { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+    ],
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+    ],
+    scope: "all",
+    ids: [],
+    documentIds: [],
+    total: 15,
+    calculations: 3,
+    difficulty: "mixed",
+    limit: 50,
+    showCalculations: true,
+    onScopeChange: () => {},
+    onToggleId: () => {},
+    onToggleDocument: () => {},
+    onClearFilters: () => {},
+    onTotalChange: () => {},
+    onCalculationsChange: () => {},
+    onDifficultyChange: () => {},
+  }),
+);
+const examBuilderStatusRegions = extractStatusRegions(examBuilderHtml);
+assert.equal(
+  examBuilderStatusRegions.length,
+  2,
+  "ExamBuilderControls must pre-mount both focus and teaching material FilterStatusRegion nodes",
+);
+for (const region of examBuilderStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "ExamBuilderControls live regions must be empty on initial mount");
+}
+
+// 5d. StudyDesk pre-mounts an empty FilterStatusRegion in the Mistake notes section
+const studyDeskWithNotesHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    study: {
+      items: [
+        {
+          id: "mistake:q-1",
+          kind: "note",
+          title: "Vancomycin trough timing",
+          body: "Draw 30 minutes before fourth dose.",
+          category: "Calculation",
+          updatedAt: 1760000000000,
+        },
+        {
+          id: "mistake:q-2",
+          kind: "note",
+          title: "Loading dose formula",
+          body: "Depends on volume of distribution.",
+          category: "Knowledge gap",
+          updatedAt: 1760000001000,
+        },
+      ],
+      itemsById: new Map(),
+      ready: true,
+      status: "",
+      save: () => true,
+      remove: () => {},
+      retry: () => {},
+    },
+  }),
+);
+const mistakeSectionStart = studyDeskWithNotesHtml.indexOf('data-study-desk-section="mistake-notes"');
+assert.ok(mistakeSectionStart > 0, "StudyDesk renders Mistake notes section");
+const mistakeSectionHtml = studyDeskWithNotesHtml.slice(mistakeSectionStart);
+const mistakeStatusRegions = extractStatusRegions(mistakeSectionHtml);
+assert.equal(
+  mistakeStatusRegions.length,
+  1,
+  "StudyDesk Mistake notes section must pre-mount one FilterStatusRegion",
+);
+assert.equal(mistakeStatusRegions[0].ariaLive, "polite");
+assert.equal(mistakeStatusRegions[0].ariaAtomic, "true");
+assert.equal(mistakeStatusRegions[0].className, "sr-only");
+assert.equal(
+  mistakeStatusRegions[0].text,
+  "",
+  "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
+);
+
+console.log("All finals disclosure ARIA, live region, and exam card label checks passed.");
