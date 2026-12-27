@@ -757,6 +757,65 @@ assert.ok(
   "render error Retry/Page text actions live outside the role=alert live region",
 );
 
+// 3e. MistakeNoteDrawer routes parsed course PDFs to CitationDrawer and keeps external fallback.
+const studyDeskSource = readFileSync(
+  new URL("../components/finals/StudyDesk.tsx", import.meta.url),
+  "utf8",
+);
+const studyDeskCss = readFileSync(
+  new URL("../components/finals/StudyDesk.module.css", import.meta.url),
+  "utf8",
+);
+const mistakeDrawerStart = studyDeskSource.indexOf("export function MistakeNoteDrawer(");
+const mistakeDrawerEnd = studyDeskSource.indexOf("export default function StudyDesk(", mistakeDrawerStart);
+assert.ok(
+  mistakeDrawerStart >= 0 && mistakeDrawerEnd > mistakeDrawerStart,
+  "MistakeNoteDrawer definition found in StudyDesk.tsx",
+);
+const mistakeDrawerSource = studyDeskSource.slice(mistakeDrawerStart, mistakeDrawerEnd);
+assert.ok(
+  mistakeDrawerSource.includes("const { openCitation } = useCitationDrawer();"),
+  "MistakeNoteDrawer reads openCitation from useCitationDrawer()",
+);
+const parsedBranchMatch = mistakeDrawerSource.match(
+  /\{parsedSource \? \(([\s\S]*?)\) : \(([\s\S]*?)\)\}/,
+);
+assert.ok(
+  parsedBranchMatch,
+  "MistakeNoteDrawer branches on parsedSource for inline drawer vs external link",
+);
+const [, parsedPdfBranch, externalFallbackBranch] = parsedBranchMatch;
+assert.ok(
+  parsedPdfBranch.includes("<button") &&
+    parsedPdfBranch.includes('type="button"') &&
+    parsedPdfBranch.includes("openCitation(") &&
+    parsedPdfBranch.includes("course: parsedSource.course") &&
+    parsedPdfBranch.includes("documentId: parsedSource.documentId") &&
+    parsedPdfBranch.includes("page: parsedSource.page") &&
+    parsedPdfBranch.includes("cleanSourceLabel(") &&
+    parsedPdfBranch.includes("event.currentTarget") &&
+    !parsedPdfBranch.includes("ExternalLink") &&
+    !parsedPdfBranch.includes('target="_blank"'),
+  "MistakeNoteDrawer renders an inline button calling openCitation with event.currentTarget and no ExternalLink icon for parsed course PDFs",
+);
+assert.ok(
+  externalFallbackBranch.includes("<a") &&
+    externalFallbackBranch.includes('target="_blank"') &&
+    externalFallbackBranch.includes('rel="noreferrer"') &&
+    externalFallbackBranch.includes("<ExternalLink"),
+  "MistakeNoteDrawer retains target=_blank anchor with ExternalLink only for non-PDF URLs",
+);
+const noteSourceLinkRule = studyDeskCss.match(/\.noteSourceLink\s*\{([\s\S]*?)\}/);
+assert.ok(noteSourceLinkRule, ".noteSourceLink rule exists in StudyDesk.module.css");
+assert.ok(
+  noteSourceLinkRule[1].includes("border: 0;") &&
+    noteSourceLinkRule[1].includes("background: transparent;") &&
+    noteSourceLinkRule[1].includes("font: inherit;") &&
+    noteSourceLinkRule[1].includes("cursor: pointer;") &&
+    noteSourceLinkRule[1].includes("min-height: var(--target-min, 2.75rem);"),
+  ".noteSourceLink resets native button styles while preserving touch target",
+);
+
 // 4. Pure PDF serving checks against a fake R2 bucket (no Worker/module hooks required).
 type Stored = {
   headCalls: number;

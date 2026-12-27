@@ -67,6 +67,7 @@ import {
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
+  upsertThread,
 } from "./reconciliation";
 import {
   draftKey,
@@ -256,6 +257,9 @@ export function ChatDesk({
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const error = errorState?.message ?? "";
   const [busy, setBusy] = useState(false);
+  const [streamingAssistantId, setStreamingAssistantId] = useState<
+    string | null
+  >(null);
   const [status, setStatus] = useState("");
   const desk=useStudy(tutor?.id??"");
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
@@ -733,6 +737,7 @@ export function ChatDesk({
   const refresh = async () => {
     try {
       const d = await api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current));
+      if (!mountedRef.current) return;
       setThreads(d.threads);
       const existing = currentRef.current;
       if (existing) {
@@ -751,7 +756,7 @@ export function ChatDesk({
     } catch (e) {
       reportCaughtError(e, { tag: "refresh", run: () => void refresh() });
     } finally {
-      setLoadingThreads(false);
+      if (mountedRef.current) setLoadingThreads(false);
     }
   };
 
@@ -1175,11 +1180,15 @@ export function ChatDesk({
         });
         ensureActive();
         if (!d.thread?.id) throw Error("Could not create chat");
-        pending.threadId = d.thread.id;
-        currentRef.current = d.thread;
-        draftBaselineRef.current = d.thread.id;
+        const created = d.thread;
+        pending.threadId = created.id;
+        currentRef.current = created;
+        draftBaselineRef.current = created.id;
         draftDirtyRef.current = false;
-        setCurrent(d.thread);
+        setCurrent(created);
+        if (!searchRef.current.trim()) {
+          setThreads((prev) => upsertThread(prev, created));
+        }
       }
       const threadId = pending.threadId;
       if (!threadId) throw Error("Could not create chat");
@@ -1366,6 +1375,7 @@ export function ChatDesk({
             activeAssistantId = d.assistantId;
             activeUserId = d.userId;
             activeAssistantIdRef.current = d.assistantId;
+            setStreamingAssistantId(d.assistantId);
             pendingSendRef.current = null;
             const snapshotAttachments = new Set(
               pending.selectedAttachmentIds,
@@ -1511,6 +1521,7 @@ export function ChatDesk({
           if (event === "error" || event === "done") {
             flushStreamBuffers();
             ended = true;
+            setStreamingAssistantId(null);
           }
           if (event === "error") {
             const message = String(d.error || "Response failed");
@@ -1691,6 +1702,7 @@ export function ChatDesk({
       busyRef.current = false;
       if (mountedRef.current) {
         setBusy(false);
+        setStreamingAssistantId(null);
         setStatus("");
       }
       if (abortRef.current === controller) abortRef.current = null;
@@ -1775,11 +1787,18 @@ export function ChatDesk({
     setLiveSummary("");
     setLiveUsage(null);
     abortRef.current?.abort();
-    if (threadId && runId)
+    if (threadId && runId) {
       void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
         headers: withChatAuthHeaders(),
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (mountedRef.current) void refresh();
+        });
+    } else if (threadId && mountedRef.current) {
+      void refresh();
+    }
   };
 
   const togglePin = async (thread: Thread) => {
@@ -2206,6 +2225,7 @@ export function ChatDesk({
           checkpoints={checkpoints}
           older={older}
           busy={busy}
+          streamingMessageId={streamingAssistantId}
           loadingThread={Boolean(loadingThreadId)}
           liveReasoning={liveReasoning}
           liveSummary={liveSummary}
@@ -2333,16 +2353,10 @@ export function ChatDesk({
           editing={Boolean(editing)}
           onCancelEdit={() => {
             setPendingFollowPrompt(null);
-            draftDirtyRef.current = false;
-            clearDraftFor(draftKey(current?.id));
+            markDraftEdited();
             setEditing(null);
             setStudyContext(undefined);
             setText("");
-            setFiles([]);
-            setSelectedAttachments([]);
-            setSkillIds([]);
-            setSourceIds([]);
-            setEvidenceOnly(false);
           }}
           models={models}
           loadingModels={loadingModels}

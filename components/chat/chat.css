@@ -2801,3 +2801,59 @@
   gap: 0.4rem;
   flex: none;
 }
+
+.chat-markdown-fallback-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.chat-markdown-fallback-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.chat-markdown-fallback-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-markdown-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.chat-markdown-retry-btn:hover:not(:disabled) {
+  background: var(--paper-raised);
+  border-color: var(--accent-line);
+}
+
+.chat-markdown-retry-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.chat-markdown-retry-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
+}

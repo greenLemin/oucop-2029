@@ -9,6 +9,7 @@ import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjec
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
+import { createLeasePoller } from "./lease-polling";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
@@ -66,6 +67,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [createError, setCreateError] = useState("");
   const [listError, setListError] = useState("");
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
+  const [leaseTimedOut, setLeaseTimedOut] = useState<{ id: string; owner: LeaseOwner } | null>(null);
   const [stalled, setStalled] = useState<{ id: string; message: string } | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [invalid, setInvalid] = useState(false);
@@ -81,6 +83,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const running = library?.exams.find(({ id }) => id === active?.id);
   const activeId = active?.id;
   const stalledRow = stalled ? library?.exams.find(({ id }) => id === stalled.id) : undefined;
+  const leaseTimedOutRow = leaseTimedOut ? library?.exams.find(({ id, status }) => id === leaseTimedOut.id && status !== "ready") : undefined;
   const stalledRetryAt = providerRetryDeadline(stalledRow?.pause);
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > now;
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
@@ -168,63 +171,76 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         const timer = setTimeout(finish, Math.min(ms, 2_147_000_000));
         owner.signal.addEventListener("abort", finish, { once: true });
       });
-      while (!owner.signal.aborted) {
-        try {
-          if (row?.status === "paused") {
-            if (!isProviderRetryPause(row.pause)) break;
-            if (retries >= 3) {
+      const leasePoller = createLeasePoller({ signal: owner.signal });
+      try {
+        while (!owner.signal.aborted) {
+          try {
+            if (row?.status === "paused") {
+              if (!isProviderRetryPause(row.pause)) break;
+              if (retries >= 3) {
+                setLeaseStatus(null);
+                setStalled({
+                  id,
+                  message: "Exam generation stalled after 3 automatic retries. Your saved questions are safe — resume the build or switch to premade exams.",
+                });
+                break;
+              }
+              const retryAt = providerRetryDeadline(row.pause);
+              await wait(Math.max(1_000 * 2 ** retries, (retryAt ?? 0) - Date.now()));
+              if (owner.signal.aborted) break;
+              retries++;
+              row = await action(course, { action: "resume", id, automatic: true }, owner.signal);
+              record(row);
+              revision = row.revision;
+              if (row.status !== "building") break;
+            }
+            row = await action(course, { action: "advance", id, revision, clientTabId }, owner.signal);
+            if (owner.signal.aborted) break;
+            record(row);
+            setListError("");
+            if (row.leaseBusy) {
+              const ownerKind: LeaseOwner = row.leaseOwner === "self" ? "self" : "other";
+              setLeaseStatus(ownerKind);
+              const waitResult = await leasePoller.waitForNextPoll();
+              if (waitResult === "aborted") break;
+              if (waitResult === "capped") {
+                setLeaseTimedOut({ id, owner: ownerKind });
+                break;
+              }
+              continue;
+            }
+            leasePoller.reset();
+            setLeaseStatus(null);
+            setLeaseTimedOut((current) => (current?.id === id ? null : current));
+            setStalled((current) => (current?.id === id ? null : current));
+            revision = row.revision;
+            if (row.readyCount > progress) { progress = row.readyCount; retries = 0; }
+            if (row.status === "ready") break;
+            if (row.status === "building") await wait(650);
+          } catch (cause) {
+            if (owner.signal.aborted) break;
+            if (isTransientRequestError(cause)) {
+              if (retries < 3) {
+                retries++;
+                setListError("Checking saved progress…");
+                await wait(1_000 * 2 ** retries);
+                continue;
+              }
+              setListError("");
               setLeaseStatus(null);
               setStalled({
                 id,
-                message: "Exam generation stalled after 3 automatic retries. Your saved questions are safe — resume the build or switch to premade exams.",
+                message: `Exam generation stalled after 3 automatic retries (${messageFrom(cause)}). Your saved questions are safe — resume the build or switch to premade exams.`,
               });
               break;
             }
-            const retryAt = providerRetryDeadline(row.pause);
-            await wait(Math.max(1_000 * 2 ** retries, (retryAt ?? 0) - Date.now()));
-            if (owner.signal.aborted) break;
-            retries++;
-            row = await action(course, { action: "resume", id, automatic: true }, owner.signal);
-            record(row);
-            revision = row.revision;
-            if (row.status !== "building") break;
-          }
-          row = await action(course, { action: "advance", id, revision, clientTabId }, owner.signal);
-          if (owner.signal.aborted) break;
-          record(row);
-          setListError("");
-          if (row.leaseBusy) {
-            setLeaseStatus(row.leaseOwner === "self" ? "self" : "other");
-            await wait(Math.max(1_000, Math.min(row.retryAfterMs ?? 1_000, 2_500)));
-            continue;
-          }
-          setLeaseStatus(null);
-          setStalled((current) => (current?.id === id ? null : current));
-          revision = row.revision;
-          if (row.readyCount > progress) { progress = row.readyCount; retries = 0; }
-          if (row.status === "ready") break;
-          if (row.status === "building") await wait(650);
-        } catch (cause) {
-          if (owner.signal.aborted) break;
-          if (isTransientRequestError(cause)) {
-            if (retries < 3) {
-              retries++;
-              setListError("Checking saved progress…");
-              await wait(1_000 * 2 ** retries);
-              continue;
-            }
-            setListError("");
             setLeaseStatus(null);
-            setStalled({
-              id,
-              message: `Exam generation stalled after 3 automatic retries (${messageFrom(cause)}). Your saved questions are safe — resume the build or switch to premade exams.`,
-            });
+            setListError(messageFrom(cause));
             break;
           }
-          setLeaseStatus(null);
-          setListError(messageFrom(cause));
-          break;
         }
+      } finally {
+        leasePoller.dispose();
       }
       if (!owner.signal.aborted) {
         setLeaseStatus(null);
@@ -254,6 +270,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     setCreateError("");
     setStalled(null);
     setLeaseStatus(null);
+    setLeaseTimedOut(null);
     if (busy || active || !library?.generationReady || !typesMatch || total < 1 || total > limit || !selection.length) return;
     setBusy("create");
     try {
@@ -323,6 +340,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     if (busy || (operation === "resume" && (active || library?.generationReady === false))) return;
     setListError("");
     setLeaseStatus(null);
+    setLeaseTimedOut((current) => (current?.id === row.id ? null : current));
     setStalled((current) => (current?.id === row.id ? null : current));
     setBusy(row.id);
     if (operation === "pause") { autoStarted.current.add(row.id); if (active?.id === row.id) setActive(undefined); }
@@ -579,6 +597,31 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           </div>
         </Notice>
       )}
+      {leaseTimedOut && leaseTimedOutRow && (
+        <Notice>
+          <p>
+            {leaseTimedOut.owner === "self"
+              ? "Your build is still running in the background. Automatic progress checks paused to save resources."
+              : "Another tab is still updating this exam. Automatic progress checks paused to save resources."}
+          </p>
+          <div className="notice-actions">
+            <button
+              type="button"
+              className="button primary"
+              disabled={Boolean(busy || active) || library?.generationReady === false}
+              onClick={() => {
+                setLeaseTimedOut(null);
+                setListError("");
+                setStalled(null);
+                autoStarted.current.add(leaseTimedOutRow.id);
+                setActive({ id: leaseTimedOutRow.id, revision: leaseTimedOutRow.revision });
+              }}
+            >
+              Check progress
+            </button>
+          </div>
+        </Notice>
+      )}
       {listError && <Notice error>{listError}</Notice>}
       {!library && (loadError ? (
         <p className="muted ledger-empty">
@@ -739,6 +782,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           body: JSON.stringify({ action: "delete", id, revision }),
         }));
         setLibrary(before => before && { ...before, exams: before.exams.filter(row => row.id !== id) });
+        setLeaseTimedOut((current) => (current?.id === id ? null : current));
         setListError("");
       }}
     />
