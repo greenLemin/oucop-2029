@@ -2248,7 +2248,7 @@
     flex: none;
     background: var(--surface);
     border-bottom: 1px solid var(--line);
-    padding-top: 0.75rem;
+    padding-top: 0;
   }
 
   .course-tutor-chrome .course-header-band {
@@ -2367,6 +2367,10 @@
   .course-nav a[aria-current], .course-nav button[aria-current] {
     color: var(--accent-ink);
     border-bottom-color: var(--accent);
+  }
+
+  .course-nav a:focus-visible, .course-nav button:focus-visible {
+    outline-offset: -2px;
   }
 
   .workspace {
@@ -4990,25 +4994,29 @@
     }
 
     .segmented-control {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      grid-auto-flow: column;
-      grid-auto-columns: minmax(0, 1fr);
+      display: flex;
+      flex-wrap: nowrap;
       width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
     }
 
-    .segmented-control:not(:has(> button:nth-child(3))) {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .segmented-control::-webkit-scrollbar {
+      display: none;
     }
 
     .segmented-control button {
-      flex-direction: column;
+      flex: 1 0 auto;
+      flex-direction: row;
       justify-content: center;
+      align-items: center;
       text-align: center;
-      gap: .2rem;
-      padding: .45rem .3rem;
-      font-size: .75rem;
-      line-height: 1.15;
+      gap: .3rem;
+      padding: 0 .5rem;
+      font-size: .8125rem;
+      line-height: 1.2;
+      white-space: nowrap;
     }
 
     .field :where(input, select, textarea) { font-size: 1rem; }
@@ -5401,14 +5409,16 @@
     }
   }
   .theme-trigger, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: 2.75rem; }
-  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(.75rem, 1.6vw, 1.15rem); }
+  .course-page:not(.focus-page, .ask-course-page) { padding-top: 0; }
   .course-nav a { font-size: .925rem; font-weight: 500; }
   .external-icon { display: none; }
   .external-hint { font-size: .8125rem; text-transform: none; }
   .course-header-band { padding-bottom: 0; }
-  .workspace { gap: 1rem; margin-top: .95rem; grid-template-columns: minmax(0, 1fr); }
+  .workspace { gap: .75rem; margin-top: .5rem; grid-template-columns: minmax(0, 1fr); }
   .workspace > *, .practice-primary .form-stack > * { min-width: 0; }
-  .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
+  .workspace > .segmented-control { padding: 0; border: 0; border-radius: .75rem; gap: .1rem; }
+  .workspace > .segmented-control button { border: 3px solid transparent; border-radius: .75rem; background-clip: padding-box; }
+  .workspace > .segmented-control button:focus-visible { outline-offset: -3px; }
   .segmented-control button { font-size: .9rem; font-weight: 500; }
   .segmented-control button:is([aria-current="true"],[aria-pressed="true"]) { color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
   .resume { background: transparent; padding: 0 0 0 .9rem; border: 0; border-left: 3px solid var(--accent); border-radius: 0; gap: .5rem; flex-wrap: nowrap; }
@@ -5487,8 +5497,8 @@
     .course-header-band { padding-bottom: 0; gap: .1rem; }
     .course-heading { padding-block: 0 .15rem; gap: .55rem; }
     .course-heading h1 { font-size: clamp(1.2rem, 5vw, 1.45rem); }
-    .workspace { margin-top: .75rem; gap: .85rem; }
-    .workspace > .segmented-control button { font-size: .84rem; padding-inline: .15rem; }
+    .workspace { margin-top: .5rem; gap: .75rem; }
+    .workspace > .segmented-control button { font-size: .8rem; padding: 0 .45rem; gap: .25rem; }
     .resume { font-size: .9rem; }
     .resume .button { font-size: .875rem; padding-inline: .625rem; max-width: 42%; white-space: normal; }
     .practice-primary .version-card { min-height: 2.75rem; gap: .15rem; }
