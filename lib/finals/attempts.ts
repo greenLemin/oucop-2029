@@ -29,7 +29,7 @@ type AttemptRow = {
   revision: number;
   state: string;
 };
-type ReviewFilter = "all" | "missed" | "flagged" | "due";
+type ReviewFilter = "all" | "missed" | "flagged" | "due" | "unsure";
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
@@ -920,9 +920,10 @@ export async function reviewQueue(scope: Scope) {
   const details = await loader.reviewDetails(all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
+    const unsure = Boolean(entry.unsure);
     const isDue = entry.due_at !== null && entry.due_at <= now;
-    return missed || flagged || isDue ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
-      missed, flagged, attemptId: entry.attempt_id, dueAt:entry.due_at??undefined,
+    return missed || flagged || unsure || isDue ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
+      missed, flagged, unsure, attemptId: entry.attempt_id, dueAt:entry.due_at??undefined,
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
@@ -995,12 +996,13 @@ export async function startAttempt(scope: Scope, input: Start) {
     ]);
     const entries = reviewRows.results as unknown as ReviewStateRow[];
     const filter = input.reviewFilter ?? "all";
-    const selected = entries.filter(({ flagged, missed, due_at }) =>
+    const selected = entries.filter(({ flagged, missed, unsure, due_at }) =>
       isDue ||
       filter === "all" ||
       (filter === "missed" && missed) ||
       (filter === "flagged" && flagged) ||
-      (filter === "due" && due_at !== null && due_at <= now)).slice(0, isDue ? 5 : 15);
+      (filter === "due" && due_at !== null && due_at <= now) ||
+      (filter === "unsure" && Boolean(unsure))).slice(0, isDue ? 5 : 15);
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";

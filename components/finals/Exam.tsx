@@ -1012,7 +1012,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     : false;
   const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const section = params.get("section") === "history" ? "history" : "queue";
-  const returnFilter = ["all", "missed", "flagged", "due"].includes(params.get("filter") || "") ? params.get("filter") : "all";
+  const returnFilter = ["all", "missed", "flagged", "due", "unsure"].includes(params.get("filter") || "") ? params.get("filter") : "all";
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
   const isFlagged = effectiveFlagged(current.id);
 
@@ -1715,7 +1715,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
         <a className="button secondary small" href={tutor + "&mode=cards"}>Make flashcards</a>
       </div>
       <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
+        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: stem.slice(0, 4000), body: label, href: noteHref, sources: noteSources.slice(0, 3), objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
       </div>
     </details>
     <div className="feedback-footer">

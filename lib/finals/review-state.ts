@@ -21,6 +21,7 @@ export type ReviewStateRow = {
   attempt_id: string;
   missed: 0 | 1;
   flagged: 0 | 1;
+  unsure?: 0 | 1;
   due_at: number | null;
   streak: number;
 };
@@ -723,9 +724,18 @@ export function reconcileStaleReviewStateStatement(scope: Scope) {
 
 export function listReviewStateStatement(scope: Scope, now = Date.now()) {
   return db().prepare(`
-    SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
-    WHERE user_id=? AND course=? AND (missed=1 OR flagged=1 OR (due_at IS NOT NULL AND due_at<=?))
-    ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
+    SELECT r.question_id, r.attempt_id, r.missed, r.flagged, r.due_at, r.streak,
+      CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS unsure
+    FROM finals_review_state r
+    LEFT JOIN finals_study_items s
+      ON s.user_id = r.user_id
+      AND s.course = r.course
+      AND s.id = 'confidence:' || r.question_id
+      AND CAST(s.payload::jsonb->>'confidence' AS TEXT) = '1'
+      AND COALESCE(LOWER(CAST(s.payload::jsonb->>'deleted' AS TEXT)), 'false') NOT IN ('true', '1', 't')
+    WHERE r.user_id=? AND r.course=?
+      AND (r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)
+    ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id
   `).bind(scope.user, scope.course, now);
 }
 

@@ -169,7 +169,7 @@ await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type BundleApi = {
   reviewQueue: (scope: { user: string; course: string; data: CourseData }) => Promise<{
-    items: { id: string; missed: boolean; flagged: boolean; attemptId: string; dueAt?: number }[];
+    items: { id: string; missed: boolean; flagged: boolean; unsure?: boolean; attemptId: string; dueAt?: number }[];
     objectives: { id: string; correct: number; total: number }[];
     coverage: { id: string; answered: number; correct: number; drillAvailable: boolean }[];
     hasSubmissions: boolean;
@@ -178,7 +178,7 @@ type BundleApi = {
   }>;
   startAttempt: (
     scope: { user: string; course: string; data: CourseData },
-    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged" | "due"; minutes?: number },
+    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged" | "due" | "unsure"; minutes?: number },
   ) => Promise<{ id: string; title: string; questions: { id: string }[] }>;
   objectiveCoverage: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     objectives: { id: string; correct: number; total: number }[];
@@ -693,6 +693,83 @@ try {
     fallbackRun.studyBatches.length,
     3,
     `Expected fallback reviewQueue (60 missing attempt IDs across 2 chunks) to take 3 study_batch RPCs (init + reconcile/list + 1 batched fallback), got ${fallbackRun.studyBatches.length}`,
+  );
+
+  // =========================================================================
+  // 7b. Signed-in Unsure confidence ratings in reviewQueue & reviewFilter="unsure"
+  // =========================================================================
+  const unsureUser = "unsure-user";
+  const unsureCorrectQ = allV1[0];
+  const unsureMissedQ = allV1[1];
+  const confidentCorrectQ = allV1[2];
+  const unsureAttemptId = crypto.randomUUID();
+  await seedAttempt({
+    id: unsureAttemptId,
+    user: unsureUser,
+    version: "V1",
+    questions: [unsureCorrectQ, unsureMissedQ, confidentCorrectQ],
+    answers: {
+      [unsureCorrectQ.id]: unsureCorrectQ.answer!,
+      [unsureMissedQ.id]: wrongChoice(unsureMissedQ),
+      [confidentCorrectQ.id]: confidentCorrectQ.answer!,
+    },
+    submittedAt: now - 5_000,
+    reviewSynced: 0,
+  });
+  await pg.query(
+    `INSERT INTO study.finals_study_items (user_id, course, id, payload, updated_at)
+     VALUES ($1,$2,$3,$4,$5), ($1,$2,$6,$7,$5), ($1,$2,$8,$9,$5)`,
+    [
+      unsureUser,
+      course,
+      "confidence:" + unsureCorrectQ.id,
+      JSON.stringify({ id: "confidence:" + unsureCorrectQ.id, kind: "note", confidence: 1, title: "Unsure", body: "", objectiveIds: unsureCorrectQ.objectiveIds, updatedAt: now }),
+      now,
+      "confidence:" + unsureMissedQ.id,
+      JSON.stringify({ id: "confidence:" + unsureMissedQ.id, kind: "note", confidence: 1, title: "Unsure", body: "", objectiveIds: unsureMissedQ.objectiveIds, updatedAt: now }),
+      "confidence:" + confidentCorrectQ.id,
+      JSON.stringify({ id: "confidence:" + confidentCorrectQ.id, kind: "note", confidence: 3, title: "Confident", body: "", objectiveIds: confidentCorrectQ.objectiveIds, updatedAt: now }),
+    ],
+  );
+  // First call syncs review_synced=0 -> finals_review_state; second call tests steady-state RPC budget.
+  await api.reviewQueue({ user: unsureUser, course, data: fullCourseData });
+  const unsureQueueRun = await measure(() => api.reviewQueue({ user: unsureUser, course, data: fullCourseData }));
+  assert.ok(unsureQueueRun.subrequests <= 3, `Expected unsure reviewQueue <= 3 RPCs, got ${unsureQueueRun.subrequests}`);
+  assert.equal(unsureQueueRun.result.items.length, 2, "Unflagged correct Unsure + missed Unsure produce exactly 2 rows (no duplicates, Confident excluded)");
+  assert.equal(unsureQueueRun.result.dueCount, 1, "Unsure-only question does not inflate dueCount");
+  const unsureOnlyRow = unsureQueueRun.result.items.find((item) => item.id === unsureCorrectQ.id);
+  const unsureMissedRow = unsureQueueRun.result.items.find((item) => item.id === unsureMissedQ.id);
+  assert.ok(unsureOnlyRow && unsureOnlyRow.unsure && !unsureOnlyRow.missed && !unsureOnlyRow.flagged && unsureOnlyRow.dueAt === undefined,
+    "Unflagged correct answer marked Unsure has unsure=true and no dueAt");
+  assert.ok(unsureMissedRow && unsureMissedRow.unsure && unsureMissedRow.missed,
+    "Missed + Unsure question has both missed=true and unsure=true on one row");
+
+  const unsureDrill = await api.startAttempt(
+    { user: unsureUser, course, data: fullCourseData },
+    { id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "unsure" },
+  );
+  assert.deepEqual(
+    unsureDrill.questions.map((q) => q.id).sort(),
+    [unsureCorrectQ.id, unsureMissedQ.id].sort(),
+    'startAttempt with reviewFilter="unsure" selects only Unsure questions',
+  );
+
+  // Changing unflagged correct question from Unsure (1) to Confident (3) removes it from queue
+  await pg.query(
+    `UPDATE study.finals_study_items SET payload=$1, updated_at=$2 WHERE user_id=$3 AND course=$4 AND id=$5`,
+    [
+      JSON.stringify({ id: "confidence:" + unsureCorrectQ.id, kind: "note", confidence: 3, title: "Confident", body: "", objectiveIds: unsureCorrectQ.objectiveIds, updatedAt: now + 1000 }),
+      now + 1000,
+      unsureUser,
+      course,
+      "confidence:" + unsureCorrectQ.id,
+    ],
+  );
+  const afterConfident = await api.reviewQueue({ user: unsureUser, course, data: fullCourseData });
+  assert.deepEqual(
+    afterConfident.items.map((item) => item.id),
+    [unsureMissedQ.id],
+    "Changing unflagged correct answer from Unsure to Confident removes it from signed-in review queue",
   );
 
   // =========================================================================
