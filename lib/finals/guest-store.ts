@@ -42,14 +42,14 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; course: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; course: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
 export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
-export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
+export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean; guestAIId?: string };
 
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
@@ -123,9 +123,44 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 
 function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
+    ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
     updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
+}
+
+export function summarizeGuestAIAttempts(
+  attempts: GuestAttemptSummary[],
+  guestAIId: string,
+  now = Date.now(),
+): { openAttemptId?: string; latestSubmittedAttemptId?: string; hasAttempts: boolean } {
+  const matching = attempts.filter((item) => item.guestAIId === guestAIId);
+  let openAttempt: GuestAttemptSummary | undefined;
+  let latestSubmitted: GuestAttemptSummary | undefined;
+  for (const item of matching) {
+    if (item.submittedAt !== null) {
+      if (
+        !latestSubmitted ||
+        item.submittedAt > latestSubmitted.submittedAt! ||
+        (item.submittedAt === latestSubmitted.submittedAt && item.updatedAt > latestSubmitted.updatedAt)
+      ) {
+        latestSubmitted = item;
+      }
+    } else if (item.deadline === null || item.deadline > now) {
+      if (
+        !openAttempt ||
+        item.updatedAt > openAttempt.updatedAt ||
+        (item.updatedAt === openAttempt.updatedAt && item.createdAt > openAttempt.createdAt)
+      ) {
+        openAttempt = item;
+      }
+    }
+  }
+  return {
+    ...(openAttempt ? { openAttemptId: openAttempt.id } : {}),
+    ...(latestSubmitted ? { latestSubmittedAttemptId: latestSubmitted.id } : {}),
+    hasAttempts: matching.length > 0,
+  };
 }
 function viewQuestion(question: Question): QuestionView {
   return { id: question.id, number: question.number, stem: question.stem, options: question.options,
@@ -849,7 +884,7 @@ export async function startGuestReview(course: string, sources: { attemptId: str
   return summary(item);
 }
 
-export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<AttemptSummary> {
+export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<GuestAttemptSummary> {
   if (!guestAIId) return startGuestSession(course, null, "ai", title, questions, mode, minutes);
   const item = newGuestRecord(course, null, "ai", title, questions, mode, minutes, guestAIId);
   const db = await openDb();
@@ -1316,12 +1351,64 @@ export async function saveGuestAIResponse(expected: GuestAIRecord, next: GuestAI
       const nextBuild = next.build && typeof next.build === "object" ? next.build as Record<string, unknown> : undefined;
       const nextPause = nextBuild?.pause && typeof nextBuild.pause === "object" ? nextBuild.pause as Record<string, unknown> : undefined;
       if (current.manualPause && nextPause?.kind !== "user") { saved = current; return; }
-      saved = { ...next, manualPause: current.manualPause, lease: current.lease, pendingStep: undefined };
+      const localTitle = current.title.trim() || next.title;
+      const mergedBuild = nextBuild ? { ...nextBuild, title: localTitle } : next.build;
+      saved = {
+        ...next,
+        title: localTitle,
+        build: mergedBuild,
+        manualPause: current.manualPause,
+        lease: current.lease,
+        pendingStep: undefined,
+      };
       store.put(saved);
     };
     tx.oncomplete = () => { db.close(); resolve(saved); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Guest progress could not be saved.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest progress save was interrupted.")); };
+  });
+}
+
+export async function renameGuestAI(id: string, title: string): Promise<GuestAIRecord> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle || cleanTitle.length > 80) {
+    throw new Error("Exam title must be between 1 and 80 characters.");
+  }
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readwrite");
+    const aiStore = tx.objectStore(aiStoreName);
+    const attemptStore = tx.objectStore(storeName);
+    let updated: GuestAIRecord | undefined;
+    let missingError: Error | undefined;
+    const recordRequest = aiStore.get(id);
+    recordRequest.onsuccess = () => {
+      const current = recordRequest.result as GuestAIRecord | undefined;
+      if (!current) {
+        missingError = new Error("This saved AI exam could not be found.");
+        return;
+      }
+      const nextBuild = current.build && typeof current.build === "object"
+        ? { ...(current.build as Record<string, unknown>), title: cleanTitle }
+        : current.build;
+      updated = { ...current, title: cleanTitle, build: nextBuild, updatedAt: Date.now() };
+      aiStore.put(updated);
+      const attemptsRequest = attemptStore.index("guestAIId").getAll(id);
+      attemptsRequest.onsuccess = () => {
+        for (const attempt of attemptsRequest.result as GuestRecord[]) {
+          if (attempt.kind === "ai" && attempt.guestAIId === id) {
+            attemptStore.put({ ...attempt, title: cleanTitle });
+          }
+        }
+      };
+    };
+    tx.oncomplete = () => {
+      db.close();
+      if (missingError || !updated) reject(missingError ?? new Error("This saved AI exam could not be found."));
+      else resolve(updated);
+    };
+    tx.onerror = () => { db.close(); reject(missingError ?? tx.error ?? new Error("Could not rename this saved AI exam.")); };
+    tx.onabort = () => { db.close(); reject(missingError ?? tx.error ?? new Error("Could not rename this saved AI exam.")); };
   });
 }
 
@@ -1401,7 +1488,7 @@ function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
     });
-    return [{ id: record.id, course: record.course, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
 function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {
