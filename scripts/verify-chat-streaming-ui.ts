@@ -1723,7 +1723,7 @@ assert.ok(stopStart > 0 && stopEnd > stopStart);
 const stopBody = desk.slice(stopStart, stopEnd);
 assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame tokens");
 assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
-assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
+assert.match(stopBody, /finalizeCitationText\(/, "stop() sanitizes and filters unreferenced citations locally");
 assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
 assert.match(
   stopBody,
