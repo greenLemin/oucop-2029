@@ -8,16 +8,316 @@ registerHooks({
     return next(id, context);
   },
 });
+
+const {
+  MAX_RETRIES,
+  RETRY_BASE_MS,
+  RETRY_MAX_MS,
+  jitteredBackoffMs,
+  readUtf8Lines,
+  waitForRetry,
+} = await import("../lib/ai-transport");
+const { ProviderError, ssePackets } = await import("../lib/chat/provider");
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
-const request = { model: "fixture", system: "test", content: "test", maxTokens: 20 };
-for (const [kind, error, signal] of [
-  ["connection", new Error("internal error; reference = fixture")],
-  ["connection", new TypeError("network failure")],
-  ["timeout", new DOMException("timed out", "TimeoutError")],
-  ["cancelled", new Error("cancelled"), AbortSignal.abort()],
-] as const) {
-  await assert.rejects(completeWithOu(request, "fixture", 1000, {
-    signal, fetcher: async () => { throw error; },
-  }), (e: unknown) => e instanceof OuError && e.kind === kind && Boolean(e.correlationId));
+
+const encoder = new TextEncoder();
+
+function chunkStream(
+  chunks: Uint8Array[],
+  options: { closeAtEnd?: boolean; onCancel?: () => void } = {},
+) {
+  const { closeAtEnd = true, onCancel } = options;
+  let index = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index++]);
+      } else if (closeAtEnd) {
+        controller.close();
+      }
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
 }
-console.log("Worker connection, timeout and cancellation classification passed.");
+
+async function testOuErrorClassification() {
+  const request = { model: "fixture", system: "test", content: "test", maxTokens: 20 };
+  for (const [kind, error, signal] of [
+    ["connection", new Error("internal error; reference = fixture")],
+    ["connection", new TypeError("network failure")],
+    ["timeout", new DOMException("timed out", "TimeoutError")],
+    ["cancelled", new Error("cancelled"), AbortSignal.abort()],
+  ] as const) {
+    await assert.rejects(
+      completeWithOu(request, "fixture", 1000, {
+        signal,
+        fetcher: async () => {
+          throw error;
+        },
+      }),
+      (e: unknown) => e instanceof OuError && e.kind === kind && Boolean(e.correlationId),
+    );
+  }
+}
+
+function testJitteredBackoffMs() {
+  assert.equal(RETRY_BASE_MS, 250);
+  assert.equal(RETRY_MAX_MS, 2_000);
+  assert.equal(MAX_RETRIES, 3);
+
+  const originalRandom = Math.random;
+  try {
+    Math.random = () => 0;
+    assert.equal(jitteredBackoffMs(0), 125);
+    assert.equal(jitteredBackoffMs(1), 250);
+    assert.equal(jitteredBackoffMs(2), 500);
+    assert.equal(jitteredBackoffMs(3), 1_000);
+    assert.equal(jitteredBackoffMs(4), 1_000, "backoff must cap at RETRY_MAX_MS");
+    assert.equal(jitteredBackoffMs(1, 100, 150), 75, "custom baseMs/maxMs must be honored");
+
+    Math.random = () => 0.999999;
+    assert.equal(jitteredBackoffMs(0), 249);
+    assert.equal(jitteredBackoffMs(3), 1_999);
+    assert.equal(jitteredBackoffMs(5), 1_999);
+  } finally {
+    Math.random = originalRandom;
+  }
+
+  for (let attempt = 0; attempt <= 5; attempt++) {
+    const ceiling = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt);
+    const value = jitteredBackoffMs(attempt);
+    assert.ok(
+      value >= Math.floor(ceiling * 0.5) && value <= ceiling,
+      `attempt ${attempt} delay ${value} out of expected range [${Math.floor(ceiling * 0.5)}, ${ceiling}]`,
+    );
+  }
+}
+
+async function testWaitForRetry() {
+  // 1. Non-positive delay resolves immediately without waiting.
+  const active = new AbortController();
+  const zeroStart = Date.now();
+  await waitForRetry(0, active.signal);
+  await waitForRetry(-10, active.signal);
+  assert.ok(Date.now() - zeroStart < 50);
+
+  // 2. Pre-aborted signal rejects immediately with signal.reason.
+  const reason = new Error("already aborted");
+  const preAborted = new AbortController();
+  preAborted.abort(reason);
+  await assert.rejects(() => waitForRetry(1_000, preAborted.signal), (err) => err === reason);
+
+  // 3. Normal wait resolves after delay.
+  const waitStart = Date.now();
+  await waitForRetry(25, active.signal);
+  assert.ok(Date.now() - waitStart >= 15);
+
+  // 4. Aborting mid-wait rejects promptly with signal.reason.
+  const midAbort = new AbortController();
+  const midReason = new Error("cancelled mid-wait");
+  const abortStart = Date.now();
+  setTimeout(() => midAbort.abort(midReason), 20);
+  await assert.rejects(() => waitForRetry(5_000, midAbort.signal), (err) => err === midReason);
+  assert.ok(Date.now() - abortStart < 500, "abort mid-wait must not wait full duration");
+}
+
+async function testReadUtf8Lines() {
+  // 1. Split multi-byte UTF-8 (2-byte β and 4-byte 😀), CRLF + LF, and non-empty EOF without trailing newline.
+  const splitBody = chunkStream([
+    new Uint8Array([...encoder.encode("alpha "), 0xce]),
+    new Uint8Array([0xb2, ...encoder.encode("\r\nbeta "), 0xf0, 0x9f]),
+    new Uint8Array([0x98, 0x80, ...encoder.encode("\ngamma\r\nfinal-no-newline")]),
+  ]);
+  const lines: string[] = [];
+  for await (const line of readUtf8Lines(splitBody)) {
+    lines.push(line);
+  }
+  assert.deepEqual(lines, ["alpha β", "beta 😀", "gamma", "final-no-newline"]);
+  assert.equal(splitBody.locked, false, "reader lock must be released after completion");
+
+  // 2. Early break cancels the underlying stream immediately and releases the lock.
+  let breakCanceled = false;
+  const openBody = chunkStream(
+    [encoder.encode("first\nsecond\n")],
+    { closeAtEnd: false, onCancel: () => { breakCanceled = true; } },
+  );
+  const collected: string[] = [];
+  for await (const line of readUtf8Lines(openBody)) {
+    collected.push(line);
+    if (line === "first") break;
+  }
+  assert.deepEqual(collected, ["first"]);
+  assert.equal(breakCanceled, true, "breaking out of readUtf8Lines must cancel stream");
+  assert.equal(openBody.locked, false, "reader lock must be released after early break");
+
+  // 3. maxBytes enforces raw byte limit before decoding and cancels the stream.
+  let maxBytesCanceled = false;
+  const largeByteBody = chunkStream(
+    [encoder.encode("12345\n"), encoder.encode("678901\n")],
+    { closeAtEnd: false, onCancel: () => { maxBytesCanceled = true; } },
+  );
+  const byteLimitErr = new Error("byte limit exceeded");
+  const seenBeforeByteLimit: string[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const line of readUtf8Lines(largeByteBody, {
+        maxBytes: 8,
+        onMaxBytes: () => byteLimitErr,
+      })) {
+        seenBeforeByteLimit.push(line);
+      }
+    },
+    (err) => err === byteLimitErr,
+  );
+  assert.deepEqual(seenBeforeByteLimit, ["12345"]);
+  assert.equal(maxBytesCanceled, true, "maxBytes violation must cancel stream");
+  assert.equal(largeByteBody.locked, false, "reader lock must be released on maxBytes error");
+
+  // 4. maxBufferChars enforces unterminated line buffer cap and cancels the stream.
+  let maxBufferCanceled = false;
+  const longLineBody = chunkStream(
+    [encoder.encode("ok\n"), encoder.encode("abcdefghijk")],
+    { closeAtEnd: false, onCancel: () => { maxBufferCanceled = true; } },
+  );
+  const bufferLimitErr = new Error("buffer limit exceeded");
+  const seenBeforeBufferLimit: string[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const line of readUtf8Lines(longLineBody, {
+        maxBufferChars: 10,
+        onMaxBufferChars: () => bufferLimitErr,
+      })) {
+        seenBeforeBufferLimit.push(line);
+      }
+    },
+    (err) => err === bufferLimitErr,
+  );
+  assert.deepEqual(seenBeforeBufferLimit, ["ok"]);
+  assert.equal(maxBufferCanceled, true, "maxBufferChars violation must cancel stream");
+  assert.equal(longLineBody.locked, false, "reader lock must be released on maxBufferChars error");
+
+  // 5. Aborting signal mid-read rejects with abort reason, cancels stream, and releases lock.
+  let abortCanceled = false;
+  const abortReason = new Error("stream aborted");
+  const abortController = new AbortController();
+  const hangingBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode("initial\n"));
+    },
+    cancel() {
+      abortCanceled = true;
+    },
+  });
+  const beforeAbort: string[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const line of readUtf8Lines(hangingBody, { signal: abortController.signal })) {
+        beforeAbort.push(line);
+        setTimeout(() => abortController.abort(abortReason), 15);
+      }
+    },
+    (err) => err === abortReason,
+  );
+  assert.deepEqual(beforeAbort, ["initial"]);
+  assert.equal(abortCanceled, true, "aborting readUtf8Lines must cancel stream");
+  assert.equal(hangingBody.locked, false, "reader lock must be released on abort");
+}
+
+async function testSsePackets() {
+  // 1. Parses multi-line data events, CRLF, split UTF-8, comments, and trailing EOF data without newline.
+  const body = chunkStream([
+    new Uint8Array([...encoder.encode(": keep-alive\r\n\r\ndata: line1 "), 0xce]),
+    new Uint8Array([0xb2, ...encoder.encode("\r\ndata:line2\r\n\r\nevent: ignored\ndata: trailing-eof")]),
+  ]);
+  const packets: string[] = [];
+  for await (const packet of ssePackets(body)) {
+    packets.push(packet);
+  }
+  assert.deepEqual(packets, ["line1 β\nline2", "trailing-eof"]);
+  assert.equal(body.locked, false);
+
+  // 2. Early break on [DONE] cancels underlying stream and releases lock.
+  let doneCanceled = false;
+  const doneBody = chunkStream(
+    [encoder.encode("data: first\n\ndata: [DONE]\n\ndata: never\n\n")],
+    { closeAtEnd: false, onCancel: () => { doneCanceled = true; } },
+  );
+  const donePackets: string[] = [];
+  for await (const packet of ssePackets(doneBody)) {
+    donePackets.push(packet);
+    if (packet === "[DONE]") break;
+  }
+  assert.deepEqual(donePackets, ["first", "[DONE]"]);
+  assert.equal(doneCanceled, true, "breaking out of ssePackets must cancel stream");
+  assert.equal(doneBody.locked, false);
+
+  // 3. Oversized unterminated line throws ProviderError("oversized_stream_event") and cancels stream.
+  let oversizedLineCanceled = false;
+  const oversizedLineBody = chunkStream(
+    [encoder.encode("data: " + "x".repeat(1_000_050))],
+    { closeAtEnd: false, onCancel: () => { oversizedLineCanceled = true; } },
+  );
+  await assert.rejects(
+    async () => {
+      for await (const packet of ssePackets(oversizedLineBody)) {
+        assert.fail(`unexpected packet: ${packet.slice(0, 32)}`);
+      }
+    },
+    (err: unknown) => err instanceof ProviderError && err.code === "oversized_stream_event",
+  );
+  assert.equal(oversizedLineCanceled, true);
+  assert.equal(oversizedLineBody.locked, false);
+
+  // 4. Oversized multi-line data event throws ProviderError("oversized_stream_event") and cancels stream.
+  let oversizedEventCanceled = false;
+  const half = encoder.encode("data: " + "y".repeat(600_000) + "\n");
+  const oversizedEventBody = chunkStream(
+    [half, half],
+    { closeAtEnd: false, onCancel: () => { oversizedEventCanceled = true; } },
+  );
+  await assert.rejects(
+    async () => {
+      for await (const packet of ssePackets(oversizedEventBody)) {
+        assert.fail(`unexpected packet: ${packet.slice(0, 32)}`);
+      }
+    },
+    (err: unknown) => err instanceof ProviderError && err.code === "oversized_stream_event",
+  );
+  assert.equal(oversizedEventCanceled, true);
+  assert.equal(oversizedEventBody.locked, false);
+
+  // 5. Aborting signal mid-stream cancels stream and rejects with abort reason.
+  let sseAbortCanceled = false;
+  const sseAbortReason = new Error("sse aborted");
+  const sseAbort = new AbortController();
+  const hangingSse = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode("data: hello\n\n"));
+    },
+    cancel() {
+      sseAbortCanceled = true;
+    },
+  });
+  const seenSse: string[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const packet of ssePackets(hangingSse, sseAbort.signal)) {
+        seenSse.push(packet);
+        setTimeout(() => sseAbort.abort(sseAbortReason), 15);
+      }
+    },
+    (err) => err === sseAbortReason,
+  );
+  assert.deepEqual(seenSse, ["hello"]);
+  assert.equal(sseAbortCanceled, true);
+  assert.equal(hangingSse.locked, false);
+}
+
+await testOuErrorClassification();
+testJitteredBackoffMs();
+await testWaitForRetry();
+await testReadUtf8Lines();
+await testSsePackets();
+console.log("Provider transport, retry timing, and SSE line reader verification passed.");

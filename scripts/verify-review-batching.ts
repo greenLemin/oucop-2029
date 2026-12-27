@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
 import type { CourseData, Question } from "../lib/finals/types";
@@ -111,7 +112,8 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { reviewQueue, startAttempt, objectiveCoverage, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
       export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
       export { GET as finalsGET } from "./app/api/finals/[course]/route";
@@ -182,6 +184,10 @@ type BundleApi = {
     coverage: { id: string; answered: number; correct: number; drillAvailable: boolean }[];
     hasSubmissions: boolean;
   }>;
+  quizProgress: (scope: { user: string; course: string; data: CourseData }) => Promise<{ id: string; missed: boolean }[]>;
+  questionBank: (data: CourseData) => Question[];
+  questionBankIndex: (data: CourseData) => ReadonlyMap<string, Question>;
+  resolveQuestions: (data: CourseData, ids: string[]) => Question[];
   readySets: (scope: { user: string; course: string }, ids: string[]) => Promise<Map<string, Question[]>>;
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
@@ -723,6 +729,182 @@ try {
   assert.ok(tutorContextSrc.includes('view: "coverage"'), "tutorContext.ts must request view=coverage");
   assert.ok(!tutorContextSrc.includes('view: "review"'), "tutorContext.ts must not request view=review");
 
+  // =========================================================================
+  // 9. Scale regression & CPU benchmark: 200 submitted attempts + 200 review entries
+  // =========================================================================
+  const scaleUser = "user-scale-200";
+  const examVersions = Object.keys(fullCourseData.exams);
+  const scaleReviewEntries: {
+    attemptId: string;
+    question: Question;
+    missed: boolean;
+    flagged: boolean;
+    dueAt: number;
+    subAt: number;
+  }[] = [];
+  const scaleAttempts: { id: string; questionIds: string[] }[] = [];
+  const seenScaleQuestions = new Set<string>();
+
+  for (let i = 0; i < 200; i++) {
+    const ver = examVersions[i % examVersions.length];
+    const qs = fullCourseData.exams[ver];
+    const mcqQs = qs.filter((q) => Boolean(q.answer) && !q.fields?.length);
+    const aid = crypto.randomUUID();
+    const subAt = now - (200 - i) * 1000;
+    const targetIdx = mcqQs.length - 1 - (Math.floor(i / examVersions.length) % mcqQs.length);
+    const targetQ = mcqQs[targetIdx];
+    const shouldMiss = i % 3 !== 0;
+    const shouldFlag = i % 3 === 0;
+    const answers: Record<string, string> = {};
+    for (const q of qs) {
+      if (!q.answer) continue;
+      answers[q.id] = q.id === targetQ.id && shouldMiss ? wrongChoice(q) : q.answer;
+    }
+    await seedAttempt({
+      id: aid,
+      user: scaleUser,
+      version: ver,
+      title: `Practice Exam ${ver}`,
+      questions: qs,
+      answers,
+      flags: shouldFlag ? [targetQ.id] : [],
+      submittedAt: subAt,
+      reviewSynced: 1,
+    });
+    scaleAttempts.push({ id: aid, questionIds: qs.map((q) => q.id) });
+
+    if (!seenScaleQuestions.has(targetQ.id)) {
+      seenScaleQuestions.add(targetQ.id);
+      const dueAt = now - day + i;
+      await seedReviewState({
+        user: scaleUser,
+        questionId: targetQ.id,
+        attemptId: aid,
+        missed: shouldMiss ? 1 : 0,
+        flagged: shouldFlag ? 1 : 0,
+        dueAt,
+        dueFromFlag: shouldFlag ? 1 : 0,
+        lastSubmissionAt: subAt,
+      });
+      scaleReviewEntries.push({
+        attemptId: aid,
+        question: targetQ,
+        missed: shouldMiss,
+        flagged: shouldFlag,
+        dueAt,
+        subAt,
+      });
+    }
+  }
+  assert.equal(scaleReviewEntries.length, 200, "Seeded 200 distinct review entries across 200 attempts");
+
+  function instrumentCourseData(base: CourseData) {
+    let examValueReads = 0;
+    const examsProxy = new Proxy(base.exams, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && Object.hasOwn(target, prop)) examValueReads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return {
+      data: { ...base, exams: examsProxy } as CourseData,
+      reads: () => examValueReads,
+    };
+  }
+
+  // 9a. Regression test: questionBank(data) builds at most once per CourseData across 200 attempts
+  const qpTracked = instrumentCourseData(fullCourseData);
+  const qpStart = performance.now();
+  const qpScale = await measure(() => api.quizProgress({ user: scaleUser, course, data: qpTracked.data }));
+  const qpElapsedMs = performance.now() - qpStart;
+  assert.equal(
+    qpTracked.reads(),
+    examVersions.length,
+    `quizProgress across 200 attempts must read each exam version once (${examVersions.length}), got ${qpTracked.reads()}`,
+  );
+  assert.ok(qpScale.result.length > 0, "quizProgress returns graded question progress across 200 attempts");
+
+  const rqTracked = instrumentCourseData(fullCourseData);
+  const rqStart = performance.now();
+  const rqScale = await measure(() => api.reviewQueue({ user: scaleUser, course, data: rqTracked.data }));
+  const rqElapsedMs = performance.now() - rqStart;
+  assert.ok(rqScale.subrequests <= 3, `Expected 200-attempt reviewQueue <= 3 RPCs, got ${rqScale.subrequests}`);
+  assert.ok(
+    rqTracked.reads() <= examVersions.length * 2,
+    `reviewQueue across 200 attempts must not rebuild bank Map per attempt (expected <= ${examVersions.length * 2} reads, got ${rqTracked.reads()})`,
+  );
+  assert.equal(rqScale.result.items.length, 200, "reviewQueue resolves all 200 review entries via questionsById");
+  assert.equal(rqScale.result.dueCount, 200);
+  const scaleItemById = new Map(rqScale.result.items.map((item) => [item.id, item]));
+  for (const expected of scaleReviewEntries) {
+    const actual = scaleItemById.get(expected.question.id);
+    assert.ok(actual, `reviewQueue must include ${expected.question.id}`);
+    assert.equal(actual.attemptId, expected.attemptId);
+    assert.equal(actual.missed, expected.missed, `missed outcome matches for ${expected.question.id}`);
+    assert.equal(actual.flagged, expected.flagged, `flagged outcome matches for ${expected.question.id}`);
+    assert.equal(actual.dueAt, expected.dueAt);
+  }
+
+  const covTracked = instrumentCourseData(fullCourseData);
+  const covStart = performance.now();
+  const covScale = await measure(() => api.objectiveCoverage({ user: scaleUser, course, data: covTracked.data }));
+  const covElapsedMs = performance.now() - covStart;
+  assert.ok(covScale.subrequests <= 2, `Expected 200-attempt objectiveCoverage <= 2 RPCs, got ${covScale.subrequests}`);
+  assert.ok(
+    covTracked.reads() <= examVersions.length * 2,
+    `objectiveCoverage across 200 attempts must not rebuild bank Map per attempt (expected <= ${examVersions.length * 2} reads, got ${covTracked.reads()})`,
+  );
+  assert.deepEqual(covScale.result.objectives, rqScale.result.objectives);
+  assert.deepEqual(covScale.result.coverage, rqScale.result.coverage);
+
+  // 9b. Before-vs-after CPU benchmark for 200 attempts hydration + 200 review-detail lookups
+  const benchRuns = 5;
+  let baselineCpuMs = 0;
+  let optimizedCpuMs = 0;
+  for (let run = 0; run < benchRuns; run++) {
+    // Uncached baseline: rebuilds full course bank Map per attempt + linear questions.find() per review entry
+    const baseStart = performance.now();
+    const baseAttempts = new Map<string, Question[]>();
+    for (const attempt of scaleAttempts) {
+      const bank = new Map(api.questionBank(fullCourseData).map((q) => [q.id, q]));
+      baseAttempts.set(attempt.id, attempt.questionIds.map((id) => bank.get(id)!));
+    }
+    let baseMatched = 0;
+    for (const entry of scaleReviewEntries) {
+      const found = baseAttempts.get(entry.attemptId)?.find(({ id }) => id === entry.question.id);
+      if (found) baseMatched++;
+    }
+    baselineCpuMs += performance.now() - baseStart;
+    assert.equal(baseMatched, 200);
+
+    // Optimized path: WeakMap-cached questionBankIndex + per-attempt questionsById Map
+    const freshData: CourseData = { ...fullCourseData };
+    const optStart = performance.now();
+    const optAttempts = new Map<string, ReadonlyMap<string, Question>>();
+    for (const attempt of scaleAttempts) {
+      const qs = api.resolveQuestions(freshData, attempt.questionIds);
+      const byId = new Map<string, Question>();
+      for (const q of qs) {
+        if (!byId.has(q.id)) byId.set(q.id, q);
+      }
+      optAttempts.set(attempt.id, byId);
+    }
+    let optMatched = 0;
+    for (const entry of scaleReviewEntries) {
+      const found = optAttempts.get(entry.attemptId)?.get(entry.question.id);
+      if (found) optMatched++;
+    }
+    optimizedCpuMs += performance.now() - optStart;
+    assert.equal(optMatched, 200);
+  }
+  const avgBaselineCpuMs = baselineCpuMs / benchRuns;
+  const avgOptimizedCpuMs = optimizedCpuMs / benchRuns;
+  const cpuReductionPct = ((avgBaselineCpuMs - avgOptimizedCpuMs) / avgBaselineCpuMs) * 100;
+  assert.ok(
+    cpuReductionPct >= 70,
+    `Expected >= 70% CPU reduction for 200-attempt hydration + review-detail lookup, got ${cpuReductionPct.toFixed(1)}% (baseline: ${avgBaselineCpuMs.toFixed(2)}ms, optimized: ${avgOptimizedCpuMs.toFixed(2)}ms)`,
+  );
+
   // Print benchmark summary
   console.log("Review batching & coverage benchmark (steady-state PostgREST RPCs via subrequestCount()):");
   console.log(`  reviewQueue:           ${rq.subrequests} RPCs (baseline: 10–13+, target: <= 3)`);
@@ -731,6 +913,11 @@ try {
   console.log(`  objectiveCoverage:     ${cov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
+  console.log("200-attempt / 200-review-entry scale benchmark (pharmacy-practice-iii, 700-question bank):");
+  console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);
+  console.log(`  end-to-end PGlite reviewQueue:       ${rqElapsedMs.toFixed(2)}ms (${rqScale.subrequests} RPCs)`);
+  console.log(`  end-to-end PGlite objectiveCoverage: ${covElapsedMs.toFixed(2)}ms (${covScale.subrequests} RPCs)`);
+  console.log(`  end-to-end PGlite quizProgress:      ${qpElapsedMs.toFixed(2)}ms (${qpScale.subrequests} RPCs)`);
   console.log("All review batching and coverage verification checks passed.");
 } finally {
   globalThis.fetch = originalFetch;

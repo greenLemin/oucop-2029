@@ -324,6 +324,7 @@
 
 .disclosureBody button {
   cursor: pointer;
+  min-width: var(--target-min, 2.75rem);
   min-height: var(--target-min, 2.75rem);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
@@ -331,6 +332,12 @@
   background: var(--surface);
   color: inherit;
   font: inherit;
+}
+
+.cardEditor {
+  display: grid;
+  gap: .6rem;
+  margin-top: .6rem;
 }
 
 .disclosureBody a {
@@ -540,6 +547,203 @@
 
 .pre {
   white-space: pre-wrap;
+}
+
+.mistakeEmpty {
+  color: var(--muted);
+  font-size: .9rem;
+}
+
+.mistakeFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding-block: .65rem .35rem;
+}
+
+.disclosureBody .mistakeFilterChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: .4rem .85rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.disclosureBody .mistakeFilterChip:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.disclosureBody .mistakeFilterChip[aria-pressed="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.mistakeList {
+  display: grid;
+}
+
+.mistakeEntry {
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.mistakeEntry:first-child {
+  border-top: 0;
+  padding-top: .75rem;
+}
+
+.mistakeEntry:last-child {
+  padding-bottom: .25rem;
+}
+
+.mistakeStem {
+  margin: 0;
+  font-size: .9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.mistakeMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .65rem;
+  margin-top: .45rem;
+}
+
+.mistakeCategory {
+  display: inline-flex;
+  align-items: center;
+  padding: .18rem .55rem;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.mistakeDate {
+  font-size: .78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mistakeBody {
+  margin: .65rem 0 0;
+  font-size: .88rem;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.mistakeEditor {
+  display: grid;
+  gap: .65rem;
+  margin-top: .75rem;
+  padding: .85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.mistakeEditor label {
+  margin: 0;
+}
+
+.mistakeEditorActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.disclosureBody .mistakeSaveBtn {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.disclosureBody .mistakeSaveBtn:hover {
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
+}
+
+.mistakeFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  margin-top: .65rem;
+}
+
+.mistakeActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .5rem;
+  margin-left: auto;
+}
+
+.disclosureBody .mistakeAction,
+.disclosureBody .mistakeActionDanger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: .35rem .6rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.disclosureBody .mistakeAction:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.disclosureBody .mistakeActionDanger:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.disclosureBody .mistakeActionPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: .35rem .6rem;
+  border-radius: var(--radius-sm);
+  color: var(--accent-ink);
+  font-size: .82rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.disclosureBody .mistakeActionPrimary:hover {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+@media (max-width: 700px) {
+  .mistakeActions {
+    margin-left: 0;
+  }
 }
 
 @media (max-width: 700px) {

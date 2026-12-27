@@ -1,5 +1,9 @@
 "use client";
 import { useState } from "react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import type { AttemptSummary } from "@/lib/finals/types";
 import { dateLabel } from "./client";
 import { Notice } from "./Shared";
@@ -15,6 +19,15 @@ export function ReviewHistory({ attempts, action, more, paging, pagingError, loa
   const shown = attempts.filter((entry) => entry.title.toLowerCase().includes(query.trim().toLowerCase()) &&
     (status === "all" || (status === "completed" ? Boolean(entry.submittedAt) : !entry.submittedAt)) &&
     (kind === "all" || (entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill")) === kind));
+  const filterStatus = useFilterStatusAnnouncement({
+    count: shown.length,
+    singular: "session",
+    plural: "sessions",
+    emptyMessage: attempts.length ? "No matching sessions." : "No sessions yet.",
+    filterKey: `${status}|${kind}`,
+    searchQuery: query,
+    loading,
+  });
   return <section className="panel" aria-labelledby="review-history-title">
     <div className="panel-split"><div><h2 id="review-history-title">Attempt history</h2><p>{local ? "Saved in this browser." : "Your saved practice sessions."}</p></div><span className="count">{loading ? "—" : `${attempts.length}${more ? "+" : ""}`} sessions</span></div>
     <div className={styles.controls}>
@@ -22,6 +35,7 @@ export function ReviewHistory({ attempts, action, more, paging, pagingError, loa
       <label className="field">Status<select value={status} disabled={loading} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="completed">Completed</option><option value="active">In progress</option></select></label>
       <label className="field">Type<select value={kind} disabled={loading} onChange={(event) => setKind(event.target.value)}><option value="all">All types</option><option value="premade">Premade</option><option value="drill">Drill</option><option value="ai">AI exam</option></select></label>
     </div>
+    <FilterStatusRegion message={filterStatus} />
     {loading ? <div className="notice" role="status">Loading saved review history…</div> : shown.length ? <ul className="content-list">{shown.map((entry) => {
       const type = entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill");
       const pct = entry.submittedAt && entry.total ? Math.round(((entry.score ?? 0) / entry.total) * 100) : null;

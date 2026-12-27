@@ -354,7 +354,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     const incomingFlag = event.flagged ? 1 : 0;
     const incomingMissed = event.missed ? 1 : 0;
     const incomingDueAt = incomingMissed === 1
-      ? submittedAt + day
+      ? submittedAt + (event.isDueDrill ? day : 0)
       : event.isDueDrill ? submittedAt + 3 * day : incomingFlag === 1 ? submittedAt : null;
     const incomingDueFromFlag = incomingMissed === 0 && !event.isDueDrill ? incomingFlag : 0;
     const incomingStreak = incomingMissed === 0 && event.isDueDrill ? 1 : 0;
@@ -371,7 +371,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     else nextDueAt = oldDueAt ?? incomingDueAt;
     let nextDueFromFlag: number;
     if (incomingMissed === 1 || advance) nextDueFromFlag = 0;
-    else if (oldDueAt !== null || explicitFlag === 1) nextDueFromFlag = oldDueFromFlag;
+    else if (oldDueAt !== null || (oldFlagged === 0 && explicitFlag === 1)) nextDueFromFlag = oldDueFromFlag;
     else nextDueFromFlag = incomingDueFromFlag;
     dueAt = nextDueAt;
     dueFromFlag = nextDueFromFlag;
