@@ -33,7 +33,6 @@ type BucketListResult = {
 type FakeBucket = {
   list: (options?: { prefix?: string; cursor?: string }) => Promise<BucketListResult>;
   put: (key: string, value: Uint8Array | ReadableStream<Uint8Array>, options?: unknown) => Promise<void>;
-  head?: (key: string) => Promise<unknown | null>;
 };
 type Fixture = {
   databaseCalls: number;
@@ -148,9 +147,8 @@ const bundled = await build({
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
       export { GET as fileGET } from "./app/api/finals/[course]/file/[document]/route";
       export { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
-      export { fileAvailable, listCoursePdfKeys, importPdf } from "./lib/finals/files";
+      export { listCoursePdfKeys, importPdf } from "./lib/finals/files";
       export { pdfObjectKey, sha256Hex } from "./lib/finals/pdf-serving";
-      export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
       export { backfillPublicHealthScores, reconcileScore } from "./lib/finals/attempts";
       export { inspectQuestionReport, probeQuestionReport, reportQuestion, retryQuestionReport } from "./lib/finals/question-reports";
@@ -297,11 +295,9 @@ const bundled = await build({
         builder.onLoad({ filter: /^files-stub$/, namespace: "catalog-fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__catalogFixture;
-            export async function fileAvailable() { return true; }
             export async function listCoursePdfKeys(course, requiredKeys) {
               return fixture().listCoursePdfKeys(course, requiredKeys);
             }
-            export async function listCourseFiles() { return new Set(); }
             export async function availableFiles(course, documents = []) {
               return documents.map((doc) => ({ id: doc.id, available: true }));
             }
@@ -322,7 +318,6 @@ const bundled = await build({
               fixture().evidenceCalls.push({ kind: "retrieve", course: scope.course, query, objectiveId });
               return fixture().retrieveEvidence(scope, query, objectiveId);
             }
-            export async function verifyTeachingQuote() { return true; }
             export async function verifyTeachingQuotes(_scope, items) { return items.map(() => true); }
             export async function lecturePages() { return []; }
           `,
@@ -381,11 +376,9 @@ type CatalogModule = {
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
   healthExamsUnavailable(course: string, data: CourseData, version?: string): Promise<boolean>;
   listCoursePdfKeys(course: string, requiredKeys?: readonly string[]): Promise<Set<string> | null>;
-  fileAvailable(course: string, document: CourseData["documents"][number]): Promise<boolean>;
   importPdf(course: string, document: CourseData["documents"][number], request: Request): Promise<void>;
   pdfObjectKey(course: string, document: Pick<CourseData["documents"][number], "id" | "sha256">): string;
   sha256Hex(bytes: BufferSource): Promise<string>;
-  isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
   importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
   backfillPublicHealthScores(cursor?: string): Promise<{ updated: number; scanned: number; next: string | null }>;
   reconcileScore(
@@ -442,11 +435,9 @@ const {
   guestRevisions,
   healthExamsUnavailable,
   listCoursePdfKeys,
-  fileAvailable,
   importPdf,
   pdfObjectKey,
   sha256Hex,
-  isSharedQuestion,
   importGuestRecords,
   backfillPublicHealthScores,
   reconcileScore,
@@ -935,7 +926,7 @@ try {
     assert.ok(partialRevisions.V1 && partialRevisions.V2);
   }
 
-  // 7. Archived/excluded drill report classification follows drillPool + exam bank predicate.
+  // 7. Archived/excluded drill report classification follows isCourseSharedQuestion.
   {
     const biotech = localCourse("pharmaceutical-biotechnology");
     const examIds = new Set(allQuestions(biotech).map(({ id }) => id));
@@ -948,13 +939,11 @@ try {
     const excludedDrill = drills.find(({ archived, objectiveIds, id }) => !archived && !examIds.has(id) &&
       objectiveIds.some((objectiveId) => biotech.finalScope?.excludedObjectiveIds.includes(objectiveId)));
     assert.ok(excludedDrill, "biotech has a non-archived excluded-objective drill");
-    const activePool = drillPool(biotech);
-    const examBank = allQuestions(biotech);
-    assert.equal(isSharedQuestion(activePool, examBank, archivedDrill.id), false, "archived drill stays a personal report subject");
-    assert.equal(isSharedQuestion(activePool, examBank, excludedDrill.id), false, "excluded drill stays a personal report subject");
-    assert.equal(isSharedQuestion(activePool, examBank, activeDrill.id), true, "active drill is shared");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", archivedDrill.id, biotech), false, "archived drill stays a personal report subject");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", excludedDrill.id, biotech), false, "excluded drill stays a personal report subject");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", activeDrill.id, biotech), true, "active drill is shared");
     const examQuestion = biotech.exams.V1[0];
-    assert.equal(isSharedQuestion(activePool, examBank, examQuestion.id), true, "exam question is shared");
+    assert.equal(await isCourseSharedQuestion("pharmaceutical-biotechnology", examQuestion.id, biotech), true, "exam question is shared");
   }
 
   // 8. Slim Worker guest-bank route flows: exam RPC, cache hit, drill pool, invalid versions.
@@ -1411,14 +1400,9 @@ try {
     const key2 = pdfObjectKey(cacheCourse, doc2);
     const storedKeys = new Set<string>([key1]);
     let listCalls = 0;
-    let headCalls = 0;
     let failList = false;
     const listPrefixes: (string | undefined)[] = [];
     const fakeBucket: FakeBucket = {
-      async head(key) {
-        headCalls++;
-        return storedKeys.has(key) ? { key } : null;
-      },
       async list(options) {
         listCalls++;
         listPrefixes.push(options?.prefix);
@@ -1449,11 +1433,6 @@ try {
         storedKeys.add(key);
       },
     };
-
-    reset({ bucket: () => null });
-    assert.equal(await fileAvailable(cacheCourse, doc1), false, "null bucket reports file unavailable");
-    reset({ bucket: () => undefined });
-    assert.equal(await fileAvailable(cacheCourse, doc1), false, "undefined bucket reports file unavailable");
 
     reset({ bucket: () => fakeBucket });
     // Transient error is not cached.
@@ -1487,8 +1466,6 @@ try {
         headers: { "Content-Type": "application/pdf" },
         body: sampleBytes,
       }));
-      assert.equal(await fileAvailable(cacheCourse, doc2), true, "importPdf marks uploaded key available");
-      assert.equal(headCalls, 0, "importPdf positive cache skips bucket().head()");
       const afterImport = await listCoursePdfKeys(cacheCourse, [key1, key2]);
       assert.ok(afterImport?.has(key1) && afterImport.has(key2), "paginated list returns both keys after importPdf invalidation");
       assert.equal(listCalls, 5, "importPdf invalidated cache and paginated list followed cursor (2 pages)");
@@ -1502,24 +1479,6 @@ try {
       nowOffset = 16_000 + 61_000;
       await listCoursePdfKeys(cacheCourse, [key1, key2]);
       assert.equal(listCalls, 7, "complete key set refetches after 60s TTL");
-
-      // Positive fileAvailable is seeded by prefix listing and cached for 10 minutes on standalone head().
-      assert.equal(await fileAvailable(cacheCourse, doc1), true);
-      assert.equal(headCalls, 0, "fileAvailable hits positive cache populated by list()");
-
-      const extraDoc: CourseData["documents"][number] = {
-        ...doc1, id: "standalone-doc", sha256: "b".repeat(64), relativePath: "standalone-doc.pdf",
-      };
-      const extraKey = pdfObjectKey(cacheCourse, extraDoc);
-      storedKeys.add(extraKey);
-      assert.equal(await fileAvailable(cacheCourse, extraDoc), true);
-      assert.equal(headCalls, 1, "cold fileAvailable calls bucket().head() once");
-      assert.equal(await fileAvailable(cacheCourse, extraDoc), true);
-      assert.equal(headCalls, 1, "warm positive fileAvailable skips bucket().head()");
-
-      nowOffset += 600_001;
-      assert.equal(await fileAvailable(cacheCourse, extraDoc), true);
-      assert.equal(headCalls, 2, "positive fileAvailable expires after 10 minutes");
     } finally {
       Date.now = realNow;
     }

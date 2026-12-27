@@ -26,6 +26,8 @@ import {
   guestDashboard,
   guestQuestionReportSource,
   guestReadinessProjection,
+  latestExpiredGuestAttempt,
+  latestStaleExpiredGuestAttempt,
   listGuestStudyEntries,
   listGuestTutorAttemptContexts,
   putGuestAI,
@@ -3443,6 +3445,324 @@ function pause() {
   } finally {
     restoreIndexedDB();
   }
+}
+
+// 18. Auto-finalize expired guest attempts on guestDashboard load (premade + AI),
+//     grace window, single-transaction batching, concurrent tab safety, stale premade deferral,
+//     and Time ended / stale expired UI helpers.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const premadeQuestions = course.data.exams.V1!;
+    assert.ok(premadeQuestions.length >= 2, "PK V1 exam has questions");
+    const premadeQ1 = premadeQuestions.find((item) => Boolean(item.answer) && item.objectiveIds.length > 0)!;
+    const premadeWrong = premadeQ1.answer === "A" ? "B" : "A";
+    const aiQ1 = all.find((item) => Boolean(item.answer) && item.id !== premadeQ1.id && item.objectiveIds.length > 0)!;
+    const aiWrong = aiQ1.answer === "A" ? "B" : "A";
+    const otherQ = all.find((item) => Boolean(item.answer) && item.id !== premadeQ1.id && item.id !== aiQ1.id)!;
+
+    const now = Date.now();
+    const expiredDeadline = now - 10_000;
+    const withinGraceDeadline = now - 500;
+    const v1Revision = "rev-v1-current";
+    const validBanks = {
+      revisions: { V1: v1Revision },
+      load: async () => ({ version: "V1", revision: v1Revision, questions: premadeQuestions }),
+    };
+
+    // Seed a prior submitted attempt + unflagged review overrides so we verify override cleanup.
+    await guestDashboard(course.id, course.data.objectives, validBanks);
+    const priorRecord: GuestRecord = {
+      id: "prior-submitted-for-flags",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Prior drill",
+      mode: "study",
+      createdAt: now - 120_000,
+      updatedAt: now - 100_000,
+      deadline: null,
+      submittedAt: now - 100_000,
+      answers: { [premadeQ1.id]: premadeQ1.answer!, [otherQ.id]: otherQ.answer! },
+      flags: [premadeQ1.id, otherQ.id],
+      checked: [premadeQ1.id, otherQ.id],
+      cursor: 0,
+      questions: [premadeQ1, otherQ],
+    };
+    await putRaw(fake, "attempts", [priorRecord as unknown as Record<string, unknown>]);
+    await updateGuestAttempt(course.id, priorRecord.id, { qid: premadeQ1.id, flagged: false }, course.data.objectives);
+    await updateGuestAttempt(course.id, priorRecord.id, { qid: otherQ.id, flagged: false }, course.data.objectives);
+
+    const expiredPremade: GuestRecord = {
+      id: "expired-premade-attempt",
+      course: course.id,
+      version: "V1",
+      kind: "premade",
+      title: "Practice exam V1",
+      mode: "exam",
+      createdAt: now - 60_000,
+      updatedAt: now - 20_000,
+      deadline: expiredDeadline,
+      submittedAt: null,
+      answers: { [premadeQ1.id]: premadeWrong },
+      flags: [premadeQ1.id],
+      checked: [],
+      cursor: 0,
+      questions: premadeQuestions,
+      bankRevision: v1Revision,
+    };
+    const expiredAI: GuestRecord = {
+      id: "expired-ai-attempt",
+      course: course.id,
+      version: null,
+      kind: "ai",
+      guestAIId: "guest-ai-expired-1",
+      title: "Timed AI Exam",
+      mode: "exam",
+      createdAt: now - 50_000,
+      updatedAt: now - 15_000,
+      deadline: expiredDeadline,
+      submittedAt: null,
+      answers: { [aiQ1.id]: aiWrong },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [aiQ1],
+    };
+    const graceAttempt: GuestRecord = {
+      id: "within-grace-attempt",
+      course: course.id,
+      version: null,
+      kind: "ai",
+      guestAIId: "guest-ai-grace-1",
+      title: "Grace Period AI Exam",
+      mode: "exam",
+      createdAt: now - 40_000,
+      updatedAt: now - 1_000,
+      deadline: withinGraceDeadline,
+      submittedAt: null,
+      answers: { [otherQ.id]: otherQ.answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [otherQ],
+    };
+    await putRaw(fake, "attempts", [
+      expiredPremade as unknown as Record<string, unknown>,
+      expiredAI as unknown as Record<string, unknown>,
+      graceAttempt as unknown as Record<string, unknown>,
+    ]);
+
+    fake.resetOpenCounts();
+    const beforeFinalize = Date.now();
+    const dash = await guestDashboard(course.id, course.data.objectives, validBanks);
+    const afterFinalize = Date.now();
+    const openCounts = fake.getOpenCounts();
+    // 1 open for getAll(course) + 1 for readReviewFlags + 1 single batched open for finalizeExpiredGuestAttempts
+    assert.equal(
+      openCounts.byDb["p2-finals-guest-v1"],
+      3,
+      "guestDashboard batches multiple expired attempt finalizations into a single IndexedDB transaction",
+    );
+
+    const premadeSummary = dash.attempts.find(({ id }) => id === expiredPremade.id);
+    const aiSummary = dash.attempts.find(({ id }) => id === expiredAI.id);
+    const graceSummary = dash.attempts.find(({ id }) => id === graceAttempt.id);
+    assert.ok(premadeSummary && premadeSummary.submittedAt !== null, "expired premade attempt is finalized on dashboard load");
+    assert.ok(
+      premadeSummary.submittedAt! >= beforeFinalize && premadeSummary.submittedAt! <= afterFinalize,
+      "finalized premade submittedAt is persisted at current timestamp",
+    );
+    assert.equal(premadeSummary.updatedAt, premadeSummary.submittedAt, "finalized premade updatedAt matches submittedAt");
+    assert.ok(aiSummary && aiSummary.submittedAt !== null, "expired AI attempt is finalized on dashboard load");
+    assert.equal(graceSummary?.submittedAt, null, "attempt inside writtenSyncGraceMs is not finalized prematurely");
+
+    // Persisted in IndexedDB attempts and guest-readiness stores
+    const db = fake.databases.get("p2-finals-guest-v1")!;
+    const storedPremade = db.stores.get("attempts")!.data.get(expiredPremade.id) as unknown as GuestRecord;
+    const storedAI = db.stores.get("attempts")!.data.get(expiredAI.id) as unknown as GuestRecord;
+    const storedGrace = db.stores.get("attempts")!.data.get(graceAttempt.id) as unknown as GuestRecord;
+    assert.equal(storedPremade.submittedAt, premadeSummary.submittedAt, "premade submittedAt persisted to IndexedDB");
+    assert.equal(storedAI.submittedAt, aiSummary.submittedAt, "AI submittedAt persisted to IndexedDB");
+    assert.equal(storedGrace.submittedAt, null, "grace-window attempt remains unsubmitted in IndexedDB");
+    assert.ok(db.stores.get("guest-readiness")!.data.has(expiredPremade.id), "readiness projection written for finalized premade attempt");
+    assert.ok(db.stores.get("guest-readiness")!.data.has(expiredAI.id), "readiness projection written for finalized AI attempt");
+
+    // Conflicting unflagged override cleared for premadeQ1, unrelated unflagged override kept for otherQ
+    const flagStore = db.stores.get("guest-review-flags")!;
+    assert.equal(
+      flagStore.data.has(`${course.id}\u0000${premadeQ1.id}`),
+      false,
+      "conflicting unflagged review override is cleared when expired attempt with flag is finalized",
+    );
+    assert.equal(
+      flagStore.data.has(`${course.id}\u0000${otherQ.id}`),
+      true,
+      "unrelated unflagged review override is preserved",
+    );
+
+    // Same-load review queue, objective coverage, tutor contexts, and readiness include finalized attempts
+    const premadeReviewRow = dash.review.find(({ question }) => question.id === premadeQ1.id);
+    const aiReviewRow = dash.review.find(({ question }) => question.id === aiQ1.id);
+    assert.ok(premadeReviewRow && premadeReviewRow.missed && premadeReviewRow.flagged, "finalized premade missed+flagged question enters review queue on same load");
+    assert.ok(aiReviewRow && aiReviewRow.missed, "finalized AI missed question enters review queue on same load");
+    assert.ok(
+      dash.coverage.some(({ id, answered }) => id === aiQ1.objectiveIds[0] && answered >= 1),
+      "objective coverage includes finalized expired AI attempt on same load",
+    );
+    assert.ok(
+      dash.contexts.some(({ id, submittedAt }) => id === expiredAI.id && submittedAt !== null),
+      "tutor contexts include finalized expired attempt on same load",
+    );
+    const readiness = await guestCourseReadiness([course.id]);
+    assert.ok(readiness[course.id] && readiness[course.id]!.due >= 2, "guestCourseReadiness reflects finalized expired attempts");
+
+    // AI card summary and retry drill (startGuestReview) work immediately
+    const aiCardState = summarizeGuestAIAttempts(dash.attempts, "guest-ai-expired-1");
+    assert.equal(aiCardState.openAttemptId, undefined, "finalized AI exam has no openAttemptId");
+    assert.equal(aiCardState.latestSubmittedAttemptId, expiredAI.id, "finalized AI exam exposes latestSubmittedAttemptId for View result / Retake");
+    const retryDrill = await startGuestReview(course.id, [{ attemptId: expiredAI.id }], validBanks);
+    assert.equal(retryDrill.total, 1, "startGuestReview builds retry drill from finalized expired attempt");
+
+    // latestExpiredGuestAttempt helper matches signed-in Time ended banner semantics
+    const expiredBanner = latestExpiredGuestAttempt(dash.attempts);
+    assert.ok(
+      expiredBanner && (expiredBanner.id === expiredPremade.id || expiredBanner.id === expiredAI.id),
+      "latestExpiredGuestAttempt returns latest expired submitted attempt",
+    );
+    const onTimeSubmitted: GuestAttemptSummary = {
+      ...aiSummary,
+      id: "newer-on-time",
+      deadline: afterFinalize + 60_000,
+      submittedAt: afterFinalize + 1_000,
+      updatedAt: afterFinalize + 1_000,
+    };
+    assert.equal(
+      latestExpiredGuestAttempt([...dash.attempts, onTimeSubmitted]),
+      undefined,
+      "latestExpiredGuestAttempt clears Time ended banner when a newer non-expired attempt is submitted",
+    );
+    assert.equal(
+      latestExpiredGuestAttempt([onTimeSubmitted]),
+      undefined,
+      "latestExpiredGuestAttempt ignores attempts submitted before their deadline",
+    );
+
+    // Concurrent tab safety: record submitted or deleted by another tab before the write transaction
+    const concurrentSubmitted: GuestRecord = {
+      id: "concurrent-submitted",
+      course: course.id,
+      version: "V1",
+      kind: "premade",
+      title: "Practice exam V1",
+      mode: "exam",
+      createdAt: now - 70_000,
+      updatedAt: now - 30_000,
+      deadline: expiredDeadline,
+      submittedAt: null,
+      answers: {},
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: premadeQuestions,
+      bankRevision: v1Revision,
+    };
+    const concurrentDeleted: GuestRecord = {
+      ...concurrentSubmitted,
+      id: "concurrent-deleted",
+    };
+    const refreshTrigger: GuestRecord = {
+      id: "concurrent-refresh-trigger",
+      course: course.id,
+      version: "V1",
+      kind: "premade",
+      title: "Practice exam V1",
+      mode: "exam",
+      createdAt: now - 80_000,
+      updatedAt: now - 40_000,
+      deadline: null,
+      submittedAt: now - 40_000,
+      answers: {},
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: premadeQuestions,
+      bankRevision: "old-rev-trigger-load",
+    };
+    await putRaw(fake, "attempts", [
+      concurrentSubmitted as unknown as Record<string, unknown>,
+      concurrentDeleted as unknown as Record<string, unknown>,
+      refreshTrigger as unknown as Record<string, unknown>,
+    ]);
+    const otherTabSubmittedAt = now - 5_000;
+    const racingBanks = {
+      revisions: { V1: v1Revision },
+      load: async () => {
+        // Simulate another tab submitting one expired attempt and deleting the other while dashboard is reconciling.
+        const attemptsData = db.stores.get("attempts")!.data;
+        const currentSub = attemptsData.get(concurrentSubmitted.id) as unknown as GuestRecord;
+        attemptsData.set(concurrentSubmitted.id, {
+          ...currentSub,
+          answers: { [premadeQ1.id]: premadeQ1.answer! },
+          submittedAt: otherTabSubmittedAt,
+          updatedAt: otherTabSubmittedAt,
+        } as unknown as Record<string, unknown>);
+        attemptsData.delete(concurrentDeleted.id);
+        return { version: "V1", revision: v1Revision, questions: premadeQuestions };
+      },
+    };
+    const raceDash = await guestDashboard(course.id, course.data.objectives, racingBanks);
+    const racedSub = raceDash.attempts.find(({ id }) => id === concurrentSubmitted.id);
+    assert.equal(racedSub?.submittedAt, otherTabSubmittedAt, "auto-finalization does not overwrite an attempt already submitted by another tab");
+    assert.equal(
+      raceDash.attempts.some(({ id }) => id === concurrentDeleted.id),
+      false,
+      "auto-finalization skips and omits an attempt deleted by another tab",
+    );
+
+    // Stale premade deferral when question bank revisions are unavailable
+    const staleExpiredRecord: GuestRecord = {
+      id: "stale-expired-premade",
+      course: course.id,
+      version: "V1",
+      kind: "premade",
+      title: "Practice exam V1",
+      mode: "exam",
+      createdAt: now - 90_000,
+      updatedAt: now - 25_000,
+      deadline: expiredDeadline,
+      submittedAt: null,
+      answers: { [premadeQ1.id]: premadeWrong },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: premadeQuestions,
+      bankRevision: "stale-rev",
+    };
+    await putRaw(fake, "attempts", [staleExpiredRecord as unknown as Record<string, unknown>]);
+    const unavailableBanks = { revisions: null, load: async () => { throw new Error("offline"); } };
+    const staleDash = await guestDashboard(course.id, course.data.objectives, unavailableBanks);
+    const staleSummary = staleDash.attempts.find(({ id }) => id === staleExpiredRecord.id);
+    assert.ok(staleSummary, "stale expired premade attempt remains visible in dashboard attempts");
+    assert.equal(staleSummary.submittedAt, null, "stale expired premade attempt is not finalized while revisions are unavailable");
+    assert.equal(staleSummary.needsRefresh, true, "stale expired premade attempt stays flagged for refresh");
+    assert.ok(staleDash.staleCount >= 1, "stale expired premade attempt increments staleCount");
+    const persistedStale = db.stores.get("attempts")!.data.get(staleExpiredRecord.id) as unknown as GuestRecord;
+    assert.equal(persistedStale.submittedAt, null, "stale expired premade attempt stays unsubmitted in IndexedDB");
+    const staleBanner = latestStaleExpiredGuestAttempt(staleDash.attempts, Date.now());
+    assert.equal(staleBanner?.id, staleExpiredRecord.id, "latestStaleExpiredGuestAttempt surfaces stale expired premade attempt for retry notice");
+  } finally {
+    restoreIndexedDB();
+  }
+
+  // Verify GuestPractice.tsx renders Time ended banner, stale expired notice, and Retry history action
+  const guestPracticeSource = readFileSync("components/finals/GuestPractice.tsx", "utf8");
+  assert.match(guestPracticeSource, /latestExpiredGuestAttempt\(history\)/, "GuestPractice derives latest expired attempt");
+  assert.match(guestPracticeSource, /<strong>Time ended<\/strong>/, "GuestPractice renders Time ended banner");
+  assert.match(guestPracticeSource, /onClick=\{\(\) => viewGuestResult\(expired\.id\)\}>View results<\/button>/, "GuestPractice Time ended banner opens review results");
+  assert.match(guestPracticeSource, /latestStaleExpiredGuestAttempt\(history, reviewClock\)/, "GuestPractice derives stale expired attempt");
+  assert.match(guestPracticeSource, /Finalizing your results awaits answer key verification\./, "GuestPractice renders notice for stale expired premade attempts");
+  assert.match(guestPracticeSource, /needsRetry \? "Retry" : entry\.submittedAt \? "Results" : "Resume"/, "GuestPractice ReviewHistory shows Retry for stale expired attempts");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

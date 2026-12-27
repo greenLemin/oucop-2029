@@ -15,7 +15,7 @@ import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
-  guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
+  guestDashboard, latestExpiredGuestAttempt, latestStaleExpiredGuestAttempt, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
@@ -507,6 +507,9 @@ export function GuestPractice({
     };
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
 
+  const expired = useMemo(() => latestExpiredGuestAttempt(history), [history]);
+  const staleExpired = useMemo(() => latestStaleExpiredGuestAttempt(history, reviewClock), [history, reviewClock]);
+
   if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
     formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} guestTransport={transport} />;
 
@@ -559,6 +562,29 @@ export function GuestPractice({
         </span>
       </Notice>
     )}
+    {section !== "review" && staleExpired && (
+      <Notice>
+        <span className="notice-layout">
+          <span>
+            Time ended for {staleExpired.title}. Finalizing your results awaits answer key verification.
+          </span>
+          <span className="notice-actions">
+            <button
+              className="inline-action"
+              type="button"
+              disabled={loadingHistory}
+              onClick={premadeUnavailable ? () => location.reload() : refreshDashboard}
+            >
+              {loadingHistory ? "Retrying…" : "Try again"}
+            </button>
+          </span>
+        </span>
+      </Notice>
+    )}
+    {section !== "review" && expired && <div className="resume">
+      <div><strong>Time ended</strong><p>{expired.title}</p></div>
+      <button className="button secondary" type="button" onClick={() => viewGuestResult(expired.id)}>View results</button>
+    </div>}
     {section !== "review" && unfinished && <div className="resume">
       <div><strong>{unfinished.title}</strong><p>{unfinished.answered} of {unfinished.total} answered</p></div>
       <button className="button secondary" type="button" onClick={() => openAttempt(unfinished.id)}>Resume</button>
@@ -708,7 +734,10 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => {
+          const needsRetry = Boolean(entry.needsRefresh && (entry.submittedAt || (entry.deadline !== null && reviewClock > 0 && entry.deadline <= reviewClock)));
+          return <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{needsRetry ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>;
+        }} />}
       </div>
     </>}
   </div>;
