@@ -294,19 +294,25 @@ async function testStopOnCallerAbortAndTimeoutBudget() {
 async function testDefaultTrackedFetchAndSingleAdmission() {
   const originalFetch = globalThis.fetch;
   let admitCalls = 0;
+  let admitPayload: Record<string, unknown> | undefined;
   let releaseCalls = 0;
-  let onAdmittedCalls = 0;
+  let studyBatchCalls = 0;
   let litellmCalls = 0;
 
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("/rest/v1/rpc/admit_ai_call")) {
       admitCalls++;
+      admitPayload = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
       return Response.json({ admitted: true });
     }
     if (url.includes("/rest/v1/rpc/release_ai_call")) {
       releaseCalls++;
       return Response.json(null);
+    }
+    if (url.includes("/rest/v1/rpc/study_batch")) {
+      studyBatchCalls++;
+      return Response.json([]);
     }
     if (url === "https://litellm.test/v1/chat/completions") {
       litellmCalls++;
@@ -327,14 +333,14 @@ async function testDefaultTrackedFetchAndSingleAdmission() {
       assert.equal(before, 0);
       const result = await completeWithOu(baseRequest, "fixture-key", 10_000, {
         admission: { user: "user-1", pool: "learner" },
-        onAdmitted: async () => {
-          onAdmittedCalls++;
-        },
       });
       assert.equal(result.text, "tracked-ok");
       assert.equal(litellmCalls, 2, "default trackedFetch should retry transient 429");
       assert.equal(admitCalls, 1, "admitProviderCall must be called only once across retries");
-      assert.equal(onAdmittedCalls, 1, "onAdmitted must be called only once across retries");
+      assert.equal(studyBatchCalls, 0, "completeWithOu must not run separate study_batch recordCall queries");
+      assert.equal(admitPayload?.p_user_id, "user-1", "admit_ai_call must receive p_user_id");
+      assert.equal(admitPayload?.p_pool, "learner", "admit_ai_call must receive p_pool");
+      assert.match(String(admitPayload?.p_day ?? ""), /^\d{4}-\d{2}-\d{2}$/, "admit_ai_call must receive America/Chicago YYYY-MM-DD p_day");
       assert.equal(releaseCalls, 1, "releaseProviderCall must run once in finally");
       assert.ok(subrequestCount() >= 2, `default completeWithOu must increment subrequestCount via trackedFetch, got ${subrequestCount()}`);
     });

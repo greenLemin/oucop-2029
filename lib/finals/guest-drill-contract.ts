@@ -22,10 +22,18 @@ export type StoredGuestDrill = {
   created_at: number; updated_at: number; deadline: number | null; submitted_at: number | null; state: string;
 };
 
+const CORRECTION_MUTABLE_SNAPSHOT_FIELDS = new Set(["answer", "rationale", "sources"]);
+
+function normalizeSnapshot(snapshot: AttemptState["snapshot"]) {
+  return snapshot?.map((question) =>
+    Object.fromEntries(Object.entries(question).filter(([key]) => !CORRECTION_MUTABLE_SNAPSHOT_FIELDS.has(key))),
+  );
+}
+
 function canonicalState(state: AttemptState) {
   return canonicalJson({
     questionIds: state.questionIds, answers: state.answers, flags: state.flags, checked: state.checked,
-    cursor: state.cursor, requiredFields: state.requiredFields, snapshot: state.snapshot,
+    cursor: state.cursor, requiredFields: state.requiredFields, snapshot: normalizeSnapshot(state.snapshot),
   });
 }
 

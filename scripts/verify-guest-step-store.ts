@@ -83,24 +83,44 @@ class StubStatement {
   }
 }
 
+type StubBatchLock = { readonly lockKey: string };
+type StubBatchItem = StubStatement | StubBatchLock;
+const observedLockKeys: string[][] = [];
 let quotaLockBatches = 0;
 let quotaScanQueries = 0;
 
+function isStubBatchLock(item: StubBatchItem): item is StubBatchLock {
+  return "lockKey" in item && typeof item.lockKey === "string";
+}
+
 const stubStudy = {
   prepare: (sql: string) => new StubStatement(sql),
-  async batch<T = Record<string, unknown>>(items: StubStatement[]): Promise<QueryResult<T>[]> {
+  async batch<T = Record<string, unknown>>(items: StubBatchItem[]): Promise<QueryResult<T>[]> {
     if (!items.length) return [];
-    if (items.some((item) => /INSERT\s+INTO\s+finals_ai_admissions/i.test(item.sql))) {
-      quotaLockBatches += 1;
+    const locks = items
+      .filter(isStubBatchLock)
+      .map((item) => item.lockKey);
+    if (locks.length) {
+      observedLockKeys.push(locks);
+      if (locks.includes("quota:guest-steps")) {
+        quotaLockBatches += 1;
+      }
     }
     for (const item of items) {
-      if (/\bCOUNT\s*\(\s*\*\s*\)|\bSUM\s*\(\s*COALESCE\s*\(\s*result_bytes/i.test(item.sql)) {
+      if (
+        !isStubBatchLock(item) &&
+        /\bCOUNT\s*\(\s*\*\s*\)|\bSUM\s*\(\s*COALESCE\s*\(\s*result_bytes/i.test(item.sql)
+      ) {
         quotaScanQueries += 1;
       }
     }
     sqlite.exec("BEGIN");
     try {
-      const out = items.map((item) => executeStatement<T>(item.sql, item.values));
+      const out = items.map((item) =>
+        isStubBatchLock(item)
+          ? ({ results: [], meta: { changes: 0 }, success: true } as QueryResult<T>)
+          : executeStatement<T>(item.sql, item.values),
+      );
       sqlite.exec("COMMIT");
       return out;
     } catch (error) {
@@ -1160,7 +1180,90 @@ try {
   }
   stubEnv.FINALS_GUEST_SIGNING_KEY = "test-guest-signing-key";
 
-  // 13. Lock-free fast path benchmark: 50 contended polls against an active guest step
+  // 13. Scoped advisory lock key and bounded expired-row pruning (LIMIT 200).
+  assert.ok(observedLockKeys.length > 0, "expected locked guest-step batches");
+  for (const locks of observedLockKeys) {
+    assert.deepEqual(locks, ["quota:guest-steps"], "guest step batches must lock quota:guest-steps");
+  }
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "1000";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "10000000";
+  const boundedInsert = sqlite.prepare(`
+    INSERT INTO finals_guest_steps
+      (session_hash, build_id, step_id, operation, continuation_hash, lease_token, lease_until, result_key, result_bytes, expires_at, updated_at)
+    VALUES (?, ?, ?, 'advance', ?, NULL, 0, ?, 10, ?, ?)
+  `);
+  sqlite.exec("BEGIN");
+  for (let i = 1; i <= 250; i += 1) {
+    const key = `guest-ai-steps/expired-sess/expired-build/step-${i}.json`;
+    r2Objects.set(key, "{}");
+    boundedInsert.run(
+      `expired-sess-${i}`,
+      "expired-build",
+      `step-${i}`,
+      `expired-cont-${i}`,
+      key,
+      clock - 10_000 + i,
+      clock - 20_000 + i,
+    );
+  }
+  sqlite.exec("COMMIT");
+  const boundedClaim = await claimGuestStep({
+    sessionId: "bounded-live-session",
+    buildId: "bounded-live-build",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "bounded-live-cont-1",
+  });
+  assert.equal(boundedClaim.kind, "claimed");
+  const expiredAfterClaim = (
+    sqlite
+      .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE expires_at <= ?")
+      .get(clock) as { count: number }
+  ).count;
+  assert.equal(
+    expiredAfterClaim,
+    50,
+    "claimGuestStep expired-row pruning must be bounded to 200 rows per batch",
+  );
+  // Seed 210 more expired rows (total 260 expired) and verify completeGuestStep also bounds pruning to 200.
+  sqlite.exec("BEGIN");
+  for (let i = 251; i <= 460; i += 1) {
+    const key = `guest-ai-steps/expired-sess/expired-build/step-${i}.json`;
+    r2Objects.set(key, "{}");
+    boundedInsert.run(
+      `expired-sess-${i}`,
+      "expired-build",
+      `step-${i}`,
+      `expired-cont-${i}`,
+      key,
+      clock - 10_000 + i,
+      clock - 20_000 + i,
+    );
+  }
+  sqlite.exec("COMMIT");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "bounded-live-session",
+      buildId: "bounded-live-build",
+      stepId: "step-1",
+      leaseToken: boundedClaim.leaseToken,
+      resultKey: boundedClaim.resultKey,
+      body: JSON.stringify({ ok: true }),
+    }),
+    true,
+  );
+  // completeGuestStep runs 1 bounded prune (200) inside the locked batch + 1 bounded prune (200) in post-commit prune() = 0 left from 260.
+  // Verify the R2 delete calls were each <= 200 keys (bounded batches).
+  assert.ok(
+    deleteCalls.every((batch) => batch.length <= 200),
+    "completeGuestStep expired-row deletes must stay bounded per statement",
+  );
+
+  // 14. Lock-free fast path benchmark: 50 contended polls against an active guest step
   //     execute 0 guestQuotaLock() batches and 0 COUNT(*)/SUM(result_bytes) scans.
   sqlite.exec("DELETE FROM finals_guest_steps");
   r2Objects.clear();
@@ -1209,7 +1312,7 @@ try {
   );
   console.log("Guest step fast-path benchmark: 50 contended polls -> 0 guestQuotaLock() batches, 0 quota scans.");
 
-  // 14. Cached step lookup also executes 0 guestQuotaLock() batches and 0 quota scans,
+  // 15. Cached step lookup also executes 0 guestQuotaLock() batches and 0 quota scans,
   //     while expired-lease takeover still falls through to guestQuotaLock().
   assert.equal(
     await completeGuestStep({

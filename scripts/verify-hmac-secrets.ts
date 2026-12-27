@@ -52,7 +52,7 @@ const {
   signGuestBuild,
   signGuestExamArtifact,
   verifyGuestBuild,
-  verifyGuestBuildForImport,
+  verifyGuestBuildForImportWithToken,
   verifyGuestExamArtifact,
 } = await import("../lib/finals/guest-ai");
 const { claimGuestStep } = await import("../lib/finals/guest-step-store");
@@ -184,9 +184,9 @@ await expectFinalsError(() => guestSession(makeRequest()), 503, "guestSession wi
 await expectFinalsError(() => readGuestSession(makeRequest(cookieA)), 503, "readGuestSession without FINALS_GUEST_SIGNING_KEY");
 await expectFinalsError(() => signGuestBuild(buildA), 503, "signGuestBuild without FINALS_GUEST_SIGNING_KEY");
 await expectFinalsError(
-  () => verifyGuestBuildForImport(buildTokenA, "pharmacokinetics"),
+  () => verifyGuestBuildForImportWithToken(buildTokenA, "pharmacokinetics"),
   503,
-  "verifyGuestBuildForImport without FINALS_GUEST_SIGNING_KEY",
+  "verifyGuestBuildForImportWithToken without FINALS_GUEST_SIGNING_KEY",
 );
 await expectFinalsError(
   () => verifyGuestBuild(buildTokenA, "pharmacokinetics", initialSession),
@@ -244,9 +244,9 @@ setEnv({
 await expectFinalsError(() => guestSession(makeRequest(cookieA)), 503, "guestSession with only previous key");
 await expectFinalsError(() => readGuestSession(makeRequest(cookieA)), 503, "readGuestSession with only previous key");
 await expectFinalsError(
-  () => verifyGuestBuildForImport(buildTokenA, "pharmacokinetics"),
+  () => verifyGuestBuildForImportWithToken(buildTokenA, "pharmacokinetics"),
   503,
-  "verifyGuestBuildForImport with only previous key",
+  "verifyGuestBuildForImportWithToken with only previous key",
 );
 await expectFinalsError(
   () => verifyGuestExamArtifact(artifactTokenA, "pharmacokinetics"),
@@ -315,8 +315,8 @@ assert.notEqual(cookieB, cookieA, "guestSession must re-sign cookie with primary
 
 const verifiedBuildA = await verifyGuestBuild(buildTokenA, "pharmacokinetics", refreshedSession);
 assert.equal(verifiedBuildA.id, buildA.id, "verifyGuestBuild must accept keyA continuation during rotation");
-const verifiedImportA = await verifyGuestBuildForImport(buildTokenA, "pharmacokinetics");
-assert.equal(verifiedImportA.id, buildA.id, "verifyGuestBuildForImport must accept keyA continuation during rotation");
+const { build: verifiedImportA } = await verifyGuestBuildForImportWithToken(buildTokenA, "pharmacokinetics");
+assert.equal(verifiedImportA.id, buildA.id, "verifyGuestBuildForImportWithToken must accept keyA continuation during rotation");
 const buildTokenB = await signGuestBuild(buildA);
 assert.notEqual(buildTokenB, buildTokenA, "signGuestBuild must sign with primary keyB");
 
@@ -343,7 +343,7 @@ assert.equal(await readGuestSession(makeRequest(cookieA)), null, "old keyA cooki
 const verifiedBuildB = await verifyGuestBuild(buildTokenB, "pharmacokinetics", readNewSession);
 assert.equal(verifiedBuildB.id, buildA.id, "keyB build continuation must verify after removing previous key");
 await expectFinalsError(
-  () => verifyGuestBuildForImport(buildTokenA, "pharmacokinetics"),
+  () => verifyGuestBuildForImportWithToken(buildTokenA, "pharmacokinetics"),
   403,
   "old keyA build continuation must be rejected after removing previous key",
 );
@@ -407,7 +407,7 @@ setEnv({
 });
 assert.equal(await readGuestSession(makeRequest(legacyCookie)), null, "legacy cookie rejected after migration grace ends");
 await expectFinalsError(
-  () => verifyGuestBuildForImport(legacyBuildToken, "pharmacokinetics"),
+  () => verifyGuestBuildForImportWithToken(legacyBuildToken, "pharmacokinetics"),
   403,
   "legacy continuation rejected after migration grace ends",
 );
