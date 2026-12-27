@@ -2426,6 +2426,12 @@ export const QuestionStem = memo(function QuestionStem({
   );
 });
 
+const CONFIDENCE_LEVELS = [
+  { value: 1, label: "Unsure" },
+  { value: 2, label: "Getting there" },
+  { value: 3, label: "Confident" },
+] as const;
+
 function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
   study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
@@ -2433,6 +2439,12 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const { items, save, remove, ready } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  const [confidenceNotice, setConfidenceNotice] = useState<{
+    question: string;
+    cleared: boolean;
+    announcement: string;
+  } | null>(null);
+  const confidenceLabelId = useId();
   const [clipPopover, setClipPopover] = useState<{
     question: string;
     text: string;
@@ -2447,8 +2459,16 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const clipPopoverRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackWrapRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
-
   const confidenceId = "confidence:" + question;
+  const activeConfidence = items.find((i) => i.id === confidenceId && !i.deleted)?.confidence;
+  const noticeForQuestion = confidenceNotice?.question === question ? confidenceNotice : null;
+  const confidenceHint = activeConfidence === 1
+    ? "In Review queue · Click again to clear"
+    : activeConfidence === 2 || activeConfidence === 3
+      ? "Saved · Click again to clear"
+      : noticeForQuestion?.cleared
+        ? "Confidence cleared"
+        : "";
   const noteId = mistakeNoteId(question);
   const resolvedNote = findMistakeNote(items, question);
   const noteItem = resolvedNote.item;
@@ -2465,6 +2485,30 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
+
+  function handleConfidenceSelect(level: (typeof CONFIDENCE_LEVELS)[number], updatedAt: number) {
+    if (!ready) return;
+    const { value, label } = level;
+    if (activeConfidence === value) {
+      remove(confidenceId);
+      setConfidenceNotice({
+        question,
+        cleared: true,
+        announcement: value === 1
+          ? "Confidence rating cleared. Removed from Review queue."
+          : "Confidence rating cleared.",
+      });
+      return;
+    }
+    save({ kind: "note", id: confidenceId, confidence: value, title: stem.slice(0, 4000), body: label, href: noteHref, sources: noteSources.slice(0, 3), objectiveIds: review.objectiveIds, updatedAt });
+    setConfidenceNotice({
+      question,
+      cleared: false,
+      announcement: value === 1
+        ? "Confidence set to Unsure. Added to Review queue."
+        : `Confidence set to ${label}.`,
+    });
+  }
 
   const clearTextSelection = () => {
     try {
@@ -2648,15 +2692,37 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       </div>
     )}
     <SourceLinks course={course} sources={review.sources} maxVisible={3} />
+    <div className={styles.confidenceBar}>
+      <div className={styles.confidenceHeader}>
+        <span id={confidenceLabelId} className={styles.confidenceLabel}>Confidence</span>
+        {confidenceHint && <span className={styles.confidenceStatus}>{confidenceHint}</span>}
+      </div>
+      <div className={styles.confidenceChips} role="group" aria-labelledby={confidenceLabelId}>
+        {CONFIDENCE_LEVELS.map((level) => {
+          const isSelected = activeConfidence === level.value;
+          return (
+            <button
+              key={level.label}
+              type="button"
+              className={styles.confidenceChip}
+              disabled={!ready}
+              aria-pressed={isSelected}
+              onClick={() => handleConfidenceSelect(level, Date.now())}
+            >
+              {isSelected && <Check size={15} aria-hidden="true" />}
+              <span>{level.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <StatusAnnouncer message={noticeForQuestion?.announcement} srOnly />
+    </div>
     <details className="review-actions"><summary>Practice this concept</summary>
       <div className="button-row">
         <a className="button secondary small" href={tutor + "&mode=compare"}>Compare choices</a>
         <a className="button secondary small" href={tutor + "&mode=" + (review.fieldResults ? "calculation" : "teach")}>Walk through it</a>
         <a className="button secondary small" href={tutor + "&mode=quiz"}>Similar questions</a>
         <a className="button secondary small" href={tutor + "&mode=cards"}>Make flashcards</a>
-      </div>
-      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: stem.slice(0, 4000), body: label, href: noteHref, sources: noteSources.slice(0, 3), objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
       </div>
     </details>
     <div className="feedback-footer">

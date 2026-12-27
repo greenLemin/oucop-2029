@@ -554,4 +554,26 @@ assert.match(
   "app/globals.css must enforce a 44px minimum touch target on .timer-toggle",
 );
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, and review handoff checks passed.");
+// 17. Verify Feedback promotes Confidence chips above Practice this concept & feedback-footer with toggle-to-clear.
+assert.match(examSource, /const\s*\{\s*items,\s*save,\s*remove,\s*ready\s*\}\s*=\s*study;/);
+assert.match(examSource, /if\s*\(activeConfidence === value\)\s*\{\s*remove\(confidenceId\);/);
+const confidenceIdx = examSource.indexOf("className={styles.confidenceBar}");
+const reviewActionsIdx = examSource.indexOf('<details className="review-actions">');
+const feedbackFooterIdx = examSource.indexOf('<div className="feedback-footer">');
+assert.ok(confidenceIdx > 0, "Feedback renders promoted confidenceBar");
+assert.ok(reviewActionsIdx > confidenceIdx, "Confidence bar renders above Practice this concept disclosure");
+assert.ok(feedbackFooterIdx > reviewActionsIdx, "Practice this concept disclosure renders above feedback-footer");
+const reviewActionsBlock = examSource.slice(reviewActionsIdx, feedbackFooterIdx);
+assert.equal(
+  /Confidence|filter-chip|confidenceChip/.test(reviewActionsBlock),
+  false,
+  "Practice this concept disclosure holds only Tutor links and no confidence controls",
+);
+assert.match(reviewActionsBlock, /Compare choices[\s\S]*Walk through it[\s\S]*Similar questions[\s\S]*Make flashcards/);
+assert.match(examSource, /<StatusAnnouncer\s+message=\{noticeForQuestion\?\.announcement\}\s+srOnly\s*\/>/);
+assert.match(
+  examCss,
+  /\.confidenceChip\s*\{[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\);[\s\S]*border-radius:\s*var\(--radius-md,\s*10px\);/,
+);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, and confidence bar checks passed.");
