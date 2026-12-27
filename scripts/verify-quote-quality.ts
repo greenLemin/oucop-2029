@@ -53,6 +53,71 @@ assert.equal(quoteMatchesSource(compactedWrapped, "give as a 1-hour infusion"), 
 assert.equal(quoteMatchesSource(compactedWrapped, "vancomycin-mechanism-ofaction"), true);
 assert.equal(quoteMatchesSource(compactedWrapped, "vitamin-K-dependent factors"), true);
 
+// Per-boundary numeric ranges and suspended hyphens (raw and compacted)
+const numericRangeRaw = "Most patients (>90%) with Ctrough of 15-\n20mg/L will have AUC >400mg*hr/L.";
+const numericRangeCompacted = excerpt(numericRangeRaw, []);
+assert.equal(quoteMatchesSource(numericRangeRaw, "Ctrough of 1520mg/L"), false);
+assert.equal(quoteMatchesSource(numericRangeRaw, "Ctrough of 15-20mg/L"), true);
+assert.equal(quoteMatchesSource(numericRangeCompacted, "Ctrough of 1520mg/L"), false);
+assert.equal(quoteMatchesSource(numericRangeCompacted, "Ctrough of 15-20mg/L"), true);
+assert.equal(quoteMatchesSource(rawWrapped, "give as a 1hour infusion"), false);
+assert.equal(quoteMatchesSource(compactedWrapped, "give as a 1hour infusion"), false);
+
+const suspendedHyphenRaw = "Evaluate middle- to late-stage disease\nand both short- and long- acting varieties.";
+const suspendedHyphenCompacted = excerpt(suspendedHyphenRaw, []);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "middleto late-stage"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "middle- to late-stage"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "middleto late-stage"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "middle- to late-stage"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "shortand long-acting"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "short- and long-acting"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "shortand long-acting"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "short- and long-acting"), true);
+
+// Mixed soft word wraps and compound hyphens (raw and compacted)
+const beersCriteriaRaw =
+  "Searches targeted controlled clinical trials, obser-\nvational studies, and systematic reviews and meta-\nanalyses, with filters for human participants.";
+const beersCriteriaCompacted = excerpt(beersCriteriaRaw, []);
+assert.equal(
+  quoteMatchesSource(
+    beersCriteriaRaw,
+    "controlled clinical trials, observational studies, and systematic reviews and meta-analyses",
+  ),
+  true,
+);
+assert.equal(
+  quoteMatchesSource(
+    beersCriteriaCompacted,
+    "controlled clinical trials, observational studies, and systematic reviews and meta-analyses",
+  ),
+  true,
+);
+
+const beersAlternativesRaw =
+  "Rather than using a benzodiazepine or a non-\nbenzodiazepine benzodiazepine receptor agonist hypnotic\n(i.e., “Z- drugs”) or a sedating agent with anticholinergic prop-\nerties (e.g., first- generation antihistamines).";
+const beersAlternativesCompacted = excerpt(beersAlternativesRaw, []);
+assert.equal(
+  quoteMatchesSource(
+    beersAlternativesRaw,
+    'non-benzodiazepine benzodiazepine receptor agonist hypnotic (i.e., "Z-drugs") or a sedating agent with anticholinergic properties (e.g., first-generation antihistamines)',
+  ),
+  true,
+);
+assert.equal(
+  quoteMatchesSource(
+    beersAlternativesCompacted,
+    'non-benzodiazepine benzodiazepine receptor agonist hypnotic (i.e., "Z-drugs") or a sedating agent with anticholinergic properties (e.g., first-generation antihistamines)',
+  ),
+  true,
+);
+
+// Regex metacharacters and pre-existing sentinel characters in inputs
+const metacharRaw = "Target [15-\n20mg/L] (AUC >400mg*hr/L) + $1.00? obser-\nvational^2.";
+assert.equal(quoteMatchesSource(metacharRaw, "Target [15-20mg/L] (AUC >400mg*hr/L) + $1.00? observational^2."), true);
+assert.equal(quoteMatchesSource(metacharRaw, "Target [1520mg/L] (AUC >400mg*hr/L) + $1.00? observational^2."), false);
+assert.equal(quoteMatchesSource("obser-\nvational\uE000 meta-\nanalyses", "observational meta-analyses"), true);
+assert.equal(quoteMatchesSource("obser-\nvational meta-\nanalyses", "observational\uE000 meta-analyses"), true);
+
 // Case sensitivity
 assert.equal(quoteMatchesSource(pipeSource, "vancomycin inhibits cell wall synthesis"), false);
 assert.equal(quoteMatchesSource(pipeSource, "vancomycin inhibits cell wall synthesis", { caseInsensitive: true }), true);

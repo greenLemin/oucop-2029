@@ -1,5 +1,40 @@
-const lineWrapHyphen = /[-\u2010-\u2015\u2212]\s*\n\s*/u;
-const lineWrapHyphenGlobal = /[-\u2010-\u2015\u2212]\s*\n\s*/gu;
+const WRAP_SENTINEL = "\uE000";
+const WRAP_SENTINEL_GLOBAL = /\uE000/gu;
+const lineWrapBoundaryGlobal = /(?<=\S)[-\u2010-\u2015\u2212][ \t]*\r?\n[ \t]*(?=\S)/gu;
+const compactedSoftWrapGlobal =
+  /(?<=\p{L})- (?=\p{L})(?!(?:and|or|to|vs|versus|nor|but|of|in|on|at|by|for|with|from|into|per|as|up|out|off|over|under|via)(?![\p{L}\p{N}_]))/giu;
+const letterPattern = /^\p{L}$/u;
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildPerBoundaryWrapRegex(target: string) {
+  const chars = [...target];
+  let pattern = "";
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    const prev = i > 0 ? chars[i - 1] : "";
+    const next = i + 1 < chars.length ? chars[i + 1] : "";
+    if (prev && letterPattern.test(prev) && letterPattern.test(ch)) {
+      pattern += `${WRAP_SENTINEL}?`;
+    }
+    if (ch === "-" && prev && !/\s/u.test(prev)) {
+      if (next && !/\s/u.test(next)) {
+        pattern += `(?:- ?|${WRAP_SENTINEL})`;
+        continue;
+      }
+      const afterSpace = i + 2 < chars.length ? chars[i + 2] : "";
+      if (next === " " && afterSpace && !/\s/u.test(afterSpace)) {
+        pattern += `(?:- |${WRAP_SENTINEL})`;
+        i += 1;
+        continue;
+      }
+    }
+    pattern += escapeRegex(ch);
+  }
+  return new RegExp(pattern, "u");
+}
 
 export function normalizedQuote(text: string) {
   return text.normalize("NFKC").replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
@@ -24,15 +59,17 @@ export function quoteMatchesSource(sourceText: string, quote: string, options?: 
   if (!target) return false;
   const base = fold(sourceText);
   if (base.includes(target)) return true;
-  if (lineWrapHyphen.test(sourceText)) {
-    if (fold(sourceText.replace(lineWrapHyphenGlobal, "")).includes(target)) return true;
-    if (fold(sourceText.replace(lineWrapHyphenGlobal, "-")).includes(target)) return true;
-  }
-  if (/(\S)-\s+(?=\S)/u.test(base) || /(\S)-\s+(?=\S)/u.test(target)) {
-    if (base.replace(/(\S)-\s+(?=\S)/gu, "$1").includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1"))) return true;
-    if (base.replace(/(\S)-\s+(?=\S)/gu, "$1-").includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1-"))) return true;
-  }
-  return false;
+  if (!base.includes("-")) return false;
+
+  const cleanSource = sourceText.replace(WRAP_SENTINEL_GLOBAL, "");
+  const cleanTarget = target.replace(WRAP_SENTINEL_GLOBAL, "");
+  if (!cleanTarget) return false;
+
+  const markedSource = cleanSource.includes("\n")
+    ? fold(cleanSource.replace(lineWrapBoundaryGlobal, WRAP_SENTINEL))
+    : fold(cleanSource).replace(compactedSoftWrapGlobal, WRAP_SENTINEL);
+
+  return buildPerBoundaryWrapRegex(cleanTarget).test(markedSource);
 }
 
 function stripAllowedFourDigitTokens(text: string) {
