@@ -1,6 +1,11 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { accountSignInPath } from "@/lib/account-links";
+import {
+  AUTH_OUTAGE_HEADER,
+  isAuthOutageError,
+  readAuthCookie,
+} from "@/lib/auth-outage";
 import { database } from "@/db";
 
 export type Account = {
@@ -16,25 +21,12 @@ export type AccountStatus = {
   authUnavailable: boolean;
 };
 
-export function isAuthOutageError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return true;
-  const candidate = error as { status?: unknown; name?: unknown };
-  if (candidate.name === "AuthRetryableFetchError") return true;
-  if (typeof candidate.status !== "number") return true;
-  return (
-    candidate.status === 0 ||
-    candidate.status === 408 ||
-    candidate.status === 429 ||
-    candidate.status >= 500
-  );
-}
+export { isAuthOutageError };
 
 export async function getAccountStatus(): Promise<AccountStatus> {
   const requestHeaders = await headers();
-  const refreshOutage = requestHeaders.get("x-oucop-auth-outage") === "1";
-  const token = requestHeaders
-    .get("cookie")
-    ?.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
+  const refreshOutage = requestHeaders.get(AUTH_OUTAGE_HEADER) === "1";
+  const token = readAuthCookie(requestHeaders.get("cookie"), "oucop_access");
   if (!token) {
     return { user: null, authUnavailable: refreshOutage };
   }
