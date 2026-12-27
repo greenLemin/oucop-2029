@@ -72,6 +72,11 @@ const tutorEvidence = new Map([
     text: overlappingPassages("Dose | 10 µL | Give as a 1-\nhour infusion of ½-strength solution.")[0],
     source: { documentId: "doc-1", page: 1, label: "Lecture 1 · p. 1" },
   }],
+  ["S2", {
+    id: "S2",
+    text: "Monitor renal function before repeating the dose.",
+    source: { documentId: "doc-1", page: 2, label: "Lecture 1 · p. 2" },
+  }],
 ]);
 const validated = validateTutorCitations(
   [{ id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" }],
@@ -79,6 +84,23 @@ const validated = validateTutorCitations(
   tutorEvidence,
 );
 assert.equal(validated.length, 1);
+const validatedGrouped = validateTutorCitations(
+  [
+    { id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" },
+    { id: "S2", quote: "Monitor renal function before repeating the dose." },
+  ],
+  "Use a 1-hour infusion and monitor renal function [S1, S2].",
+  tutorEvidence,
+);
+assert.deepEqual(validatedGrouped.map(({ id }) => id), ["S1", "S2"]);
+assert.throws(
+  () => validateTutorCitations(
+    [{ id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" }],
+    "Use a 1-hour infusion [S1, S99].",
+    tutorEvidence,
+  ),
+  { serviceCode: "uncited_reference" },
+);
 assert.throws(
   () => validateTutorCitations(
     [{ id: "S1", quote: "Give as a 2-hour infusion of full-strength" }],
