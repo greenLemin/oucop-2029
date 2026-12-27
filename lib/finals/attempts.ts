@@ -1061,16 +1061,6 @@ export async function submitAttempt(scope: Scope, id: string, revision: number) 
   return view(await finalize(scope, row), scope);
 }
 
-export async function resultBrief(scope: Scope, attemptId?: string) {
-  if (attemptId) {
-    const result = await getAttempt(scope, attemptId);
-    if (result.submittedAt === null) throw new FinalsError("Submit this exam before attaching its results.");
-    return result.objectives;
-  }
-  const { records } = await reviewRecords(scope);
-  return buildObjectivePerformance(scope, records);
-}
-
 export async function gradedQuestion(scope: Scope, attemptId: string, qid: string) {
   const attempt = await getAttempt(scope, attemptId);
   if (!Object.hasOwn(attempt.feedback, qid)) throw new FinalsError("Grade this question before asking for an explanation.", 403);

@@ -693,21 +693,12 @@ export function reconcileStaleReviewStateStatement(scope: Scope) {
   `).bind(3 * day, 7 * day, scope.user, scope.course);
 }
 
-export async function reconcileStaleReviewState(scope: Scope) {
-  await reconcileStaleReviewStateStatement(scope).run();
-}
-
 export function listReviewStateStatement(scope: Scope, now = Date.now()) {
   return db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND (missed=1 OR flagged=1 OR (due_at IS NOT NULL AND due_at<=?))
     ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
   `).bind(scope.user, scope.course, now);
-}
-
-export async function listReviewState(scope: Scope, now = Date.now()) {
-  const { results } = await listReviewStateStatement(scope, now).all<ReviewStateRow>();
-  return results;
 }
 
 export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {
@@ -719,11 +710,6 @@ export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: n
   return limit !== undefined
     ? statement.bind(scope.user, scope.course, now, limit)
     : statement.bind(scope.user, scope.course, now);
-}
-
-export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
-  const { results } = await listDueReviewStatement(scope, now, limit).all<ReviewStateRow>();
-  return results;
 }
 
 export async function setReviewFlag(scope: Scope, { attemptId, questionId, flagged }: {
