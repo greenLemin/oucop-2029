@@ -507,6 +507,7 @@ try {
           itemsById: new Map(),
           ready: true,
           status: "",
+          syncRevision: 0,
           save: () => true,
           remove: () => {},
           retry: () => {},
