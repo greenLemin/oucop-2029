@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -34,104 +36,11 @@ jobs:
       - name: Verify CI parity with verify:ai-exam
         run: npm run verify:ci-parity
 
-      - name: Typecheck
-        run: npx tsc --noEmit
+      - name: Static checks (typecheck & lint)
+        run: npm run verify:static
 
-      - name: Lint
-        run: npm run lint
-
-      - name: Verify contrast tokens
-        run: npm run verify:contrast
-
-      - name: Verify citation drawer
-        run: npm run verify:citation-drawer
-
-      - name: Verify final exam sync
-        run: npm run verify:final-sync
-
-      - name: Verify exam queue
-        run: npm run verify:exam-queue
-
-      - name: Verify PDA catalog
-        run: npm run verify:pda
-
-      - name: Verify exam builder controls
-        run: npm run verify:exam-builder
-
-      - name: Verify guest practice
-        run: npm run verify:guest-practice
-
-      - name: Verify guest token security
-        run: npm run verify:guest-token-security
-
-      - name: Verify study flows
-        run: npm run verify:study
-
-      - name: Verify catalog loaders
-        run: npm run verify:catalog-loaders
-
-      - name: Verify chat runs
-        run: npm run verify:chat-runs
-
-      - name: Verify chat UI
-        run: npm run verify:chat-ui
-
-      - name: Verify chat memoization
-        run: npm run verify:chat-memoization
-
-      - name: Verify chat security headers
-        run: npm run verify:chat-security-headers
-
-      - name: Verify storage GC
-        run: npm run verify:storage-gc
-
-      - name: Verify AI admission SQL
-        run: npm run verify:ai-admission-sql
-
-      - name: Verify course-scoped indexes
-        run: npm run verify:course-indexes
-
-      - name: Verify Supabase migrations
-        run: npm run verify:migrations
-
-      - name: Verify dual FTS
-        run: npm run verify:dual-fts
-
-      - name: Verify corpus snapshots
-        run: npm run verify:corpus-snapshots
-
-      - name: Verify narrow corpus retrieval
-        run: npm run verify:narrow-corpus
-
-      - name: Verify chat subrequests
-        run: npm run verify:chat-subrequests
-
-      - name: Verify unit suites
-        run: npm run verify:unit
-
-      - name: Verify finals provider hardening
-        run: npx tsx scripts/verify-finals-provider-hardening.ts
-
-      - name: Verify provider transport
-        run: npx tsx scripts/verify-provider-transport.ts
-
-      - name: Verify smoke config
-        run: npm run verify:smoke-config
-
-      - name: Verify office extract
-        run: npm run verify:office-extract
-
-      - name: Verify review batching
-        run: npm run verify:review-batching
-
-      - name: Verify chat retrieval concurrency
-        run: npm run verify:chat-retrieval-concurrency
-
-      - name: Verify HMAC secrets
-        run: npm run verify:hmac-secrets
-
-      - name: Verify custom exams summary
-        run: npm run verify:custom-exams-summary
+      - name: Offline verification suites
+        run: npm run verify:offline
 
   build:
     name: Build & Worker checks
@@ -140,6 +49,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -153,20 +64,5 @@ jobs:
       - name: Build application and Worker
         run: npm run build
 
-      - name: Verify Worker bundle size
-        run: npm run verify:worker-size
-
-      - name: Verify waitUntil cleanup
-        run: npm run verify:waituntil-cleanup
-
-      - name: Verify body size caps
-        run: npm run verify:body-caps
-
-      - name: Verify guest chat quotas
-        run: npm run verify:guest-chat-quotas
-
-      - name: Verify sign-out revocation
-        run: npm run verify:signout
-
-      - name: Verify Wrangler deploy dry-run
-        run: npx wrangler deploy --dry-run
+      - name: Build-artifact (dist/) checks
+        run: npm run verify:dist
