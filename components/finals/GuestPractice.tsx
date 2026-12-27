@@ -106,7 +106,7 @@ export function GuestPractice({
 
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
-  const { section: reviewSection, filter, navigate } = useReviewNavigation();
+  const { section: reviewSection, filter, deskIntent, navigate } = useReviewNavigation();
   const [section, setSection] = useState<Section>(() =>
     initialSection === "review" ? "review" : resolvePracticeTool(initialSection, capabilities),
   );
@@ -160,6 +160,20 @@ export function GuestPractice({
       (reviewSectionParam ? "&section=" + reviewSectionParam + (reviewSectionParam === "history" ? "&result=all" : "") : "");
     location.assign(url);
   }, [course]);
+
+  const resumeGuestAttempt = useCallback((attemptId: string) => {
+    openAttempt(attemptId);
+  }, [openAttempt]);
+
+  const viewGuestResult = useCallback((attemptId: string) => {
+    openAttempt(attemptId, undefined, "history");
+  }, [openAttempt]);
+
+  const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
+    setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+    setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
+    setContexts((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+  }, []);
 
   const chooseSection = useCallback((next: Section) => {
     const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
@@ -532,8 +546,19 @@ export function GuestPractice({
       </section>}
 
     {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams documents={documents} coverage={objectiveCoverage} course={course} objectives={objectives} customOnly={customOnly} onLaunch={launchAIExam}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
+      <GuestAIExams
+        documents={documents}
+        coverage={objectiveCoverage}
+        course={course}
+        objectives={objectives}
+        customOnly={customOnly}
+        attempts={history}
+        onLaunch={launchAIExam}
+        onResumeAttempt={resumeGuestAttempt}
+        onViewResult={viewGuestResult}
+        onRenamed={handleGuestAIRenamed}
+        onPremade={hasPremade ? () => chooseSection("premade") : undefined}
+      />
     </div>}
 
     {section === "drills" && hasDrills && (
@@ -611,7 +636,7 @@ export function GuestPractice({
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
         <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} initialSection={deskIntent} />
       </>)}
       <div>
         {reviewSection === "objectives" && (
@@ -639,7 +664,7 @@ export function GuestPractice({
               busy={busy}
               customOnly={customOnly}
               showStudyPlan
-              onOpenStudyDesk={() => navigate("desk")}
+              onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
               headingId="guest-objectives-title"
               onPractice={startQuickDrill}
             />

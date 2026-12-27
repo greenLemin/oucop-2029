@@ -13,6 +13,7 @@ import {
   DRAWER_WIDTH_PRESETS,
   extractPdfLoadError,
   extractHighlightQuery,
+  findHighlightRanges,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
@@ -115,6 +116,76 @@ assert.equal(
   extractHighlightQuery("• Bioavailability (F) = AUC_po / AUC_iv; complete absorption gives F = 1."),
   "Bioavailability (F) = AUC_po / AUC_iv",
 );
+
+// 1c. Normalized highlight range matching against raw page text
+{
+  const multiline = "Renal clearance\ndepends on\r\n  GFR   and\ttubular secretion.";
+  const ranges = findHighlightRanges(
+    multiline,
+    "Renal clearance depends on GFR and tubular secretion",
+  );
+  assert.deepEqual(
+    ranges.map((r) => multiline.slice(r.start, r.end)),
+    ["Renal clearance\ndepends on\r\n  GFR   and\ttubular secretion"],
+    "matches across line breaks, repeated spaces, and tabs while preserving raw slice",
+  );
+
+  const piped = "Drug | Route | Half-life\nDigoxin   |   PO  ||  36 hr";
+  const pipeRanges = findHighlightRanges(piped, "Digoxin PO 36 hr");
+  assert.deepEqual(
+    pipeRanges.map((r) => piped.slice(r.start, r.end)),
+    ["Digoxin   |   PO  ||  36 hr"],
+    "matches across table pipe separators without stripping raw pipes",
+  );
+
+  const fullwidthPiped = "Dose｜Route\n500 mg｜IV";
+  const fullwidthRanges = findHighlightRanges(fullwidthPiped, "500 mg IV");
+  assert.deepEqual(
+    fullwidthRanges.map((r) => fullwidthPiped.slice(r.start, r.end)),
+    ["500 mg｜IV"],
+    "NFKC-normalizes fullwidth pipes as separators",
+  );
+
+  const ligatureText = "First-pass effect reduces bioavailable ﬁltration and ﬀ/ﬃ peaks (t½ = 2 h).";
+  const ligatureRanges = findHighlightRanges(
+    ligatureText,
+    "bioavailable filtration and ff/ffi peaks",
+  );
+  assert.deepEqual(
+    ligatureRanges.map((r) => ligatureText.slice(r.start, r.end)),
+    ["bioavailable ﬁltration and ﬀ/ﬃ peaks"],
+    "matches NFKC ligatures and expands to full raw character spans",
+  );
+
+  // Partial match inside an NFKC ligature never splits the raw character.
+  const partialLigatureRanges = findHighlightRanges("ﬁle", "ile");
+  assert.deepEqual(partialLigatureRanges, [{ start: 0, end: 3 }]);
+  assert.equal("ﬁle".slice(partialLigatureRanges[0].start, partialLigatureRanges[0].end), "ﬁle");
+
+  // UTF-16 surrogate pairs stay intact when matching adjacent or containing text.
+  const surrogateText = "🧬  Alpha\nBeta 🧬  alpha   beta";
+  const surrogateRanges = findHighlightRanges(surrogateText, "alpha beta");
+  assert.deepEqual(
+    surrogateRanges.map((r) => surrogateText.slice(r.start, r.end)),
+    ["Alpha\nBeta", "alpha   beta"],
+    "finds multiple non-overlapping case-insensitive matches around surrogate pairs",
+  );
+  const emojiMatch = findHighlightRanges(surrogateText, "🧬 alpha");
+  assert.deepEqual(
+    emojiMatch.map((r) => surrogateText.slice(r.start, r.end)),
+    ["🧬  Alpha", "🧬  alpha"],
+    "matches surrogate pairs cleanly without splitting UTF-16 code units",
+  );
+
+  // Non-matching, empty, whitespace/pipe-only, and too-short queries return no ranges.
+  assert.deepEqual(findHighlightRanges(multiline, undefined), []);
+  assert.deepEqual(findHighlightRanges(multiline, null), []);
+  assert.deepEqual(findHighlightRanges(multiline, ""), []);
+  assert.deepEqual(findHighlightRanges(multiline, "   |   "), []);
+  assert.deepEqual(findHighlightRanges(multiline, "a"), []);
+  assert.deepEqual(findHighlightRanges(multiline, "not present on this slide"), []);
+  assert.deepEqual(findHighlightRanges("", "clearance"), []);
+}
 
 // 2. Page clamping, stale totals, and roving tab navigation
 assert.equal(clampPageNumber(99, 5), 5, "pages above the known total clamp to the last page");
@@ -511,6 +582,36 @@ assert.ok(
   "page text fetch keeps abort handling on cleanup and stale responses",
 );
 
+// HighlightedPageText uses findHighlightRanges, and banner/dismissal/highlights are scoped to citedPage.
+assert.ok(
+  citationDrawerSource.includes("const ranges = findHighlightRanges(text, query);") &&
+    !citationDrawerSource.includes("lowerText.indexOf(lowerQuery"),
+  "HighlightedPageText delegates matching to findHighlightRanges instead of literal indexOf",
+);
+assert.ok(
+  citationDrawerSource.includes(
+    "const [excerptDismissedState, setExcerptDismissedState] = useState<{ nonce: number } | null>(null);",
+  ) &&
+    citationDrawerSource.includes(
+      "const excerptDismissed = excerptDismissedState?.nonce === openNonce;",
+    ) &&
+    citationDrawerSource.includes("setExcerptDismissedState({ nonce: openNonce });"),
+  "excerpt banner dismissal is keyed only by openNonce so it persists across page navigation",
+);
+assert.ok(
+  citationDrawerSource.includes(
+    "const citedPage = clampPageNumber(activeCitation.page ?? 1, resolvedTotalPages);",
+  ) &&
+    citationDrawerSource.includes("const isOnCitedPage = currentPage === citedPage;") &&
+    citationDrawerSource.includes(
+      "const showExcerptBanner = Boolean(activeExcerpt) && isOnCitedPage && !excerptDismissed;",
+    ) &&
+    citationDrawerSource.includes(
+      "query={isOnCitedPage ? activeCitation.highlightQuery : undefined}",
+    ),
+  "cited passage banner and highlightQuery apply only when currentPage matches citedPage",
+);
+
 // PDF unavailable recovery has one Retry PDF action; fallback switches to Page text.
 const retryPdfLabels = citationDrawerSource.match(/>\s*Retry PDF\s*</g) ?? [];
 assert.equal(retryPdfLabels.length, 1, "only one Retry PDF action is rendered per state");
@@ -576,6 +677,28 @@ assert.ok(
     recoveryStatusEndIndex > recoveryStatusIndex &&
     recoveryRetryIndex > recoveryStatusEndIndex,
   "Retry PDF button lives outside the role=status live region",
+);
+
+// Cited passage excerpt is keyboard-focusable/scrollable and resizeHandle keeps a forced-colors focus ring.
+assert.match(
+  citationDrawerSource,
+  /<span[^>]*id="citation-excerpt-label"[^>]*className=\{styles\.excerptLabel\}/,
+  "cited passage label exposes an id for aria-labelledby",
+);
+assert.match(
+  citationDrawerSource,
+  /<p[^>]*className=\{styles\.excerptText\}[^>]*tabIndex=\{0\}[^>]*aria-labelledby="citation-excerpt-label"/,
+  "cited passage excerpt is keyboard-focusable (tabIndex=0) and linked to its label",
+);
+assert.match(
+  citationDrawerCss,
+  /\.excerptText:focus-visible\s*\{[\s\S]*?outline:\s*2px solid var\(--focus\);[\s\S]*?outline-offset:\s*2px;/,
+  "cited passage excerpt defines a visible :focus-visible outline",
+);
+assert.match(
+  citationDrawerCss,
+  /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.resizeHandle:focus-visible\s*\{[\s\S]*?outline:\s*2px solid Highlight;[\s\S]*?\.resizeHandle:focus-visible\s+\.resizePill\s*\{[\s\S]*?outline:\s*2px solid Highlight;/,
+  "resizeHandle defines a forced-colors focus outline using Highlight",
 );
 
 // PdfPageCanvas keeps #246 retryToken plus a local renderRetryKey for render retries.

@@ -10,10 +10,10 @@ import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getCli
 import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/calculation-selection";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
-import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
+import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, renameGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, summarizeGuestAIAttempts, type GuestAIRecord, type GuestAttemptSummary } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, readData, requestError } from "./client";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderControls";
@@ -82,13 +82,29 @@ function decodeArtifact(token: string): ArtifactPayload {
 
 function pct(value: number, total: number) { return buildProgressPercent(value, total); }
 
-export function GuestAIExams({ course, objectives, documents = [], coverage = [], customOnly, onLaunch, onPremade }: {
+export function GuestAIExams({
+  course,
+  objectives,
+  documents = [],
+  coverage = [],
+  customOnly,
+  attempts = [],
+  onLaunch,
+  onResumeAttempt,
+  onViewResult,
+  onRenamed,
+  onPremade,
+}: {
   course: string;
   objectives: Objective[];
   documents?: DocumentSummary[];
   coverage?: { id: string; answered: number; correct: number }[];
   customOnly?: boolean;
+  attempts?: GuestAttemptSummary[];
   onLaunch: (title: string, questions: Question[], settings: CustomSettings, guestAIId: string) => Promise<void>;
+  onResumeAttempt?: (attemptId: string) => void;
+  onViewResult?: (attemptId: string) => void;
+  onRenamed?: (guestAIId: string, title: string) => void;
   onPremade?: () => void;
 }) {
   const [rows, setRows] = useState<GuestAIRecord[]>([]);
@@ -101,7 +117,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [scope, setScope] = useState<CustomFocus["kind"]>("all");
   const [focusIds, setFocusIds] = useState<string[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
+  const [mode, setMode] = useState<CustomSettings["mode"]>("study");
   const [minutes, setMinutes] = useState("");
   const [loadError, setLoadError] = useState("");
   const [createError, setCreateError] = useState("");
@@ -115,6 +131,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [launchingId, setLaunchingId] = useState("");
   const [recentId, setRecentId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<GuestAIRecord | null>(null);
+  const [renameTarget, setRenameTarget] = useState<GuestAIRecord | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<GuestAIRecord | null>(null);
   const [clock, setClock] = useState(Date.now);
   const controller = useRef<AbortController | undefined>(undefined);
@@ -414,14 +431,21 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   }, [activeId, step]);
 
   useEffect(() => {
-    const next = Math.min(...rows.flatMap(({ build }) => {
-      const retryAt = providerRetryDeadline((build as Build | undefined)?.pause);
-      return retryAt !== undefined && retryAt > clock ? [retryAt] : [];
-    }));
+    const next = Math.min(
+      ...rows.flatMap(({ build }) => {
+        const retryAt = providerRetryDeadline((build as Build | undefined)?.pause);
+        return retryAt !== undefined && retryAt > clock ? [retryAt] : [];
+      }),
+      ...attempts.flatMap((attempt) =>
+        attempt.submittedAt === null && attempt.deadline !== null && attempt.deadline > clock
+          ? [attempt.deadline]
+          : [],
+      ),
+    );
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setClock(Date.now()), Math.max(250, Math.min(next - Date.now(), 2_147_000_000)));
     return () => clearTimeout(timer);
-  }, [rows, clock]);
+  }, [rows, attempts, clock]);
 
   const resume = async (row: GuestAIRecord) => {
     if (busy || activeId || availability?.available !== true) return;
@@ -459,7 +483,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   };
 
   const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number, rethrow = false) => {
-    if (busy || activeId) {
+    const blocked = operation === "shorten" ? Boolean(busy || activeId === row.id) : Boolean(busy || activeId);
+    if (blocked) {
       const message = "Another action is in progress. Try again once it finishes.";
       if (rethrow) throw new Error(message);
       return false;
@@ -467,15 +492,34 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setBusy(row.id); setListError("");
     try {
       const result = await post(course, operation === "shorten" ? { action: operation, continuation: row.continuation } : { action: operation, artifact: row.artifact, number });
-      if (!result.id) throw new Error("The new exam did not return an ID.");
       const now = currentTimestamp();
+      if (operation === "shorten") {
+        if (!result.artifact) throw new Error("The finalized exam did not return an artifact.");
+        const finalTitle = row.title.trim() || result.build.title;
+        const finalized: GuestAIRecord = {
+          id: row.id,
+          course: row.course,
+          title: finalTitle,
+          createdAt: row.createdAt,
+          updatedAt: now,
+          status: "ready",
+          settings: result.build.settings,
+          build: { ...result.build, title: finalTitle },
+          artifact: result.artifact,
+        };
+        await putGuestAI(finalized);
+        setRows((previous) => [finalized, ...previous.filter((item) => item.id !== finalized.id)].sort((a, b) => b.updatedAt - a.updatedAt));
+        setRecentId(finalized.id);
+        setStalled((before) => (before?.id === row.id ? null : before));
+        return true;
+      }
+      if (!result.id) throw new Error("The new exam did not return an ID.");
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
-      if (operation === "shorten") setStalled((before) => (before?.id === row.id ? null : before));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
       return true;
     } catch (cause) {
-      setListError(cause instanceof Error ? cause.message : "Could not create a copy.");
+      setListError(cause instanceof Error ? cause.message : operation === "shorten" ? "Could not keep the generated questions." : "Could not create a copy.");
       if (rethrow) throw cause;
       return false;
     } finally { setBusy(""); }
@@ -497,7 +541,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     try {
       const artifact = decodeArtifact(row.artifact);
       if (artifact.course !== course || artifact.id !== row.id) throw new Error("This saved exam belongs to another course or draft.");
-      await onLaunch(artifact.title, artifact.questions, artifact.settings, row.id);
+      await onLaunch(row.title.trim() || artifact.title, artifact.questions, artifact.settings, row.id);
     } catch (cause) { setListError(cause instanceof Error ? cause.message : "Could not start the generated exam."); }
     finally { setLaunchingId(""); }
   };
@@ -731,7 +775,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               <button
                 type="button"
                 className="button secondary"
-                disabled={Boolean(busy || activeId)}
+                disabled={Boolean(busy) || activeId === stalledRow.id}
                 onClick={() => {
                   void copyAction(stalledRow, "shorten");
                 }}
@@ -757,7 +801,15 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
         const waiting = retryAt !== undefined && retryAt > clock;
         const running = activeId === row.id;
         const rowSettings = (build?.settings ?? row.settings) as CustomSettings | undefined;
+        const { openAttemptId, latestSubmittedAttemptId } = summarizeGuestAIAttempts(attempts, row.id, clock);
         const menuItems: SavedExamMenuItem[] = [];
+        if (row.artifact && openAttemptId) {
+          menuItems.push({
+            key: "retake",
+            label: "Retake",
+            disabled: Boolean(launchingId),
+          });
+        }
         if (row.artifact) {
           menuItems.push({
             key: "fresh",
@@ -775,10 +827,14 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           });
         }
         menuItems.push({
+          key: "rename",
+          label: "Rename",
+        });
+        menuItems.push({
           key: "delete",
           label: "Delete",
           tone: "danger",
-          separatorBefore: menuItems.length > 0,
+          separatorBefore: true,
           disabled: Boolean(busy) || Boolean(launchingId),
         });
 
@@ -795,7 +851,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                   running ? (
                     <span className="status-tag building"><span className="status-dot" aria-hidden="true" />Building</span>
                   ) : (
-                    <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{build.status === "paused" ? "Paused" : "Draft"}</span>
+                    <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{build.status === "paused" ? (pause?.kind === "evidence" ? "Verification paused" : "Paused") : "Draft"}</span>
                   )
                 ) : null}
               </div>
@@ -823,21 +879,41 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               </> : <p className="muted">Saved draft · {row.lastError || row.status}</p>}
             </div>
             <div className="saved-exam-actions">
-              {build && build.status !== "ready" && !running && count > 0 && row.continuation ? (
+              {row.artifact && latestSubmittedAttemptId && onViewResult ? (
+                <button
+                  className="saved-exam-secondary-link"
+                  type="button"
+                  disabled={Boolean(launchingId)}
+                  onClick={() => onViewResult(latestSubmittedAttemptId)}
+                >
+                  View result
+                </button>
+              ) : build && build.status !== "ready" && !running && count > 0 && row.continuation ? (
                 <button
                   className="button secondary small"
                   type="button"
-                  disabled={Boolean(busy || activeId)}
+                  disabled={Boolean(busy) || running}
                   onClick={() => void copyAction(row, "shorten")}
                 >
                   Keep {count} generated {count === 1 ? "question" : "questions"}
                 </button>
               ) : null}
               {row.artifact ? (
-                <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
-                  <Play size={14} aria-hidden="true" />
-                  {launchingId === row.id ? "Opening…" : "Start"}
-                </button>
+                openAttemptId && onResumeAttempt ? (
+                  <button
+                    className="button primary small"
+                    type="button"
+                    disabled={Boolean(launchingId)}
+                    onClick={() => onResumeAttempt(openAttemptId)}
+                  >
+                    Resume
+                  </button>
+                ) : (
+                  <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
+                    <Play size={14} aria-hidden="true" />
+                    {launchingId === row.id ? "Opening…" : latestSubmittedAttemptId ? "Retake" : "Start"}
+                  </button>
+                )
               ) : build?.status === "building" ? (
                 running ? (
                   <button className="button secondary small" type="button" disabled={pausingId === row.id} onClick={() => void pauseBuild(row)}>
@@ -871,8 +947,10 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 examTitle={row.title}
                 items={menuItems}
                 onSelect={(key) => {
-                  if (key === "fresh" || key === "copy") prepareCopy(row);
+                  if (key === "retake") void launch(row);
+                  else if (key === "fresh" || key === "copy") prepareCopy(row);
                   else if (key === "replace") setReplaceTarget(row);
+                  else if (key === "rename") setRenameTarget(row);
                   else if (key === "delete") setDeleteTarget(row);
                 }}
               />
@@ -891,6 +969,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       onConfirm={async () => {
         if (!deleteTarget) return;
         await remove(deleteTarget);
+      }}
+    />
+    <RenameDialog
+      open={Boolean(renameTarget)}
+      title="Rename AI exam"
+      label="Exam title"
+      initialValue={renameTarget?.title ?? ""}
+      onClose={() => setRenameTarget(null)}
+      onSave={async (nextTitle) => {
+        if (!renameTarget) return;
+        const updated = await renameGuestAI(renameTarget.id, nextTitle);
+        setRows((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+        onRenamed?.(updated.id, updated.title);
       }}
     />
     <ReplaceQuestionDialog
