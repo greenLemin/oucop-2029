@@ -50,7 +50,13 @@ const SAVE_QUIZ_SUBREQUESTS = 1;
 const INDEX_HISTORY_TIMEOUT_MS = 3500;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
-const quizOutput = z.object({
+export function normalizeQuizChoiceKey(value: string): string {
+  const collapsed = value.trim().replace(/\s+/g, " ").toLowerCase();
+  const stripped = collapsed.replace(/[\s.,;:!?\u2026]+$/g, "");
+  return stripped || collapsed;
+}
+
+export const quizOutput = z.object({
   title: z.string().trim().min(1).max(120),
   questions: z
     .array(
@@ -64,7 +70,7 @@ const quizOutput = z.object({
         .refine(
           ({ choices, answer }) =>
             answer < choices.length &&
-            new Set(choices.map((value) => value.toLowerCase())).size ===
+            new Set(choices.map(normalizeQuizChoiceKey)).size ===
               choices.length,
         ),
     )
@@ -710,7 +716,13 @@ async function startRunWithinBudget(
           },
           55_000,
         );
-        const parsed = quizOutput.safeParse(jsonOutput(output));
+        const parsed = quizOutput.safeParse(
+          jsonOutput(
+            output,
+            "OU did not return a usable quiz. Regenerate to try again.",
+            502,
+          ),
+        );
         if (!parsed.success)
           throw new FinalsError(
             "OU did not return a usable quiz. Regenerate to try again.",
