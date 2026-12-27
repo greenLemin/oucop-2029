@@ -3402,6 +3402,9 @@ async function main() {
     const expiredAt = budgetNow - GUEST_CHAT_TTL_MS - 60_000;
     const db = new FakeStudyDb();
     const bucket = new FakeR2Bucket(db.events);
+    bucket.objects.set("guest-chat/tight/att-tight-1", {
+      key: "guest-chat/tight/att-tight-1",
+    });
     db.chatThreads.push({
       id: "guest-tight-1",
       owner_id: "tutor:pk:guest:tight",
@@ -3426,7 +3429,8 @@ async function main() {
       lease_at: null,
     });
     const { logger } = makeSilentLogger();
-    // Budget of 3: 1 select + 1 prepare/claim + 1 DB delete; 0 left for R2 abort/delete
+    // Budget of 3: 1 select + 1 prepare/claim + 1 reserve; R2 deletion needs the
+    // reserved subrequest, so DB rows must be preserved for a later GC retry.
     const tightBudget = new StorageGcBudget(3);
     const res = await sweepExpiredGuestChats(
       db,
@@ -3438,13 +3442,16 @@ async function main() {
       tightBudget,
     );
     assert.equal(res.errors, 0);
-    assert.equal(res.threadsDeleted, 1);
+    assert.equal(res.threadsDeleted, 0, "R2-first deletion must not remove DB rows without R2 deletes");
     assert.equal(res.uploadsAborted, 0, "no R2 abort once budget exhausted");
     assert.ok(tightBudget.spent <= 3, "never exceeds budget");
+    const retainedThread = db.chatThreads.find((t) => t.id === "guest-tight-1");
+    assert.ok(retainedThread, "expired guest thread preserved for later GC retry");
+    assert.equal(retainedThread.active_run_id, null, "claim restored after skipped R2 deletion");
+    assert.ok(bucket.objects.has("guest-chat/tight/att-tight-1"), "R2 object preserved with DB row");
     const retained = db.chatUploadSessions.find((s) => s.attachment_id === "att-tight-1");
-    assert.ok(retained, "unaborted upload session retained in deleting state for sweepAbandonedChatUploads retry");
-    assert.equal(retained.state, "deleting");
-    assert.equal(uploadLeaseObjectKey(retained.lease_token), "guest-chat/tight/att-tight-1");
+    assert.ok(retained, "upload session preserved with retained attachment");
+    assert.equal(retained.state, "open");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
