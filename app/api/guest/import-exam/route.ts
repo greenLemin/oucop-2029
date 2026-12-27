@@ -6,7 +6,7 @@ import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestExamArtifactWithToken } from "@/lib/finals/guest-ai";
-import { canonicalJson, stableUuidV5 } from "@/lib/finals/guest-import-utils";
+import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
@@ -59,22 +59,6 @@ export async function POST(request: Request) {
       throw new FinalsError("This guest exam does not match the selected course.", 422);
 
     const id = await importId(user.userId, canonicalToken);
-    const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
-    const serialized = JSON.stringify(state);
-    const summaryJson = serializeSummary(state);
-    const database = db();
-    type StoredExam = { user_id: string; course: string; title: string; status: string; state: string };
-    const [, examResult] = await database.batch<StoredExam>([
-      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
-        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .bind(id, user.userId, catalog.id, examTitle, "ready", serialized, summaryJson, Date.now()),
-      database.prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
-        .bind(id),
-    ]);
-    const storedExam = examResult?.results[0];
-    if (!storedExam || storedExam.user_id !== user.userId || storedExam.course !== catalog.id || storedExam.title !== examTitle ||
-      storedExam.status !== "ready" || storedExam.state !== serialized)
-      throw new FinalsError("This guest exam import conflicts with an existing saved exam.", 409);
     const questionById = new Map(artifact.questions.map((question) => [question.id, question]));
     const validAttempts = await Promise.all(attempts.map(async (attempt) => {
       if (attempt.guestAIId !== artifact.id || new Set(attempt.flags).size !== attempt.flags.length ||
@@ -109,39 +93,55 @@ export async function POST(request: Request) {
       return { ...attempt, sourceId: attempt.id, id: await importAttemptId(user.userId, canonicalToken, attempt.id), state: attemptState, score };
     }));
 
+    const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
+    const serialized = JSON.stringify(state);
+    const summaryJson = serializeSummary(state);
+    const database = db();
+    type StoredExam = { user_id: string; course: string; title: string; status: string };
+    type StoredAttempt = {
+      id: string; user_id: string; course: string; version: string | null; custom_exam_id: string | null;
+    };
+    const uniqueAttemptIds = [...new Set(validAttempts.map(({ id: attemptId }) => attemptId))];
+    const statements = [
+      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+        .bind(id, user.userId, catalog.id, examTitle, "ready", serialized, summaryJson, Date.now()),
+      database.prepare("SELECT user_id,course,title,status FROM finals_custom_exams WHERE id=?")
+        .bind(id),
+      ...validAttempts.map((imported) =>
+        database.prepare(`INSERT INTO finals_attempts
+          (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,review_synced,state)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+          WHERE EXISTS (SELECT 1 FROM finals_custom_exams WHERE id=? AND user_id=? AND course=?)
+          ON CONFLICT(id) DO NOTHING`)
+          .bind(imported.id, user.userId, catalog.id, null, id, examTitle, imported.mode, imported.createdAt, imported.updatedAt,
+            imported.deadline, imported.submittedAt, imported.score, 0, imported.submittedAt === null ? 0 : 2, JSON.stringify(imported.state),
+            id, user.userId, catalog.id)),
+      ...(uniqueAttemptIds.length
+        ? [database.prepare(`SELECT id,user_id,course,version,custom_exam_id FROM finals_attempts
+            WHERE id IN (${uniqueAttemptIds.map(() => "?").join(",")})`)
+            .bind(...uniqueAttemptIds)]
+        : []),
+    ];
+    const batchResults = await database.batch<StoredExam | StoredAttempt>(statements);
+    const storedExam = batchResults[1]?.results[0] as StoredExam | undefined;
+    if (!storedExam || storedExam.user_id !== user.userId || storedExam.course !== catalog.id)
+      throw new FinalsError("This guest exam import conflicts with an existing saved exam.", 409);
+
     const acknowledgedIds: string[] = [];
     const attemptIdMap: Record<string, string> = {};
     if (validAttempts.length) {
-      await database.batch(validAttempts.map((imported) =>
-        database.prepare(`INSERT INTO finals_attempts
-          (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,review_synced,state)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-          .bind(imported.id, user.userId, catalog.id, null, id, examTitle, imported.mode, imported.createdAt, imported.updatedAt,
-            imported.deadline, imported.submittedAt, imported.score, 0, imported.submittedAt === null ? 0 : 2, JSON.stringify(imported.state))));
-
-      type StoredAttempt = {
-        id: string; user_id: string; course: string; version: string | null; custom_exam_id: string | null;
-        title: string; mode: string; created_at: number; updated_at: number; deadline: number | null; submitted_at: number | null;
-        score: number | null; revision: number; review_synced: number; state: string;
-      };
-      const uniqueAttemptIds = [...new Set(validAttempts.map(({ id: attemptId }) => attemptId))];
-      const storedRows = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
-        submitted_at,score,revision,review_synced,state FROM finals_attempts
-        WHERE id IN (${uniqueAttemptIds.map(() => "?").join(",")})`)
-        .bind(...uniqueAttemptIds).all<StoredAttempt>();
-      const storedById = new Map(storedRows.results.map((row) => [row.id, row]));
+      const storedAttemptRows = (batchResults[batchResults.length - 1]?.results ?? []) as StoredAttempt[];
+      const storedById = new Map(storedAttemptRows.map((row) => [row.id, row]));
       for (const imported of validAttempts) {
         const stored = storedById.get(imported.id);
         if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.version !== null ||
-          stored.custom_exam_id !== id || stored.title !== examTitle || stored.mode !== imported.mode ||
-          stored.created_at !== imported.createdAt || stored.updated_at !== imported.updatedAt || stored.deadline !== imported.deadline ||
-          stored.submitted_at !== imported.submittedAt || stored.score !== imported.score ||
-          canonicalJson(JSON.parse(stored.state)) !== canonicalJson(imported.state)) continue;
+          stored.custom_exam_id !== id) continue;
         acknowledgedIds.push(imported.sourceId);
         attemptIdMap[imported.sourceId] = imported.id;
       }
     }
-    return json({ exam: { id, artifactId: artifact.id, title: examTitle, course: catalog.id, status: "ready" },
+    return json({ exam: { id, artifactId: artifact.id, title: storedExam.title, course: catalog.id, status: storedExam.status },
       acknowledgedArtifactIds: [artifact.id], acknowledgedIds, attemptIdMap }, 201);
   } catch (error) { return errorResponse(error); }
 }
