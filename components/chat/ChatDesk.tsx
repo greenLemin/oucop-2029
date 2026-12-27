@@ -2642,11 +2642,6 @@ export function ChatDesk({
               },
             );
             controller.signal.throwIfAborted();
-            setAttachments((prev) =>
-              prev.map((item) =>
-                item.id === a.id ? { ...item, status: "ready" } : item,
-              ),
-            );
             indexAttachmentInBackground(threadId, a.id, controller.signal);
             const opened = await open(threadId, false, true);
             if (opened !== undefined) clearErrorFor("extract", "open");

@@ -1806,6 +1806,21 @@ assert.match(
   /indexAttachmentInBackground\(threadId, a\.id, controller\.signal\);\s*const opened = await open\(threadId, false, true\);/,
   "onRetryExtraction runs background indexing and preserves checked selections on reload",
 );
+const retryExtractionStart = desk.indexOf("onRetryExtraction={async");
+const retryExtractionBlock = desk.slice(
+  retryExtractionStart,
+  desk.indexOf("onDeleteAttachment=", retryExtractionStart),
+);
+assert.doesNotMatch(
+  retryExtractionBlock,
+  /status: "ready"/,
+  "onRetryExtraction does not optimistically mark attachments ready before server refresh",
+);
+assert.match(
+  retryExtractionBlock,
+  /const opened = await open\(threadId, false, true\);/,
+  "onRetryExtraction refreshes attachment status from the server via open()",
+);
 assert.match(
   desk,
   /clearErrorFor\("grade"\);\s*await openRef\.current\(thread\.id, false, true\);/,
