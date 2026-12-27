@@ -5,11 +5,11 @@ import { calculationImportItemSchema } from "./guest-drill-contract";
 import type { CourseData, Question } from "./types";
 
 export const guestReportSourceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("premade"), version: z.string().regex(/^V[1-9][0-9]?$/), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("drill"), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("calculation"), calculation: calculationImportItemSchema }).strict(),
-  z.object({ kind: z.literal("ai"), artifact: z.string().min(1).max(1_400_000), artifactId: z.string().uuid(),
-    qid: z.string().min(1).max(100) }).strict(),
+  z.strictObject({ kind: z.literal("premade"), version: z.string().regex(/^V[1-9][0-9]?$/), qid: z.string().min(1).max(100) }),
+  z.strictObject({ kind: z.literal("drill"), qid: z.string().min(1).max(100) }),
+  z.strictObject({ kind: z.literal("calculation"), calculation: calculationImportItemSchema }),
+  z.strictObject({ kind: z.literal("ai"), artifact: z.string().min(1).max(1_400_000), artifactId: z.uuid(),
+    qid: z.string().min(1).max(100) }),
 ]);
 
 export type GuestReportSource = z.infer<typeof guestReportSourceSchema>;

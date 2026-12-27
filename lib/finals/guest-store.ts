@@ -355,7 +355,7 @@ async function readReviewFlags(course: string): Promise<Map<string, GuestReviewF
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest review flag read was interrupted.")); };
   });
 }
-async function readAttemptsWithFlags(course?: string): Promise<{ attempts: GuestRecord[]; flagsByCourse: GuestReviewFlagMap }> {
+async function readAttemptsWithFlags(): Promise<{ attempts: GuestRecord[]; flagsByCourse: GuestReviewFlagMap }> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const hasFlags = db.objectStoreNames.contains(reviewFlagStoreName);
@@ -365,11 +365,11 @@ async function readAttemptsWithFlags(course?: string): Promise<{ attempts: Guest
     let attempts: GuestRecord[] = [];
     let flagRows: GuestReviewFlagRecord[] = [];
     let failed: DOMException | null = null;
-    const attemptRequest = course ? store.index("course").getAll(course) : store.getAll();
+    const attemptRequest = store.getAll();
     attemptRequest.onsuccess = () => { attempts = (attemptRequest.result as GuestRecord[] | undefined) ?? []; };
     attemptRequest.onerror = () => { failed = attemptRequest.error; };
     if (flagStore) {
-      const flagRequest = course ? flagStore.index("course").getAll(course) : flagStore.getAll();
+      const flagRequest = flagStore.getAll();
       flagRequest.onsuccess = () => { flagRows = (flagRequest.result as GuestReviewFlagRecord[] | undefined) ?? []; };
       flagRequest.onerror = () => { failed = flagRequest.error; };
     }
@@ -1197,11 +1197,6 @@ function stableValue(value: unknown): unknown {
     .map(([key, child]) => [key, stableValue(child)]));
   return value;
 }
-export async function exportGuestAttempts(course?: string): Promise<GuestExportRecord[]> {
-  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
-  return attempts.filter(isImportableGuestExam)
-    .map((row) => toExportRecord(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course))));
-}
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
   const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), ...(row.dueDrill ? { dueDrill: true } : {}), mode: row.mode,
@@ -1218,13 +1213,6 @@ function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefine
     return { ...common, kind: "calculation", calculations: calculations as CalculationImportItem[] };
   }
   return { ...common, kind: "catalog", questionIds: row.questions.map(({ id }) => id) };
-}
-export async function exportGuestDrillAttempts(course?: string): Promise<GuestDrillExportRecord[]> {
-  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
-  return attempts.flatMap((row) => {
-    const exported = toGuestDrillExport(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course)));
-    return exported ? [exported] : [];
-  });
 }
 export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
@@ -1253,14 +1241,6 @@ function countUnimportableAttemptsFromRows(attempts: GuestRecord[], ai: GuestAIR
 }
 function countUnimportableAIRecordsFromRows(rows: GuestAIRecord[], now = Date.now()): number {
   return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
-}
-export async function countUnimportableGuestAttempts(course?: string): Promise<number> {
-  const rows = course
-    ? await transact("readonly", (store) => store.index("course").getAll(course))
-    : await transact("readonly", (store) => store.getAll());
-  const attempts = rows as GuestRecord[];
-  const ai = await listAllGuestAI();
-  return countUnimportableAttemptsFromRows(attempts, ai);
 }
 export async function countUnimportableGuestAIRecords(now = Date.now()): Promise<number> {
   const rows = await listAllGuestAI();
@@ -1376,11 +1356,6 @@ export async function listGuestTutorChats(course: string): Promise<GuestTutorCha
   const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName);
   return (rows as GuestTutorChat[]).sort((a, b) => b.updatedAt - a.updatedAt);
 }
-export async function exportGuestTutorChats(course?: string): Promise<GuestTutorChat[]> {
-  const rows = course ? await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName)
-    : await aiTransact("readonly", (store) => store.getAll(), tutorStoreName);
-  return rows as GuestTutorChat[];
-}
 export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<string[]> {
   if (!records.length) return [];
   const db = await openDb();
@@ -1463,16 +1438,6 @@ function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAI
     if (record.manualPause && pause?.kind !== "user") return [];
     return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
   });
-}
-export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
-  const [{ attempts, flagsByCourse }, aiRecords] = await Promise.all([
-    readAttemptsWithFlags(), listAllGuestAI(),
-  ]);
-  return buildGuestAIImports(aiRecords, attempts, flagsByCourse);
-}
-export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
-  const records = await listAllGuestAI();
-  return buildGuestAIDrafts(records, now);
 }
 export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
   if (!records.length) return [];

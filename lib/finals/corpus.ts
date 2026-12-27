@@ -17,7 +17,7 @@ import {
 import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Question, Source } from "./types";
 
@@ -196,29 +196,42 @@ async function fetchPagesByKeys(
   return normalizePageRows(data);
 }
 
-async function fetchDocumentPages(
+const DOCUMENT_PAGE_BATCH_SIZE = 1000;
+const LECTURE_PAGE_BATCH_SIZE = 500;
+const EXCLUDED_LECTURE_PURPOSES = "(practice,key,noncontent)";
+
+export async function fetchDocumentPages(
   course: string,
   documentIds: string[],
   allowedPurposes: readonly string[],
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
   if (!documentIds.length || !allowedPurposes.length) return [];
-  let query = database()
-    .from("pages")
-    .select("document_id,page,purpose,body")
-    .eq("course", course);
-  query = documentIds.length === 1
-    ? query.eq("document_id", documentIds[0])
-    : query.in("document_id", documentIds);
-  query = allowedPurposes.length === 1
-    ? query.eq("purpose", allowedPurposes[0])
-    : query.in("purpose", [...allowedPurposes]);
-  query = documentIds.length === 1
-    ? query.order("page")
-    : query.order("document_id").order("page");
-  const { data, error } = await waitForRead(query, signal);
-  if (error) throw new FinalsError("Course index unavailable.", 503);
-  return normalizePageRows(data);
+  const client = database();
+  const rows: PageRow[] = [];
+  for (let offset = 0; ; offset += DOCUMENT_PAGE_BATCH_SIZE) {
+    signal?.throwIfAborted();
+    let query = client
+      .from("pages")
+      .select("document_id,page,purpose,body")
+      .eq("course", course);
+    query = documentIds.length === 1
+      ? query.eq("document_id", documentIds[0])
+      : query.in("document_id", documentIds);
+    query = allowedPurposes.length === 1
+      ? query.eq("purpose", allowedPurposes[0])
+      : query.in("purpose", [...allowedPurposes]);
+    query = documentIds.length === 1
+      ? query.order("page")
+      : query.order("document_id").order("page");
+    query = query.range(offset, offset + DOCUMENT_PAGE_BATCH_SIZE - 1);
+    const { data, error } = await waitForRead(query, signal);
+    if (error) throw new FinalsError("Course index unavailable.", 503);
+    const batch = Array.isArray(data) ? data : [];
+    rows.push(...normalizePageRows(batch));
+    if (batch.length < DOCUMENT_PAGE_BATCH_SIZE) break;
+  }
+  return rows;
 }
 
 async function searchCandidatePages(input: {
@@ -377,6 +390,45 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
   } catch {
     signal?.throwIfAborted();
     return false;
+  }
+}
+
+export async function verifyTeachingQuotes(
+  scope: CorpusScope,
+  items: { source: Source; quote: string }[],
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  signal?.throwIfAborted();
+  if (!items.length) return [];
+  const documents = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
+  const eligible = new Array<boolean>(items.length).fill(false);
+  const uniqueKeys = new Map<string, PageKey>();
+  for (let i = 0; i < items.length; i++) {
+    const { source, quote } = items[i];
+    const document = documents.get(source.documentId);
+    if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
+        !finalTeachingPage(scope.data, source.documentId, source.page)) continue;
+    if (!normalizedQuote(quote)) continue;
+    eligible[i] = true;
+    const key = source.documentId + ":" + source.page;
+    if (!uniqueKeys.has(key)) uniqueKeys.set(key, { documentId: source.documentId, page: source.page });
+  }
+  if (!uniqueKeys.size) return eligible;
+  try {
+    const manifest = await manifestDigest(scope.data);
+    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
+    if (!revision) return items.map(() => false);
+    const rows = await fetchPagesByKeys(scope.course, [...uniqueKeys.values()], signal);
+    signal?.throwIfAborted();
+    const byKey = new Map(rows.map((row) => [row.documentId + ":" + row.page, row]));
+    return items.map(({ source, quote }, index) => {
+      if (!eligible[index] || !source.page) return false;
+      const page = byKey.get(source.documentId + ":" + source.page);
+      return Boolean(page && !["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
+    });
+  } catch {
+    signal?.throwIfAborted();
+    return items.map(() => false);
   }
 }
 
@@ -803,49 +855,6 @@ function inferredPracticeReference(query: string) {
   const version = practiceVersionIn(query);
   const question = /(?:\b(?:question|q)|#)\s*(\d{1,3})\b/i.exec(query)?.[1];
   return version ? normalizePracticeReference({ version, question, wantsKey: keyIntent.test(query) }) : undefined;
-}
-
-export async function verifiedPracticeKeySource(
-  scope: CorpusScope, reference: PracticeReference, rationale: string, signal?: AbortSignal,
-): Promise<Source | undefined> {
-  signal?.throwIfAborted();
-  const normalized = normalizePracticeReference(reference);
-  if (!normalized?.question) return;
-  const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
-  if (!document) return;
-  const compactProof = (text: string) => canonicalQuote(text).toLowerCase().replace(/\s+/gu, "");
-  const proofVariants = (text: string) => {
-    const variants = [compactProof(text)];
-    if (/[-\u2010-\u2015\u2212]\s*\n\s*/u.test(text)) {
-      variants.push(
-        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "")),
-        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "-")),
-      );
-    }
-    return variants;
-  };
-  const expectedVariants = proofVariants(rationale).filter(Boolean);
-  if (!expectedVariants.length) return;
-  const pages = await fetchDocumentPages(scope.course, [document.id], ["key"], signal).catch(() => null);
-  signal?.throwIfAborted();
-  if (!pages?.length) return;
-  const heading = questionLabel(Number(normalized.question));
-  const next = questionLabel(Number(normalized.question) + 1);
-  pages.sort((a, b) => a.page - b.page);
-  let inQuestion = false;
-  for (const page of pages) {
-    const start = inQuestion ? 0 : page.text.search(heading);
-    if (start < 0) continue;
-    inQuestion = true;
-    const section = page.text.slice(start);
-    const boundary = section.search(next);
-    const slice = boundary < 0 ? section : section.slice(0, boundary);
-    const sectionVariants = proofVariants(slice);
-    if (expectedVariants.some((expected) => sectionVariants.some((candidate) => candidate.includes(expected)))) {
-      return { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page };
-    }
-    if (boundary >= 0) break;
-  }
 }
 
 async function practiceQuestion(
@@ -1400,29 +1409,45 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
     (ids?.length ? ids.includes(d.id) : topics.has(d.group) || linked.has(d.id))
   ).map((d) => [d.id, d]));
   const manifest = await manifestDigest(data);
-  const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
-  signal?.throwIfAborted();
   const unavailable = () => new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
-  if (!revision) throw unavailable();
-  if (!docs.size) return { pages: [], revision };
+  if (!docs.size) {
+    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!revision) throw unavailable();
+    return { pages: [], revision };
+  }
 
-  // Exam generation needs every selected page in order, but no search ranking.
-  // Avoid tokenizing the whole course (including exam keys) on a cold Worker.
+  // Exam generation needs every selected teaching page in order, but no search ranking.
+  // Push purpose exclusion into SQL so Postgres skips TOASTed bodies for non-teaching rows,
+  // pair the single corpus revision check with the page reads, and verify completeness via
+  // a head-only index count without fetching excluded page bodies.
   const client = database();
   const documentIds = [...docs.keys()];
   const count = [...docs.values()].reduce((n, doc) => n + doc.pages, 0);
-  const batches = await waitForRead(Promise.all(Array.from({ length: Math.ceil(count / 500) }, async (_, i) => {
-    const { data: rows, error } = await client.from("pages")
-      .select("documentId:document_id,page,purpose,text:body")
-      .eq("course", scope.course).in("document_id", documentIds)
-      .order("document_id").order("page").range(i * 500, i * 500 + 499);
-    if (error || !rows) throw unavailable();
-    return normalizePageRows(rows);
-  })), signal);
+  const [revision, totalCountResult, ...batches] = await waitForRead(Promise.all([
+    currentCorpusRevision(scope.course, manifest).catch(() => undefined),
+    client.from("pages")
+      .select("page", { count: "exact", head: true })
+      .eq("course", scope.course)
+      .in("document_id", documentIds),
+    ...Array.from({ length: Math.ceil(count / LECTURE_PAGE_BATCH_SIZE) }, async (_, i) => {
+      const { data: rows, error } = await client.from("pages")
+        .select("documentId:document_id,page,purpose,text:body")
+        .eq("course", scope.course)
+        .in("document_id", documentIds)
+        .not("purpose", "in", EXCLUDED_LECTURE_PURPOSES)
+        .order("document_id")
+        .order("page")
+        .range(i * LECTURE_PAGE_BATCH_SIZE, i * LECTURE_PAGE_BATCH_SIZE + LECTURE_PAGE_BATCH_SIZE - 1);
+      if (error || !rows) throw unavailable();
+      return normalizePageRows(rows);
+    }),
+  ]), signal);
   signal?.throwIfAborted();
-  const rows = batches.flat();
-  if (rows.length !== count || await waitForRead(currentCorpusRevision(scope.course, manifest), signal) !== revision)
+  if (!revision || totalCountResult.error || totalCountResult.count !== count) {
     throw unavailable();
+  }
+  const rows = batches.flat();
   const pages: Evidence[] = [];
   for (const p of rows) {
     const doc = docs.get(p.documentId);
