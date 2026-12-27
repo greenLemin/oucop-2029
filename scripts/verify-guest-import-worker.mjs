@@ -397,19 +397,20 @@ try {
  assert.equal(examReviewRow.missed,0,'latest submission answered q0 correctly');
  assert.equal(examReviewRow.flagged,1,'flag from earlier submission is preserved');
 
- // Retry acknowledges all 20 without duplicating rows; modified attempt remains unacknowledged.
+ // Retry after renaming the saved exam acknowledges owned attempts without duplicating rows.
+ await db.prepare("UPDATE finals_custom_exams SET title='Renamed saved exam' WHERE id=?").bind(importedExamId).run();
  const modifiedAttempt={ ...twentyAttempts[0], answers: { [q0.id]: wrongAnswer } };
- const examConflictRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
- assert.equal(examConflictRes.status,201,await examConflictRes.clone().text());
- const examConflictBody=await examConflictRes.json();
- assert.deepEqual(examConflictBody.acknowledgedIds,[twentyAttempts[1].id],'modified attempt must remain unacknowledged while unmodified attempt is acknowledged');
- assert.equal(examConflictBody.attemptIdMap[modifiedAttempt.id],undefined);
- assert.equal(examConflictBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
+ const examRetryRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
+ assert.equal(examRetryRes.status,201,await examRetryRes.clone().text());
+ const examRetryBody=await examRetryRes.json();
+ assert.deepEqual(examRetryBody.acknowledgedIds,[modifiedAttempt.id, twentyAttempts[1].id],'owned attempts must be acknowledged on retry so GuestMerge clears local copies');
+ assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],examBatchBody.attemptIdMap[twentyAttempts[0].id]);
+ assert.equal(examRetryBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
 
- // Conflicting stored exam returns 409.
- await db.prepare("UPDATE finals_custom_exams SET title='Conflicting title' WHERE id=?").bind(importedExamId).run();
+ // Conflicting stored exam owned by a different user returns 409.
+ await db.prepare("UPDATE finals_custom_exams SET user_id='other-user' WHERE id=?").bind(importedExamId).run();
  const conflictingExamRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [] });
- assert.equal(conflictingExamRes.status,409,'conflicting stored exam must return 409');
+ assert.equal(conflictingExamRes.status,409,'cross-user stored exam conflict must return 409');
 
  console.log(`Guest import worker: passed (20-chat study_batch=${chatBatchRun.studyBatch}, 20-record+20-chat outbound=${combinedRun.outbound}, 20-attempt exam study_batch=${examBatchRun.studyBatch}).`);
 } finally {await worker.dispose();}

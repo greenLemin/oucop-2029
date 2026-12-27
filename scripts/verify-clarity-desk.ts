@@ -178,6 +178,154 @@ for (const [idx, block] of supportsBlocks.entries()) {
   }
 }
 
+// 4. Static CSS design-token alignment checks (radius, motion, dialog @starting-style, 4px/0.25rem grid)
+const expectedRadiusTokens: Array<[string, string]> = [
+  ["--radius-sm", "6px"],
+  ["--radius-md", "10px"],
+  ["--radius-lg", "14px"],
+  ["--radius-xl", "18px"],
+  ["--radius", "var(--radius-lg)"],
+  ["--radius-composer", "22px"],
+  ["--radius-pill", "9999px"],
+];
+for (const [token, expectedValue] of expectedRadiusTokens) {
+  const escapedToken = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedValue = expectedValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  assert.match(
+    globalsCss,
+    new RegExp(`^\\s*${escapedToken}:\\s*${escapedValue};\\s*$`, "m"),
+    `Expected ${token}: ${expectedValue}; in app/globals.css`,
+  );
+}
+
+const cssFiles = codeFiles.filter((filePath) => filePath.endsWith(".css"));
+assert.ok(cssFiles.length >= 10, "Expected all Clarity Desk CSS files to be checked");
+
+const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+const allowedMotionTokenRx = /var\(--motion-(?:state-change|surface-enter|surface-exit|tab-indicator)\b/;
+const rawDurationRx = /(?<![a-zA-Z0-9_-])\d*\.?\d+(?:ms|s)\b/;
+const borderRadiusDeclRx = /\bborder(?:-[a-z]+)*-radius\s*:\s*([^;{}]+)/g;
+const spacingDeclRx =
+  /\b(padding(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|(?:row-|column-)?gap)\s*:\s*([^;{}]+)/g;
+const motionDeclRx = /\b(transition|animation)\s*:\s*([^;{}]+)/g;
+
+for (const filePath of cssFiles) {
+  const rel = path.relative(root, filePath);
+  const cleaned = stripCssComments(fs.readFileSync(filePath, "utf8"));
+
+  // Disallow deprecated --radius-xs token
+  assert.equal(
+    /--radius-xs\b/.test(cleaned),
+    false,
+    `Deprecated --radius-xs token found in ${rel}`,
+  );
+
+  // Reject off-scale / raw numeric border-radius values (exempt 0 and book-cover % radii)
+  for (const match of cleaned.matchAll(borderRadiusDeclRx)) {
+    const rawValue = match[1].trim();
+    const withoutVars = rawValue.replace(/var\([^)]+\)/g, " ");
+    for (const token of withoutVars.split(/\s+/).filter(Boolean)) {
+      if (
+        token === "0" ||
+        token === "0px" ||
+        token === "0rem" ||
+        token === "/" ||
+        token === "inherit" ||
+        token === "initial" ||
+        token === "unset" ||
+        /^\d+(?:\.\d+)?%$/.test(token)
+      ) {
+        continue;
+      }
+      assert.fail(`Raw numeric border-radius value "${rawValue}" in ${rel}; use a --radius-* token`);
+    }
+  }
+
+  // Require --motion-* tokens on UI transitions and non-infinite animations
+  for (const match of cleaned.matchAll(motionDeclRx)) {
+    const prop = match[1];
+    const value = match[2].trim();
+    if (/^none$/i.test(value)) continue;
+    if (prop === "animation" && /\binfinite\b/i.test(value)) continue;
+    assert.match(
+      value,
+      allowedMotionTokenRx,
+      `Hardcoded ${prop} "${value}" without --motion-* token in ${rel}`,
+    );
+    const withoutVars = value.replace(/var\([^)]+\)/g, " ");
+    assert.equal(
+      rawDurationRx.test(withoutVars),
+      false,
+      `Hardcoded duration in ${prop} "${value}" in ${rel}`,
+    );
+  }
+
+  // Reject off-grid fractional rem and non-4px px values in padding* and *gap declarations
+  for (const match of cleaned.matchAll(spacingDeclRx)) {
+    const prop = match[1];
+    const rawValue = match[2].trim();
+    const withoutProtected = rawValue.replace(/(?:var|env)\([^)]+\)/g, " ");
+    for (const unitMatch of withoutProtected.matchAll(/(?<![a-zA-Z0-9_-])(\d*\.?\d+)(rem|px)\b/g)) {
+      const numeric = Number(unitMatch[1]);
+      const unit = unitMatch[2];
+      if (unit === "rem") {
+        assert.ok(
+          Math.abs(numeric * 4 - Math.round(numeric * 4)) < 1e-6,
+          `Off-grid rem spacing "${prop}: ${rawValue}" in ${rel} (must be a multiple of 0.25rem)`,
+        );
+      } else if (unit === "px") {
+        assert.ok(
+          numeric === 0 || Math.abs(numeric / 4 - Math.round(numeric / 4)) < 1e-6,
+          `Off-grid px spacing "${prop}: ${rawValue}" in ${rel} (must be 0 or a multiple of 4px)`,
+        );
+      }
+    }
+  }
+}
+
+// Reject full-pill radius on filter-row chips in StudyDesk.module.css
+const studyDeskCss = stripCssComments(readRepoFile("components/finals/StudyDesk.module.css"));
+const mistakeFilterChipMatch = /\.disclosureBody\s+\.mistakeFilterChip\s*\{([^}]+)\}/.exec(studyDeskCss);
+assert.ok(mistakeFilterChipMatch, "Expected .disclosureBody .mistakeFilterChip rule in StudyDesk.module.css");
+assert.equal(
+  /--radius-pill|9999?px/.test(mistakeFilterChipMatch[1]),
+  false,
+  ".disclosureBody .mistakeFilterChip must not use pill radius (use var(--radius-md))",
+);
+assert.match(
+  mistakeFilterChipMatch[1],
+  /border-radius:\s*var\(--radius-md\)/,
+  ".disclosureBody .mistakeFilterChip must use border-radius: var(--radius-md)",
+);
+
+// Require @starting-style + transition-behavior: allow-discrete on modal <dialog> selectors
+const dialogTransitionFiles: Array<[string, string]> = [
+  ["app/globals.css", ".app-dialog"],
+  ["components/chat/chat.css", ".chat-dialog"],
+  ["components/finals/CitationDrawer.module.css", ".mobileDialog"],
+];
+for (const [relPath, selector] of dialogTransitionFiles) {
+  const css = stripCssComments(readRepoFile(relPath));
+  const escapedSel = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  assert.match(
+    css,
+    new RegExp(`@starting-style\\s*\\{[\\s\\S]*?${escapedSel}\\[open\\]`),
+    `Expected @starting-style for ${selector}[open] in ${relPath}`,
+  );
+  assert.match(
+    css,
+    new RegExp(`${escapedSel}\\[open\\][\\s\\S]*?transition-behavior:\\s*allow-discrete`),
+    `Expected transition-behavior: allow-discrete on ${selector}[open] in ${relPath}`,
+  );
+}
+const citationDrawerCss = stripCssComments(readRepoFile("components/finals/CitationDrawer.module.css"));
+assert.equal(
+  /@keyframes\s+(?:sheetEnter|backdropEnter)\b/.test(citationDrawerCss),
+  false,
+  "CitationDrawer.module.css must not use @keyframes sheetEnter/backdropEnter",
+);
+
 // CoursePage & CourseShell preserve focus-page and ask-course-page independently
 const coursePage = readRepoFile("app/courses/[course]/page.tsx");
 const courseShell = readRepoFile("components/finals/CourseShell.tsx");
@@ -251,6 +399,55 @@ const materialsSrc = readRepoFile("components/finals/Materials.tsx");
 assert.match(materialsSrc, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, "components/finals/Materials.tsx must import sanitizeDisplaySnippet");
 assert.match(materialsSrc, /\bsanitizeDisplaySnippet\(/, "components/finals/Materials.tsx must call sanitizeDisplaySnippet");
 
+// 4. Clarity Desk type scale tokens & Lora 500 weight invariants across all stylesheets
+const allCssFiles = [
+  ...collectFiles("app", new Set([".css"])),
+  ...collectFiles("components", new Set([".css"])),
+];
+const allowedFontSizeTokens = new Set([
+  "var(--type-display)",
+  "var(--type-headline-lg)",
+  "var(--type-headline-md)",
+  "var(--type-headline-sm)",
+  "var(--type-body-lg)",
+  "var(--type-body-md)",
+  "var(--type-body-sm)",
+  "var(--type-label-lg)",
+  "var(--type-label-md)",
+  "var(--type-label-sm)",
+  "var(--type-mono-code)",
+  "var(--type-mono-timer)",
+  "inherit",
+]);
+let checkedFontSizeDecls = 0;
+for (const filePath of allCssFiles) {
+  const rel = path.relative(root, filePath).replace(/\\/g, "/");
+  const content = fs.readFileSync(filePath, "utf8");
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    for (const match of lines[i].matchAll(/font-size\s*:\s*([^;{}]+)/g)) {
+      const value = match[1].trim();
+      checkedFontSizeDecls++;
+      if (rel === "app/globals.css" && value === "100%") continue;
+      assert.ok(
+        allowedFontSizeTokens.has(value),
+        `Off-scale font-size "${value}" in ${rel}:${i + 1}; use a Clarity Desk --type-* token`,
+      );
+    }
+  }
+  for (const match of content.matchAll(/([^{}]+)\{([^{}]*--font-title[^{}]*)\}/g)) {
+    const selector = match[1].trim();
+    const body = match[2];
+    const weightMatch = /font-weight\s*:\s*([^;]+)/.exec(body);
+    assert.equal(
+      weightMatch?.[1].trim(),
+      "500",
+      `Lora (--font-title) selector "${selector}" in ${rel} must explicitly use font-weight: 500`,
+    );
+  }
+}
+assert.ok(checkedFontSizeDecls > 0, "Expected font-size declarations across stylesheets");
+
 console.log(
-  `Clarity Desk regression checks passed (${pagesChecked} data pages verified, ${lightDarkTokens.size} CSS tokens paired).`,
+  `Clarity Desk regression checks passed (${pagesChecked} data pages verified, ${lightDarkTokens.size} CSS tokens paired, ${checkedFontSizeDecls} font-size declarations on scale).`,
 );

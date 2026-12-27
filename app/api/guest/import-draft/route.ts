@@ -43,15 +43,19 @@ export async function POST(request: Request) {
     const serialized = JSON.stringify(state);
     const summaryJson = serializeSummary(state);
     const dedupJson = serializeDedup(state);
-    await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,dedup_json,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(id, user.userId, catalog.id, examTitle, status, serialized, summaryJson, dedupJson, Date.now()).run();
-    const stored = await db().prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
-      .bind(id).first<{ user_id: string; course: string; title: string; status: string; state: string }>();
-    if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.title !== examTitle ||
-      stored.status !== status || stored.state !== serialized)
+    const database = db();
+    type StoredDraft = { user_id: string; course: string; title: string; status: string };
+    const [, storedResult] = await database.batch<StoredDraft>([
+      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,dedup_json,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+        .bind(id, user.userId, catalog.id, examTitle, status, serialized, summaryJson, dedupJson, Date.now()),
+      database.prepare("SELECT user_id,course,title,status FROM finals_custom_exams WHERE id=?")
+        .bind(id),
+    ]);
+    const stored = storedResult?.results[0];
+    if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id)
       throw new FinalsError("This guest draft conflicts with an existing saved exam.", 409);
-    return json({ acknowledgedIds: [build.id], exam: { id, title: examTitle, course: catalog.id, status } }, 201);
+    return json({ acknowledgedIds: [build.id], exam: { id, title: stored.title, course: catalog.id, status: stored.status } }, 201);
   } catch (error) {
     return errorResponse(error);
   }
