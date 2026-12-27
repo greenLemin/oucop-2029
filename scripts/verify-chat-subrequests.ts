@@ -2154,7 +2154,9 @@ try {
     });
     assert.equal(state.outbound - outboundBefore, 4, "multipart metering matches actual R2 operations");
     const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
-    assert.match(workerSource, /new\s+AuthClient\(\{[\s\S]*?fetch:\s*trackedFetch\b/, "worker auth Supabase client uses trackedFetch");
+    const dbSource = await readFile(new URL("../db/index.ts", import.meta.url), "utf8");
+    assert.match(workerSource, /new\s+AuthClient\(\{[\s\S]*?fetch:\s*supabaseFetch\b/, "worker auth Supabase client uses supabaseFetch");
+    assert.match(dbSource, /export\s+function\s+supabaseFetch\b[\s\S]*?return\s+trackedFetch\(/, "supabaseFetch delegates to trackedFetch");
   }
 
   // 11. Dual FTS + purpose filtering still preserved in batched chat/corpus SQL.

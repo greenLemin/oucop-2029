@@ -1,12 +1,12 @@
 import handler from "vinext/server/fetch-handler";
 import { AuthClient, type Session } from "@supabase/auth-js";
-import { database, study } from "../db";
+import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
-import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
+import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
 const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
@@ -96,7 +96,7 @@ const worker = {
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
     const auth = () => {
-      const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
+      const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
       const key = env.SUPABASE_PUBLISHABLE_KEY;
       return new AuthClient({
         url: `${baseUrl}/auth/v1`,
@@ -104,10 +104,11 @@ const worker = {
           apikey: key,
           Authorization: `Bearer ${key}`,
         },
-        fetch: trackedFetch,
+        fetch: supabaseFetch,
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false,
+        hasCustomAuthorizationHeader: true,
       });
     };
     if (url.pathname === "/signin" || url.pathname === "/signout") {

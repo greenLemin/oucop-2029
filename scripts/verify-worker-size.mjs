@@ -34,15 +34,17 @@ const FORBIDDEN_SSR_RENDERERS = [
 const FORBIDDEN_SUPABASE_SUBCLIENTS = [
   {
     name: "@supabase/realtime-js",
-    pattern: /phx_join/,
+    pattern: /\bphx_join\b/,
   },
   {
     name: "@supabase/storage-js",
-    pattern: /StorageError/,
+    pattern:
+      /\b(?:StorageApiError|StorageUnknownError|StorageVectorsApiError|StorageVectorsUnknownError|StorageError)\b/,
   },
   {
     name: "@supabase/functions-js",
-    pattern: /FunctionsError/,
+    pattern:
+      /\b(?:FunctionsHttpError|FunctionsRelayError|FunctionsFetchError|FunctionsError)\b/,
   },
 ];
 const FORBIDDEN_CLIENT_CSS = [
