@@ -29,7 +29,6 @@ import {
 } from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
-import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
@@ -1042,6 +1041,8 @@ export function ChatDesk({
 
       for (const upload of pending.uploads) {
         if (upload.extracted) continue;
+        ensureActive();
+        const { uploadExtraction, videoDuration } = await import("./extract");
         ensureActive();
         if (!upload.attachmentId) {
           setStatus("Uploading files…");
@@ -2387,6 +2388,8 @@ export function ChatDesk({
               );
             }
             const blob = await response.blob();
+            controller.signal.throwIfAborted();
+            const { uploadExtraction } = await import("./extract");
             controller.signal.throwIfAborted();
             await uploadExtraction(
               current.id,
