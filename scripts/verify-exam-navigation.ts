@@ -230,9 +230,9 @@ assert.match(studyOptionsSource, /<a href=\{library\.review\}>Saved in Study des
 const reviewNavSource = source("../components/finals/ReviewNavigation.tsx");
 assert.match(reviewNavSource, /setSection\(s === "desk" \|\| s === "history" \|\| s === "objectives" \? s : "queue"\)/);
 
-const practiceSource = source("../components/finals/Practice.tsx");
-assert.match(practiceSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
-assert.match(practiceSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
+const reviewSource = source("../components/finals/Review.tsx");
+assert.match(reviewSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
+assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
 
 const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
 assert.match(guestPracticeSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
