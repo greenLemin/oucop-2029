@@ -1190,6 +1190,57 @@ try {
     );
   }
 
+  // Verify empty-channel fallbacks: blank keywords + null vector still returns
+  // explicit extra_pages and bounded scoped fallbacks (ported from PR #343).
+  const extraOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    extra_pages: [{ documentId: "lec-1-renal", page: 2 }],
+    requested_page: null,
+    include_scoped_fallback: false,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(extraOnly.length, 1);
+  assert.equal(extraOnly[0].document_id, "lec-1-renal");
+  assert.equal(extraOnly[0].page, 2);
+  assert.equal(extraOnly[0].score, 0);
+
+  const fallbackOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "",
+    query_vector: null,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 5,
+    allowed_purposes: ["teaching"],
+    extra_pages: [],
+    requested_page: null,
+    include_scoped_fallback: true,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(fallbackOnly.length, 5, "scoped fallback must return bounded pages even when keywords and vector are empty");
+  assert.ok(fallbackOnly.every((row) => row.document_id === "lec-1-renal" && row.score === 0));
+
+  // Verify doc_ids filtering narrows workspace_hybrid_search's per-course doc count
+  // to a single semantic branch without changing results or requiring semantic_union.
+  const singleBranchWs = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["pharmacokinetics", "course-2"],
+    keywords: "   ",
+    query_vector: qVec,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: null,
+  })).data as { course: string; document_id: string }[];
+  assert.ok(singleBranchWs.length > 0, "single-branch doc_ids-filtered workspace_hybrid_search must return rows");
+  assert.ok(
+    singleBranchWs.every((row) => row.course === "pharmacokinetics" && row.document_id === "lec-1-renal"),
+    "doc_ids filter must restrict workspace_hybrid_search to matching course/document rows",
+  );
+
   // Re-run core corpus.ts application paths against post-0014 RPCs.
   resetMetrics();
   const postMatzke = await corpus.retrieveEvidence(

@@ -8,9 +8,15 @@
 
 set search_path = public, extensions;
 
--- 1. Drop redundant single-column pages_search GIN index recreated in
--- 202612180012_nfkc_fts_normalization.sql while keeping the composite
--- pages_course_purpose_search_gin index and MAIN storage on pages.search.
+-- 1. Keep MAIN storage and the composite GIN index on public.pages, then drop
+-- the redundant single-column pages_search GIN index recreated in
+-- 202612180012_nfkc_fts_normalization.sql.
+alter table public.pages
+  alter column search set storage main;
+
+create index if not exists pages_course_purpose_search_gin
+  on public.pages using gin (course, purpose, search);
+
 drop index if exists public.pages_search;
 
 -- 2. Rewrite public.search_course_pages in PL/pgSQL to validate course_id
@@ -495,7 +501,8 @@ begin
         )
         into total_course_docs, excluded_course_docs, partial_course_docs
       from public.documents d
-      where d.course = cid;
+      where d.course = cid
+        and (doc_ids is null or d.id = any(doc_ids));
 
       if total_course_docs = 0
          or coalesce(cardinality(excluded_course_docs), 0) = total_course_docs then
@@ -544,7 +551,18 @@ begin
       );
     end loop;
 
-    if coalesce(cardinality(sem_branches), 0) > 0 then
+    if coalesce(cardinality(sem_branches), 0) = 1 then
+      cte_parts := array_append(
+        cte_parts,
+        'semantic as ' || sem_branches[1]
+      );
+      rank_parts := array_append(
+        rank_parts,
+        $q$select s.course, s.document_id, s.page, row_number() over (order by min(s.distance)) as pos
+          from semantic s
+          group by 1, 2, 3$q$
+      );
+    elsif coalesce(cardinality(sem_branches), 0) > 1 then
       cte_parts := array_append(
         cte_parts,
         'semantic_union as (' || array_to_string(sem_branches, ' union all ') || ')'
