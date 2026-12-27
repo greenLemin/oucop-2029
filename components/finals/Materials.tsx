@@ -80,6 +80,7 @@ function StudyMenu({
         type="button"
         className={styles.studyTrigger}
         popoverTarget={id}
+        aria-controls={id}
         aria-label={`Study ${doc.title}`}
         aria-expanded={open}
       >

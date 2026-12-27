@@ -7,8 +7,7 @@ import { ModalDialog } from "./ConfirmDialog";
 import {
   isAbortError,
   isPendingReportStatus,
-  nextPollDelayMs,
-  shouldStopPollingOnError,
+  startQuestionReportPolling,
 } from "./question-report-polling";
 import { Notice } from "./Shared";
 
@@ -155,117 +154,28 @@ export function QuestionReport({
     if (!reportId || !isPendingReportStatus(reportStatus)) return;
     const currentReportId = reportId;
 
-    let cancelled = false;
-    let stopped = false;
-    let attempts = 0;
-    let timer: number | null = null;
-    let visibleElapsedMs = 0;
-    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
-    let effectController: AbortController | null = null;
-
-    function currentElapsedMs() {
-      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
-    }
-
-    function clearPendingTimer() {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    }
-
-    function scheduleNext() {
-      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
-        return;
-      }
-      const delay = nextPollDelayMs(attempts, currentElapsedMs());
-      if (delay === null) {
-        stopped = true;
-        setPollState("timed_out");
-        return;
-      }
-      timer = window.setTimeout(() => {
-        timer = null;
-        void runPoll();
-      }, delay);
-    }
-
-    async function runPoll() {
-      if (cancelled || stopped || document.visibilityState === "hidden") return;
-      if (activeControllerRef.current) return;
-
-      const controller = new AbortController();
-      effectController = controller;
-      activeControllerRef.current = controller;
-      attempts += 1;
-
-      try {
+    return startQuestionReportPolling({
+      controllerRef: activeControllerRef,
+      poll: async (signal) => {
         const next = await getData<Report>(
           course,
           { view: "question-report", id: currentReportId, attemptId, qid: questionId },
-          controller.signal,
+          signal,
         );
-        if (cancelled) return;
+        if (signal.aborted) return "exit";
         setReport(next);
-        if (!isPendingReportStatus(next.status)) {
-          stopped = true;
-          return;
-        }
-        if (next.status !== reportStatus) {
-          return;
-        }
-      } catch (cause) {
-        if (cancelled || isAbortError(cause)) return;
-        if (shouldStopPollingOnError(cause)) {
-          stopped = true;
-          setPollError(messageFrom(cause));
-          setPollState("error");
-          return;
-        }
-      } finally {
-        if (activeControllerRef.current === controller) {
-          activeControllerRef.current = null;
-        }
-        if (effectController === controller) {
-          effectController = null;
-        }
-      }
-
-      scheduleNext();
-    }
-
-    function onVisibilityChange() {
-      if (cancelled || stopped) return;
-      if (document.visibilityState === "hidden") {
-        if (visibleSince !== null) {
-          visibleElapsedMs += Date.now() - visibleSince;
-          visibleSince = null;
-        }
-        clearPendingTimer();
-      } else {
-        if (visibleSince === null) {
-          visibleSince = Date.now();
-        }
-        if (!activeControllerRef.current) {
-          scheduleNext();
-        }
-      }
-    }
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    scheduleNext();
-
-    return () => {
-      cancelled = true;
-      clearPendingTimer();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (effectController) {
-        effectController.abort();
-        if (activeControllerRef.current === effectController) {
-          activeControllerRef.current = null;
-        }
-      }
-    };
+        if (!isPendingReportStatus(next.status)) return "stop";
+        if (next.status !== reportStatus) return "exit";
+        return "continue";
+      },
+      onTimeout: () => {
+        setPollState("timed_out");
+      },
+      onFatalError: (cause) => {
+        setPollError(messageFrom(cause));
+        setPollState("error");
+      },
+    });
   }, [course, attemptId, questionId, reportId, reportStatus]);
 
   async function checkStatus() {

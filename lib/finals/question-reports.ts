@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { database } from "@/db";
-import { rateLimitDigest } from "./ai-admission";
+import { admitRateScopes, positiveLimit, rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import { activeCourses, findCourse, isCourseSharedQuestion, isInactiveCourseStub, loadDrillPool } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuotes } from "./corpus";
@@ -62,11 +62,6 @@ const GUEST_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_GUEST_REPORT_IP_PER_DAY = 20;
 const DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY = 200;
 
-function positiveLimit(raw: string | undefined, fallback: number) {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 type GuestReportAdmissionToken = {
   v: 1;
   windowStart: number;
@@ -75,7 +70,6 @@ type GuestReportAdmissionToken = {
 
 export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   const now = Date.now();
-  const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / GUEST_REPORT_WINDOW_MS) * GUEST_REPORT_WINDOW_MS;
   const expiresAt = windowStart + GUEST_REPORT_WINDOW_MS * 2;
   const ipLimit = positiveLimit(config.FINALS_GUEST_REPORT_IP_PER_DAY, DEFAULT_GUEST_REPORT_IP_PER_DAY);
@@ -87,18 +81,12 @@ export async function admitGuestQuestionReport(input: { clientIp?: string }) {
     ...(ipKey ? [{ scope_key: ipKey, limit: ipLimit }] : []),
     { scope_key: globalKey, limit: globalLimit },
   ];
-  const { data, error } = await database().rpc("admit_rate_scopes", {
-    p_call_id: callId,
-    p_scopes: scopes,
-    p_now: now,
-    p_window_start: windowStart,
-    p_expires_at: expiresAt,
+  const outcome = await admitRateScopes({
+    scopes,
+    now,
+    windowStart,
+    expiresAt,
   });
-  if (error) {
-    console.error("admit_rate_scopes", error.code);
-    throw Error(error.message);
-  }
-  const outcome = data as { admitted?: boolean; scope?: string } | null;
   if (!outcome?.admitted) {
     throw new FinalsError("Too many question reports were submitted recently. Try again tomorrow.", 429, {
       "Retry-After": String(Math.ceil(GUEST_REPORT_WINDOW_MS / 1000)),
