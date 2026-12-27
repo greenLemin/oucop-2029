@@ -702,10 +702,44 @@ const STARTERS = [
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const prependAnchorRef = useRef<PrependScrollAnchor | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasOverflowBelow, setHasOverflowBelow] = useState(false);
   const lastId = props.messages.at(-1)?.id;
+
+  const updateScrollCue = useCallback(() => {
+    const el = pane.current;
+    if (!el) return;
+    const overflowBelow = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
+    setHasOverflowBelow((prev) => (prev === overflowBelow ? prev : overflowBelow));
+  }, []);
+
+  useEffect(() => {
+    const el = pane.current;
+    const col = columnRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(updateScrollCue);
+    window.addEventListener("resize", updateScrollCue);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateScrollCue);
+      observer.observe(el);
+      if (col) observer.observe(col);
+    }
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", updateScrollCue);
+      observer?.disconnect();
+    };
+  }, [
+    props.messages.length,
+    props.loadingThread,
+    props.contextLabel,
+    props.older,
+    updateScrollCue,
+  ]);
   useEffect(() => {
     if (props.messages.length > 0 || props.busy) {
       void preloadChatMarkdown().catch(() => {});
@@ -817,17 +851,19 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   );
 
   return (
-    <div
-      className="chat-scroll-region"
-      ref={pane}
-      onScroll={(event) => {
-        const el = event.currentTarget;
-        following.current =
-          el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-      }}
-    >
-      <StatusAnnouncer srOnly message={props.library?.status} />
-      <div className="chat-column">
+    <div className="chat-scroll-stage">
+      <div
+        className="chat-scroll-region"
+        ref={pane}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          following.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+          updateScrollCue();
+        }}
+      >
+        <StatusAnnouncer srOnly message={props.library?.status} />
+        <div className="chat-column" ref={columnRef}>
         {props.loadingThread ? (
           <div
             className="chat-thread-loading"
@@ -972,7 +1008,13 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
         })}
           </>
         )}
+        </div>
       </div>
+      <div
+        className="chat-scroll-fade"
+        aria-hidden="true"
+        data-visible={hasOverflowBelow ? "true" : "false"}
+      />
     </div>
   );
 });

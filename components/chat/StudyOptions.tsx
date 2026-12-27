@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { modes, type Preferences } from "@/lib/chat/study";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
@@ -11,21 +11,64 @@ import styles from "./StudyOptions.module.css";
 
 export { cardLines };
 
+const DEPTH_LABELS: Record<Preferences["depth"], string> = {
+  brief: "Brief",
+  standard: "Standard",
+  detailed: "Detailed",
+};
+
+const DIFFICULTY_LABELS: Record<Preferences["difficulty"], string> = {
+  foundational: "Foundational",
+  exam: "Exam level",
+  challenge: "Challenge",
+};
+
 export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
   const modeId = useId();
+  const panelId = useId();
+  const [expanded, setExpanded] = useState(false);
   const practice=value.mode==="quiz"||value.mode==="cards";
-  return <div className={styles.tools} role="group" aria-label="Study settings">
-    <div className={styles.modeGroup}>
-      <label className={styles.modeLabel} htmlFor={modeId}>Study mode</label>
-      <select id={modeId} disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
-        {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-      </select>
+  const countLabel = `${value.count} ${value.mode==="quiz"?"Q":value.count===1?"card":"cards"}`;
+  const summaryLabel = practice
+    ? `Study: ${modes[value.mode]} · ${countLabel} · ${DIFFICULTY_LABELS[value.difficulty]}`
+    : `Study: ${modes[value.mode]} · ${DEPTH_LABELS[value.depth]}`;
+  return (
+    <div className={styles.studyBar} data-expanded={expanded ? "true" : "false"}>
+      <button
+        type="button"
+        className={styles.summaryButton}
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <span className={styles.summaryMain}>
+          <SlidersHorizontal size={16} className={styles.summaryIcon} aria-hidden="true" />
+          <span className={styles.summaryText}>{summaryLabel}</span>
+          {ocr && <span className={styles.ocrBadge}>Scan PDFs</span>}
+        </span>
+        <span className={styles.summaryAction}>
+          <span>Options</span>
+          <ChevronDown size={16} className={styles.summaryChevron} aria-hidden="true" />
+        </span>
+      </button>
+      <div id={panelId} className={styles.toolsPanel}>
+        <div className={styles.toolsPanelInner}>
+          <div className={styles.tools} role="group" aria-label="Study settings">
+            <div className={styles.modeGroup}>
+              <label className={styles.modeLabel} htmlFor={modeId}>Study mode</label>
+              <select id={modeId} disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
+                {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+              </select>
+            </div>
+            {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
+              {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
+            </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
+            <label className={styles.ocrLabel} title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
+          </div>
+        </div>
+      </div>
     </div>
-    {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
-      {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
-    </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
-    <label className={styles.ocrLabel} title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
-  </div>
+  );
 }
 export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
 
