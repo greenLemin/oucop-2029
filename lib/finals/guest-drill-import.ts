@@ -8,6 +8,7 @@ import { calculationImportItemSchema, isSameGuestDrill } from "./guest-drill-con
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
+import { buildLegacyAttemptMigrationStatements } from "./guest-legacy-migration";
 import type { AttemptState, CourseData, Question } from "./types";
 
 const answerSchema = z.union([
@@ -175,30 +176,18 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
     const legacy = targetId === record.id ? undefined : legacyById.get(record.id);
     if (legacy) {
       if (legacy.user_id === userId && isSameGuestDrill(legacy, { ...record, course: catalog.id }, state, record.id)) {
-        const reviewSynced = record.submittedAt === null ? 0 : 2;
-        const migratedRevision = legacy.revision + 1;
-        const submittedCondition = legacy.submitted_at === null ? "submitted_at IS NULL" : "submitted_at=?";
-        const submittedBind = legacy.submitted_at === null ? [] : [legacy.submitted_at];
-        const scoreCondition = score === null ? "score IS NULL" : "score=?";
-        const scoreBind = score === null ? [] : [score];
-        const migratedRowGuard = `EXISTS (SELECT 1 FROM finals_attempts
-            WHERE id=? AND user_id=? AND course=? AND revision=? AND state=? AND ${submittedCondition} AND ${scoreCondition})`;
-        const legacyGoneGuard = "NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=? AND course=?)";
-        const migratedRowBind = [targetId, userId, catalog.id, migratedRevision, serializedState, ...submittedBind, ...scoreBind];
-        writes.push(
-          database.prepare(`UPDATE finals_attempts
-            SET id=?,score=?,state=?,review_synced=CASE WHEN review_synced=1 THEN 1 ELSE ? END,revision=revision+1
-            WHERE id=? AND user_id=? AND course=? AND revision=? AND state=? AND ${submittedCondition}
-              AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=?)`)
-            .bind(targetId, score, serializedState, reviewSynced, record.id, userId, catalog.id,
-              legacy.revision, legacy.state, ...submittedBind, targetId),
-          database.prepare(`UPDATE finals_review_state SET attempt_id=?
-            WHERE user_id=? AND course=? AND attempt_id=? AND ${migratedRowGuard} AND ${legacyGoneGuard}`)
-            .bind(targetId, userId, catalog.id, record.id, ...migratedRowBind, record.id, userId, catalog.id),
-          database.prepare(`UPDATE finals_review_state SET last_submission_id=?
-            WHERE user_id=? AND course=? AND last_submission_id=? AND ${migratedRowGuard} AND ${legacyGoneGuard}`)
-            .bind(targetId, userId, catalog.id, record.id, ...migratedRowBind, record.id, userId, catalog.id),
-        );
+        writes.push(...buildLegacyAttemptMigrationStatements(database, {
+          userId,
+          course: catalog.id,
+          legacyId: record.id,
+          targetId,
+          legacyRevision: legacy.revision,
+          legacyState: legacy.state,
+          legacySubmittedAt: legacy.submitted_at,
+          recordSubmittedAt: record.submittedAt,
+          score,
+          serializedState,
+        }));
       } else {
         conflictedLegacyIds.add(targetId);
       }

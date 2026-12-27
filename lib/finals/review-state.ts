@@ -204,27 +204,29 @@ type ReviewGuardSignature = {
   correctionMaxSeq: number;
 };
 
-async function loadReviewGuardSignature(
+export async function loadReviewGuardSignature(
   database: ReturnType<typeof db>,
   scope: Scope,
 ): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await Promise.all([
+  const [attempts, corrections] = await database.batch([
     database.prepare(`
       SELECT COUNT(*) AS attempt_count, COALESCE(MAX(revision), 0) AS max_revision
       FROM finals_attempts
       WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
-    `).bind(scope.user, scope.course).all<{ attempt_count: number; max_revision: number }>(),
+    `).bind(scope.user, scope.course),
     database.prepare(`
       SELECT COUNT(*) AS correction_count, COALESCE(MAX(seq), 0) AS max_seq
       FROM finals_question_corrections
       WHERE course=? AND subject IN ('', ?)
-    `).bind(scope.course, scope.user).all<{ correction_count: number; max_seq: number }>(),
+    `).bind(scope.course, scope.user),
   ]);
+  const attemptRow = attempts.results[0] as unknown as { attempt_count?: number; max_revision?: number } | undefined;
+  const correctionRow = corrections.results[0] as unknown as { correction_count?: number; max_seq?: number } | undefined;
   return {
-    attemptCount: Number(attempts.results[0]?.attempt_count ?? 0),
-    attemptMaxRevision: Number(attempts.results[0]?.max_revision ?? 0),
-    correctionCount: Number(corrections.results[0]?.correction_count ?? 0),
-    correctionMaxSeq: Number(corrections.results[0]?.max_seq ?? 0),
+    attemptCount: Number(attemptRow?.attempt_count ?? 0),
+    attemptMaxRevision: Number(attemptRow?.max_revision ?? 0),
+    correctionCount: Number(correctionRow?.correction_count ?? 0),
+    correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
   };
 }
 
