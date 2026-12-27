@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PGlite } from "@electric-sql/pglite";
+import { btree_gin } from "@electric-sql/pglite/contrib/btree_gin";
 
-const pg = new PGlite();
+const pg = new PGlite({ extensions: { btree_gin } });
 
 await pg.exec(`
   create schema if not exists extensions;
@@ -18,7 +19,15 @@ await pg.exec(`
   create domain extensions.halfvec as double precision[];
   create function extensions.halfvec_distance(a extensions.halfvec, b extensions.halfvec)
   returns double precision language sql immutable strict as $$
-    select 0.1::double precision
+    with pairs as (
+      select x, y
+      from unnest(a::double precision[], b::double precision[]) as t(x, y)
+    )
+    select case
+      when sum(x * x) = 0 or sum(y * y) = 0 then 1.0::double precision
+      else (1.0 - sum(x * y) / (sqrt(sum(x * x)) * sqrt(sum(y * y))))::double precision
+    end
+    from pairs
   $$;
   create operator extensions.<=> (
     leftarg = extensions.halfvec,
@@ -68,18 +77,25 @@ await pg.exec(`
 const adaptForPglite = (sql: string) =>
   sql
     .replace(/\bhalfvec(?:\(\d+\))?/gi, "extensions.halfvec")
-    .replace(/set\s+hnsw\.iterative_scan\s*=\s*'[^']*'/gi, "");
+    .replace(/set\s+hnsw\.iterative_scan\s*=\s*'[^']*'/gi, "")
+    .replace(/create\s+index\s+if\s+not\s+exists\s+chunks_embedding_[\s\S]*?;/gi, "");
 
 const migrationFiles = [
   "supabase/migrations/202612180006_dual_fts_purpose_filter.sql",
   "supabase/migrations/202612180010_narrow_corpus_retrieval.sql",
-  // Run 0010 a second time to verify idempotency.
-  "supabase/migrations/202612180010_narrow_corpus_retrieval.sql",
+  "supabase/migrations/202612180011_course_scoped_indexes.sql",
+  "supabase/migrations/202612180012_nfkc_fts_normalization.sql",
 ];
 for (const file of migrationFiles) {
   const sql = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
   await pg.exec(adaptForPglite(sql));
 }
+const migration0014Sql = adaptForPglite(
+  await readFile(
+    new URL("../supabase/migrations/202612180014_search_rpcs_plpgsql_dispatch.sql", import.meta.url),
+    "utf8",
+  ),
+);
 
 // Verify service_role-only execution grants on all 5 new RPCs.
 const rpcSignatures = [
@@ -177,7 +193,7 @@ async function executeRpc(name: string, args: Record<string, unknown>) {
       value = JSON.stringify(value);
       cast = "::jsonb";
     } else if (key === "query_vector" && Array.isArray(value)) {
-      value = `[${value.join(",")}]`;
+      value = `{${value.join(",")}}`;
       cast = "::extensions.halfvec";
     }
     params.push(value);
@@ -192,14 +208,25 @@ async function executeRpc(name: string, args: Record<string, unknown>) {
 }
 
 function makeQueryBuilder(table: string) {
-  const filters: { col: string; op: "eq" | "in"; value: unknown }[] = [];
+  const filters: { col: string; op: "eq" | "in" | "not_in"; value: unknown }[] = [];
   const orders: string[] = [];
   let limitCount: number | null = null;
   let rangeSlice: [number, number] | null = null;
+  let headCount = false;
   const builder = {
-    select() { return builder; },
+    select(_columns?: string, options?: { count?: string; head?: boolean }) {
+      headCount = Boolean(options?.head && options?.count === "exact");
+      return builder;
+    },
     eq(col: string, value: unknown) { filters.push({ col, op: "eq", value }); return builder; },
     in(col: string, values: unknown[]) { filters.push({ col, op: "in", value: values }); return builder; },
+    not(col: string, op: string, value: string) {
+      if (op === "in") {
+        const items = value.replace(/^\(|\)$/g, "").split(",").filter(Boolean);
+        filters.push({ col, op: "not_in", value: items });
+      }
+      return builder;
+    },
     order(col: string) { orders.push(col); return builder; },
     limit(n: number) { limitCount = n; return builder; },
     range(from: number, to: number) {
@@ -212,7 +239,7 @@ function makeQueryBuilder(table: string) {
     },
     async maybeSingle() {
       const result = await run();
-      return { data: result.data[0] ?? null, error: null };
+      return { data: result.data?.[0] ?? null, error: null };
     },
     then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
       return run().then(resolve, reject);
@@ -226,12 +253,19 @@ function makeQueryBuilder(table: string) {
       if (f.op === "eq") {
         params.push(f.value);
         clauses.push(`${f.col} = $${params.length}`);
-      } else {
+      } else if (f.op === "in") {
         params.push(f.value);
         clauses.push(`${f.col} = any($${params.length})`);
+      } else {
+        params.push(f.value);
+        clauses.push(`not (${f.col} = any($${params.length}))`);
       }
     }
     const where = clauses.length ? ` where ${clauses.join(" and ")}` : "";
+    if (headCount) {
+      const res = await pg.query<{ count: number }>(`select count(*)::int as count from public.${table}${where}`, params);
+      return { data: null, count: res.rows[0]?.count ?? 0, error: null };
+    }
     const orderBy = orders.length ? ` order by ${orders.join(", ")}` : "";
     const slice = rangeSlice
       ? ` offset ${rangeSlice[0]} limit ${rangeSlice[1] - rangeSlice[0] + 1}`
@@ -276,6 +310,7 @@ const bundled = await build({
         verifyTeachingQuote,
         questionTeachingPages,
         verifiedPracticeKeySource,
+        fetchDocumentPages,
         lecturePages,
         retrieveEvidence,
         retrieveWorkspaceCourseEvidence,
@@ -556,11 +591,17 @@ try {
   });
   assert.equal(metrics.pageRowsReturned, 1, "verifiedPracticeKeySource must fetch only the key document pages");
 
-  // 5. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key.
+  // 5. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key in SQL, single revision lookup.
   resetMetrics();
   const lectures = await corpus.lecturePages(pk.scope, pk.scope.data.objectives, undefined, new AbortController().signal);
   assert.equal(lectures.revision, pk.revision);
   assert.ok(lectures.pages.length === 44, `expected 44 teaching pages in lec-1-renal, got ${lectures.pages.length}`);
+  assert.equal(metrics.pageRowsReturned, 44, "lecturePages must filter out noncontent page in SQL rather than transferring it");
+  assert.equal(
+    metrics.tableQueries.filter((table) => table === "courses").length,
+    1,
+    "lecturePages must check currentCorpusRevision once",
+  );
   assert.ok(lectures.pages.every((p: { source: { documentId: string } }) => p.source.documentId === "lec-1-renal"));
   assert.equal(metrics.r2Reads, 0);
 
@@ -874,8 +915,381 @@ try {
   })).data as { page: number }[];
   assert.ok(!excludedScope.some((row) => row.page === 2), "requested_page must not bypass final_scope filters");
 
+  // 13. Migration 0014 (dynamic plpgsql course dispatch) parity, index cleanup,
+  // security validation, and idempotency verification.
+  // Populate deterministic chunk embeddings so vector-only and hybrid parity
+  // queries exercise real cosine rankings.
+  await pg.exec(`
+    update public.chunks
+    set embedding = array[
+      case when course = 'pharmacokinetics' and document_id = 'lec-1-renal' and page = 1 then 1.0
+           when course = 'pharmacokinetics' and document_id = 'lec-1-renal' and page = 2 then 0.9
+           when course = 'pharmacokinetics' and document_id = 'lec-1-renal' and page = 3 then 0.85
+           when course = 'course-2' and page = 1 then 0.95
+           when course = 'course-6' and page = 1 then 0.8
+           when course = 'scope-starvation' and page = 1 then 0.7
+           when course = 'scope-starvation' and page > 1 then 0.99
+           else 0.1 + ((page % 10) * 0.01) end,
+      case when document_id like '%excluded%' or document_id like '%exam%' then 0.95
+           else 0.2 + ((page % 7) * 0.05) end,
+      case when purpose = 'reference' then 0.8 else 0.3 end,
+      0.1
+    ]::extensions.halfvec;
+  `);
+
+  const qVec = [1.0, 0.2, 0.3, 0.1];
+  const normalizeParityRows = (rows: Record<string, unknown>[]) =>
+    rows.map((r) => ({
+      ...(typeof r.course === "string" ? { course: r.course } : {}),
+      document_id: String(r.document_id),
+      page: Number(r.page),
+      purpose: String(r.purpose),
+      score: Number(Number(r.score).toFixed(10)),
+    }));
+
+  const parityCases: { label: string; rpc: "search_course_pages" | "workspace_hybrid_search"; args: Record<string, unknown> }[] = [
+    {
+      label: "search_course_pages keyword-only",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: '"vancomycin" OR "Matzke"',
+        query_vector: null,
+        doc_ids: null,
+        limit_count: 15,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: false,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages vector-only (blank keywords)",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: "   ",
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 15,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: false,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages hybrid",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: '"vancomycin" OR "t1/2"',
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 15,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: false,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages requested_page + extra_pages",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: '"vancomycin"',
+        query_vector: qVec,
+        doc_ids: ["lec-1-renal"],
+        limit_count: 5,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [{ documentId: "lec-1-renal", page: 10 }],
+        requested_page: 12,
+        include_scoped_fallback: false,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages include_scoped_fallback",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: "",
+        query_vector: null,
+        doc_ids: ["lec-1-renal"],
+        limit_count: 10,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: true,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages page-level final_scope starvation",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "scope-starvation",
+        keywords: '"vancomycin"',
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 10,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: false,
+        respect_final_scope: true,
+      },
+    },
+    {
+      label: "search_course_pages respect_final_scope=false + null purposes",
+      rpc: "search_course_pages",
+      args: {
+        course_id: "pharmacokinetics",
+        keywords: '"vancomycin"',
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 15,
+        allowed_purposes: null,
+        extra_pages: [],
+        requested_page: null,
+        include_scoped_fallback: false,
+        respect_final_scope: false,
+      },
+    },
+    {
+      label: "workspace_hybrid_search keyword-only",
+      rpc: "workspace_hybrid_search",
+      args: {
+        course_ids: ["pharmacokinetics", "course-2", "course-6"],
+        keywords: '"vancomycin" OR "nephrotoxicity"',
+        query_vector: null,
+        doc_ids: null,
+        limit_count: 20,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        requested_page: null,
+      },
+    },
+    {
+      label: "workspace_hybrid_search vector-only (blank keywords)",
+      rpc: "workspace_hybrid_search",
+      args: {
+        course_ids: ["pharmacokinetics", "course-2", "course-6", "dominant-scope-excluded", "dominant-kind-excluded"],
+        keywords: "   ",
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 20,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        requested_page: null,
+      },
+    },
+    {
+      label: "workspace_hybrid_search hybrid + requested_page + page-level scope",
+      rpc: "workspace_hybrid_search",
+      args: {
+        course_ids: ["pharmacokinetics", "course-2", "scope-starvation", "dominant-scope-excluded", "dominant-kind-excluded"],
+        keywords: '"vancomycin"',
+        query_vector: qVec,
+        doc_ids: null,
+        limit_count: 10,
+        allowed_purposes: ["teaching", "reference", "formula"],
+        requested_page: 2,
+      },
+    },
+  ];
+
+  // Capture baseline (0010) outputs before applying 0014.
+  const baseline0010 = new Map<string, ReturnType<typeof normalizeParityRows>>();
+  for (const tc of parityCases) {
+    const res = await executeRpc(tc.rpc, tc.args);
+    const normalized = normalizeParityRows(res.data as Record<string, unknown>[]);
+    assert.ok(normalized.length > 0, `baseline case "${tc.label}" must return rows`);
+    baseline0010.set(tc.label, normalized);
+  }
+
+  // Apply 0014 inside an explicit transaction block and a second time for idempotency.
+  await pg.exec("begin");
+  try {
+    await pg.exec(migration0014Sql);
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(migration0014Sql);
+
+  // Confirm pg_indexes dropped redundant pages_search while preserving pages_course_purpose_search_gin and MAIN storage.
+  const postPageIndexes = await pg.query<{ indexname: string }>(
+    `select indexname from pg_indexes where schemaname = 'public' and tablename = 'pages' order by indexname`,
+  );
+  const postIndexNames = postPageIndexes.rows.map((r) => r.indexname);
+  assert.ok(!postIndexNames.includes("pages_search"), "0014 must drop redundant pages_search index");
+  assert.ok(postIndexNames.includes("pages_course_purpose_search_gin"), "0014 must preserve pages_course_purpose_search_gin");
+
+  const storageRes = await pg.query<{ attstorage: string }>(
+    `select attstorage from pg_attribute where attrelid = 'public.pages'::regclass and attname = 'search'`,
+  );
+  assert.equal(storageRes.rows[0]?.attstorage, "m", "pages.search must preserve MAIN ('m') storage");
+
+  // Re-verify service_role-only execution grants after 0014.
+  for (const sig of rpcSignatures) {
+    const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+      `select
+        has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+        has_function_privilege('anon', $1, 'EXECUTE') as anon,
+        has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+        has_function_privilege('public', $1, 'EXECUTE') as pub`,
+      [sig],
+    );
+    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0014`);
+    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0014`);
+    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0014`);
+    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0014`);
+  }
+
+  // Verify exact parity between 0010 and 0014 for all cases.
+  for (const tc of parityCases) {
+    const res = await executeRpc(tc.rpc, tc.args);
+    const actual = normalizeParityRows(res.data as Record<string, unknown>[]);
+    assert.deepEqual(
+      actual,
+      baseline0010.get(tc.label),
+      `0014 parity mismatch for "${tc.label}"`,
+    );
+  }
+
+  // Verify empty/null course_ids returns 0 rows and duplicate course_ids deduplicate cleanly.
+  const emptyWs = await executeRpc("workspace_hybrid_search", {
+    course_ids: [],
+    keywords: '"vancomycin"',
+    query_vector: qVec,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching"],
+    requested_page: null,
+  });
+  assert.equal((emptyWs.data as unknown[]).length, 0, "empty course_ids must return 0 rows");
+
+  const dupWs = await executeRpc("workspace_hybrid_search", {
+    course_ids: ["pharmacokinetics", "pharmacokinetics"],
+    keywords: '"vancomycin"',
+    query_vector: qVec,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: null,
+  });
+  const singleWs = await executeRpc("workspace_hybrid_search", {
+    course_ids: ["pharmacokinetics"],
+    keywords: '"vancomycin"',
+    query_vector: qVec,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: null,
+  });
+  assert.deepEqual(
+    normalizeParityRows(dupWs.data as Record<string, unknown>[]),
+    normalizeParityRows(singleWs.data as Record<string, unknown>[]),
+    "duplicate course_ids must deduplicate cleanly",
+  );
+
+  // Verify SQL-injection and unknown course_id rejection in both RPCs.
+  for (const badCourse of [null, "", "nonexistent-course", "pharmacokinetics' OR 1=1 --"]) {
+    await assert.rejects(
+      pg.query("select * from public.search_course_pages($1, '\"vancomycin\"')", [badCourse]),
+      (err: { code?: string; message?: string }) =>
+        err.code === "22023" && /Invalid course_id/.test(err.message ?? ""),
+      `search_course_pages must reject invalid course_id: ${String(badCourse)}`,
+    );
+    await assert.rejects(
+      pg.query("select * from public.workspace_hybrid_search($1::text[], '\"vancomycin\"')", [
+        ["pharmacokinetics", badCourse],
+      ]),
+      (err: { code?: string; message?: string }) =>
+        err.code === "22023" && /Invalid course_id/.test(err.message ?? ""),
+      `workspace_hybrid_search must reject invalid course_id in course_ids: ${String(badCourse)}`,
+    );
+  }
+
+  // Verify empty-channel fallbacks: blank keywords + null vector still returns
+  // explicit extra_pages and bounded scoped fallbacks (ported from PR #343).
+  const extraOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    extra_pages: [{ documentId: "lec-1-renal", page: 2 }],
+    requested_page: null,
+    include_scoped_fallback: false,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(extraOnly.length, 1);
+  assert.equal(extraOnly[0].document_id, "lec-1-renal");
+  assert.equal(extraOnly[0].page, 2);
+  assert.equal(extraOnly[0].score, 0);
+
+  const fallbackOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "",
+    query_vector: null,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 5,
+    allowed_purposes: ["teaching"],
+    extra_pages: [],
+    requested_page: null,
+    include_scoped_fallback: true,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(fallbackOnly.length, 5, "scoped fallback must return bounded pages even when keywords and vector are empty");
+  assert.ok(fallbackOnly.every((row) => row.document_id === "lec-1-renal" && row.score === 0));
+
+  // Verify doc_ids filtering narrows workspace_hybrid_search's per-course doc count
+  // to a single semantic branch without changing results or requiring semantic_union.
+  const singleBranchWs = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["pharmacokinetics", "course-2"],
+    keywords: "   ",
+    query_vector: qVec,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: null,
+  })).data as { course: string; document_id: string }[];
+  assert.ok(singleBranchWs.length > 0, "single-branch doc_ids-filtered workspace_hybrid_search must return rows");
+  assert.ok(
+    singleBranchWs.every((row) => row.course === "pharmacokinetics" && row.document_id === "lec-1-renal"),
+    "doc_ids filter must restrict workspace_hybrid_search to matching course/document rows",
+  );
+
+  // Re-run core corpus.ts application paths against post-0014 RPCs.
+  resetMetrics();
+  const postMatzke = await corpus.retrieveEvidence(
+    pk.scope,
+    "What is the Matzke worked example calculated daily dose schedule?",
+    undefined,
+    { purpose: "course-ask", signal: new AbortController().signal },
+  );
+  assert.equal(postMatzke[0].source.documentId, "lec-1-renal");
+  assert.equal(postMatzke[0].source.page, 3);
+
+  resetMetrics();
+  const postMulti = await corpus.retrieveWorkspaceMultiCourseEvidence(
+    [pk.scope, ...otherCourses.map((c) => c.scope)],
+    "vancomycin renal nephrotoxicity",
+    undefined,
+    new AbortController().signal,
+  );
+  assert.equal(metrics.rpcCalls.filter((name) => name === "workspace_hybrid_search").length, 1);
+  assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
+  assert.ok((postMulti.get("course-2") ?? []).length > 0);
+
   console.log(
-    `Narrow Postgres corpus retrieval checks passed (8 courses, 1 multi-course RPC returning ${metrics.pageRowsReturned} rows, 0 R2 reads, 0 .range() scans).`,
+    `Narrow Postgres corpus retrieval & 0014 plpgsql dispatch checks passed (${parityCases.length} parity cases, 8 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });

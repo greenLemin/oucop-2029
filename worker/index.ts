@@ -1,28 +1,19 @@
 import handler from "vinext/server/fetch-handler";
-import { createClient, type Session } from "@supabase/supabase-js";
-import { database, study } from "../db";
+import { AuthClient, type Session } from "@supabase/auth-js";
+import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import {
+  AUTH_OUTAGE_HEADER,
+  isAuthOutageError,
+  readAuthCookie,
+} from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
-import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
+import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
-const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
-
-function isTransientAuthError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return true;
-  const candidate = error as { status?: unknown; name?: unknown };
-  if (candidate.name === "AuthRetryableFetchError") return true;
-  if (typeof candidate.status !== "number") return true;
-  return (
-    candidate.status === 0 ||
-    candidate.status === 408 ||
-    candidate.status === 429 ||
-    candidate.status >= 500
-  );
-}
 
 const APP_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -94,18 +85,23 @@ const worker = {
     return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
-    const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
-    const auth = () =>
-      createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
+    const refresh = readAuthCookie(cookie, "oucop_refresh");
+    const auth = () => {
+      const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
+      const key = env.SUPABASE_PUBLISHABLE_KEY;
+      return new AuthClient({
+        url: `${baseUrl}/auth/v1`,
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
         },
-        global: {
-          fetch: trackedFetch,
-        },
-      }).auth;
+        fetch: supabaseFetch,
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        hasCustomAuthorizationHeader: true,
+      });
+    };
     if (url.pathname === "/signin" || url.pathname === "/signout") {
       const headers = new Headers({
         Location: safeRelativeReturnPath(
@@ -129,7 +125,7 @@ const worker = {
             headers: { "Cache-Control": "no-store" },
           });
         }
-        const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
+        const access = readAuthCookie(cookie, "oucop_access");
         if (access || refresh) {
           try {
             const client = auth();
@@ -224,10 +220,10 @@ const worker = {
           return loginForm(
             error.status === 429
               ? "Too many attempts. Try again later."
-              : isTransientAuthError(error)
+              : isAuthOutageError(error)
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            isTransientAuthError(error) ? 503 : 400,
+            isAuthOutageError(error) ? 503 : 400,
           );
         if (!data.session)
           return loginForm(
@@ -243,11 +239,11 @@ const worker = {
       request = new Request(request, { headers: sanitized });
     }
     let session: Session | null = null;
-    if (refresh && !cookie.includes("oucop_access=")) {
+    if (refresh && !readAuthCookie(cookie, "oucop_access")) {
       try {
         const result = await auth().refreshSession({ refresh_token: refresh });
         if (result.error) {
-          const outage = isTransientAuthError(result.error);
+          const outage = isAuthOutageError(result.error);
           console.error("worker_refresh_error", {
             code: result.error.code ?? result.error.status ?? "unknown",
             outage,
