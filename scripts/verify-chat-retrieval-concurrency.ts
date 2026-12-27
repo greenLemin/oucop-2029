@@ -65,6 +65,7 @@ type FixtureState = {
     hybridSearchMs: (courseId: string) => number;
   };
   failEmbed: boolean;
+  embedInputs: string[][];
   failCourses: Set<string>;
   hybridSearchScores: Map<string, { document_id: string; page: number; score: number }[]>;
   events: { kind: string; id: string; at: number }[];
@@ -89,6 +90,7 @@ const state: FixtureState = {
     hybridSearchMs: () => 0,
   },
   failEmbed: false,
+  embedInputs: [],
   failCourses: new Set(),
   hybridSearchScores: new Map(),
   events: [],
@@ -502,6 +504,7 @@ const bundled = await build({
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
             export async function embedContent(_credential, _alias, inputs, signal) {
               const f = fixture();
+              f.embedInputs.push(inputs);
               f.events.push({ kind: "embed_start", id: "embed", at: performance.now() });
               if (f.delays.embedMs > 0) {
                 await new Promise((resolve, reject) => {
@@ -1036,6 +1039,187 @@ try {
     assert.ok(
       elapsed < 200,
       `retrieveWorkspaceCourseEvidence must overlap search_course_pages (120ms) with revision lookup (120ms), took ${elapsed.toFixed(1)}ms`,
+    );
+  }
+
+  // 8. Empty-terms fallback: unrecognized short clinical query still runs embedContent and activeCourses.
+  {
+    await seedCourses("fallback", 2);
+    resetRunState();
+    state.embedInputs = [];
+    state.attachments = [];
+    state.chunks = [];
+    const fallbackRes = await retrieveContext({
+      owner: "owner-fallback",
+      thread: "thread-fallback",
+      query: "  What is K+?  ",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.deepEqual(
+      state.embedInputs,
+      [["What is K+?"]],
+      "empty-terms fallback query must embed the trimmed raw query",
+    );
+    assert.equal(fallbackRes.semantic, true, "fallback query must produce semantic embedding");
+    assert.ok(
+      state.events.some((e) => e.kind === "hybrid_start"),
+      "fallback query must include activeCourses and run course search",
+    );
+    assert.ok(
+      fallbackRes.evidence.length > 0,
+      "fallback query must return semantic course evidence",
+    );
+
+    // Pure stopword/whitespace queries must still skip embedding and course search.
+    for (const stopwordQuery of ["What is this?", "   "]) {
+      resetRunState();
+      state.embedInputs = [];
+      const emptyRes = await retrieveContext({
+        owner: "owner-stop",
+        thread: "thread-stop",
+        query: stopwordQuery,
+        history: [],
+        attachments: [],
+        sourceIds: [],
+        evidenceOnly: false,
+        credential: "cred",
+        embedding: baseEmbedding,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+      assert.equal(
+        state.embedInputs.length,
+        0,
+        `stopword/empty query ${JSON.stringify(stopwordQuery)} must not call embedContent`,
+      );
+      assert.equal(
+        state.events.filter((e) => e.kind === "hybrid_start").length,
+        0,
+        `stopword/empty query ${JSON.stringify(stopwordQuery)} must not search courses`,
+      );
+      assert.equal(emptyRes.evidence.length, 0);
+    }
+  }
+
+  // 9. Per-source chunk cap: single-attachment evidenceOnly allows up to 8 chunks,
+  // multi-attachment evidenceOnly allows up to 6 per source (global cap 14),
+  // and unrestricted mode keeps the 3-chunk cap.
+  {
+    await seedCourses("cap-evidence", 1);
+    resetRunState();
+    state.courses = [];
+    state.attachments = [
+      {
+        id: "att-solo",
+        thread_id: "thread-solo",
+        user_id: "owner-solo",
+        name: "SoloStudyGuide.pdf",
+        mime_type: "application/pdf",
+        object_key: "uploads/solo.pdf",
+        size: 1024,
+        status: "ready",
+      },
+      {
+        id: "att-second",
+        thread_id: "thread-solo",
+        user_id: "owner-solo",
+        name: "SecondStudyGuide.pdf",
+        mime_type: "application/pdf",
+        object_key: "uploads/second.pdf",
+        size: 1024,
+        status: "ready",
+      },
+    ];
+    state.chunks = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `solo-chunk-${i + 1}`,
+        attachment_id: "att-solo",
+        content: `Vancomycin pharmacokinetics renal dosing section ${i + 1}.`,
+        locator: JSON.stringify({ page: i + 1 }),
+      })),
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `second-chunk-${i + 1}`,
+        attachment_id: "att-second",
+        content: `Vancomycin pharmacokinetics trough monitoring section ${i + 1}.`,
+        locator: JSON.stringify({ page: i + 1 }),
+      })),
+    ];
+
+    const soloEvidenceOnly = await retrieveContext({
+      owner: "owner-solo",
+      thread: "thread-solo",
+      query: "vancomycin pharmacokinetics",
+      history: [],
+      attachments: ["att-solo"],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: undefined,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.equal(
+      soloEvidenceOnly.evidence.length,
+      8,
+      "single-attachment evidenceOnly mode must return up to 8 chunks for that attachment",
+    );
+
+    const multiEvidenceOnly = await retrieveContext({
+      owner: "owner-solo",
+      thread: "thread-solo",
+      query: "vancomycin pharmacokinetics",
+      history: [],
+      attachments: ["att-solo", "att-second"],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: undefined,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.equal(
+      multiEvidenceOnly.evidence.length,
+      12,
+      "two-attachment evidenceOnly mode must cap each source at 6 chunks (total 12 <= 14)",
+    );
+
+    const unrestricted = await retrieveContext({
+      owner: "owner-solo",
+      thread: "thread-solo",
+      query: "vancomycin pharmacokinetics",
+      history: [],
+      attachments: ["att-solo"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: undefined,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    const soloInUnrestricted = unrestricted.evidence.filter((e) =>
+      e.label.startsWith("SoloStudyGuide.pdf"),
+    );
+    assert.equal(
+      soloInUnrestricted.length,
+      3,
+      "unrestricted mode must keep the 3-chunk per-source cap",
     );
   }
 

@@ -5,7 +5,12 @@ import {
   retrieveWorkspaceCourseEvidence,
   retrieveWorkspaceMultiCourseEvidence,
 } from "@/lib/finals/corpus";
-import { askTerms, excerpt, ftsTerms } from "@/lib/finals/evidence";
+import {
+  askTerms,
+  excerpt,
+  ftsTerms,
+  hasFallbackQueryContent,
+} from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
@@ -612,7 +617,10 @@ export async function retrieveContext(input: {
   onStatus: (text: string) => void;
 }) {
   const { thread, owner, query, signal, embedding } = input;
+  const trimmedQuery = query.trim();
   const terms = askTerms(query);
+  const hasSearchableQuery =
+    terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
   const fts = fullTextQuery(ftsTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
@@ -620,11 +628,13 @@ export async function retrieveContext(input: {
     ? Promise.resolve(input.preloadedAttachments)
     : withAbort(attachmentRows(owner, thread), signal);
   const embedPromise =
-    embedding?.alias && terms.length && remainingSubrequests(MAIN_TURN_RESERVE) > 0
+    embedding?.alias &&
+    hasSearchableQuery &&
+    remainingSubrequests(MAIN_TURN_RESERVE) > 0
       ? embedContent(
           input.credential,
           embedding.alias,
-          [query.slice(0, 4000)],
+          [trimmedQuery.slice(0, 4000)],
           AbortSignal.any([signal, AbortSignal.timeout(5000)]),
           MAIN_TURN_RESERVE,
         )
@@ -655,7 +665,7 @@ export async function retrieveContext(input: {
             .map((source) => source.slice(id.length + 1)),
         )
       : undefined;
-    if ((include && !include.size) || (!terms.length && !include?.size))
+    if ((include && !include.size) || (!hasSearchableQuery && !include?.size))
       return [];
     const scope = findCourse(id);
     return scope ? [{ id, scope, include }] : [];
@@ -1050,6 +1060,11 @@ export async function retrieveContext(input: {
       });
     }
   }
+  const scopedSourceCount = input.evidenceOnly
+    ? new Set([...chosen, ...selected]).size
+    : chosen.size;
+  const maxPerSource =
+    scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
   const diverse = new Map<string, number>();
   const evidence = candidates
     .map((candidate, index) => ({ candidate, index }))
@@ -1058,7 +1073,7 @@ export async function retrieveContext(input: {
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
-      return n < (chosen.size===1?8:chosen.size>1?6:3);
+      return n < maxPerSource;
     })
     .slice(0, 14)
     .map(({ label, href, text }, i) => ({
