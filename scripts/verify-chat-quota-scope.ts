@@ -49,7 +49,7 @@ const migrationPaths = [
   "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
   "supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql",
   "supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql",
-  "supabase/migrations/202612180027_study_import_tutor_threads_rpc.sql",
+  "supabase/migrations/202612180028_study_import_tutor_threads_rpc.sql",
 ];
 for (const rel of migrationPaths) {
   await pg.exec(await readFile(path.join(root, rel), "utf8"));
