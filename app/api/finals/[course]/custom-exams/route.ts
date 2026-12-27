@@ -4,7 +4,6 @@ import { findCourse } from "@/lib/finals/catalog";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import {
   assertCalculationsSupported,
-  assertShortenableDraft,
   clientTabIdSchema,
   createInitialBuildState,
   customExamCapabilities,
