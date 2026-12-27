@@ -239,6 +239,8 @@ assert.ok(!fieldCorrect(textField("2.5E-04"), "2.5e04"), 'Expected "2.5e04" not 
 assert.ok(fieldCorrect(textField("1.2e-4 mg/L"), "1.2e-4mg/L"));
 assert.ok(!fieldCorrect(textField("1.2e-4 mg/L"), "1.2e4 mg/L"), 'Expected "1.2e4 mg/L" not to match "1.2e-4 mg/L"');
 assert.ok(!fieldCorrect(textField(".5e-3"), ".5e3"), 'Expected ".5e3" not to match ".5e-3"');
+assert.ok(fieldCorrect(textField("change-5e-2"), "change 5e-2"));
+assert.ok(!fieldCorrect(textField("change-5e-2"), "change-5e2"), 'Expected "change-5e2" not to match "change-5e-2"');
 
 // Numeric ranges and dosages: preserve hyphens between numbers
 assert.ok(fieldCorrect(textField("5-10 mg"), "5 - 10 mg"));
@@ -276,6 +278,14 @@ assert.ok(fieldCorrect(textField("H-1"), "H1"));
 assert.ok(fieldCorrect(textField("D-2"), "D2"));
 assert.ok(fieldCorrect(textField("x-²"), "x^-²"));
 assert.ok(fieldCorrect(textField("x-²"), "x⁻²"));
+assert.ok(fieldCorrect(textField("x- ²"), "x^-2"));
+assert.ok(fieldCorrect(textField("x- ²"), "x-²"));
+assert.ok(fieldCorrect(textField("x⁻ ²"), "x^-2"));
+assert.ok(fieldCorrect(textField("x⁻ ²"), "x⁻²"));
+assert.ok(!fieldCorrect(textField("x- ²"), "x2"), 'Expected "x2" not to match "x- ²"');
+assert.ok(!fieldCorrect(textField("x⁻ ²"), "x2"), 'Expected "x2" not to match "x⁻ ²"');
+assert.ok(fieldCorrect(textField("10^-3"), "10⁻ ³"));
+assert.ok(!fieldCorrect(textField("10⁻ ³"), "103"), 'Expected "103" not to match "10⁻ ³"');
 assert.ok(!fieldCorrect(textField("x-²"), "x2"), 'Expected "x2" not to match "x-²"');
 assert.ok(!fieldCorrect(textField("x^-²"), "x2"), 'Expected "x2" not to match "x^-²"');
 assert.ok(fieldCorrect(textField("5-²"), "5-2"));
@@ -296,6 +306,10 @@ assert.ok(!fieldCorrect(textField("change-5%"), "change 5%"), 'Expected "change 
 assert.ok(!fieldCorrect(textField("change-5.2%"), "change5.2%"), 'Expected "change5.2%" not to match "change-5.2%"');
 assert.ok(!fieldCorrect(textField("change-.5%"), "change.5%"), 'Expected "change.5%" not to match "change-.5%"');
 assert.ok(fieldCorrect(textField("change-1e-5%"), "change -1e-5%"));
+assert.ok(fieldCorrect(textField("change-1e- 5%"), "change-1e-5%"));
+assert.ok(!fieldCorrect(textField("change-1e- 5%"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e- 5%"');
+assert.ok(fieldCorrect(textField("change-1e- 5 %"), "change-1e-5%"));
+assert.ok(!fieldCorrect(textField("change-1e- 5 %"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e- 5 %"');
 assert.ok(!fieldCorrect(textField("change-1e-5%"), "change 1e-5%"), 'Expected "change 1e-5%" not to match "change-1e-5%"');
 assert.ok(!fieldCorrect(textField("change-1e-5%"), "change-1e5%"), 'Expected "change-1e5%" not to match "change-1e-5%"');
 assert.ok(!fieldCorrect(textField("change-1e-5%"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e-5%"');
@@ -348,6 +362,10 @@ assert.ok(fieldCorrect(textField("m.p."), "m. p."));
 assert.ok(!fieldCorrect(textField("v.5"), "v5"), 'Expected "v5" not to match "v.5"');
 assert.ok(!fieldCorrect(textField("p.05"), "p05"), 'Expected "p05" not to match "p.05"');
 assert.ok(!fieldCorrect(textField("1..5"), "1.5"), 'Expected "1.5" not to match "1..5"');
+const longDots = "a" + ".".repeat(50000) + "b";
+const dotStart = performance.now();
+assert.ok(fieldCorrect(textField(longDots), longDots));
+assert.ok(performance.now() - dotStart < 200, "Expected trailing punctuation strip to run in O(n) (< 200ms)");
 
 // 7. Microgram and second aliases
 const mcgField = numericField("mcg", "50", 0);

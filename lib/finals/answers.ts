@@ -424,6 +424,7 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
     if (text[pctCursor] === "e") {
       let expCursor = pctCursor + 1;
       if (expCursor < text.length && (text[expCursor] === "+" || text[expCursor] === "-")) expCursor += 1;
+      while (expCursor < text.length && /\s/.test(text[expCursor])) expCursor += 1;
       if (expCursor < text.length && isAsciiDigit(text[expCursor])) {
         while (expCursor < text.length && isAsciiDigit(text[expCursor])) expCursor += 1;
         pctCursor = expCursor;
@@ -441,6 +442,7 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
 
   // Preserve unary minus chains (e.g. "- 5", "-- .5", "x = - 5", "x--5", "x- -5", "10^-3", "L^-1")
   // and negative exponents in scientific notation (e.g. "1e-5", "1e- 5", "10e-5", "1.5e-3", "2.5E-04").
+  // Hyphen in "change-5e-2" separates word from "5e-2" intentionally ("change-5e-2" == "change 5e-2" != "change-5e2").
   if (!isFollowedByNumber(text, after)) return false;
   if (end - start > 1 || start === 0 || !/[\p{L}\p{N}]/u.test(text[start - 1])) return true;
   if (start < 2 || text[start - 1] !== "e") return false;
@@ -468,9 +470,12 @@ function comparableText(value: string) {
   // word hyphens ("first-pass-") stay untouched. Trade-off: trailing anion signs ("Cl⁻",
   // "SO₄²⁻") fold to "-" under NFKC and are stripped like trailing word hyphens (so "Cl⁻"
   // still matches "Cl-", though both collide with "Cl").
-  const text = normalized(
-    value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d])|[-−](?=[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
-  ).replace(/[.!?]+$/g, "");
+  let text = normalized(
+    value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d]|\s+[⁰¹²³⁴⁵⁶⁷⁸⁹])|[-−](?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
+  );
+  let end = text.length;
+  while (end > 0 && ".!?".includes(text[end - 1])) end -= 1;
+  text = text.slice(0, end);
   return text
     .replace(/-(?:\s*-)*/g, (match, offset: number) => (shouldKeepHyphenRun(text, offset, offset + match.length) ? match : ""))
     .replace(/(?<!\.)\.(?![\d.])/gu, "")
