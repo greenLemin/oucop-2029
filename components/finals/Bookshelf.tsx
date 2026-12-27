@@ -47,12 +47,14 @@ function ReadinessLine({
   courseTitle,
   entry,
   examDays,
+  readinessKnown = true,
   inline = false,
 }: {
   courseId: string;
   courseTitle: string;
   entry?: CourseReadiness;
   examDays?: number | null;
+  readinessKnown?: boolean;
   inline?: boolean;
 }) {
   const examBadge = formatExamCountdownBadge(examDays);
@@ -62,7 +64,11 @@ function ReadinessLine({
     if (inline) return null;
     return (
       <div className="book-readiness">
-        <span className="book-readiness-empty">No reviews due</span>
+        {readinessKnown ? (
+          <span className="book-readiness-empty">No reviews due</span>
+        ) : (
+          <span className="book-readiness-empty" aria-hidden="true">—</span>
+        )}
       </div>
     );
   }
@@ -140,6 +146,7 @@ export function Bookshelf({
   recent,
   readiness = {},
   study = {},
+  readinessKnown = true,
   initialToday = "",
   initialView = null,
 }: {
@@ -149,6 +156,7 @@ export function Bookshelf({
   recent: { course: string; id: string; title: string } | null;
   readiness?: Record<string, CourseReadiness>;
   study?: Record<string, CourseStudySummary>;
+  readinessKnown?: boolean;
   initialToday?: string;
   initialView?: CourseView | null;
 }) {
@@ -157,6 +165,7 @@ export function Bookshelf({
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
   const [guestReadiness, setGuestReadiness] = useState<Record<string, CourseReadiness>>({});
+  const [guestReadinessLoaded, setGuestReadinessLoaded] = useState(false);
   const [guestStudy, setGuestStudy] = useState<Record<string, CourseStudySummary>>({});
   const [guestStudyLoaded, setGuestStudyLoaded] = useState(signedIn);
   const [todayIso, setTodayIso] = useState(initialToday);
@@ -220,8 +229,11 @@ export function Bookshelf({
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
       store.guestCourseReadiness(ids).then((records) => {
-        if (active) setGuestReadiness(records);
-      }).catch(() => { if (active) setGuestReadiness({}); });
+        if (active) {
+          setGuestReadiness(records);
+          setGuestReadinessLoaded(true);
+        }
+      }).catch(() => { if (active) setGuestReadinessLoaded(false); });
     };
     const handleRefresh = () => { void refresh(); };
     handleRefresh();
@@ -247,6 +259,7 @@ export function Bookshelf({
   const course = courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
   const activeReadiness = signedIn ? readiness : guestReadiness;
+  const activeReadinessKnown = signedIn ? readinessKnown : guestReadinessLoaded;
   const activeStudy = signedIn ? study : guestStudy;
   const todayStudy = useMemo(
     () => buildTodayStudySummary(courses, activeReadiness, activeStudy, todayIso),
@@ -350,6 +363,7 @@ export function Bookshelf({
               courseTitle={book.title}
               entry={entry}
               examDays={examDays}
+              readinessKnown={activeReadinessKnown}
               inline={list}
             />
             <StudyTools book={book} list={list} />

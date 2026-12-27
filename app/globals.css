@@ -66,6 +66,8 @@
 
     --caution: light-dark(#8A5300, #F5C469);
     --caution-bg: light-dark(#FEF5E7, #332510);
+    --highlight-bg: light-dark(#EDE3B8, #4D3F14);
+    --highlight-border: light-dark(#B5A25A, #C9A646);
 
     --danger: light-dark(#C1293E, #FF8FA0);
     --danger-bg: light-dark(#FDECEF, #3A1B22);
@@ -159,6 +161,8 @@
       --on-good-fill: #FFFFFF;
       --caution: #8A5300;
       --caution-bg: #FEF5E7;
+      --highlight-bg: #EDE3B8;
+      --highlight-border: #B5A25A;
       --danger: #C1293E;
       --danger-bg: #FDECEF;
       --danger-fill: #C1293E;
@@ -200,6 +204,8 @@
         --on-good-fill: #FFFFFF;
         --caution: #F5C469;
         --caution-bg: #332510;
+        --highlight-bg: #4D3F14;
+        --highlight-border: #C9A646;
         --danger: #FF8FA0;
         --danger-bg: #3A1B22;
         --danger-fill: #C73248;
@@ -241,6 +247,8 @@
       --on-good-fill: #FFFFFF;
       --caution: #F5C469;
       --caution-bg: #332510;
+      --highlight-bg: #4D3F14;
+      --highlight-border: #C9A646;
       --danger: #FF8FA0;
       --danger-bg: #3A1B22;
       --danger-fill: #C73248;

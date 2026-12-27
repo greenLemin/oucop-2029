@@ -32,9 +32,9 @@ export default async function Launcher() {
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
   const initialToday = new Date().toISOString().slice(0, 10);
-  const { resume, recent, readiness, study } = user
-    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {}, study: {} }))
-    : { resume: null, recent: null, readiness: {}, study: {} };
+  const { resume, recent, readiness, study, readinessKnown } = user
+    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {}, study: {}, readinessKnown: false }))
+    : { resume: null, recent: null, readiness: {}, study: {}, readinessKnown: false };
 
   return (
     <>
@@ -55,6 +55,7 @@ export default async function Launcher() {
           recent={recent}
           readiness={readiness}
           study={study}
+          readinessKnown={readinessKnown}
           initialToday={initialToday}
           initialView={initialView}
         />

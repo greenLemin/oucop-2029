@@ -12,7 +12,21 @@ const read = (relPath: string) =>
   fs.readFileSync(path.join(root, relPath), "utf8");
 
 const styleStubHook = module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/navigation") {
+      return { url: "stub:next/navigation", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
   load(url, context, nextLoad) {
+    if (url === "stub:next/navigation") {
+      return {
+        format: "module",
+        source:
+          "export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} });",
+        shortCircuit: true,
+      };
+    }
     if (url.endsWith(".css")) {
       return {
         format: "module",
@@ -34,6 +48,11 @@ let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePi
 let Bookshelf: typeof import("../components/finals/Bookshelf").Bookshelf;
 let readCourseViewCookie: typeof import("../lib/finals/course-view").readCourseViewCookie;
 let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCourseViewCookie;
+
+let Materials: typeof import("../components/finals/Materials").Materials;
+let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
+let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
+
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
 let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
@@ -46,6 +65,11 @@ try {
     premadeMod,
     bookshelfMod,
     courseViewMod,
+
+    materialsMod,
+    examBuilderMod,
+    statusAnnouncerMod,
+
     scrollRegionMod,
     nativeModalMod,
     citationDrawerMod,
@@ -56,6 +80,11 @@ try {
     importFromRoot("components/finals/PremadePicker.tsx"),
     importFromRoot("components/finals/Bookshelf.tsx"),
     importFromRoot("lib/finals/course-view.ts"),
+
+    importFromRoot("components/finals/Materials.tsx"),
+    importFromRoot("components/finals/ExamBuilderControls.tsx"),
+    importFromRoot("components/ui/status-announcer.tsx"),
+
     importFromRoot("components/ui/scroll-region.tsx"),
     importFromRoot("components/ui/native-modal-dialog.tsx"),
     importFromRoot("components/finals/CitationDrawer.tsx"),
@@ -67,6 +96,11 @@ try {
   Bookshelf = bookshelfMod.Bookshelf;
   readCourseViewCookie = courseViewMod.readCourseViewCookie;
   formatCourseViewCookie = courseViewMod.formatCourseViewCookie;
+
+  Materials = materialsMod.Materials;
+  ExamBuilderControls = examBuilderMod.ExamBuilderControls;
+  formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
+
   ScrollRegion = scrollRegionMod.ScrollRegion;
   NativeModalDialog = nativeModalMod.NativeModalDialog;
   CitationDrawer = citationDrawerMod.default;
@@ -1040,4 +1074,316 @@ assert.match(
   "Exam.tsx focus-mode pill must expose FEEDBACK_FIELD_LABEL in an .sr-only span before feedbackModeLabel(attempt.mode)",
 );
 
+// 10. WCAG 2.2 SC 2.5.8 target sizing (44px / 2.75rem) on chat disclosures and /signin guest link
+const chatCss = read("components/chat/chat.css");
+
+const quizRationaleSummaryMatch =
+  /\.chat-quiz-rationale\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  quizRationaleSummaryMatch,
+  "components/chat/chat.css must define a .chat-quiz-rationale summary rule",
+);
+const quizRationaleSummaryRule = quizRationaleSummaryMatch[1];
+assert.match(
+  quizRationaleSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-quiz-rationale summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /display:\s*flex\b/,
+  ".chat-quiz-rationale summary must use block-level display: flex",
+);
+assert.doesNotMatch(
+  quizRationaleSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-quiz-rationale summary must not use inline-flex",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-quiz-rationale summary must align items center",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-quiz-rationale summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-quiz-rationale summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-quiz-rationale open details must rotate the disclosure chevron",
+);
+
+const archiveTurnSummaryMatch =
+  /\.chat-archive-turn\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  archiveTurnSummaryMatch,
+  "components/chat/chat.css must define a .chat-archive-turn summary rule",
+);
+const archiveTurnSummaryRule = archiveTurnSummaryMatch[1];
+assert.match(
+  archiveTurnSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-archive-turn summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-archive-turn summary must use display: inline-flex",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-archive-turn summary must align items center",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-archive-turn summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\s*\{[^}]*(?:margin|padding)/,
+  ".chat-archive-turn details must add vertical spacing between consecutive citations",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-archive-turn summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-archive-turn open details must rotate the disclosure chevron",
+);
+
+const workerSource = read("worker/index.ts");
+const loginFormMatch = /function loginForm\([\s\S]*?\n\}/.exec(workerSource);
+assert.ok(loginFormMatch, "worker/index.ts must define loginForm");
+const loginFormBody = loginFormMatch[0];
+const loginAnchorMatch = /\ba\{([^}]*)\}/.exec(loginFormBody);
+assert.ok(loginAnchorMatch, "loginForm inline style must define an anchor rule");
+const loginAnchorRule = loginAnchorMatch[1];
+assert.match(
+  loginAnchorRule,
+  /color:\s*#782c37\b/i,
+  "loginForm anchor must keep #782c37 link color",
+);
+assert.match(
+  loginAnchorRule,
+  /display:\s*inline-flex\b/,
+  "loginForm anchor must use display: inline-flex",
+);
+assert.match(
+  loginAnchorRule,
+  /align-items:\s*center\b/,
+  "loginForm anchor must align items center",
+);
+assert.match(
+  loginAnchorRule,
+  /min-height:\s*2\.75rem\b/,
+  "loginForm anchor must enforce min-height: 2.75rem (44px)",
+);
+assert.ok(
+  loginFormBody.includes('<a href="/">Continue as guest</a>'),
+  "loginForm must preserve Continue as guest anchor markup",
+);
+assert.ok(
+  loginFormBody.includes(
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  ),
+  "loginForm must preserve Content-Security-Policy header",
+);
+
+console.log(
+  "All finals disclosure ARIA, popover trigger, heading order, live region, exam badge, and 44px target size checks passed.",
+);
+
+// 10. WCAG 4.1.3: pre-mounted polite status live regions in Materials, ExamBuilderControls, and StudyDesk
+const politeStatusSpanRe = /<span\b[^>]*role="status"[^>]*>([\s\S]*?)<\/span>/g;
+function extractStatusRegions(html: string) {
+  return Array.from(html.matchAll(politeStatusSpanRe), (match) => {
+    const tag = match[0].slice(0, match[0].indexOf(">") + 1);
+    return {
+      tag,
+      role: getAttr(tag, "role"),
+      ariaLive: getAttr(tag, "aria-live"),
+      ariaAtomic: getAttr(tag, "aria-atomic"),
+      className: getAttr(tag, "class"),
+      text: match[1].trim(),
+    };
+  });
+}
+
+// 10a. formatFilterStatusMessage produces polite singular, plural, and empty status messages
+assert.equal(
+  formatFilterStatusMessage({ count: 1, singular: "PDF", plural: "PDFs" }),
+  "Showing 1 PDF.",
+);
+assert.equal(
+  formatFilterStatusMessage({ count: 4, singular: "PDF", plural: "PDFs" }),
+  "Showing 4 PDFs.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 0,
+    singular: "PDF",
+    plural: "PDFs",
+    emptyMessage: "No matching PDFs.",
+  }),
+  "No matching PDFs.",
+);
+
+// 10b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
+const materialsHtml = renderToStaticMarkup(
+  React.createElement(Materials, {
+    course: "pharmacokinetics",
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+      {
+        id: "doc-2",
+        title: "Renal Clearance Handout",
+        group: "Handouts",
+        kind: "handout",
+        pages: 8,
+      },
+    ],
+  }),
+);
+const materialsStatusRegions = extractStatusRegions(materialsHtml);
+assert.equal(
+  materialsStatusRegions.length,
+  2,
+  "Materials must pre-mount both PDF FilterStatusRegion and course text StatusAnnouncer on initial render",
+);
+for (const region of materialsStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "Materials live regions must be empty on initial mount");
+}
+const materialsSource = read("components/finals/Materials.tsx");
+assert.doesNotMatch(
+  materialsSource,
+  /<p\s+className="sr-only"\s+role="status">/,
+  "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
+);
+
+// 10c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
+const examBuilderHtml = renderToStaticMarkup(
+  React.createElement(ExamBuilderControls, {
+    course: "pharmacokinetics",
+    objectives: [
+      { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+      { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+    ],
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+    ],
+    scope: "all",
+    ids: [],
+    documentIds: [],
+    total: 15,
+    calculations: 3,
+    difficulty: "mixed",
+    limit: 50,
+    showCalculations: true,
+    onScopeChange: () => {},
+    onToggleId: () => {},
+    onToggleDocument: () => {},
+    onClearFilters: () => {},
+    onTotalChange: () => {},
+    onCalculationsChange: () => {},
+    onDifficultyChange: () => {},
+  }),
+);
+const examBuilderStatusRegions = extractStatusRegions(examBuilderHtml);
+assert.equal(
+  examBuilderStatusRegions.length,
+  2,
+  "ExamBuilderControls must pre-mount both focus and teaching material FilterStatusRegion nodes",
+);
+for (const region of examBuilderStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "ExamBuilderControls live regions must be empty on initial mount");
+}
+
+// 10d. StudyDesk pre-mounts an empty FilterStatusRegion in the Mistake notes section
+const studyDeskWithNotesHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    study: {
+      items: [
+        {
+          id: "mistake:q-1",
+          kind: "note",
+          title: "Vancomycin trough timing",
+          body: "Draw 30 minutes before fourth dose.",
+          category: "Calculation",
+          updatedAt: 1760000000000,
+        },
+        {
+          id: "mistake:q-2",
+          kind: "note",
+          title: "Loading dose formula",
+          body: "Depends on volume of distribution.",
+          category: "Knowledge gap",
+          updatedAt: 1760000001000,
+        },
+      ],
+      itemsById: new Map(),
+      ready: true,
+      status: "",
+      save: () => true,
+      remove: () => {},
+      retry: () => {},
+    },
+  }),
+);
+const mistakeSectionStart = studyDeskWithNotesHtml.indexOf('data-study-desk-section="mistake-notes"');
+assert.ok(mistakeSectionStart > 0, "StudyDesk renders Mistake notes section");
+const mistakeSectionEnd = studyDeskWithNotesHtml.indexOf("</details>", mistakeSectionStart);
+const mistakeSectionHtml = studyDeskWithNotesHtml.slice(
+  mistakeSectionStart,
+  mistakeSectionEnd > mistakeSectionStart ? mistakeSectionEnd + "</details>".length : undefined,
+);
+const mistakeStatusRegions = extractStatusRegions(mistakeSectionHtml);
+assert.equal(
+  mistakeStatusRegions.length,
+  1,
+  "StudyDesk Mistake notes section must pre-mount one FilterStatusRegion",
+);
+assert.equal(mistakeStatusRegions[0].ariaLive, "polite");
+assert.equal(mistakeStatusRegions[0].ariaAtomic, "true");
+assert.equal(mistakeStatusRegions[0].className, "sr-only");
+assert.equal(
+  mistakeStatusRegions[0].text,
+  "",
+  "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
+);
+
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
+
+
