@@ -67,6 +67,7 @@
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
     "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
     "verify:custom-exams-summary": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-summary.ts",
+    "verify:custom-exams-dedup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-dedup.ts",
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",

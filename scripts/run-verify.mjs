@@ -396,6 +396,12 @@ export const OFFLINE_CHECKS = [
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
   },
+  {
+    name: "verify:custom-exams-dedup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-dedup.ts"],
+  },
 ];
 
 export const BUILD_CHECKS = [
