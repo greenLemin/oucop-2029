@@ -1208,10 +1208,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <span className="focus-sep" aria-hidden="true">/</span>
         <h1 className="focus-exam-title">{attempt.title}</h1>
         <span className="focus-answered-pill">{answered}/{attempt.total} answered</span>
-        <span
-          className="meta-pill focus-mode-pill"
-          aria-label={`${FEEDBACK_FIELD_LABEL}: ${feedbackModeLabel(attempt.mode)}`}
-        >
+        <span className="meta-pill focus-mode-pill">
+          <span className="sr-only">{FEEDBACK_FIELD_LABEL}: </span>
           {feedbackModeLabel(attempt.mode)}
         </span>
       </>,
@@ -1613,7 +1611,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               onClick={toggleShortcuts}
             >
               <span>Shortcuts</span>
-              <span aria-hidden="true">{shortcutsEnabled ? "On" : "Off"}</span>
             </button>
           </div>
           <div className="question-controls-right">
