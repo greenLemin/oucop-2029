@@ -19,6 +19,10 @@ import {
   Minus,
   X,
 } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import {
   deriveExamAttemptState,
@@ -814,6 +818,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const shown = attempt
     ? (submitted ? groups![resultFilter] : activeGroups![activeFilter])
     : [];
+  const navFilterStatus = useFilterStatusAnnouncement({
+    count: shown.length,
+    singular: "question",
+    plural: "questions",
+    emptyMessage: activeFilter === "all" ? "No questions." : `No ${activeFilter} questions.`,
+    filterKey: activeFilter,
+    loading: !attempt,
+    enabled: Boolean(attempt) && !submitted,
+  });
   const activeIndex = current ? shown.findIndex((q) => q.id === current.id) : -1;
 
   const jumpTo = (offset: number) => {
@@ -1000,19 +1013,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </span>
     </summary>
     {!submitted && (
-      <div className={styles.navFilters} role="group" aria-label="Filter questions">
-        {activeFilterOptions.map(({ key, label, count }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={activeFilter === key}
-            onClick={() => setActiveFilter(key)}
-          >
-            <span>{label}</span>
-            <span className={styles.navFilterCount}>{count}</span>
-          </button>
-        ))}
-      </div>
+      <>
+        <div className={styles.navFilters} role="group" aria-label="Filter questions">
+          {activeFilterOptions.map(({ key, label, count }) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={activeFilter === key}
+              onClick={() => setActiveFilter(key)}
+            >
+              <span>{label}</span>
+              <span className={styles.navFilterCount}>{count}</span>
+            </button>
+          ))}
+        </div>
+        <FilterStatusRegion message={navFilterStatus} />
+      </>
     )}
     <div className="question-numbers-scroll">
       {shown.length > 0 ? (
