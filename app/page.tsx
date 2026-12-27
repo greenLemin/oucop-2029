@@ -5,7 +5,7 @@ import { Bookshelf } from "@/components/finals/Bookshelf";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { activeCourses, courseExamVersions, findCourse } from "@/lib/finals/catalog";
 import { finalObjectives } from "@/lib/finals/final-scope";
-import { latestLauncherPractice, latestLauncherResult, launcherReadiness } from "@/lib/finals/attempts";
+import { launcherSummary } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 
@@ -25,11 +25,9 @@ export default async function Launcher() {
   const { user, authUnavailable } = await getAccountStatus();
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
-  const [resume, recent, readiness] = user ? await Promise.all([
-    latestLauncherPractice(user.userId).catch(() => null),
-    latestLauncherResult(user.userId).catch(() => null),
-    launcherReadiness(user.userId).catch(() => ({})),
-  ]) : [null, null, {}];
+  const { resume, recent, readiness } = user
+    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {} }))
+    : { resume: null, recent: null, readiness: {} };
 
   return (
     <>
