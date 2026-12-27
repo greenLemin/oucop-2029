@@ -34,11 +34,14 @@ assert.equal(
   "AuthRetryableFetchError with 401 must still be outage",
 );
 
-// 4. isAuthOutageError: non-numeric status is treated as outage
+// 4. isAuthOutageError: non-numeric or non-finite status is treated as outage
 for (const error of [
   {},
   { status: undefined },
   { status: null },
+  { status: Number.NaN },
+  { status: Number.POSITIVE_INFINITY },
+  { status: Number.NEGATIVE_INFINITY },
   { status: "500" },
   { status: "400" },
   { name: "AuthApiError" },
@@ -46,7 +49,7 @@ for (const error of [
   assert.equal(
     isAuthOutageError(error),
     true,
-    `expected non-numeric status ${JSON.stringify(error)} to be outage`,
+    `expected non-numeric or non-finite status ${String((error as { status?: unknown }).status)} to be outage`,
   );
 }
 
@@ -98,6 +101,10 @@ assert.equal(
 
 // 10. readAuthCookie: prefix-extended cookie names must not match
 assert.equal(
+  readAuthCookie("foo_oucop_access=x", "oucop_access"),
+  undefined,
+);
+assert.equal(
   readAuthCookie("foo_oucop_access=wrong", "oucop_access"),
   undefined,
 );
@@ -113,12 +120,25 @@ assert.equal(
   "right",
 );
 
-// 11. readAuthCookie: empty cookie values return undefined
+// 11. readAuthCookie: empty or whitespace-only cookie values return undefined
 assert.equal(readAuthCookie("oucop_access=", "oucop_access"), undefined);
 assert.equal(readAuthCookie("oucop_access=; other=1", "oucop_access"), undefined);
 assert.equal(
   readAuthCookie("other=1; oucop_access=", "oucop_access"),
   undefined,
+);
+assert.equal(readAuthCookie("oucop_access=   ", "oucop_access"), undefined);
+assert.equal(
+  readAuthCookie("oucop_access=   ; other=1", "oucop_access"),
+  undefined,
+);
+assert.equal(
+  readAuthCookie("other=1; oucop_access=   ", "oucop_access"),
+  undefined,
+);
+assert.equal(
+  readAuthCookie("oucop_access=  tok123  ; other=1", "oucop_access"),
+  "tok123",
 );
 
 console.log("Auth outage helper verification passed.");

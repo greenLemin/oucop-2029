@@ -234,7 +234,7 @@ const worker = {
       request = new Request(request, { headers: sanitized });
     }
     let session: Session | null = null;
-    if (refresh && !cookie.includes("oucop_access=")) {
+    if (refresh && !readAuthCookie(cookie, "oucop_access")) {
       try {
         const result = await auth().refreshSession({ refresh_token: refresh });
         if (result.error) {

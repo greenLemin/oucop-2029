@@ -4,7 +4,9 @@ export function isAuthOutageError(error: unknown): boolean {
   if (!error || typeof error !== "object") return true;
   const candidate = error as { status?: unknown; name?: unknown };
   if (candidate.name === "AuthRetryableFetchError") return true;
-  if (typeof candidate.status !== "number") return true;
+  if (typeof candidate.status !== "number" || !Number.isFinite(candidate.status)) {
+    return true;
+  }
   return (
     candidate.status === 0 ||
     candidate.status === 408 ||
@@ -22,5 +24,5 @@ export function readAuthCookie(
   const match = cookieHeader.match(
     new RegExp(`(?:^|;\\s*)${escapedName}=([^;]+)`),
   );
-  return match?.[1];
+  return match?.[1].trim() || undefined;
 }
