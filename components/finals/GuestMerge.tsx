@@ -14,6 +14,8 @@ import {
   clearBlockedFingerprint,
   computeMergeFingerprint,
   createGuestMergeRetryScheduler,
+  dispatchGuestMergeComplete,
+  type GuestMergeCategory,
   type GuestMergeRetryScheduler,
   markLocalGuestDataEmpty,
   mightHaveLocalGuestData,
@@ -89,6 +91,15 @@ export function GuestMerge() {
     let transientRetryAfterMs: number | undefined;
     const errors: string[] = [];
     const transientErrors: string[] = [];
+    const importedCourses = new Set<string>();
+    const importedCategories = new Set<GuestMergeCategory>();
+    const notifyImported = () => {
+      dispatchGuestMergeComplete({
+        ...(importedCourses.size > 0 ? { courses: [...importedCourses] } : {}),
+        categories: [...importedCategories],
+      });
+      router.refresh();
+    };
     const addError = (message: string) => {
       if (message && !errors.includes(message)) errors.push(message);
     };
@@ -208,6 +219,10 @@ export function GuestMerge() {
             setPending((count) => Math.max(0, count - removed));
           });
           studyImported = studyResult.imported;
+          if (studyResult.imported > 0) {
+            importedCategories.add("study");
+            for (const courseId of studyResult.courses) importedCourses.add(courseId);
+          }
           if (studyResult.rejected > 0) {
             addError(
               `${studyResult.rejected} guest study ${studyResult.rejected === 1 ? "item" : "items"} could not be imported. ${studyResult.rejected === 1 ? "Its local copy remains" : "Their local copies remain"} in this browser.`,
@@ -254,7 +269,15 @@ export function GuestMerge() {
           throw new TransientMergeError("Sync could not be confirmed. Your local copy was kept.");
         }
         const ids = new Set(res.data.acknowledgedIds);
-        const deleted = await acknowledge(batch.filter(record => ids.has(record.id)));
+        const acknowledgedRecords = batch.filter(record => ids.has(record.id));
+        const deleted = await acknowledge(acknowledgedRecords);
+        if (deleted.length > 0) {
+          const deletedIds = new Set(deleted);
+          importedCategories.add("attempts");
+          for (const record of acknowledgedRecords) {
+            if (deletedIds.has(record.id)) importedCourses.add(record.course);
+          }
+        }
         setPending(count => Math.max(0, count - deleted.length));
         if (deleted.length < batch.length) rejected = true;
         return deleted.length;
@@ -316,6 +339,11 @@ export function GuestMerge() {
           const acknowledgedRows = batch.filter(({ id }) => acknowledged.has(id));
           const deleted = await acknowledgeGuestAIImports(acknowledgedRows);
           aiImported += deleted.length;
+          if (deleted.length > 0) {
+            importedCategories.add("attempts");
+            importedCategories.add("ai");
+            importedCourses.add(group.course);
+          }
           deleted.forEach((id) => acknowledgedForGroup.add(id));
           artifactAcknowledged ||= acknowledgedArtifactIds.includes(group.id);
           setPending((count) => Math.max(0, count - deleted.length));
@@ -331,6 +359,8 @@ export function GuestMerge() {
         if (artifactAcknowledged && (noAttempts || attemptsRemoved)) {
           if (await acknowledgeGuestAIArtifact(group.id, group.artifact)) {
             aiArtifactsImported++;
+            importedCategories.add("ai");
+            importedCourses.add(group.course);
             setPending((count) => Math.max(0, count - 1));
           } else recordFailure("A generated exam attempt was added while syncing. Retry import to sync it.");
         } else if (!artifactAcknowledged) recordFailure("Some saved AI exams could not be synced yet. They remain in this browser.");
@@ -370,6 +400,10 @@ export function GuestMerge() {
         }
         const deleted = await acknowledgeUnchangedGuestAIDrafts([draft]);
         aiDraftsImported += deleted.length;
+        if (deleted.length > 0) {
+          importedCategories.add("ai");
+          importedCourses.add(draft.course);
+        }
         setPending((count) => Math.max(0, count - deleted.length));
         if (!deleted.length) recordFailure("A guest AI draft changed during import. Its local copy remains in this browser.");
       }
@@ -474,7 +508,7 @@ export function GuestMerge() {
         clearBlockedFingerprint();
         retryScheduler.current?.reset();
       }
-      if (anyImported) router.refresh();
+      if (anyImported) notifyImported();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain safe in this browser.";
       const unfinished = guestStore ? await guestStore.countUnimportableGuestAIRecords().catch(() => 0) : 0;
@@ -485,7 +519,7 @@ export function GuestMerge() {
       const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
       retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
       if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported) {
-        router.refresh();
+        notifyImported();
       }
     } finally {
       running.current = false;

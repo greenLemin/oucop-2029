@@ -9,7 +9,10 @@ import {
   computeRetryCooldownMs,
   computeRetryDelayMs,
   createGuestMergeRetryScheduler,
+  dispatchGuestMergeComplete,
   GUEST_DB_NAME,
+  GUEST_MERGE_COMPLETE_EVENT,
+  type GuestMergeEventDetail,
   isGuestDraftContinuationExpired,
   isPermanentHttpStatus,
   isRetryableConflict,
@@ -22,6 +25,7 @@ import {
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
+  shouldRefreshForGuestMerge,
   STUDY_DB_NAME,
   TransientMergeError,
   writeBlockedFingerprint,
@@ -601,4 +605,81 @@ assert.ok(chatDeskSrc.includes("hasGuestTutorSyncHost()"), "ChatDesk must defer 
 assert.ok(chatDeskSrc.includes("subscribeGuestTutorSync("), "ChatDesk must subscribe to imported guest tutor sync completions");
 assert.ok(globalsCssSrc.includes(".course-tutor-chrome .import-status"), "globals.css must style .course-tutor-chrome .import-status");
 
-console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, and inline banner checks passed.");
+
+// 14. Course-scoped guest-merge completion event contract and panel filtering
+{
+  const target = new EventTarget();
+  const received: CustomEvent<GuestMergeEventDetail>[] = [];
+  target.addEventListener(GUEST_MERGE_COMPLETE_EVENT, (event) => {
+    received.push(event as CustomEvent<GuestMergeEventDetail>);
+  });
+
+  assert.equal(dispatchGuestMergeComplete({ courses: ["pk"], categories: ["attempts"] }, null), false, "null target does not throw");
+  assert.equal(
+    dispatchGuestMergeComplete(
+      { courses: ["pk", "pk", "", "ph"], categories: ["attempts", "ai", "attempts"] },
+      target,
+    ),
+    true,
+    "dispatches custom event on target",
+  );
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0].detail, {
+    courses: ["pk", "ph"],
+    categories: ["attempts", "ai"],
+  }, "deduplicates courses and categories and strips empty course strings");
+
+  // Course and category filtering
+  const attemptsEvent = new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, {
+    detail: { courses: ["pharmacokinetics"], categories: ["attempts"] },
+  });
+  assert.equal(shouldRefreshForGuestMerge(attemptsEvent, "pharmacokinetics", ["attempts"]), true, "Review refreshes for matching course attempts");
+  assert.equal(shouldRefreshForGuestMerge(attemptsEvent, "pharmacy-practice-iii", ["attempts"]), false, "Review ignores attempts from another course");
+  assert.equal(shouldRefreshForGuestMerge(attemptsEvent, "pharmacokinetics", ["ai", "attempts"]), true, "CustomExams refreshes coverage for matching course attempts");
+  assert.equal(shouldRefreshForGuestMerge(attemptsEvent, "pharmacokinetics", ["study"]), false, "useStudy ignores attempts-only merge event");
+
+  const aiOnlyEvent = new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, {
+    detail: { courses: ["pharmacokinetics"], categories: ["ai"] },
+  });
+  assert.equal(shouldRefreshForGuestMerge(aiOnlyEvent, "pharmacokinetics", ["ai", "attempts"]), true, "CustomExams refreshes for matching course AI records");
+  assert.equal(shouldRefreshForGuestMerge(aiOnlyEvent, "pharmacokinetics", ["attempts"]), false, "Review ignores AI artifact/draft-only merge event");
+  assert.equal(shouldRefreshForGuestMerge(aiOnlyEvent, "pharmacy-practice-iii", ["ai", "attempts"]), false, "CustomExams ignores AI records from another course");
+
+  const studyEvent = new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, {
+    detail: { courses: ["pharmacokinetics"], categories: ["study"] },
+  });
+  assert.equal(shouldRefreshForGuestMerge(studyEvent, "pharmacokinetics", ["study"]), true, "useStudy refreshes for matching course study items");
+  assert.equal(shouldRefreshForGuestMerge(studyEvent, "pharmacy-practice-iii", ["study"]), false, "useStudy ignores study items from another course");
+  assert.equal(shouldRefreshForGuestMerge(studyEvent, "", ["study"]), false, "inactive empty course never refreshes");
+
+  // Fallback when courses is omitted vs explicitly empty
+  const omittedCoursesEvent = new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, {
+    detail: { categories: ["attempts"] },
+  });
+  assert.equal(shouldRefreshForGuestMerge(omittedCoursesEvent, "pharmacokinetics", ["attempts"]), true, "omitted courses falls back to refreshing active course");
+  assert.equal(shouldRefreshForGuestMerge(omittedCoursesEvent, "pharmacokinetics", ["study"]), false, "omitted courses still filters by category");
+  assert.equal(shouldRefreshForGuestMerge(omittedCoursesEvent, "", ["attempts"]), false, "omitted courses does not refresh empty course");
+
+  const emptyCoursesEvent = new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, {
+    detail: { courses: [], categories: ["attempts"] },
+  });
+  assert.equal(shouldRefreshForGuestMerge(emptyCoursesEvent, "pharmacokinetics", ["attempts"]), false, "explicitly empty courses list does not refresh");
+
+  const bareEvent = new Event(GUEST_MERGE_COMPLETE_EVENT);
+  assert.equal(shouldRefreshForGuestMerge(bareEvent, "pharmacokinetics", ["study"]), true, "bare event without detail falls back to refresh");
+  assert.equal(shouldRefreshForGuestMerge(bareEvent, "", ["study"]), false, "bare event does not refresh empty course");
+
+  // Source wiring invariants across GuestMerge, Review, CustomExams, and useStudy
+  const reviewSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/Review.tsx"), "utf8");
+  const customExamsSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/CustomExams.tsx"), "utf8");
+  const useStudySrc = fs.readFileSync(path.join(process.cwd(), "components/finals/useStudy.ts"), "utf8");
+
+  assert.ok(guestMergeSrc.includes("dispatchGuestMergeComplete"), "GuestMerge must dispatch guest-merge completion event");
+  assert.ok(guestMergeSrc.includes("router.refresh()"), "GuestMerge must keep router.refresh()");
+  assert.ok(catchBlock.includes("notifyImported()"), "GuestMerge catch block must notify panels on partial import");
+  assert.ok(reviewSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && reviewSrc.includes("shouldRefreshForGuestMerge"), "Review must subscribe to GUEST_MERGE_COMPLETE_EVENT");
+  assert.ok(customExamsSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && customExamsSrc.includes("shouldRefreshForGuestMerge"), "CustomExams must subscribe to GUEST_MERGE_COMPLETE_EVENT");
+  assert.ok(useStudySrc.includes("GUEST_MERGE_COMPLETE_EVENT") && useStudySrc.includes("shouldRefreshForGuestMerge"), "useStudy must subscribe to GUEST_MERGE_COMPLETE_EVENT");
+}
+
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, merge event, tutor sync, and inline banner checks passed.");
