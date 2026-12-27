@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
@@ -18,11 +18,22 @@ import {
   sanitizeStudySources,
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
-import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { REVIEW_BATCH_SIZES } from '@/lib/finals/review-batch';
+import {
+  DEFAULT_CARD_EASE,
+  planSteps,
+  previewCardIntervals,
+  scheduleSm2Card,
+  studyPriorities,
+  type CardRating,
+  type Coverage,
+  type StudySignal,
+} from '@/lib/finals/study-plan';
 import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
+import { useReviewBatchSize } from './useReviewBatchSize';
 import type { useStudy } from './useStudy';
 import { StatusAnnouncer } from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
@@ -371,6 +382,21 @@ export function MistakeNoteDrawer({
 
 type DisclosureSection = 'plan' | 'cards' | 'saved';
 
+type UndoCardSnapshot = {
+  card: StudyItem;
+  wasRevealed: boolean;
+};
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest('[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [role="dialog"]'),
+  );
+}
+
 type Props = {
   course: string;
   coverage: Coverage[];
@@ -379,6 +405,9 @@ type Props = {
   hasDrills?: boolean;
   customOnly?: boolean;
   initialSection?: 'plan';
+  dueQuestionCount?: number;
+  spacedReviewBusy?: boolean;
+  onStartSpacedReview?: (batchSize: number) => void;
 };
 
 export default function StudyDesk({
@@ -389,11 +418,16 @@ export default function StudyDesk({
   hasDrills = true,
   customOnly = false,
   initialSection,
+  dueQuestionCount = 0,
+  spacedReviewBusy = false,
+  onStartSpacedReview,
 }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const cardAnswerIdPrefix = useId();
+  const cardComposerIdPrefix = useId();
   const { items, save, remove } = study;
+  const [batchSize, setBatchSize] = useReviewBatchSize();
   const [clock, setClock] = useState(0);
   useEffect(() => {
     const refresh = () => setClock(Date.now());
@@ -407,6 +441,12 @@ export default function StudyDesk({
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [newCardFront, setNewCardFront] = useState('');
+  const [newCardBack, setNewCardBack] = useState('');
+  const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
+  const [cardAnnouncement, setCardAnnouncement] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
   const [noteFilter, setNoteFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
   const [editingNoteQuestionId, setEditingNoteQuestionId] = useState<string | null>(null);
@@ -419,6 +459,7 @@ export default function StudyDesk({
       : null,
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -477,11 +518,28 @@ export default function StudyDesk({
     (sum, step, index) => sum + ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),
     0,
   );
-  const update = (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() });
+  const update = useCallback(
+    (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() }),
+    [save],
+  );
   const setPlan = (patch: Partial<StudyItem>) =>
     save({ id: 'study-plan', kind: 'plan', title: 'Study plan', body: '', ...plan, ...patch, updatedAt: timestamp() });
-  const cards = items.filter(i => i.kind === 'card' && !i.suspended);
-  const due = cards.filter(i => !i.dueAt || i.dueAt <= clock);
+  const cards = useMemo(() => items.filter(i => i.kind === 'card' && !i.suspended), [items]);
+  const due = useMemo(() => {
+    const dueCards = cards
+      .filter(i => !i.dueAt || i.dueAt <= clock)
+      .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
+    if (!pinnedCardId) return dueCards;
+    const pinnedIdx = dueCards.findIndex(c => c.id === pinnedCardId);
+    if (pinnedIdx <= 0) return dueCards;
+    return [dueCards[pinnedIdx], ...dueCards.slice(0, pinnedIdx), ...dueCards.slice(pinnedIdx + 1)];
+  }, [cards, clock, pinnedCardId]);
+  const activeCard = due[0] ?? null;
+  const isRevealed = activeCard ? Boolean(revealed[activeCard.id]) : false;
+  const activeCardPreviews = useMemo(
+    () => (activeCard ? previewCardIntervals(activeCard, clock) : null),
+    [activeCard, clock],
+  );
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
@@ -492,6 +550,126 @@ export default function StudyDesk({
         ? { plan: false, cards: true, saved: false }
         : { plan: true, cards: false, saved: false }
   );
+  const gradeActiveCard = useCallback((rating: CardRating) => {
+    if (!activeCard) return;
+    const now = timestamp();
+    const scheduled = scheduleSm2Card(activeCard, rating, now);
+    setUndoSnapshot({ card: { ...activeCard }, wasRevealed: Boolean(revealed[activeCard.id]) });
+    update(activeCard, {
+      streak: scheduled.streak,
+      ease: scheduled.ease,
+      intervalDays: scheduled.intervalDays,
+      lapses: scheduled.lapses,
+      dueAt: scheduled.dueAt,
+      lastReviewedAt: scheduled.lastReviewedAt,
+    });
+    setRevealed(prev => {
+      const next = { ...prev };
+      delete next[activeCard.id];
+      return next;
+    });
+    setPinnedCardId(prev => (prev === activeCard.id ? null : prev));
+    if (editing === activeCard.id) {
+      setEditing(null);
+      setDraft('');
+    }
+    setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
+  }, [activeCard, editing, revealed, update]);
+
+  const handleUndo = useCallback(() => {
+    if (!undoSnapshot) return;
+    const restored = undoSnapshot.card;
+    save({ ...restored, updatedAt: timestamp() });
+    setPinnedCardId(restored.id);
+    setRevealed(prev => ({ ...prev, [restored.id]: undoSnapshot.wasRevealed }));
+    setUndoSnapshot(null);
+    setCardAnnouncement('Restored previous card.');
+  }, [save, undoSnapshot]);
+
+  const handleCreateCard = () => {
+    const front = newCardFront.trim();
+    const back = newCardBack.trim();
+    if (!front || !back) return;
+    const now = timestamp();
+    const id = `card:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : String(now)}`;
+    const created: StudyItem = {
+      id,
+      kind: 'card',
+      title: front,
+      body: back,
+      streak: 0,
+      ease: DEFAULT_CARD_EASE,
+      intervalDays: 0,
+      lapses: 0,
+      updatedAt: now,
+    };
+    setClock(now);
+    save(created);
+    setPinnedCardId(id);
+    setNewCardFront('');
+    setNewCardBack('');
+    setCreatingCard(false);
+    setCardAnnouncement('Saved new flashcard to due queue.');
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  const cancelNewCard = () => {
+    setCreatingCard(false);
+    setNewCardFront('');
+    setNewCardBack('');
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  useEffect(() => {
+    if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return;
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
+      const key = event.key;
+      if ((key === 'z' || key === 'Z') && !event.shiftKey) {
+        if (!undoSnapshot) return;
+        event.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) return;
+      if (key === ' ' || event.code === 'Space') {
+        if (!activeCard) return;
+        if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
+        event.preventDefault();
+        setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }));
+        return;
+      }
+      if (!activeCard || !isRevealed) return;
+      const ratingByKey: Record<string, CardRating> = {
+        '1': 'again',
+        '2': 'hard',
+        '3': 'good',
+        '4': 'easy',
+      };
+      const rating = ratingByKey[key];
+      if (rating) {
+        event.preventDefault();
+        gradeActiveCard(rating);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeCard,
+    activeOpenSections.cards,
+    creatingCard,
+    deleteTarget,
+    editing,
+    gradeActiveCard,
+    handleUndo,
+    isRevealed,
+    undoSnapshot,
+  ]);
   useEffect(() => {
     if (openSections !== null || !study.ready || !clock) return;
     const hasDue = due.length > 0;
@@ -660,115 +838,302 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
-            {!due.length && <p>No cards due right now.</p>}
-            {due.map((card, index) => {
-              const isRevealed = Boolean(revealed[card.id]);
-              const answerId = `${cardAnswerIdPrefix}-${index}`;
-              return (
-              <div className={styles.entry} key={card.id}>
-                <strong>{card.title}</strong>
-                {isRevealed && (
-                  <div id={answerId}>
-                    <p>{card.body}</p>
-                    <div className={styles.links}>{sources(card)}</div>
-                  </div>
-                )}
-                <div className={styles.actions}>
+            <StatusAnnouncer className="sr-only" message={cardAnnouncement} />
+            <div className={styles.cardWorkspace}>
+              <div className={styles.cardToolbar}>
+                <span className={styles.cardCounter}>
+                  {due.length > 0 ? `Card 1 of ${due.length}` : 'No cards due right now.'}
+                </span>
+                <div className={styles.cardToolbarActions}>
                   <button
                     type="button"
-                    aria-expanded={isRevealed}
-                    aria-controls={isRevealed ? answerId : undefined}
-                    onClick={() => setRevealed({ ...revealed, [card.id]: !revealed[card.id] })}
+                    className={styles.toolbarBtn}
+                    disabled={!undoSnapshot}
+                    aria-keyshortcuts="z"
+                    onClick={handleUndo}
                   >
-                    {isRevealed ? 'Hide answer' : 'Reveal answer'}
+                    Undo (Z)
                   </button>
-                  {isRevealed && (
+                  {activeCard && (
                     <>
                       <button
+                        ref={(node) => {
+                          if (node) editButtonRefs.current[activeCard.id] = node;
+                          else delete editButtonRefs.current[activeCard.id];
+                        }}
                         type="button"
-                        onClick={() => update(card, { streak: 0, dueAt: nextReview(0) })}
+                        className={styles.toolbarBtn}
+                        onClick={() => {
+                          setCreatingCard(false);
+                          setEditing(activeCard.id);
+                          setDraft(activeCard.body);
+                        }}
                       >
-                        Review again
+                        Edit
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          update(card, {
-                            streak: (card.streak || 0) + 1,
-                            dueAt: nextReview((card.streak || 0) + 1),
-                          })
-                        }
+                        className={styles.toolbarBtn}
+                        onClick={() => {
+                          setUndoSnapshot({ card: { ...activeCard }, wasRevealed: isRevealed });
+                          if (editing === activeCard.id) {
+                            setEditing(null);
+                            setDraft('');
+                          }
+                          update(activeCard, { suspended: true });
+                          setCardAnnouncement('Card suspended.');
+                        }}
                       >
-                        Remembered
+                        Suspend
                       </button>
                     </>
                   )}
                   <button
-                    ref={(node) => {
-                      if (node) editButtonRefs.current[card.id] = node;
-                      else delete editButtonRefs.current[card.id];
-                    }}
+                    ref={newCardButtonRef}
                     type="button"
+                    className={styles.newCardBtn}
+                    aria-expanded={creatingCard}
                     onClick={() => {
-                      setEditing(card.id);
-                      setDraft(card.body);
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editing === card.id) {
+                      if (creatingCard) {
+                        cancelNewCard();
+                      } else {
                         setEditing(null);
                         setDraft('');
+                        setCreatingCard(true);
                       }
-                      update(card, { suspended: true });
                     }}
                   >
-                    Suspend
+                    + New card
                   </button>
                 </div>
-                {editing === card.id && (
-                  <div
-                    className={styles.cardEditor}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        cancelEdit(card.id);
-                      }
-                    }}
-                  >
-                    <textarea
-                      aria-label="Edit card answer"
+              </div>
+
+              {creatingCard && (
+                <form
+                  className={styles.cardComposer}
+                  data-card-composer="true"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleCreateCard();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelNewCard();
+                    }
+                  }}
+                >
+                  <label htmlFor={`${cardComposerIdPrefix}-front`}>
+                    Front
+                    <input
+                      id={`${cardComposerIdPrefix}-front`}
+                      type="text"
                       autoFocus
-                      value={draft}
-                      onChange={e => setDraft(e.target.value)}
+                      value={newCardFront}
+                      onChange={e => setNewCardFront(e.target.value)}
+                      placeholder="Prompt or question"
                     />
-                    <div className={styles.actions}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          update(card, { body: draft });
-                          setEditing(null);
-                          setDraft('');
+                  </label>
+                  <label htmlFor={`${cardComposerIdPrefix}-back`}>
+                    Back
+                    <textarea
+                      id={`${cardComposerIdPrefix}-back`}
+                      rows={3}
+                      value={newCardBack}
+                      onChange={e => setNewCardBack(e.target.value)}
+                      placeholder="Answer or key rule"
+                    />
+                  </label>
+                  <div className={styles.actions}>
+                    <button
+                      type="submit"
+                      className={styles.cardPrimaryBtn}
+                      disabled={!newCardFront.trim() || !newCardBack.trim()}
+                    >
+                      Save card
+                    </button>
+                    <button type="button" onClick={cancelNewCard}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {activeCard && (() => {
+                const answerId = `${cardAnswerIdPrefix}-active`;
+                const cardSources = sources(activeCard);
+                return (
+                  <div className={styles.cardStage}>
+                    <article className={styles.activeCard}>
+                      <p className={styles.cardPrompt}>{activeCard.title}</p>
+                      {isRevealed && (
+                        <div id={answerId}>
+                          <div className={styles.cardDivider} />
+                          <p className={styles.cardAnswer}>{activeCard.body}</p>
+                          {cardSources && cardSources.length > 0 && (
+                            <div className={styles.links}>{cardSources}</div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+
+                    {!isRevealed ? (
+                      <div className={styles.revealRow}>
+                        <button
+                          type="button"
+                          className={styles.revealBtn}
+                          aria-expanded={isRevealed}
+                          aria-controls={isRevealed ? answerId : undefined}
+                          aria-keyshortcuts="Space"
+                          onClick={() =>
+                            setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
+                          }
+                        >
+                          Reveal answer
+                        </button>
+                      </div>
+                    ) : activeCardPreviews ? (
+                      <div
+                        className={styles.ratingBar}
+                        role="group"
+                        aria-label="Recall grading options"
+                      >
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingAgain}`}
+                          aria-keyshortcuts="1"
+                          onClick={() => gradeActiveCard('again')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>1</kbd>
+                            <span className={styles.ratingLabel}>Again</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingHard}`}
+                          aria-keyshortcuts="2"
+                          onClick={() => gradeActiveCard('hard')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>2</kbd>
+                            <span className={styles.ratingLabel}>Hard</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingGood}`}
+                          aria-keyshortcuts="3"
+                          onClick={() => gradeActiveCard('good')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>3</kbd>
+                            <span className={styles.ratingLabel}>Good</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ratingBtn} ${styles.ratingEasy}`}
+                          aria-keyshortcuts="4"
+                          onClick={() => gradeActiveCard('easy')}
+                        >
+                          <span className={styles.ratingLeft}>
+                            <kbd className={styles.ratingKey}>4</kbd>
+                            <span className={styles.ratingLabel}>Easy</span>
+                          </span>
+                          <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <p className={styles.shortcutHint}>
+                      Space to flip · 1–4 to grade · Z to undo
+                    </p>
+
+                    {editing === activeCard.id && (
+                      <div
+                        className={styles.cardEditor}
+                        data-card-editor="true"
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            cancelEdit(activeCard.id);
+                          }
                         }}
                       >
-                        Save card
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => cancelEdit(card.id)}
-                      >
-                        Cancel
-                      </button>
+                        <textarea
+                          aria-label="Edit card answer"
+                          autoFocus
+                          value={draft}
+                          onChange={e => setDraft(e.target.value)}
+                        />
+                        <div className={styles.actions}>
+                          <button
+                            type="button"
+                            className={styles.cardPrimaryBtn}
+                            onClick={() => {
+                              update(activeCard, { body: draft });
+                              setEditing(null);
+                              setDraft('');
+                            }}
+                          >
+                            Save card
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cancelEdit(activeCard.id)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {dueQuestionCount > 0 && onStartSpacedReview && (
+                <div className={styles.batchRow}>
+                  <div className={styles.batchGroup}>
+                    <span className={styles.batchLabel}>Spaced review batch size</span>
+                    <div
+                      className={styles.batchControl}
+                      role="group"
+                      aria-label="Spaced review batch size"
+                    >
+                      {REVIEW_BATCH_SIZES.map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          className={styles.batchOption}
+                          aria-pressed={batchSize === size}
+                          disabled={spacedReviewBusy}
+                          onClick={() => setBatchSize(size)}
+                        >
+                          {size}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                )}
-              </div>
-              );
-            })}
+                  <button
+                    type="button"
+                    className={styles.batchLaunch}
+                    disabled={spacedReviewBusy}
+                    onClick={() => onStartSpacedReview(batchSize)}
+                  >
+                    {spacedReviewBusy
+                      ? 'Starting…'
+                      : `Start spaced review (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount} due)`}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <details className={styles.subDisclosure}>
               <summary>Upcoming cards · {future.length}</summary>
               {future.map(card => (

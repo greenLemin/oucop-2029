@@ -81,7 +81,147 @@ export function planSteps(
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
   return tasks.slice(0, count).map((task, index) => ({ ...task, minutes: Math.floor(minutes / count) + (index < minutes % count ? 1 : 0) }));
 }
-export function nextReview(streak: number) {
-  const days = [1, 3, 7, 14, 30][Math.min(Math.max(streak, 0), 4)];
-  return Date.now() + days * 86400000;
+export type CardRating = 'again' | 'hard' | 'good' | 'easy';
+
+export type Sm2CardState = {
+  streak?: number;
+  ease?: number;
+  intervalDays?: number;
+  lapses?: number;
+  dueAt?: number;
+  lastReviewedAt?: number;
+};
+
+export type Sm2ScheduleResult = {
+  streak: number;
+  ease: number;
+  intervalDays: number;
+  lapses: number;
+  dueAt: number;
+  lastReviewedAt: number;
+  preview: string;
+};
+
+export const DEFAULT_CARD_EASE = 2.5;
+export const MIN_CARD_EASE = 1.3;
+export const MAX_CARD_EASE = 5.0;
+const DAY_MS = 86_400_000;
+const AGAIN_DELAY_MINUTES = 10;
+const AGAIN_DELAY_MS = AGAIN_DELAY_MINUTES * 60_000;
+
+function roundEase(value: number): number {
+  const clamped = Math.min(MAX_CARD_EASE, Math.max(MIN_CARD_EASE, Number.isFinite(value) ? value : DEFAULT_CARD_EASE));
+  return Math.round(clamped * 100) / 100;
+}
+
+function legacyIntervalDays(streak: number): number {
+  if (streak <= 0) return 0;
+  const legacySteps = [1, 3, 7, 14, 30];
+  return legacySteps[Math.min(streak - 1, legacySteps.length - 1)];
+}
+
+export function formatIntervalPreview(intervalDays: number, delayMs?: number): string {
+  if (delayMs !== undefined && delayMs < 3_600_000) {
+    return `${Math.max(1, Math.round(delayMs / 60_000))}m`;
+  }
+  if (intervalDays < 1) {
+    return `${Math.max(1, Math.round(intervalDays * 24))}h`;
+  }
+  if (intervalDays < 30) {
+    return `${Math.round(intervalDays)}d`;
+  }
+  if (intervalDays < 365) {
+    const months = (intervalDays / 30).toFixed(1).replace(/\.0$/, '');
+    return `${months}mo`;
+  }
+  const years = (intervalDays / 365).toFixed(1).replace(/\.0$/, '');
+  return `${years}y`;
+}
+
+export function scheduleSm2Card(
+  card: Sm2CardState,
+  rating: CardRating,
+  now = Date.now(),
+): Sm2ScheduleResult {
+  const prevStreak = Math.max(0, Math.floor(Number.isFinite(card.streak) ? (card.streak as number) : 0));
+  const prevEase = roundEase(card.ease ?? DEFAULT_CARD_EASE);
+  const prevInterval =
+    typeof card.intervalDays === 'number' && Number.isFinite(card.intervalDays) && card.intervalDays > 0
+      ? card.intervalDays
+      : legacyIntervalDays(prevStreak);
+  const prevLapses = Math.max(0, Math.floor(Number.isFinite(card.lapses) ? (card.lapses as number) : 0));
+
+  if (rating === 'again') {
+    return {
+      streak: 0,
+      ease: roundEase(prevEase - 0.2),
+      intervalDays: 0,
+      lapses: prevLapses + 1,
+      dueAt: now + AGAIN_DELAY_MS,
+      lastReviewedAt: now,
+      preview: formatIntervalPreview(0, AGAIN_DELAY_MS),
+    };
+  }
+
+  let ease = prevEase;
+  let intervalDays: number;
+
+  if (rating === 'hard') {
+    ease = roundEase(prevEase - 0.15);
+    if (prevStreak === 0) {
+      intervalDays = 0.5;
+    } else if (prevStreak === 1) {
+      intervalDays = Math.max(1, Math.round(Math.max(prevInterval, 1) * 1.2));
+    } else {
+      intervalDays = Math.max(1, Math.round(prevInterval * 1.2));
+    }
+  } else if (rating === 'good') {
+    if (prevStreak === 0) {
+      intervalDays = 1;
+    } else if (prevStreak === 1) {
+      intervalDays = Math.max(4, Math.round(Math.max(prevInterval, 1) * prevEase));
+    } else {
+      const hardDays = Math.max(1, Math.round(prevInterval * 1.2));
+      intervalDays = Math.max(hardDays + 1, Math.round(prevInterval * prevEase));
+    }
+  } else {
+    ease = roundEase(prevEase + 0.15);
+    if (prevStreak === 0) {
+      intervalDays = 4;
+    } else if (prevStreak === 1) {
+      const goodDays = Math.max(4, Math.round(Math.max(prevInterval, 1) * prevEase));
+      intervalDays = Math.max(goodDays + 3, Math.round(goodDays * 1.3));
+    } else {
+      const hardDays = Math.max(1, Math.round(prevInterval * 1.2));
+      const goodDays = Math.max(hardDays + 1, Math.round(prevInterval * prevEase));
+      intervalDays = Math.max(goodDays + 1, Math.round(prevInterval * prevEase * 1.3));
+    }
+  }
+
+  return {
+    streak: prevStreak + 1,
+    ease,
+    intervalDays,
+    lapses: prevLapses,
+    dueAt: now + Math.round(intervalDays * DAY_MS),
+    lastReviewedAt: now,
+    preview: formatIntervalPreview(intervalDays),
+  };
+}
+
+export function previewCardIntervals(
+  card: Sm2CardState,
+  now = 0,
+): Record<CardRating, Sm2ScheduleResult> {
+  return {
+    again: scheduleSm2Card(card, 'again', now),
+    hard: scheduleSm2Card(card, 'hard', now),
+    good: scheduleSm2Card(card, 'good', now),
+    easy: scheduleSm2Card(card, 'easy', now),
+  };
+}
+
+export function nextReview(streak: number, now = Date.now()) {
+  if (streak <= 0) return scheduleSm2Card({ streak: 0 }, 'again', now).dueAt;
+  return scheduleSm2Card({ streak: streak - 1 }, 'good', now).dueAt;
 }

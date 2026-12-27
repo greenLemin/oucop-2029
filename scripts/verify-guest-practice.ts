@@ -308,6 +308,28 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.equal(dueAt7d.length, 1);
   assert.equal(dueAt7d[0].dueAt, retry2.submittedAt! + 7 * day);
 
+  // Third correct after 7-day due time passes advances to +14d
+  const retry3 = makeRecord("g-retry3", retry2.submittedAt! + 7 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 13 * day), [],
+    "third correct after 7d schedules 14 days out");
+  const dueAt14d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 14 * day);
+  assert.equal(dueAt14d.length, 1);
+  assert.equal(dueAt14d[0].dueAt, retry3.submittedAt! + 14 * day);
+
+  // Fourth correct after 14-day due time passes advances to +30d
+  const retry4 = makeRecord("g-retry4", retry3.submittedAt! + 14 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 29 * day), [],
+    "fourth correct after 14d schedules 30 days out");
+  const dueAt30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 30 * day);
+  assert.equal(dueAt30d.length, 1);
+  assert.equal(dueAt30d[0].dueAt, retry4.submittedAt! + 30 * day);
+
+  // Fifth correct after 30-day due time stays capped at +30d
+  const retry5 = makeRecord("g-retry5", retry4.submittedAt! + 30 * day + 1000, true);
+  const dueAtCap30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4, retry5], new Set(), retry5.submittedAt! + 30 * day);
+  assert.equal(dueAtCap30d.length, 1);
+  assert.equal(dueAtCap30d[0].dueAt, retry5.submittedAt! + 30 * day);
+
   // Flag-only never-missed question keeps flag-only dueAt, does not inflate streak, and clears on unflag
   const flaggedCorrect1 = makeRecord("g-flag1", t0, true, [q.id]);
   const flaggedCorrect2 = makeRecord("g-flag2", t0 + 3600_000, true, [q.id]);

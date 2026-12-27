@@ -8,10 +8,12 @@ import {
 } from "@/components/ui/status-announcer";
 import { courseLink } from "@/lib/finals/links";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
+import { REVIEW_BATCH_SIZES } from "@/lib/finals/review-batch";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
 import { Empty, Notice } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import { useReviewBatchSize } from "./useReviewBatchSize";
 import type { useStudy } from "./useStudy";
 
 export type ReviewQueueRow = {
@@ -43,7 +45,7 @@ export type ReviewQueuePanelProps = {
   busy: boolean;
   flagDisabled: boolean;
   onStartQueuedReview: () => void;
-  onStartSpacedReview: () => void;
+  onStartSpacedReview: (batchSize: number) => void;
   onToggleFlag: (row: ReviewQueueRow) => void;
   reviewAnswerHref: (row: ReviewQueueRow) => string;
   study: ReturnType<typeof useStudy>;
@@ -80,6 +82,7 @@ export function ReviewQueuePanel({
 }: ReviewQueuePanelProps) {
   const [visibleCount, setVisibleCount] = useState(10);
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  const [batchSize, setBatchSize] = useReviewBatchSize();
 
   const filteredItems = items.filter(
     (item) =>
@@ -124,15 +127,35 @@ export function ReviewQueuePanel({
                     {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredItems.length)})`}
                   </button>
                 )}
+                <div className="review-batch-picker">
+                  <span className="review-batch-label">Batch size</span>
+                  <div
+                    className="segmented-control review-batch-control"
+                    role="group"
+                    aria-label="Spaced review batch size"
+                  >
+                    {REVIEW_BATCH_SIZES.map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        aria-pressed={batchSize === size}
+                        disabled={busy}
+                        onClick={() => setBatchSize(size)}
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <button
                   className="button primary"
                   type="button"
                   disabled={busy}
-                  onClick={onStartSpacedReview}
+                  onClick={() => onStartSpacedReview(batchSize)}
                 >
                   {busy
                     ? "Starting…"
-                    : `Spaced review (${dueCount > 5 ? `5 of ${dueCount}` : dueCount})`}
+                    : `Spaced review (${dueCount > batchSize ? `${batchSize} of ${dueCount}` : dueCount})`}
                 </button>
               </>
             ) : (
