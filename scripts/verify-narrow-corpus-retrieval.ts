@@ -96,9 +96,9 @@ const migration0014Sql = adaptForPglite(
     "utf8",
   ),
 );
-const migration0024Sql = adaptForPglite(
+const migration0027Sql = adaptForPglite(
   await readFile(
-    new URL("../supabase/migrations/202612180024_search_course_pages_semantic_similarity.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180027_search_course_pages_semantic_similarity.sql", import.meta.url),
     "utf8",
   ),
 );
@@ -1292,19 +1292,19 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
-  // 14. Migration 0024: expose semantic_similarity from search_course_pages and
+  // 14. Migration 0027: expose semantic_similarity from search_course_pages and
   // gate retrieveEvidence on real cosine similarity instead of RRF score * 140.
   await pg.exec("begin");
   try {
-    await pg.exec(migration0024Sql);
+    await pg.exec(migration0027Sql);
     await pg.exec("commit");
   } catch (error) {
     await pg.exec("rollback");
     throw error;
   }
-  await pg.exec(migration0024Sql);
+  await pg.exec(migration0027Sql);
 
-  // Re-verify service_role-only execution grants on search_course_pages after 0024.
+  // Re-verify service_role-only execution grants on search_course_pages after 0027.
   {
     const sig = "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean, boolean)";
     const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
@@ -1315,20 +1315,20 @@ try {
         has_function_privilege('public', $1, 'EXECUTE') as pub`,
       [sig],
     );
-    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0024`);
-    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0024`);
-    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0024`);
-    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0024`);
+    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0027`);
+    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0027`);
+    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0027`);
+    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0027`);
   }
 
-  // Verify 0024 preserves exact RRF score parity and populates semantic_similarity accurately.
+  // Verify 0027 preserves exact RRF score parity and populates semantic_similarity accurately.
   for (const tc of parityCases.filter((item) => item.rpc === "search_course_pages")) {
     const res = await executeRpc(tc.rpc, tc.args);
     const rows = res.data as Record<string, unknown>[];
     assert.deepEqual(
       normalizeParityRows(rows),
       baseline0010.get(tc.label),
-      `0024 parity mismatch for "${tc.label}"`,
+      `0027 parity mismatch for "${tc.label}"`,
     );
     if (tc.args.query_vector === null) {
       assert.ok(
@@ -1563,7 +1563,7 @@ try {
     assert.equal(lowSimRejected.length, 0, "low-similarity semantic candidates below cosine floor must be rejected without lexical hits");
     assert.equal(retrievalLogs.at(-1)?.strategy, "hybrid", "semantic search that returned non-null similarities logs strategy: 'hybrid'");
 
-    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0024.
+    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0027.
     const postWorkspace = await corpus.retrieveWorkspaceCourseEvidence(
       gatingCourse.scope,
       "nitric oxide guanylyl cyclase",
@@ -1573,7 +1573,7 @@ try {
       undefined,
       gatingCourse.revision,
     );
-    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0024 search_course_pages");
+    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0027 search_course_pages");
   } finally {
     console.info = originalConsoleInfo;
     globalThis.fetch = originalFetch;
@@ -1581,7 +1581,7 @@ try {
   }
 
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, and 0024 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, and 0027 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
