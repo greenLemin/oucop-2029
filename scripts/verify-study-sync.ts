@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { importStudy } from "../components/finals/useStudy";
+import {
+  findMistakeNote,
+  hasMistakeNoteContent,
+  listMistakeNotes,
+  mistakeNoteId,
+  parseMistakeNoteId,
+} from "../lib/finals/mistake-notes";
 import type { StudyItem } from "../lib/finals/study-items";
 
 type StoredEntry = {
@@ -268,6 +275,50 @@ const fixtures: FixtureFactory[] = [
       };
     },
   },
+  {
+    label: "mistake:${questionId}",
+    id: "mistake:pk-v1-q9",
+    makeItem(variant, updatedAt) {
+      if (variant === "remote") {
+        return {
+          id: "mistake:pk-v1-q9",
+          kind: "note",
+          title: "Vancomycin dosing interval question",
+          body: "Remote canonical note",
+          category: "Calculation",
+          updatedAt,
+        };
+      }
+      if (variant === "guest") {
+        return {
+          id: "mistake:pk-v1-q9",
+          kind: "note",
+          title: "Vancomycin dosing interval question",
+          body: "Guest canonical note for CrCl 30-50 mL/min",
+          category: "Calculation",
+          updatedAt,
+        };
+      }
+      if (variant === "localPending") {
+        return {
+          id: "mistake:pk-v1-q9",
+          kind: "note",
+          title: "Vancomycin dosing interval question",
+          body: "Signed-in canonical note for q24h dosing",
+          category: "Confused concepts",
+          updatedAt,
+        };
+      }
+      return {
+        updatedAt,
+        category: "Confused concepts",
+        body: "Signed-in canonical note for q24h dosing",
+        title: "Vancomycin dosing interval question",
+        kind: "note",
+        id: "mistake:pk-v1-q9",
+      };
+    },
+  },
 ];
 
 const originalIndexedDB = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
@@ -327,6 +378,7 @@ for (const fixture of fixtures) {
       assert.equal(posted.length, 1, `${fixture.label} (guestTs=${guestTs}): uploads account-local pending item`);
       assert.deepEqual(posted[0].items, [localPendingItem], `${fixture.label}: uploaded item is localPending`);
       assert.equal(result.imported, 0, `${fixture.label}: guest item not counted as imported`);
+      assert.deepEqual(result.courses, [], `${fixture.label}: no courses reported when nothing imported`);
       assert.equal(result.conflicts, 1, `${fixture.label}: reports 1 conflict`);
       assert.equal(result.rejected, 1, `${fixture.label}: reports 1 rejected guest item`);
       assert.ok(result.errors.includes(GUEST_CONFLICT_ERROR), `${fixture.label}: includes guest conflict error`);
@@ -413,6 +465,7 @@ for (const fixture of fixtures) {
       assert.equal(posted.length, 1, `${fixture.label} guest-wins: uploads guest item`);
       assert.deepEqual(posted[0].items, [guestItem], `${fixture.label} guest-wins: uploaded item is guest`);
       assert.equal(result.imported, 1, `${fixture.label} guest-wins: increments imported`);
+      assert.deepEqual(result.courses, [course], `${fixture.label} guest-wins: reports imported course`);
       assert.equal(result.conflicts, 0, `${fixture.label} guest-wins: zero conflicts`);
       assert.equal(result.rejected, 0, `${fixture.label} guest-wins: zero rejected`);
       assert.deepEqual(result.errors, [], `${fixture.label} guest-wins: zero errors`);
@@ -519,6 +572,111 @@ for (const fixture of fixtures) {
     (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
     globalThis.fetch = originalFetch;
   }
+}
+
+// Question-scoped mistake note lookup, legacy fallback, and deduplication checks.
+{
+  assert.equal(mistakeNoteId("pk-v1-q1"), "mistake:pk-v1-q1");
+  assert.deepEqual(parseMistakeNoteId("mistake:pk-v1-q1"), {
+    questionId: "pk-v1-q1",
+    isLegacy: false,
+    canonicalId: "mistake:pk-v1-q1",
+  });
+  assert.deepEqual(parseMistakeNoteId("mistake:att-1:pk-v1-q1"), {
+    questionId: "pk-v1-q1",
+    attemptId: "att-1",
+    isLegacy: true,
+    canonicalId: "mistake:pk-v1-q1",
+  });
+  assert.equal(parseMistakeNoteId("confidence:pk-v1-q1"), null);
+
+  const items: StudyItem[] = [
+    {
+      id: "confidence:pk-v1-q1",
+      kind: "note",
+      title: "Unsure",
+      body: "",
+      confidence: 1,
+      updatedAt: 900,
+    },
+    {
+      id: "mistake:att-1:pk-v1-q1",
+      kind: "note",
+      title: "Q1 stem",
+      body: "Older legacy note",
+      category: "Knowledge gap",
+      updatedAt: 100,
+    },
+    {
+      id: "mistake:att-2:pk-v1-q1",
+      kind: "note",
+      title: "Q1 stem",
+      body: "Newer legacy note",
+      category: "Calculation",
+      updatedAt: 250,
+    },
+    {
+      id: "mistake:pk-v1-q1",
+      kind: "note",
+      title: "Q1 stem",
+      body: "",
+      category: "",
+      updatedAt: 200,
+    },
+    {
+      id: "mistake:att-3:pk-v1-q2",
+      kind: "note",
+      title: "Q2 stem",
+      body: "Legacy Q2 note",
+      category: "Confused concepts",
+      updatedAt: 150,
+    },
+    {
+      id: "mistake:pk-v1-q2",
+      kind: "note",
+      title: "Q2 stem",
+      body: "Canonical Q2 note",
+      category: "Misread question",
+      updatedAt: 300,
+    },
+    {
+      id: "mistake:pk-v1-q3",
+      kind: "note",
+      title: "Deleted Q3",
+      body: "Should not appear",
+      category: "Other",
+      deleted: true,
+      updatedAt: 500,
+    },
+  ];
+
+  // Empty canonical note must never discard a newer legacy note with content.
+  const q1 = findMistakeNote(items, "pk-v1-q1");
+  assert.equal(q1.item?.id, "mistake:att-2:pk-v1-q1");
+  assert.equal(q1.isLegacy, true);
+  assert.equal(hasMistakeNoteContent(q1.item), true);
+  assert.deepEqual(q1.legacyIds, ["mistake:att-2:pk-v1-q1", "mistake:att-1:pk-v1-q1"]);
+  assert.deepEqual(q1.allIds, ["mistake:pk-v1-q1", "mistake:att-2:pk-v1-q1", "mistake:att-1:pk-v1-q1"]);
+
+  // Populated canonical note wins over legacy note and still reports legacyIds for cleanup.
+  const q2 = findMistakeNote(items, "pk-v1-q2");
+  assert.equal(q2.item?.id, "mistake:pk-v1-q2");
+  assert.equal(q2.isLegacy, false);
+  assert.deepEqual(q2.legacyIds, ["mistake:att-3:pk-v1-q2"]);
+
+  // listMistakeNotes deduplicates by questionId, excludes confidence & deleted items, and sorts newest first.
+  const listed = listMistakeNotes(items);
+  assert.deepEqual(
+    listed.map((entry) => ({
+      questionId: entry.questionId,
+      id: entry.item.id,
+      category: entry.item.category,
+    })),
+    [
+      { questionId: "pk-v1-q2", id: "mistake:pk-v1-q2", category: "Misread question" },
+      { questionId: "pk-v1-q1", id: "mistake:att-2:pk-v1-q1", category: "Calculation" },
+    ],
+  );
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");

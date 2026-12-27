@@ -43,6 +43,7 @@ import type { Answer, Question } from "../lib/finals/types";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 import { planRetryDrillWaves } from "../components/finals/GuestMerge";
+import { readData, type RetryableRequestError } from "../components/finals/client";
 import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 
 const course = findCourse("pharmacokinetics");
@@ -2397,6 +2398,259 @@ function pause() {
   } finally {
     restoreIndexedDB();
   }
+}
+
+// 13. readData guards non-JSON/malformed responses and supports custom guest fallback copy.
+{
+  const guestMessages = {
+    unreadable: "The AI service returned an unreadable response. Try again.",
+    nonJsonError: "Could not connect to the AI service. Reload and try again.",
+    fallback: "AI exam generation is unavailable.",
+  };
+
+  // Valid 200 JSON response passes through unchanged.
+  const okData = await readData<{ available: boolean }>(
+    new Response(JSON.stringify({ available: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+    guestMessages,
+  );
+  assert.deepEqual(okData, { available: true }, "readData returns parsed JSON for valid 200 responses");
+
+  // Non-JSON 502 HTML response uses default copy when messages omitted, and guest copy when provided.
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "Sign in or reload the page to continue.");
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses default non-JSON error message for 502 HTML when messages omitted",
+  );
+
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.nonJsonError);
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest nonJsonError message for 502 HTML",
+  );
+
+  // Malformed 200 JSON response uses unreadable fallback instead of throwing SyntaxError.
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, "The app returned an unreadable response. Try again.");
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default unreadable message for malformed 200 JSON",
+  );
+
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, guestMessages.unreadable);
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses custom guest unreadable message for malformed 200 JSON",
+  );
+
+  // Structured JSON { error } preserves the server-provided message even with custom fallbacks.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "AI quota reached for today." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "AI quota reached for today.");
+      assert.equal(reqErr.status, 429);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData preserves structured JSON error message from server",
+  );
+
+  // Structured JSON error body without an error string uses default or custom fallback copy.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ ok: false }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "This request couldn’t be completed. Try again.");
+      assert.equal(reqErr.status, 400);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default fallback for structured JSON error without error string",
+  );
+
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.fallback);
+      assert.equal(reqErr.status, 503);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest fallback for structured JSON error with empty error string",
+  );
+}
+
+// 14. Due review filter across URL state, ReviewQueuePanel, GuestPractice, Exam return links, and course page focusContext.
+{
+  const day = 86_400_000;
+  const qs = all.filter((item) => Boolean(item.answer)).slice(0, 4);
+  assert.equal(qs.length, 4, "four MC questions available for due-filter verification");
+  const wrong = (q: Question) => (q.answer === "A" ? "B" : "A");
+  const t0 = 1_700_000_000_000;
+  const now = t0 + 4 * day;
+
+  const historyRecords: GuestRecord[] = [
+    // Initial miss on qs[0], qs[1], qs[2]; correct on qs[3]
+    {
+      id: "due-filter-attempt-1",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0,
+      updatedAt: t0,
+      deadline: null,
+      submittedAt: t0,
+      answers: {
+        [qs[0].id]: wrong(qs[0]), // missed at t0 -> due at t0 + 1d (<= now, due)
+        [qs[1].id]: wrong(qs[1]), // missed at t0, then answered correctly at t0 + 1d -> due at t0 + 4d (<= now, due-only!)
+        [qs[2].id]: wrong(qs[2]), // missed at t0, then answered correctly & flagged at t0 + 2d -> due at t0 + 5d (> now, flagged + not due)
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[0], qs[1], qs[2]],
+    },
+    // Second attempt: qs[1] answered correctly at t0 + 1d -> streak 1 -> due at t0 + 4d (due-only at now!)
+    {
+      id: "due-filter-attempt-2",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Review drill",
+      mode: "study",
+      createdAt: t0 + day,
+      updatedAt: t0 + day,
+      deadline: null,
+      submittedAt: t0 + day,
+      answers: {
+        [qs[1].id]: qs[1].answer!,
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[1]],
+    },
+    // Third attempt: qs[2] answered correctly & flagged at t0 + 2d -> streak 1 -> due at t0 + 5d (> now, flagged + not due)
+    {
+      id: "due-filter-attempt-3",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0 + 2 * day,
+      updatedAt: t0 + 2 * day,
+      deadline: null,
+      submittedAt: t0 + 2 * day,
+      answers: {
+        [qs[2].id]: qs[2].answer!,
+      },
+      flags: [qs[2].id],
+      checked: [],
+      cursor: 0,
+      questions: [qs[2]],
+    },
+  ];
+  const computed = computeGuestReviewItems(historyRecords, new Set([qs[2].id]), now);
+  const dueOnly = computed.find((item) => item.question.id === qs[1].id);
+  assert.ok(dueOnly, "guest review queue includes due-only spaced-repetition question");
+  assert.equal(dueOnly.missed, false, "due-only item is not missed");
+  assert.equal(dueOnly.flagged, false, "due-only item is not flagged");
+  assert.ok(dueOnly.dueAt !== undefined && dueOnly.dueAt <= now, "due-only item is due at reviewClock");
+
+  const flaggedNotDue = computed.find((item) => item.question.id === qs[2].id);
+  assert.ok(flaggedNotDue, "guest review queue includes flagged question not yet due");
+  assert.equal(flaggedNotDue.flagged, true, "flagged item is marked flagged");
+  assert.ok(flaggedNotDue.dueAt === undefined || flaggedNotDue.dueAt > now, "recently flagged correct item is not yet due");
+
+  const dueFiltered = computed.filter((item) => item.dueAt !== undefined && item.dueAt <= now);
+  const dueIds = new Set(dueFiltered.map((item) => item.question.id));
+  assert.ok(dueIds.has(qs[0].id), "due filter includes missed+due item");
+  assert.ok(dueIds.has(qs[1].id), "due filter includes due-only item");
+  assert.ok(!dueIds.has(qs[2].id), "due filter excludes flagged item whose dueAt is in the future");
+
+  const reviewNavSource = readFileSync("components/finals/ReviewNavigation.tsx", "utf8");
+  assert.match(reviewNavSource, /export type ReviewFilter = "all" \| "missed" \| "flagged" \| "due";/, "ReviewFilter includes 'due'");
+  assert.match(reviewNavSource, /f === "missed" \|\| f === "flagged" \|\| f === "due" \? f : "all"/, "useReviewNavigation preserves ?filter=due");
+
+  const reviewPanelSource = readFileSync("components/finals/ReviewQueuePanel.tsx", "utf8");
+  assert.equal((reviewPanelSource.match(/\["due", "Due"\]/g) ?? []).length, 2, "ReviewQueuePanel renders Due chip in both loading and loaded states");
+  assert.match(reviewPanelSource, /filter === "due" && item\.dueAt !== undefined && item\.dueAt <= reviewClock/, "ReviewQueuePanel filters due items using reviewClock");
+  assert.doesNotMatch(reviewPanelSource, /reviewClock === 0\s*\?\s*dueCount/, "ReviewQueuePanel Due chip count uses the same predicate as the filtered list");
+  assert.equal((reviewPanelSource.match(/item\.dueAt !== undefined && item\.dueAt <= reviewClock/g) ?? []).length, 3, "ReviewQueuePanel uses the same due predicate for filtering, chip counts, and row badges");
+
+  const guestPracticeSource = readFileSync("components/finals/GuestPractice.tsx", "utf8");
+  assert.ok(
+    guestPracticeSource.indexOf("const [reviewClock, setReviewClock] = useState(0);") <
+      guestPracticeSource.indexOf("const filteredReview ="),
+    "GuestPractice declares reviewClock before filteredReview",
+  );
+  assert.match(guestPracticeSource, /filter === "due" && dueAt !== undefined && dueAt <= reviewClock/, "GuestPractice filters queued review drills when filter === 'due'");
+
+  const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
+  assert.match(examSource, /\["all", "missed", "flagged", "due"\]\.includes\(params\.get\("filter"\) \|\| ""\)/, "Exam returnFilter preserves filter=due");
+
+  const coursePageSource = readFileSync("app/courses/[course]/page.tsx", "utf8");
+  assert.match(coursePageSource, /\["missed", "flagged", "due"\]\.includes\(get\("filter"\) \?\? ""\)/, "Course page focusContext.href preserves filter=due");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

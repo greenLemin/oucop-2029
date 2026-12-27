@@ -288,7 +288,15 @@ export function GuestPractice({
       },
       { kind: "calculation-drill" });
   };
-  const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
+  const [reviewClock, setReviewClock] = useState(0);
+  useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
+  const filteredReview = reviewItems.filter(
+    ({ missed, flagged, dueAt }) =>
+      filter === "all" ||
+      (filter === "missed" && missed) ||
+      (filter === "flagged" && flagged) ||
+      (filter === "due" && dueAt !== undefined && dueAt <= reviewClock),
+  );
   const reviewQueueRows = useMemo<ReviewQueueRow[]>(
     () =>
       reviewItems.map((item) => {
@@ -322,8 +330,6 @@ export function GuestPractice({
       return { ...objective, ...stats, drillAvailable: drillableIds.includes(objective.id) };
     });
   }, [contexts, drillableIds, objectives]);
-  const [reviewClock, setReviewClock] = useState(0);
-  useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
   const dueItems = reviewItems
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
@@ -472,7 +478,7 @@ export function GuestPractice({
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
 
   if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
-    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} guestTransport={transport} />;
+    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} guestTransport={transport} />;
 
   // Prefer a resumable session, then the latest submission, just like the account picker.
   const versionActivity = history.filter(item => item.version && (item.submittedAt || !item.deadline || item.deadline > reviewClock))

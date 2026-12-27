@@ -2,7 +2,12 @@
 
 import { useState, type ReactNode } from "react";
 import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink } from "@/lib/finals/links";
+import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
 import { Empty, Notice } from "./Shared";
@@ -79,14 +84,25 @@ export function ReviewQueuePanel({
     (item) =>
       filter === "all" ||
       (filter === "missed" && item.missed) ||
-      (filter === "flagged" && item.flagged),
+      (filter === "flagged" && item.flagged) ||
+      (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
+  const filterStatus = useFilterStatusAnnouncement({
+    count: filteredItems.length,
+    singular: "question",
+    plural: "questions",
+    emptyMessage: "No questions match this filter.",
+    filterKey: filter,
+    loading,
+    enabled: !error,
+  });
   const tutorView = customOnly ? "ask" : "tutor";
   const coursePath = courseLink(course);
 
   return (
     <section className="panel" aria-labelledby={headingId}>
+      <FilterStatusRegion message={filterStatus} />
       <div className="panel-split">
         <div>
           <h2 id={headingId}>Review queue</h2>
@@ -156,6 +172,7 @@ export function ReviewQueuePanel({
                 ["all", "All"],
                 ["missed", "Missed"],
                 ["flagged", "Flagged"],
+                ["due", "Due"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -202,13 +219,18 @@ export function ReviewQueuePanel({
                     ["all", "All"],
                     ["missed", "Missed"],
                     ["flagged", "Flagged"],
+                    ["due", "Due"],
                   ] as const
                 ).map(([value, label]) => {
                   const count =
                     value === "all"
                       ? items.length
-                      : items.filter((item) => (value === "missed" ? item.missed : item.flagged))
-                          .length;
+                      : value === "missed"
+                        ? items.filter((item) => item.missed).length
+                        : value === "flagged"
+                          ? items.filter((item) => item.flagged).length
+                          : items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
+                              .length;
                   return (
                     <button
                       type="button"
@@ -239,10 +261,10 @@ export function ReviewQueuePanel({
               {visibleItems.length > 0 && (
                 <ul className="content-list">
                   {visibleItems.map((item, index) => {
-                    const canNote = item.missed || item.flagged;
-                    const noteId = `mistake:${item.attemptId}:${item.id}`;
-                    const noteItem = study.itemsById.get(noteId);
-                    const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+                    const noteId = mistakeNoteId(item.id);
+                    const noteItem = findMistakeNote(study.items, item.id).item;
+                    const hasNote = hasMistakeNoteContent(noteItem);
+                    const canNote = item.missed || item.flagged || hasNote;
                     const noteOpen = canNote && Boolean(openNotes[noteId]);
                     const topicLabel = item.objectiveIds
                       .map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id)
@@ -325,6 +347,8 @@ export function ReviewQueuePanel({
                             questionId={item.id}
                             stem={item.stem}
                             study={study}
+                            href={reviewAnswerHref(item)}
+                            objectiveIds={item.objectiveIds}
                             sourceHref={item.sourceHref}
                             sourceLabel={item.sourceLabel}
                           />
