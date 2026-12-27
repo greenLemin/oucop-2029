@@ -9,8 +9,12 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
-const migration0014Sql = await readFile(
-  new URL("../supabase/migrations/202612180014_scoped_study_batch_locks_and_rate_rpc.sql", import.meta.url),
+const migration0018Sql = await readFile(
+  new URL("../supabase/migrations/202612180018_sweep_expired_ai_admissions.sql", import.meta.url),
+  "utf8",
+);
+const migration0019Sql = await readFile(
+  new URL("../supabase/migrations/202612180019_scoped_study_batch_locks_and_rate_rpc.sql", import.meta.url),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -294,50 +298,75 @@ assert.match(
   /grant execute on function public\.release_ai_call\(text\) to service_role;/,
 );
 
-// Static migration 0014 contract checks (regression guard against global lock 290010).
-const studyBatch0014Start = migration0014Sql.indexOf("create or replace function public.study_batch");
-assert.ok(studyBatch0014Start > 0, "migration 0014 must redefine public.study_batch");
-const studyBatch0014Sql = migration0014Sql.slice(studyBatch0014Start);
-assert.ok(
-  !studyBatch0014Sql.includes("290010"),
-  "migration 0014 public.study_batch must not reintroduce global advisory lock 290010",
-);
-assert.ok(
-  studyBatch0014Sql.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
-  "migration 0014 public.study_batch must acquire domain-scoped advisory locks via hashtextextended",
+// Static migration 0018 contract checks.
+assert.match(
+  migration0018Sql,
+  /create or replace function public\.sweep_expired_ai_admissions\(/i,
+  "migration 0018 must define public.sweep_expired_ai_admissions",
 );
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
+  /security invoker/i,
+  "migration 0018 sweep_expired_ai_admissions must be security invoker",
+);
+assert.match(
+  migration0018Sql,
+  /where scope_key in \('anon-global', 'global'\)\s+order by scope_key\s+for update;/i,
+  "migration 0018 must lock counter rows in alphabetical scope_key order",
+);
+assert.match(
+  migration0018Sql,
+  /revoke all on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+from public, anon, authenticated;/i,
+);
+assert.match(
+  migration0018Sql,
+  /grant execute on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+to service_role;/i,
+);
+
+// Static migration 0019 contract checks (regression guard against global lock 290010).
+const studyBatch0019Start = migration0019Sql.indexOf("create or replace function public.study_batch");
+assert.ok(studyBatch0019Start > 0, "migration 0019 must redefine public.study_batch");
+const studyBatch0019Sql = migration0019Sql.slice(studyBatch0019Start);
+assert.ok(
+  !studyBatch0019Sql.includes("290010"),
+  "migration 0019 public.study_batch must not reintroduce global advisory lock 290010",
+);
+assert.ok(
+  studyBatch0019Sql.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+  "migration 0019 public.study_batch must acquire domain-scoped advisory locks via hashtextextended",
+);
+assert.match(
+  migration0019Sql,
   /create or replace function public\.admit_rate_scopes\(/,
-  "migration 0014 must define public.admit_rate_scopes",
+  "migration 0019 must define public.admit_rate_scopes",
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /create or replace function public\.refund_rate_scopes\(/,
-  "migration 0014 must define public.refund_rate_scopes",
+  "migration 0019 must define public.refund_rate_scopes",
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /revoke all on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+from public, anon, authenticated;/,
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /grant execute on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+to service_role;/,
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /revoke all on function public\.refund_rate_scopes\(text\[\], bigint\)\s+from public, anon, authenticated;/,
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /grant execute on function public\.refund_rate_scopes\(text\[\], bigint\)\s+to service_role;/,
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /revoke all on function public\.study_batch\(jsonb, text\[\]\) from public, anon, authenticated;/,
 );
 assert.match(
-  migration0014Sql,
+  migration0019Sql,
   /grant execute on function public\.study_batch\(jsonb, text\[\]\) to service_role;/,
 );
 
@@ -376,6 +405,13 @@ if (!PGlite) {
         primary key (call_id, scope_key)
       );
       create index finals_ai_active_scope on study.finals_ai_active (scope_key, expires_at);
+      create table study.finals_ai_calls (
+        id text primary key not null,
+        user_id text not null,
+        day text not null,
+        pool text not null
+      );
+      create index finals_ai_calls_day on study.finals_ai_calls (day);
       create table study.chat_runs (
         id text primary key,
         thread_id text not null,
@@ -454,6 +490,8 @@ if (!PGlite) {
     await pg.exec(migration0007Sql);
     await pg.exec(migration0013Sql);
     await pg.exec(migration0013Sql);
+    await pg.exec(migration0018Sql);
+    await pg.exec(migration0018Sql);
     await pg.exec("set search_path = study");
 
     // Verify live function definitions and table privileges in Postgres.
@@ -475,6 +513,19 @@ if (!PGlite) {
         `unexpected table privilege ${column}=${value}`,
       );
     }
+    const { rows: sweepPrivRows } = await pg.query(`
+      select
+        has_function_privilege('service_role', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as svc_exec,
+        has_function_privilege('anon', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as auth_exec,
+        has_function_privilege('public', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as pub_exec
+    `);
+    assert.deepEqual(
+      sweepPrivRows[0],
+      { svc_exec: true, anon_exec: false, auth_exec: false, pub_exec: false },
+      "sweep_expired_ai_admissions must be executable only by service_role",
+    );
+
     const { rows: batchDefRows } = await pg.query(
       "select pg_get_functiondef('public.study_batch(jsonb)'::regprocedure) as def",
     );
@@ -980,10 +1031,149 @@ if (!PGlite) {
       );
     }
 
-    // 9. Apply migration 0014 (twice for idempotency) and verify scoped study_batch locks,
-    //    zero references to global lock 290010, admit_rate_scopes, and refund_rate_scopes.
-    await pg.exec(migration0014Sql);
-    await pg.exec(migration0014Sql);
+    // 9. Atomic public.sweep_expired_ai_admissions verification (dry-run, counter reconciliation, release safety, bounded batching, 30-day calls cutoff)
+    await pg.exec("truncate study.finals_ai_admissions, study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
+    const sweepNow = Date.UTC(2026, 11, 20, 18, 0, 0); // 2026-12-20 12:00 America/Chicago -> 30d cutoff = 2026-11-20
+    await pg.exec(`
+      insert into study.finals_ai_active_counters(scope_key, active_count, updated_at) values
+        ('anon-global', 5, ${sweepNow}),
+        ('global', 6, ${sweepNow});
+      insert into study.finals_ai_active(call_id, scope_key, expires_at) values
+        ('exp-g-1', 'global', ${sweepNow - 5000}),
+        ('exp-g-2', 'global:2', ${sweepNow - 4000}),
+        ('exp-g-3', 'global', ${sweepNow}),
+        ('live-g-1', 'global', ${sweepNow + 60000}),
+        ('live-g-2', 'global:1', ${sweepNow + 60000}),
+        ('exp-ag-1', 'anon-global', ${sweepNow - 3000}),
+        ('exp-ag-2', 'anon-global:4', ${sweepNow - 2000}),
+        ('live-ag-1', 'anon-global', ${sweepNow + 60000}),
+        ('exp-u-1', 'user:u1', ${sweepNow - 3000}),
+        ('exp-u-2', 'user:u2', ${sweepNow - 2000}),
+        ('exp-u-3', 'user:u3', ${sweepNow - 1000}),
+        ('live-u-1', 'user:u4', ${sweepNow + 60000});
+      insert into study.finals_ai_admissions(call_id, scope_key, window_start, expires_at) values
+        ('adm-exp-1', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 3000}),
+        ('adm-exp-2', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 2000}),
+        ('adm-exp-3', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 1000}),
+        ('adm-live-1', 'chat-write:global', ${sweepNow}, ${sweepNow + 60000});
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at) values
+        ('user:r1', 1, 2, ${sweepNow - 3000}),
+        ('user:r2', 1, 3, ${sweepNow - 2000}),
+        ('user:r3', 1, 4, ${sweepNow - 1000}),
+        ('user:r4', 2, 1, ${sweepNow + 60000});
+      insert into study.finals_ai_calls(id, user_id, day, pool) values
+        ('call-old-1', 'u1', '2026-11-18', 'learner'),
+        ('call-old-2', 'u1', '2026-11-19', 'learner'),
+        ('call-old-3', 'u2', '2026-11-19', 'builder'),
+        ('call-boundary', 'u2', '2026-11-20', 'learner'),
+        ('call-recent', 'u3', '2026-12-20', 'learner');
+    `);
+
+    // 9a. Dry-run returns candidate counts without mutating any table or counter.
+    const { rows: drySweepRows } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, true, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      drySweepRows[0].out,
+      {
+        finals_ai_admissions: 2,
+        finals_ai_active: 7, // 5 expired counter-scoped + 2 bounded non-counter
+        finals_ai_rate_counters: 2,
+        finals_ai_calls: 2,
+        dry_run: true,
+        has_more: false,
+      },
+      "dry-run sweep_expired_ai_admissions must return bounded candidate counts",
+    );
+    const { rows: afterDryCounts } = await pg.query(`
+      select
+        (select count(*)::integer from study.finals_ai_admissions) as admissions,
+        (select count(*)::integer from study.finals_ai_active) as active,
+        (select count(*)::integer from study.finals_ai_rate_counters) as rates,
+        (select count(*)::integer from study.finals_ai_calls) as calls,
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'anon-global') as anon_counter,
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'global') as global_counter
+    `);
+    assert.deepEqual(
+      afterDryCounts[0],
+      { admissions: 4, active: 12, rates: 4, calls: 5, anon_counter: 5, global_counter: 6 },
+      "dry-run sweep_expired_ai_admissions must perform zero mutations",
+    );
+
+    // 9b. First live batch deletes all expired counter-scoped leases, reconciles counters,
+    // and deletes at most p_batch_size (2) rows from each bounded table.
+    const { rows: sweepBatch1 } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, false, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      sweepBatch1[0].out,
+      {
+        finals_ai_admissions: 2,
+        finals_ai_active: 7, // all 5 counter-scoped + 2 non-counter
+        finals_ai_rate_counters: 2,
+        finals_ai_calls: 2,
+        dry_run: false,
+        has_more: true,
+      },
+      "first live sweep batch must reconcile counter scopes in full and bound non-counter tables",
+    );
+    const { rows: countersAfterSweep } = await pg.query(
+      "select scope_key, active_count::integer from study.finals_ai_active_counters order by scope_key",
+    );
+    assert.deepEqual(
+      countersAfterSweep.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 1], ["global", 2]],
+      "sweep_expired_ai_admissions must reconcile active_count to exact live row counts",
+    );
+
+    // 9c. Subsequent release_ai_call for an already-swept call_id deletes 0 rows and does not underflow.
+    await pg.query("select public.release_ai_call($1)", ["exp-g-1"]);
+    await pg.query("select public.release_ai_call($1)", ["exp-ag-1"]);
+    const { rows: countersAfterLateRelease } = await pg.query(
+      "select scope_key, active_count::integer from study.finals_ai_active_counters order by scope_key",
+    );
+    assert.deepEqual(
+      countersAfterLateRelease.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 1], ["global", 2]],
+      "release_ai_call for already-swept call_id must not underflow active_count",
+    );
+
+    // 9d. Second live batch drains the remaining expired rows and sets has_more = false.
+    const { rows: sweepBatch2 } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, false, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      sweepBatch2[0].out,
+      {
+        finals_ai_admissions: 1,
+        finals_ai_active: 1,
+        finals_ai_rate_counters: 1,
+        finals_ai_calls: 1,
+        dry_run: false,
+        has_more: false,
+      },
+      "second live sweep batch must drain remaining expired rows and signal completion",
+    );
+    const { rows: remainingAfterSweep } = await pg.query(`
+      select
+        (select count(*)::integer from study.finals_ai_admissions) as admissions,
+        (select count(*)::integer from study.finals_ai_active) as active,
+        (select count(*)::integer from study.finals_ai_rate_counters) as rates,
+        (select array_agg(id order by id) from study.finals_ai_calls) as call_ids
+    `);
+    assert.deepEqual(
+      remainingAfterSweep[0],
+      { admissions: 1, active: 4, rates: 1, call_ids: ["call-boundary", "call-recent"] },
+      "sweep_expired_ai_admissions must preserve live rows and 30-day boundary/recent calls",
+    );
+
+    // 10. Apply migration 0019 (twice for idempotency) and verify scoped study_batch locks,
+    //     zero references to global lock 290010, admit_rate_scopes, and refund_rate_scopes.
+    await pg.exec(migration0019Sql);
+    await pg.exec(migration0019Sql);
     await pg.exec("set search_path = study");
 
     // Live regression check: public.study_batch(jsonb, text[]) must not reference 290010,
@@ -996,19 +1186,19 @@ if (!PGlite) {
       ["public.study_batch(jsonb,text[])"],
       "public.study_batch must have only the (jsonb, text[]) overload with default null",
     );
-    const { rows: batch0014DefRows } = await pg.query(
+    const { rows: batch0019DefRows } = await pg.query(
       "select pg_get_functiondef('public.study_batch(jsonb,text[])'::regprocedure) as def",
     );
     assert.ok(
-      !batch0014DefRows[0].def.includes("290010"),
+      !batch0019DefRows[0].def.includes("290010"),
       "live public.study_batch must not contain global lock 290010",
     );
     assert.ok(
-      batch0014DefRows[0].def.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+      batch0019DefRows[0].def.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
       "live public.study_batch must use hashtextextended scoped advisory locks",
     );
 
-    // Verify execute privileges on 0014 RPCs are strictly service_role only.
+    // Verify execute privileges on 0019 RPCs are strictly service_role only.
     const { rows: rpcPrivRows } = await pg.query(`
       select
         has_function_privilege('service_role', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as svc_admit_rate,
@@ -1228,7 +1418,7 @@ if (!PGlite) {
     );
 
     console.log(
-      `Verified ${classifierCases.length} study_batch scanner cases, scoped study_batch locks (zero 290010), admit_ai_call, release_ai_call, admit_rate_scopes, refund_rate_scopes, and AiOverview SQL against PGlite.`,
+      `Verified ${classifierCases.length} study_batch scanner cases, scoped study_batch locks (zero 290010), admit_ai_call, release_ai_call, sweep_expired_ai_admissions, admit_rate_scopes, refund_rate_scopes, and AiOverview SQL against PGlite.`,
     );
     console.log(
       `20-user burst benchmark (ms) — baseline study_batch: total=${baselineTotalMs.toFixed(2)} p50=${percentile(baselineLatencies, 50).toFixed(2)} p95=${percentile(baselineLatencies, 95).toFixed(2)} max=${percentile(baselineLatencies, 100).toFixed(2)} | ` +

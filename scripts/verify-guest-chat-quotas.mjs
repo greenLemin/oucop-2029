@@ -2298,12 +2298,22 @@ try {
       "retrying completion on an already-complete tutor-account upload must stay idempotent",
     );
 
-    // Completion-time quota re-check rejects with 429, releases the lease, and leaves no completed R2 object
+    // Completion-time quota re-check rejects with 429 and cleans up R2, shards, chunks, parts, attachment, and session
     const quotaTutorMpStart = await tutorMpStart("tutor-quota-race.pdf");
     assert.equal(quotaTutorMpStart.status, 200);
     const tutorQuotaRaceId = (await quotaTutorMpStart.json()).attachment.id;
     tutorTestAttachmentIds.push(tutorQuotaRaceId);
+    const tutorQuotaRaceKey = sqlite
+      .prepare("SELECT object_key FROM chat_attachments WHERE id=?")
+      .get(tutorQuotaRaceId).object_key;
     assert.equal((await tutorMpPartPut(tutorQuotaRaceId)).status, 200);
+    const tutorQuotaShardKey = `${tutorQuotaRaceKey}/vectors/qwen/0`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_vector_shards (attachment_id,model,ordinal,object_key) VALUES (?,?,?,?)",
+      )
+      .run(tutorQuotaRaceId, "qwen", 0, tutorQuotaShardKey);
+    await tutorR2Bucket.put(tutorQuotaShardKey, "shard");
     const tutorOwnerId = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(pkStudentThread).owner_id;
     const tutorFillId = crypto.randomUUID();
     sqlite
@@ -2326,21 +2336,226 @@ try {
       429,
       "completing a tutor-account multipart upload when quota is full must return 429",
     );
-    const tutorQuotaRaceRow = sqlite
-      .prepare(
-        "SELECT a.status, a.object_key, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.id=?",
-      )
-      .get(tutorQuotaRaceId);
-    assert.equal(tutorQuotaRaceRow.status, "uploading", "quota-blocked tutor-account completion must keep uploading status");
-    assert.equal(tutorQuotaRaceRow.state, "open", "quota-blocked tutor-account completion must release its lease");
     assert.equal(
-      await tutorR2Bucket.head(tutorQuotaRaceRow.object_key),
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(tutorQuotaRaceId).c,
+      0,
+      "quota-blocked tutor-account completion must delete the attachment row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_sessions WHERE attachment_id=?").get(tutorQuotaRaceId).c,
+      0,
+      "quota-blocked tutor-account completion must delete the upload session row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(tutorQuotaRaceId).c,
+      0,
+      "quota-blocked tutor-account completion must delete uploaded parts",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachment_chunks WHERE attachment_id=?").get(tutorQuotaRaceId).c,
+      0,
+      "quota-blocked tutor-account completion must delete attachment chunks",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_vector_shards WHERE attachment_id=?").get(tutorQuotaRaceId).c,
+      0,
+      "quota-blocked tutor-account completion must delete vector shard rows",
+    );
+    assert.equal(
+      await tutorR2Bucket.head(tutorQuotaRaceKey),
       null,
       "quota-blocked tutor-account completion must not leave a completed R2 object",
     );
+    assert.equal(
+      await tutorR2Bucket.head(tutorQuotaShardKey),
+      null,
+      "quota-blocked tutor-account completion must delete vector shard objects in R2",
+    );
+    sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(tutorFillId);
+
+    // indexTextAttachment 429 rejection for tutor-account cleans up completed R2 object and all DB rows
+    const tutorChunkFillId = crypto.randomUUID();
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,0,?,'{}')",
+      )
+      .run(tutorChunkFillId, directPdfId, "z".repeat(4500));
+    const tutorIndexStart = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ name: "tutor-index-429.txt", mimeType: "text/plain", size: 1000 }),
+      },
+    );
+    assert.equal(tutorIndexStart.status, 200);
+    const tutorIndexRaceId = (await tutorIndexStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorIndexRaceId);
+    const tutorIndexRaceKey = sqlite
+      .prepare("SELECT object_key FROM chat_attachments WHERE id=?")
+      .get(tutorIndexRaceId).object_key;
+    const tutorIndexPart = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/${tutorIndexRaceId}/parts/1`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "1000",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": tutorMpIp,
+        },
+        body: "t".repeat(1000),
+      },
+    );
+    assert.equal(tutorIndexPart.status, 200);
+    const tutorIndexShardKey = `${tutorIndexRaceKey}/vectors/qwen/0`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_vector_shards (attachment_id,model,ordinal,object_key) VALUES (?,?,?,?)",
+      )
+      .run(tutorIndexRaceId, "qwen", 0, tutorIndexShardKey);
+    await tutorR2Bucket.put(tutorIndexShardKey, "shard");
+    const indexBlockedTutorComplete = await tutorMpComplete(tutorIndexRaceId);
+    assert.equal(
+      indexBlockedTutorComplete.status,
+      429,
+      "tutor-account multipart completion hitting chunk quota in indexTextAttachment must return 429",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(tutorIndexRaceId).c,
+      0,
+      "indexTextAttachment 429 must delete tutor-account attachment row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_sessions WHERE attachment_id=?").get(tutorIndexRaceId).c,
+      0,
+      "indexTextAttachment 429 must delete tutor-account upload session row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(tutorIndexRaceId).c,
+      0,
+      "indexTextAttachment 429 must delete tutor-account upload parts",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachment_chunks WHERE attachment_id=?").get(tutorIndexRaceId).c,
+      0,
+      "indexTextAttachment 429 must delete tutor-account attachment chunks",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_vector_shards WHERE attachment_id=?").get(tutorIndexRaceId).c,
+      0,
+      "indexTextAttachment 429 must delete tutor-account vector shards",
+    );
+    assert.equal(
+      await tutorR2Bucket.head(tutorIndexRaceKey),
+      null,
+      "indexTextAttachment 429 must delete the completed tutor-account R2 object",
+    );
+    assert.equal(
+      await tutorR2Bucket.head(tutorIndexShardKey),
+      null,
+      "indexTextAttachment 429 must delete tutor-account vector shard object in R2",
+    );
+    sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE id=?").run(tutorChunkFillId);
+
+    // transitionAttachmentStatus 429 rejection for tutor-account cleans up completed R2 object, shards, chunks, parts, attachment, and session
+    const tutorTransitionStart = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ name: "tutor-transition-429.txt", mimeType: "text/plain", size: 5 }),
+      },
+    );
+    assert.equal(tutorTransitionStart.status, 200);
+    const tutorTransitionRaceId = (await tutorTransitionStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorTransitionRaceId);
+    const tutorTransitionRaceKey = sqlite
+      .prepare("SELECT object_key FROM chat_attachments WHERE id=?")
+      .get(tutorTransitionRaceId).object_key;
+    const tutorTransitionPart = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/${tutorTransitionRaceId}/parts/1`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "5",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": tutorMpIp,
+        },
+        body: "hello",
+      },
+    );
+    assert.equal(tutorTransitionPart.status, 200);
+    const tutorTransitionShardKey = `${tutorTransitionRaceKey}/vectors/qwen/0`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_vector_shards (attachment_id,model,ordinal,object_key) VALUES (?,?,?,?)",
+      )
+      .run(tutorTransitionRaceId, "qwen", 0, tutorTransitionShardKey);
+    await tutorR2Bucket.put(tutorTransitionShardKey, "shard");
+    const tutorTriggerFillId = crypto.randomUUID();
+    sqlite.exec(`
+      CREATE TRIGGER tutor_quota_race_after_chunk
+      AFTER INSERT ON chat_attachment_chunks
+      WHEN NEW.attachment_id = '${tutorTransitionRaceId}'
+      BEGIN
+        INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at)
+        VALUES ('${tutorTriggerFillId}','${pkStudentThread}','${tutorOwnerId}','tutor-trigger-fill.pdf','application/pdf',${3 * 1024 * 1024},'tutor-chat/fill/${tutorTriggerFillId}','uploaded',NULL,${Date.now()});
+      END;
+    `);
+    const transitionBlockedTutorComplete = await tutorMpComplete(tutorTransitionRaceId);
+    sqlite.exec("DROP TRIGGER IF EXISTS tutor_quota_race_after_chunk");
+    assert.equal(
+      transitionBlockedTutorComplete.status,
+      429,
+      "quota fill during tutor-account completion must make transitionAttachmentStatus reject with 429",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(tutorTriggerFillId).c,
+      1,
+      "tutor quota race trigger must have inserted the competing attachment",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(tutorTransitionRaceId).c,
+      0,
+      "transitionAttachmentStatus 429 must delete tutor-account attachment row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_sessions WHERE attachment_id=?").get(tutorTransitionRaceId).c,
+      0,
+      "transitionAttachmentStatus 429 must delete tutor-account upload session row",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(tutorTransitionRaceId).c,
+      0,
+      "transitionAttachmentStatus 429 must delete tutor-account upload parts",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachment_chunks WHERE attachment_id=?").get(tutorTransitionRaceId).c,
+      0,
+      "transitionAttachmentStatus 429 must delete tutor-account attachment chunks",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_vector_shards WHERE attachment_id=?").get(tutorTransitionRaceId).c,
+      0,
+      "transitionAttachmentStatus 429 must delete tutor-account vector shards",
+    );
+    assert.equal(
+      await tutorR2Bucket.head(tutorTransitionRaceKey),
+      null,
+      "transitionAttachmentStatus 429 must delete the completed tutor-account R2 object",
+    );
+    assert.equal(
+      await tutorR2Bucket.head(tutorTransitionShardKey),
+      null,
+      "transitionAttachmentStatus 429 must delete tutor-account vector shard object in R2",
+    );
+    sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(tutorTriggerFillId);
 
     // Remove test rows so later tutor-account chunk/import assertions see the original quota state
-    sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(tutorFillId);
     for (const attachmentId of tutorTestAttachmentIds) {
       sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(attachmentId);
       sqlite.prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").run(attachmentId);

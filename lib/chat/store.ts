@@ -247,7 +247,7 @@ export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',?) OR m.search @@ websearch_to_tsquery('simple',?))))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -461,44 +461,6 @@ export async function deleteThread(owner: string, id: string) {
       });
     }
   }
-}
-
-export async function branchHistory(
-  thread: string,
-  headId: string | null,
-  limit = 3000,
-  maxBytes = 11_000_000,
-): Promise<Turn[]> {
-  const messages: Turn[] = [];
-  let cursor = headId;
-  let bytes = 0;
-  while (cursor && messages.length < limit) {
-    const page = await db()
-      .prepare(
-        `WITH RECURSIVE branch(id,parent_id,depth) AS (
-      SELECT id,parent_id,0 FROM chat_messages WHERE thread_id=? AND id=?
-      UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
-        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
-      SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
-        m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
-      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
-      )
-      .bind(thread, cursor, thread)
-      .all<Turn & { studyText?: string }>();
-    if (!page.results.length) break;
-    for (const { studyText, ...turn } of page.results) {
-      if (turn.role === "user" && studyText) {
-        turn.text = "Here is the specific material I am asking about:\n" + studyText +
-          "\n\nMy request about this exact material:\n" + turn.text;
-      }
-      bytes += turn.text.length * 2;
-      if (bytes > maxBytes && messages.length) return messages.reverse();
-      messages.push(turn);
-      if (messages.length === limit) return messages.reverse();
-    }
-    cursor = page.results.at(-1)?.parentId ?? null;
-  }
-  return messages.reverse();
 }
 
 function branchHistoryStatement(thread: string, cursor: string) {
@@ -1747,32 +1709,6 @@ export async function gradeQuiz(
     .bind(quizId, owner)
     .first<string>("payload");
   return saved ? JSON.parse(saved) : attempt;
-}
-
-export async function missedQuestions(
-  owner: string,
-  thread: string,
-  quizId: string,
-) {
-  const row = await db()
-    .prepare(
-      `SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes q
-    JOIN chat_quiz_attempts a ON a.quiz_id=q.id AND a.owner_id=q.owner_id WHERE q.id=? AND q.owner_id=? AND q.thread_id=?`,
-    )
-    .bind(quizId, owner, thread)
-    .first<{ quiz: string; attempt: string }>();
-  if (!row)
-    throw new FinalsError("Complete this quiz before asking for a drill.");
-  const quiz = JSON.parse(row.quiz) as Quiz;
-  const results = JSON.parse(row.attempt).results as {
-    id: string;
-    correct: boolean;
-  }[];
-  return quiz.questions
-    .filter(({ id }) =>
-      results.some((result) => result.id === id && !result.correct),
-    )
-    .map(({ prompt, rationale }) => ({ prompt, rationale }));
 }
 
 export async function getMessage(thread: string, id: string) {

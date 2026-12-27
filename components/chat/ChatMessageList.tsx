@@ -532,7 +532,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                     })}
                   </div>
                   {result && (
-                    <p
+                    <div
                       className={
                         "chat-quiz-rationale " +
                         (result.correct ? "is-correct" : "is-wrong")
@@ -591,7 +591,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           </details>
                         );
                       })()}
-                    </p>
+                    </div>
                   )}
                 </fieldset>
               );

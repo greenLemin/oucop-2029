@@ -8,6 +8,8 @@ const { applyQuestionCorrections, originalRevision } = await import("../lib/fina
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
 import { canonicalJson, stableUuidV5 } from "../lib/finals/guest-import-utils";
+import { buildLegacyAttemptMigrationStatements } from "../lib/finals/guest-legacy-migration";
+import type { Statement } from "../db";
 import type { AttemptState, Question } from "../lib/finals/types";
 
 const record = {
@@ -165,5 +167,164 @@ assert.equal(isSameGuestDrill({ ...drillRow, title: "Different Drill" }, drillRe
   "isSameGuestDrill must reject mismatched title");
 assert.equal(isSameGuestDrill({ ...drillRow, state: JSON.stringify({ ...reorderedStoredState, flags: [] }) }, drillRecord, drillState, drillTargetId), false,
   "isSameGuestDrill must reject changed flags");
+
+// Snapshot normalization: ignore correction-mutable fields (answer, rationale, sources) while keeping structural fields strict.
+const mcSnapshotQuestion: Question = {
+  id: "q1",
+  number: 1,
+  stem: "Which parameter governs steady-state concentration?",
+  options: ["Clearance", "Volume of distribution", "Bioavailability", "Half-life"],
+  answer: "A",
+  rationale: "Initial rationale",
+  objectiveIds: ["obj-1"],
+  sources: [{ documentId: "doc-1", page: 1, label: "Slide 1" }],
+};
+const calcSnapshotQuestion: Question = {
+  id: "custom-00000000-0000-4000-8000-000000000001",
+  number: 2,
+  stem: "Calculate AUC for steady-state concentration 16 mg/L.",
+  options: [],
+  fields: [{ id: "result", label: "AUC", unit: "mg*h/L", expected: "384.0" }],
+  rationale: "AUC = Css * 24",
+  objectiveIds: ["obj-2"],
+  sources: [{ documentId: "doc-2", page: 2, label: "Formula 2" }],
+  calculationSource: { templateId: "vancomycin-continuous-auc", inputs: { steadyConc: 16 } },
+};
+const snapshotDrillState: AttemptState = {
+  ...drillState,
+  questionIds: [mcSnapshotQuestion.id, calcSnapshotQuestion.id],
+  answers: { [mcSnapshotQuestion.id]: "B", [calcSnapshotQuestion.id]: { result: "384.0" } },
+  flags: [],
+  checked: [mcSnapshotQuestion.id],
+  requiredFields: { [mcSnapshotQuestion.id]: [], [calcSnapshotQuestion.id]: ["result"] },
+  snapshot: [mcSnapshotQuestion, calcSnapshotQuestion],
+  gradingRevisions: undefined,
+};
+const snapshotDrillRow: StoredGuestDrill = {
+  ...drillRow,
+  state: JSON.stringify(snapshotDrillState),
+};
+const correctedSnapshotState: AttemptState = {
+  ...snapshotDrillState,
+  snapshot: [
+    {
+      ...mcSnapshotQuestion,
+      answer: "B",
+      rationale: "Corrected rationale after review",
+      sources: [{ documentId: "doc-1", page: 4, label: "Updated Slide 4" }],
+    },
+    calcSnapshotQuestion,
+  ],
+  gradingRevisions: { [mcSnapshotQuestion.id]: "corr-rev-2" },
+};
+assert.equal(isSameGuestDrill(snapshotDrillRow, drillRecord, correctedSnapshotState, drillTargetId), true,
+  "isSameGuestDrill must ignore answer, rationale, and sources changes inside snapshot");
+assert.equal(
+  isSameGuestDrill(
+    snapshotDrillRow,
+    drillRecord,
+    {
+      ...snapshotDrillState,
+      snapshot: [
+        mcSnapshotQuestion,
+        { ...calcSnapshotQuestion, calculationSource: { templateId: "vancomycin-continuous-auc", inputs: { steadyConc: 20 } } },
+      ],
+    },
+    drillTargetId,
+  ),
+  false,
+  "isSameGuestDrill must reject altered calculationSource inputs in snapshot",
+);
+assert.equal(
+  isSameGuestDrill(
+    snapshotDrillRow,
+    drillRecord,
+    {
+      ...snapshotDrillState,
+      snapshot: [
+        mcSnapshotQuestion,
+        { ...calcSnapshotQuestion, fields: [{ id: "result", label: "AUC", unit: "mg*h/L", expected: "480.0" }] },
+      ],
+    },
+    drillTargetId,
+  ),
+  false,
+  "isSameGuestDrill must reject altered fields in snapshot",
+);
+assert.equal(
+  isSameGuestDrill(snapshotDrillRow, drillRecord, { ...snapshotDrillState, snapshot: undefined }, drillTargetId),
+  false,
+  "isSameGuestDrill must reject missing snapshot when stored row has snapshot",
+);
+
+// Shared server-only legacy migration SQL helper: guards and bind order for submitted and open attempts
+const recordedStatements: Array<{ sql: string; values: unknown[] }> = [];
+const mockDatabase = {
+  prepare(sql: string) {
+    return {
+      bind(...values: unknown[]) {
+        const entry = { sql, values };
+        recordedStatements.push(entry);
+        return entry as unknown as Statement;
+      },
+    } as unknown as Statement;
+  },
+};
+
+const submittedStatements = buildLegacyAttemptMigrationStatements(mockDatabase, {
+  userId: "alice",
+  course: "pharmacokinetics",
+  legacyId: "legacy-1",
+  targetId: "target-1",
+  legacyRevision: 2,
+  legacyState: "{\"legacy\":true}",
+  legacySubmittedAt: 5_000,
+  recordSubmittedAt: 5_000,
+  score: 14,
+  serializedState: "{\"next\":true}",
+});
+assert.equal(submittedStatements.length, 3);
+assert.equal(recordedStatements.length, 3);
+assert.match(recordedStatements[0].sql, /review_synced=CASE WHEN review_synced=1 THEN 1 ELSE \? END/);
+assert.match(recordedStatements[0].sql, /submitted_at=\?/);
+assert.deepEqual(recordedStatements[0].values, [
+  "target-1", 14, "{\"next\":true}", 2, "legacy-1", "alice", "pharmacokinetics", 2, "{\"legacy\":true}", 5_000, "target-1",
+]);
+assert.match(recordedStatements[1].sql, /SET attempt_id=\?/);
+assert.match(recordedStatements[1].sql, /submitted_at=\? AND score=\?/);
+assert.match(recordedStatements[1].sql, /NOT EXISTS \(SELECT 1 FROM finals_attempts WHERE id=\? AND user_id=\? AND course=\?\)/);
+assert.deepEqual(recordedStatements[1].values, [
+  "target-1", "alice", "pharmacokinetics", "legacy-1",
+  "target-1", "alice", "pharmacokinetics", 3, "{\"next\":true}", 5_000, 14,
+  "legacy-1", "alice", "pharmacokinetics",
+]);
+assert.match(recordedStatements[2].sql, /SET last_submission_id=\?/);
+assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
+
+recordedStatements.length = 0;
+const openStatements = buildLegacyAttemptMigrationStatements(mockDatabase, {
+  userId: "alice",
+  course: "pharmacokinetics",
+  legacyId: "legacy-open",
+  targetId: "target-open",
+  legacyRevision: 0,
+  legacyState: "{\"open\":true}",
+  legacySubmittedAt: null,
+  recordSubmittedAt: null,
+  score: null,
+  serializedState: "{\"openNext\":true}",
+});
+assert.equal(openStatements.length, 3);
+assert.match(recordedStatements[0].sql, /submitted_at IS NULL/);
+assert.deepEqual(recordedStatements[0].values, [
+  "target-open", null, "{\"openNext\":true}", 0, "legacy-open", "alice", "pharmacokinetics", 0, "{\"open\":true}", "target-open",
+]);
+assert.match(recordedStatements[1].sql, /submitted_at IS NULL AND score IS NULL/);
+assert.deepEqual(recordedStatements[1].values, [
+  "target-open", "alice", "pharmacokinetics", "legacy-open",
+  "target-open", "alice", "pharmacokinetics", 1, "{\"openNext\":true}",
+  "legacy-open", "alice", "pharmacokinetics",
+]);
+assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
 
 console.log("Guest import idempotency, shared helper, and built-in repair checks passed.");

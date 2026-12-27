@@ -421,19 +421,3 @@ export function saveRunQuotaSql(
   args.push(incomingChars, policy.maxGlobalTranscriptChars);
   return { sql: clauses.join(" AND "), args };
 }
-
-export function guestBeginRunQuotaSql(
-  owner: string,
-  incomingMessages: number,
-  incomingChars: number,
-): QuotaSql {
-  return beginRunQuotaSql("guest", owner, incomingMessages, incomingChars);
-}
-
-export function guestSaveRunQuotaSql(
-  owner: string,
-  incomingChars: number,
-  excludeMessageId: string,
-): QuotaSql {
-  return saveRunQuotaSql("guest", owner, incomingChars, excludeMessageId);
-}

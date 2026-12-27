@@ -149,7 +149,8 @@ async function transitionAttachmentStatus(
   return Boolean(result?.meta.changes);
 }
 
-async function cleanupRejectedGuestCompletion(
+async function cleanupRejectedCompletion(
+  tier: "guest" | "tutor-account",
   id: string,
   user: string,
   objectKey: string,
@@ -168,7 +169,7 @@ async function cleanupRejectedGuestCompletion(
     .bind(id)
     .all<{ object_key: string }>();
   await db().batch([
-    guestQuotaLock("quota:guest-chat"),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
       .bind(id),
@@ -433,12 +434,9 @@ export async function completeMultipart(
       try {
         await assertCompletionQuota(policy.tier, id, user, r.size);
       } catch (error) {
-        if (
-          policy.tier === "guest" &&
-          error instanceof FinalsError &&
-          error.status === 429
-        ) {
-          await cleanupRejectedGuestCompletion(
+        if (error instanceof FinalsError && error.status === 429) {
+          await cleanupRejectedCompletion(
+            policy.tier,
             id,
             user,
             r.object_key,
@@ -464,12 +462,9 @@ export async function completeMultipart(
           : undefined,
       );
     } catch (error) {
-      if (
-        policy?.tier === "guest" &&
-        error instanceof FinalsError &&
-        error.status === 429
-      ) {
-        await cleanupRejectedGuestCompletion(
+      if (policy && error instanceof FinalsError && error.status === 429) {
+        await cleanupRejectedCompletion(
+          policy.tier,
           id,
           user,
           r.object_key,
@@ -488,23 +483,14 @@ export async function completeMultipart(
         status,
       );
       if (!transitioned) {
-        if (policy.tier === "guest") {
-          await cleanupRejectedGuestCompletion(
-            id,
-            user,
-            r.object_key,
-            r.upload_id,
-            token,
-          );
-        } else {
-          await bucket().delete(r.object_key).catch(() => {});
-          if (status === "ready")
-            await db()
-              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
-              .bind(id)
-              .run()
-              .catch(() => {});
-        }
+        await cleanupRejectedCompletion(
+          policy.tier,
+          id,
+          user,
+          r.object_key,
+          r.upload_id,
+          token,
+        );
         throw new FinalsError(quotaReachedMessage(policy.tier), 429);
       }
     }
