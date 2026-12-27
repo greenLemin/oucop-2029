@@ -21,7 +21,8 @@ type LoggedBatch = {
 };
 
 const rpcLog: LoggedBatch[] = [];
-let failVersionsQueryOnce = false;
+let failVersionsQueryOnce: { code: string; message: string } | null = null;
+let failLauncherReadinessOnce = false;
 const pg = new PGlite();
 
 const studyMigration = await readFile(
@@ -53,9 +54,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       queries: body.statements.map((s) => s.query),
     });
     if (failVersionsQueryOnce && body.statements.some((s) => s.query.includes("PARTITION BY version"))) {
-      failVersionsQueryOnce = false;
+      const failure = failVersionsQueryOnce;
+      failVersionsQueryOnce = null;
       return new Response(
-        JSON.stringify({ code: "42P01", message: "simulated versions query failure" }),
+        JSON.stringify(failure),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (failLauncherReadinessOnce && body.statements.some((s) => s.query.includes("GROUP BY course"))) {
+      failLauncherReadinessOnce = false;
+      return new Response(
+        JSON.stringify({ code: "57014", message: "simulated readiness query failure" }),
         { status: 400, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -408,11 +417,29 @@ try {
     assert.equal(readiness.result[course]?.due, 1);
     assert.deepEqual(summaryRun.result.readiness, readiness.result);
 
-    // Edge case 3: latestCoursePractice error isolation on versions query failure
-    failVersionsQueryOnce = true;
+    // Edge case 2b: launcherSummary preserves resume/recent when readiness statements fail
+    failLauncherReadinessOnce = true;
+    const degradedSummary = await measure(() => api.launcherSummary(user));
+    assert.equal(degradedSummary.result.resume?.attempt.id, openId, "readiness failure preserves resume panel");
+    assert.equal(degradedSummary.result.recent?.id, lr?.id, "readiness failure preserves recent panel");
+    assert.deepEqual(degradedSummary.result.readiness, {}, "readiness panel degrades to empty on statement failure");
+    assert.equal(degradedSummary.studyBatches.length, 2, "launcherSummary retries only core panels after readiness batch failure");
+
+    // Edge case 3: latestCoursePractice error isolation on versions schema failure
+    failVersionsQueryOnce = { code: "42703", message: 'column "rank" does not exist' };
     const fallbackCourseSsr = await measure(() => api.latestCoursePractice(scope));
     assert.equal(fallbackCourseSsr.result.open?.id, openId);
-    assert.deepEqual(fallbackCourseSsr.result.versions, [], "versions query failure degrades to empty versions array");
+    assert.deepEqual(fallbackCourseSsr.result.versions, [], "versions query schema failure degrades to empty versions array");
+    assert.equal(fallbackCourseSsr.studyBatches.length, 2, "versions schema failure falls back once to core statements");
+
+    // Edge case 3a: transient/non-schema study_batch failures propagate without a duplicate core retry
+    failVersionsQueryOnce = { code: "57014", message: "canceling statement due to statement timeout" };
+    await assert.rejects(
+      () => measure(() => api.latestCoursePractice(scope)),
+      (error: unknown) => error instanceof Error && /statement timeout/.test(error.message),
+      "transient batch failure must propagate instead of retrying core statements",
+    );
+    assert.equal(rpcLog.filter((entry) => entry.kind === "study_batch").length, 1, "transient batch failure does not double-fetch core statements");
 
     // Edge case 3b: latestCoursePractice finalizes expired attempt and returns expired summary
     const expCourseUser = "user-course-expired";

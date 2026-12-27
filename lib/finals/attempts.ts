@@ -348,6 +348,18 @@ function latestCoursePracticeVersionsStatement(scope: Scope, now = Date.now()) {
   return db().prepare(LATEST_COURSE_PRACTICE_VERSIONS_SQL).bind(scope.user, scope.course, now);
 }
 
+const VERSIONS_QUERY_ERROR_CODES = new Set(["42P01", "42703", "42883", "42601"]);
+
+function isVersionsQueryUnsupported(error: unknown): boolean {
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? String((error as { code?: unknown }).code ?? "")
+      : "";
+  if (VERSIONS_QUERY_ERROR_CODES.has(code)) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(?:relation|column|function|operator|type)\b.*\bdoes not exist\b|\bsyntax error\b|could not find a function/i.test(message);
+}
+
 async function fetchCoursePracticeSnapshot(scope: Scope, includeExpired: boolean) {
   const now = Date.now();
   const coreStatements = [
@@ -369,9 +381,14 @@ async function fetchCoursePracticeSnapshot(scope: Scope, includeExpired: boolean
       versions: results[offset + 2].results as unknown as VersionActivity[],
     };
   } catch (error) {
+    if (!isVersionsQueryUnsupported(error)) throw error;
     console.error("latest_course_practice_versions_error", {
       course: scope.course,
-      message: error instanceof Error ? error.message : String(error),
+      code:
+        error && typeof error === "object" && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined,
+      name: error instanceof Error ? error.name : typeof error,
     });
     const results = await db().batch(coreStatements);
     const offset = includeExpired ? 1 : 0;
@@ -472,21 +489,52 @@ export async function launcherSummary(user: string) {
     };
   }
   const now = Date.now();
-  const [practiceRes, resultRes, dueRes, latestRes] = await db().batch([
-    latestLauncherPracticeStatement(user, ids, now),
-    latestLauncherResultStatement(user, ids),
-    launcherDueReviewStatement(user, ids, now),
-    launcherLatestScoresStatement(user, ids),
-  ]);
-  const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
-  const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
-  const dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
-  const latestRows = latestRes.results as unknown as { course: string; score: number | string; state: string }[];
-  return {
-    resume: await formatLauncherPractice(practiceRow),
-    recent,
-    readiness: formatLauncherReadiness(dueRows, latestRows),
-  };
+  try {
+    const [practiceRes, resultRes, dueRes, latestRes] = await db().batch([
+      latestLauncherPracticeStatement(user, ids, now),
+      latestLauncherResultStatement(user, ids),
+      launcherDueReviewStatement(user, ids, now),
+      launcherLatestScoresStatement(user, ids),
+    ]);
+    const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
+    const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
+    const dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
+    const latestRows = latestRes.results as unknown as { course: string; score: number | string; state: string }[];
+    return {
+      resume: await formatLauncherPractice(practiceRow),
+      recent,
+      readiness: formatLauncherReadiness(dueRows, latestRows),
+    };
+  } catch (error) {
+    // Readiness statements should not blank resume/recent if they fail (or the
+    // combined batch rolls back). Retry the core launcher panels without readiness.
+    console.error("launcher_summary_readiness_fallback", {
+      code:
+        error && typeof error === "object" && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined,
+      name: error instanceof Error ? error.name : typeof error,
+    });
+    try {
+      const [practiceRes, resultRes] = await db().batch([
+        latestLauncherPracticeStatement(user, ids, now),
+        latestLauncherResultStatement(user, ids),
+      ]);
+      const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
+      const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
+      return {
+        resume: await formatLauncherPractice(practiceRow),
+        recent,
+        readiness: {} as Record<string, CourseReadiness>,
+      };
+    } catch {
+      return {
+        resume: null as Awaited<ReturnType<typeof formatLauncherPractice>>,
+        recent: null as { id: string; course: string; title: string } | null,
+        readiness: {} as Record<string, CourseReadiness>,
+      };
+    }
+  }
 }
 
 export async function latestLauncherResult(user: string) {
