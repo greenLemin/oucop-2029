@@ -13,6 +13,7 @@ import {
   UPLOAD_LEASE_MS,
   abortMultipartUploadIdempotent,
 } from "../r2-multipart-abort";
+import { encodeUploadLeaseToken } from "./upload-lease";
 export { UPLOAD_LEASE_MS };
 const PART = 8 * 1024 * 1024;
 type Upload = {
@@ -76,34 +77,34 @@ function attachmentCompletionQuotaSql(
   const policy = quotaPolicyForTier(tier)!;
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const active = activeGuestAttachmentSql("a");
-  const ownerMatch = ownerMatcherForTier(tier, user, "a.user_id");
+  const ownerMatch = ownerMatcherForTier(tier, user, "a");
   const args: unknown[] = [];
   const parts: string[] = [];
   const pushActive = () => args.push(cutoff, cutoff, cutoff);
   parts.push(
     `(SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) < ?`,
   );
-  args.push(ownerMatch.value, excludeId);
+  args.push(...ownerMatch.values, excludeId);
   pushActive();
   args.push(policy.maxFiles);
   parts.push(
     `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) + ? <= ?`,
   );
-  args.push(ownerMatch.value, excludeId);
+  args.push(...ownerMatch.values, excludeId);
   pushActive();
   args.push(size, policy.maxOwnerBytes);
   if (policy.maxGlobalFiles !== null) {
     parts.push(
-      `(SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) < ?`,
+      `(SELECT COUNT(*) FROM chat_attachments a WHERE a.quota_tier = ? AND a.id!=? AND ${active}) < ?`,
     );
-    args.push(policy.globalOwnerLike, excludeId);
+    args.push(policy.tier, excludeId);
     pushActive();
     args.push(policy.maxGlobalFiles);
   }
   parts.push(
-    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) + ? <= ?`,
+    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.quota_tier = ? AND a.id!=? AND ${active}) + ? <= ?`,
   );
-  args.push(policy.globalOwnerLike, excludeId);
+  args.push(policy.tier, excludeId);
   pushActive();
   args.push(size, policy.maxGlobalBytes);
   return { sql: parts.join(" AND "), args };
@@ -157,43 +158,89 @@ async function cleanupRejectedCompletion(
   token: string,
   tier: "guest" | "tutor-account" = "guest",
 ) {
+  const leaseToken = encodeUploadLeaseToken(token, objectKey);
   const claimed = await db()
     .prepare(
-      "UPDATE chat_upload_sessions SET state='deleting' WHERE attachment_id=? AND lease_token=? AND state='completing'",
+      "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND lease_token=? AND state='completing'",
     )
-    .bind(id, token)
+    .bind(leaseToken, Date.now(), id, token)
     .run();
   if (!claimed.meta.changes) return;
-  const shards = await db()
-    .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
-    .bind(id)
-    .all<{ object_key: string }>();
-  await db().batch([
-    guestQuotaLock(quotaLockScopeForTier(tier)),
-    db()
-      .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
-      .bind(id),
-    db().prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").bind(id),
-    db()
-      .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
-      .bind(id),
-    db()
+  let r2Keys: string[] = [];
+  try {
+    const shards = await db()
+      .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+      .bind(id)
+      .all<{ object_key: string }>();
+    r2Keys = [
+      ...new Set(
+        [objectKey, ...shards.results.map((shard) => shard.object_key)].filter(
+          Boolean,
+        ),
+      ),
+    ];
+    await db().batch([
+      guestQuotaLock(quotaLockScopeForTier(tier)),
+      db()
+        .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
+        .bind(id),
+      db().prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").bind(id),
+      db()
+        .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+        .bind(id),
+      db()
+        .prepare(
+          `DELETE FROM chat_attachments
+           WHERE id=? AND user_id=? AND status='uploading'
+             AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id AND s.lease_token=?)`,
+        )
+        .bind(id, user, leaseToken),
+    ]);
+  } catch (error) {
+    await db()
       .prepare(
-        `DELETE FROM chat_attachments
-         WHERE id=? AND user_id=? AND status='uploading'
-           AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id AND s.lease_token=?)`,
+        "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
       )
-      .bind(id, user, token),
-    db()
+      .bind(id, leaseToken)
+      .run();
+    throw error;
+  }
+  if (uploadId) {
+    try {
+      await abortMultipartUploadIfExists(objectKey, uploadId);
+      await db()
+        .prepare(
+          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+        )
+        .bind(id, leaseToken)
+        .run();
+    } catch (error) {
+      console.warn("chat_upload_rejected_multipart_abort_failed", {
+        attachmentId: id,
+        objectKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } else {
+    await db()
       .prepare(
         "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
       )
-      .bind(id, token),
-  ]);
-  for (const shard of shards.results)
-    await bucket().delete(shard.object_key).catch(() => {});
-  await bucket().delete(objectKey).catch(() => {});
-  await abortMultipartUploadIfExists(objectKey, uploadId).catch(() => {});
+      .bind(id, leaseToken)
+      .run();
+  }
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    try {
+      await bucket().delete(chunk);
+    } catch (error) {
+      console.warn("chat_upload_rejected_r2_delete_failed", {
+        attachmentId: id,
+        count: chunk.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 }
 
 export async function abortMultipartUploadIfExists(
