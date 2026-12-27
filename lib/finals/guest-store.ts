@@ -1,6 +1,7 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
 import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
+import type { DrillQuestionProgress } from "./drill-pool";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
@@ -980,16 +981,46 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
     }
   }
   const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);
+  const activeFlags = resolvedFlags(submitted, flagOverrides);
+  const drillProgress = new Map<string, DrillQuestionProgress>();
+  const chronologicalSubmitted = [...submitted].sort(
+    (a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id),
+  );
+  for (const attempt of chronologicalSubmitted) {
+    const gradedAttempt = graded.get(attempt);
+    for (let index = 0; index < attempt.questions.length; index++) {
+      const question = attempt.questions[index];
+      const answered = attempt.answers[question.id] !== undefined;
+      const correct = gradedAttempt
+        ? gradedAttempt.correctFor(index, question)
+        : gradeAnswer(question, attempt.answers[question.id]);
+      const prior = drillProgress.get(question.id);
+      drillProgress.set(question.id, {
+        answered: Boolean(prior?.answered || answered),
+        missed: !correct,
+        flagged: activeFlags.has(question.id),
+      });
+    }
+  }
+  for (const qid of activeFlags) {
+    const prior = drillProgress.get(qid);
+    if (prior) {
+      prior.flagged = true;
+    } else {
+      drillProgress.set(qid, { answered: false, missed: false, flagged: true });
+    }
+  }
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
     review: computeGuestReviewItemsWithCache(
       reconciled,
-      resolvedFlags(submitted, flagOverrides),
+      activeFlags,
       Date.now(),
       flagOverrides,
       graded,
       unsureIds,
     ),
+    drillProgress,
     coverage: computeObjectiveCoverage(objectives, submitted, {
       correctFor: (attempt, index, question) => {
         const gradedAttempt = graded.get(attempt);
@@ -1078,8 +1109,16 @@ export async function startGuestAttempt(course: string, version: string, questio
   await transact("readwrite", (store) => store.add(item));
   return summary(item);
 }
-export async function startGuestDrill(course: string, title: string, questions: Question[], drillType: "catalog" | "calculation" = "catalog"): Promise<AttemptSummary> {
-  return startGuestSession(course, null, "drill", title, questions, "study", undefined, undefined, drillType);
+export async function startGuestDrill(
+  course: string,
+  title: string,
+  questions: Question[],
+  drillType: "catalog" | "calculation" = "catalog",
+  options?: { mode?: "exam" | "study"; minutes?: number },
+): Promise<AttemptSummary> {
+  const mode = options?.mode ?? "study";
+  const minutes = options?.minutes;
+  return startGuestSession(course, null, "drill", title, questions, mode, minutes, undefined, drillType);
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],

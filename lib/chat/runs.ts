@@ -4,7 +4,11 @@ import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
 import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
-import { settleCleanup, waitUntil } from "@/lib/worker-context";
+import {
+  runWithDetachedSupabaseContext,
+  settleCleanup,
+  waitUntil,
+} from "@/lib/worker-context";
 import { quotaPolicyForTier } from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration } from "./models";
@@ -855,26 +859,31 @@ async function startRunWithinBudget(
         };
         await emit("done", { message }).catch(() => {});
       }
-      await settleCleanup(signal.aborted ? writer.abort() : writer.close());
+      await settleCleanup(() =>
+        signal.aborted ? writer.abort() : writer.close(),
+      );
       writerClosed = true;
+      const embeddingAlias = registry.embedding?.alias;
       if (
-        registry.embedding?.alias &&
+        embeddingAlias &&
         context.semantic &&
         finalStatus === "complete" &&
         !completed.cancelled &&
         remainingSubrequests() >= INDEX_HISTORY_SUBREQUESTS
       ) {
         waitUntil(
-          indexHistory({
-            thread: threadId,
-            credential: registry.key,
-            alias: registry.embedding.alias,
-            turns: [
-              { id: run.userId, text: run.text },
-              { id: run.assistantId, text },
-            ],
-            signal: AbortSignal.timeout(INDEX_HISTORY_TIMEOUT_MS),
-          }).catch(() => {}),
+          runWithDetachedSupabaseContext(() =>
+            indexHistory({
+              thread: threadId,
+              credential: registry.key,
+              alias: embeddingAlias,
+              turns: [
+                { id: run.userId, text: run.text },
+                { id: run.assistantId, text },
+              ],
+              signal: AbortSignal.timeout(INDEX_HISTORY_TIMEOUT_MS),
+            }).catch(() => {}),
+          ),
         );
       }
     } catch (error) {
@@ -886,7 +895,7 @@ async function startRunWithinBudget(
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         finalizePartialCitations();
-        const saved = await settleCleanup(
+        const saved = await settleCleanup(() =>
           save(stopped ? "cancelled" : "interrupted"),
         );
         if (saved !== undefined) finalized = true;
@@ -896,7 +905,7 @@ async function startRunWithinBudget(
           status: failure instanceof ProviderError ? failure.status : undefined,
           kind: failure instanceof ProviderError ? failure.code : "interrupted",
         });
-        await settleCleanup(
+        await settleCleanup(() =>
           writer.write(
             encoder.encode(
               "event: error\ndata: " +
@@ -914,13 +923,13 @@ async function startRunWithinBudget(
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         finalizePartialCitations();
-        const saved = await settleCleanup(
+        const saved = await settleCleanup(() =>
           save(stopped ? "cancelled" : "interrupted"),
         );
         if (saved !== undefined) finalized = true;
       }
       if (!writerClosed) {
-        await settleCleanup(stopped ? writer.abort() : writer.close());
+        await settleCleanup(() => (stopped ? writer.abort() : writer.close()));
       }
     }
   })();

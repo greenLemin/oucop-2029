@@ -190,6 +190,7 @@ const studyDeskHtml = renderToStaticMarkup(
       save: () => true,
       remove: () => {},
       retry: () => {},
+      syncRevision: 0,
     },
   }),
 );
@@ -1356,6 +1357,7 @@ const studyDeskWithNotesHtml = renderToStaticMarkup(
       itemsById: new Map(),
       ready: true,
       status: "",
+      syncRevision: 0,
       save: () => true,
       remove: () => {},
       retry: () => {},

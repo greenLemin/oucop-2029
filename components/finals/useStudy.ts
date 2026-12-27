@@ -185,6 +185,7 @@ type CourseSyncResult={
   status:string;
   account:string|null;
   imported:number;
+  uploaded:number;
   rejected:number;
   conflicts:number;
   deferred:number;
@@ -245,7 +246,7 @@ async function sync(
     }
     if(r.status===404){
       const guestEntries=await list(guest,course);
-      if(!ready)return {status:"Sync delayed",account:null,imported:0,rejected:guestEntries.length,conflicts:0,deferred:0,errors:[],transientErrors:[]};
+      if(!ready)return {status:"Sync delayed",account:null,imported:0,uploaded:0,rejected:guestEntries.length,conflicts:0,deferred:0,errors:[],transientErrors:[]};
       throw new PermanentMergeError("Study sync is unavailable for this course.",404);
     }
     if(!r.ok){
@@ -263,7 +264,7 @@ async function sync(
     }
     if(!page.account){
       if(ready)ready(guest,visible(await list(guest,course)));
-      return {status:"Saved on this device",account:null,imported:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
+      return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
     }
     if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
     owner=page.account;
@@ -291,7 +292,7 @@ async function sync(
       pending.set(entry.item.id,{item:entry.item,fromGuest:false});
     }
   }
-  let imported=0,rejected=0,conflicts=0,deferred=0,hasFailure=false;
+  let imported=0,uploaded=0,rejected=0,conflicts=0,deferred=0,hasFailure=false;
   const errors:string[]=[],transientErrors:string[]=[];
   const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
     ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
@@ -389,7 +390,7 @@ async function sync(
       }
       const upserts:Entry[]=[];
       const guestDeletes:Entry[]=[];
-      let batchImported=0;
+      let batchImported=0,batchUploaded=0;
       for(let i=0;i<batch.length;i++){
         const entry=batch[i]!;
         const saved=savedList[i];
@@ -397,6 +398,7 @@ async function sync(
           upserts.push({key:key(owner,course,entry.item.id),owner,course,item:entry.item,pending:false});
           if(entry.guestEntry&&(entry.fromGuest||canonicalStudyItem(entry.item)===canonicalStudyItem(remapStudyItemHref(entry.guestEntry.item,idMap))))
             guestDeletes.push(entry.guestEntry);
+          batchUploaded++;
           if(entry.fromGuest)batchImported++;
         }else if(saved===0){
           hasFailure=true;
@@ -413,6 +415,7 @@ async function sync(
         if(removed>0)onGuestItemRemoved?.(removed);
       }
       imported+=batchImported;
+      uploaded+=batchUploaded;
     }else if(isPermanentHttpStatus(r.status)){
       if(batch.length>1){
         const mid=Math.floor(batch.length/2);
@@ -453,6 +456,7 @@ async function sync(
     status:hasFailure?"Saved locally · retry when online":"Synced",
     account:owner,
     imported,
+    uploaded,
     rejected,
     conflicts,
     deferred,
@@ -505,7 +509,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void,optio
   };
 }
 export function useStudy(course:string){
-  const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false);
+  const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItem>());
@@ -516,7 +520,10 @@ export function useStudy(course:string){
     void serialize(course,()=>sync(course,(account,values)=>{
       owner.current=account;setReady(true);
       if(dirty.current===revision)setItems(values);
-    })).then(result=>{if(revision===dirty.current)setStatus(result.status)}).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
+    })).then(result=>{
+      if(result.uploaded>0)setSyncRevision(count=>count+1);
+      if(revision===dirty.current)setStatus(result.status);
+    }).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
   },[course]);
   useEffect(()=>{
     const onGuestMerge=(event:Event)=>{
@@ -562,5 +569,5 @@ export function useStudy(course:string){
     for(const item of pending)saveRef.current(item);
   },[ready]);
   function remove(id:string){const item=itemsById.get(id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,itemsById,save,remove,status,ready,retry};
+  return {items,itemsById,save,remove,status,ready,retry,syncRevision};
 }

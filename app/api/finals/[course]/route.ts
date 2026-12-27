@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { database } from "@/db";
 import { findCourse, findDocument, isInactiveCourseStub } from "@/lib/finals/catalog";
-import { getAttempt, listAttempts, objectiveCoverage, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
+import { drillPoolSummary, getAttempt, listAttempts, objectiveCoverage, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
@@ -18,9 +18,11 @@ const version = z.string().regex(/^V[1-9][0-9]?$/);
 const topic = z.string().trim().min(1).max(115);
 const qid = z.string().min(1).max(100);
 const revision = z.number().int().nonnegative();
+const drillPoolFilter = z.enum(["all", "unused", "incorrect", "flagged"]);
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), id: uuid, mode: z.enum(["exam", "study"]), version: version.optional(),
-    focus: topic.optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
+    focus: topic.optional(), pool: drillPoolFilter.optional(), topics: z.array(topic).max(50).optional(),
+    count: z.number().int().min(1).max(40).optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
     reviewFilter: z.enum(["all", "missed", "flagged", "due", "unsure"]).optional(), calculationFocus: topic.optional(),
     minutes: z.number().int().min(1).max(240).optional(), batchSize: z.number().int().min(1).max(25).optional() }),
   z.object({ action: z.literal("save"), id: uuid, revision, finalSync: z.boolean().optional(), qid: qid.optional(), answer: z.union([z.enum(choices), z.record(z.string().min(1).max(40), z.string().max(140))]).optional(),
@@ -116,6 +118,7 @@ export function GET(request: Request, context: Context) {
         return json(await listAttempts(scope, offset));
       }
       case "review": return json(await reviewQueue(scope));
+      case "drill-pool": return json(await drillPoolSummary(scope));
       case "coverage": return json(await objectiveCoverage(scope));
       case "question-report": {
         const questionId = qid.safeParse(search.get("qid"));

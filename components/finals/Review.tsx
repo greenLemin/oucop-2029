@@ -133,14 +133,13 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     return () => window.clearTimeout(timer);
   }, [review, reviewError, reviewLoading]);
 
-  const lastStudyStatus = useRef(study.status);
+  const lastSyncRevision = useRef(study.syncRevision);
   useEffect(() => {
-    const previous = lastStudyStatus.current;
-    lastStudyStatus.current = study.status;
-    if (study.ready && study.status === "Synced" && previous !== "Synced") {
+    if (study.syncRevision > lastSyncRevision.current) {
+      lastSyncRevision.current = study.syncRevision;
       setReviewRetry((count) => count + 1);
     }
-  }, [study.ready, study.status]);
+  }, [study.syncRevision]);
 
   function refreshReview() {
     importPollCount.current = 0;
@@ -177,7 +176,6 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           dueCount: Math.max(0, current.dueCount + (isDue ? 1 : 0) - (wasDue ? 1 : 0)),
         };
       });
-      refreshReview();
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {

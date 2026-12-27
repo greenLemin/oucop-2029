@@ -17,6 +17,7 @@ import {
   isReviewItemLaunchableForFilter,
   mergeReviewItemsWithLocalConfidence,
 } from "../lib/finals/review-local";
+import { syncStudyCourse } from "../components/finals/useStudy";
 import type { StudyItem } from "../lib/finals/study-items";
 import type { Answer, CourseData, Document, Objective, Question, QuestionReview, ReviewItem } from "../lib/finals/types";
 
@@ -587,6 +588,7 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     status: "Synced",
     ready: true,
     retry: () => {},
+    syncRevision: 0,
   };
   const basePanelProps = {
     course: "pharmacokinetics",
@@ -699,8 +701,13 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   const reviewSource = readFileSync("components/finals/Review.tsx", "utf8");
   assert.match(
     reviewSource,
-    /study\.ready && study\.status === "Synced" && previous !== "Synced"[\s\S]{0,120}setReviewRetry/,
-    "Review refreshes the queue when a pending study sync completes",
+    /study\.syncRevision\s*>\s*lastSyncRevision\.current[\s\S]{0,120}setReviewRetry/,
+    "Review refreshes the queue only when study.syncRevision increases after an upload",
+  );
+  assert.doesNotMatch(
+    reviewSource,
+    /study\.status\s*===\s*"Synced"[\s\S]{0,120}setReviewRetry/,
+    "Review must not double-fetch ?view=review when study.status transitions to Synced with zero uploads",
   );
   assert.match(
     reviewSource,
@@ -712,6 +719,192 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     /hasPendingLocalConfidenceForFilter\([\s\S]*?syncStudyCourse\(course\)[\s\S]*?start\.start\(\{ mode: "study", focus: "review", reviewFilter: filter \}\)/,
     "Review flushes syncStudyCourse before starting a review drill when local confidence edits affect the active filter",
   );
+  const toggleFlagMatch = /async function toggleFlag\([\s\S]*?\n  \}/.exec(reviewSource);
+  assert.ok(toggleFlagMatch, "Review defines toggleFlag");
+  assert.match(
+    toggleFlagMatch[0],
+    /action:\s*"review-flag"/,
+    "toggleFlag posts review-flag mutation",
+  );
+  assert.match(
+    toggleFlagMatch[0],
+    /result\.flagged[\s\S]*result\.dueAt/,
+    "toggleFlag applies server-returned flagged and dueAt locally",
+  );
+  assert.doesNotMatch(
+    toggleFlagMatch[0],
+    /\brefreshReview\s*\(/,
+    "toggleFlag must not call refreshReview() after applying the server response locally",
+  );
+
+  const useStudySource = readFileSync("components/finals/useStudy.ts", "utf8");
+  assert.match(
+    useStudySource,
+    /\[syncRevision,\s*setSyncRevision\]\s*=\s*useState\(0\)/,
+    "useStudy initializes syncRevision to 0",
+  );
+  assert.match(
+    useStudySource,
+    /if\s*\(\s*result\.uploaded\s*>\s*0\s*\)\s*setSyncRevision\(/,
+    "useStudy increments syncRevision only when at least one item uploaded",
+  );
+  assert.match(
+    useStudySource,
+    /return\s*\{[^}]*\bsyncRevision\b[^}]*\}/,
+    "useStudy exposes syncRevision",
+  );
+
+  // Runtime regression check: syncStudyCourse reports uploaded === 0 on clean signed-in mount
+  // and on conflict-only syncs, and uploaded > 0 only when items confirm saved === 1.
+  {
+    type StoredStudyRow = { key: string; owner: string; course: string; item: StudyItem; pending: boolean };
+    const rows = new Map<string, StoredStudyRow>();
+    let storeCreated = false;
+    const makeReq = <T,>(run: () => T) => {
+      const req: { result?: T; error?: unknown; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = {};
+      queueMicrotask(() => {
+        try {
+          req.result = run();
+          req.onsuccess?.();
+        } catch (error) {
+          req.error = error;
+          req.onerror?.();
+        }
+      });
+      return req;
+    };
+    const fakeIdb = {
+      open() {
+        const openReq: {
+          result?: unknown;
+          error?: unknown;
+          onupgradeneeded?: (() => void) | null;
+          onsuccess?: (() => void) | null;
+          onerror?: (() => void) | null;
+        } = {};
+        const db = {
+          objectStoreNames: { contains: (name: string) => name === "items" && storeCreated },
+          createObjectStore() {
+            storeCreated = true;
+            return { createIndex() {} };
+          },
+          transaction() {
+            const tx: {
+              error?: unknown;
+              oncomplete?: (() => void) | null;
+              onerror?: (() => void) | null;
+              onabort?: (() => void) | null;
+              objectStore: () => unknown;
+            } = {
+              objectStore() {
+                return {
+                  getAll: () => makeReq(() => [...rows.values()].map((entry) => structuredClone(entry))),
+                  get: (k: string) => makeReq(() => {
+                    const found = rows.get(k);
+                    return found ? structuredClone(found) : undefined;
+                  }),
+                  put: (entry: StoredStudyRow) => makeReq(() => {
+                    rows.set(entry.key, structuredClone(entry));
+                    return entry.key;
+                  }),
+                  delete: (k: string) => makeReq(() => {
+                    rows.delete(k);
+                    return undefined;
+                  }),
+                  index: () => ({
+                    getAll: (query: [string, string]) => makeReq(() =>
+                      [...rows.values()]
+                        .filter((entry) => entry.owner === query[0] && entry.course === query[1])
+                        .map((entry) => structuredClone(entry))),
+                  }),
+                };
+              },
+            };
+            setTimeout(() => tx.oncomplete?.(), 0);
+            return tx;
+          },
+          close() {},
+        };
+        queueMicrotask(() => {
+          openReq.result = db;
+          if (!storeCreated) openReq.onupgradeneeded?.();
+          openReq.onsuccess?.();
+        });
+        return openReq;
+      },
+    };
+
+    const previousIdb = globalThis.indexedDB;
+    const previousFetch = globalThis.fetch;
+    try {
+      Object.defineProperty(globalThis, "indexedDB", { value: fakeIdb, configurable: true, writable: true });
+
+      // Clean signed-in mount: zero local/guest uploads -> uploaded === 0, 0 POSTs.
+      let studyPosts = 0;
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (!init?.method || init.method === "GET") {
+          return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+        }
+        studyPosts += 1;
+        return new Response(JSON.stringify({ saved: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const cleanSync = await syncStudyCourse("pharmacokinetics");
+      assert.equal(cleanSync.status, "Synced");
+      assert.equal(cleanSync.uploaded, 0, "clean signed-in mount reports uploaded === 0");
+      assert.equal(studyPosts, 0, "clean signed-in mount sends 0 study POST requests");
+
+      // Pending local edit saved === 1 -> uploaded === 1.
+      const pendingItem: StudyItem = {
+        id: "confidence:q-upload-1",
+        kind: "note",
+        title: "Pending confidence",
+        body: "Unsure",
+        confidence: 1,
+        updatedAt: localNow + 100,
+      };
+      const pendingKey = JSON.stringify(["user-1", "pharmacokinetics", pendingItem.id]);
+      rows.set(pendingKey, { key: pendingKey, owner: "user-1", course: "pharmacokinetics", item: pendingItem, pending: true });
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (!init?.method || init.method === "GET") {
+          return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+        }
+        studyPosts += 1;
+        const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+        return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+      }) as typeof fetch;
+
+      const uploadedSync = await syncStudyCourse("pharmacokinetics");
+      assert.equal(uploadedSync.status, "Synced");
+      assert.equal(uploadedSync.uploaded, 1, "confirmed local study upload increments uploaded count");
+      assert.equal(studyPosts, 1, "pending study item uploads in 1 POST request");
+
+      // Conflict-only upload (saved === 0) -> uploaded === 0.
+      rows.clear();
+      const conflictItem: StudyItem = {
+        ...pendingItem,
+        id: "confidence:q-conflict-1",
+        updatedAt: localNow + 200,
+      };
+      const conflictKey = JSON.stringify(["user-1", "pharmacokinetics", conflictItem.id]);
+      rows.set(conflictKey, { key: conflictKey, owner: "user-1", course: "pharmacokinetics", item: conflictItem, pending: true });
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (!init?.method || init.method === "GET") {
+          return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+        }
+        const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+        return new Response(JSON.stringify({ saved: body.items.map(() => 0) }), { status: 200 });
+      }) as typeof fetch;
+
+      const conflictSync = await syncStudyCourse("pharmacokinetics");
+      assert.equal(conflictSync.uploaded, 0, "conflicted study item (saved === 0) does not increment uploaded count");
+      assert.equal(conflictSync.conflicts, 1, "conflicted study item increments conflicts count");
+    } finally {
+      Object.defineProperty(globalThis, "indexedDB", { value: previousIdb, configurable: true, writable: true });
+      globalThis.fetch = previousFetch;
+    }
+  }
+
   const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
   assert.match(
     examSource,
