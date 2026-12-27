@@ -7,6 +7,7 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
+import { ChatErrorBanner } from "../components/chat/ChatComposer";
 import {
   __setChatMarkdownLoaderForTests,
   ChatMarkdown as LazyChatMarkdown,
@@ -2190,6 +2191,150 @@ assert.match(
   desk,
   /decideOlderMessagesPage\(/,
   "ChatDesk guards older-message prepends against stale threads and empty pages",
+);
+
+// 11. Shared modal error banner, serialized attachment retries, and selection preservation.
+const modalErrorMarkup = renderToStaticMarkup(
+  createElement(ChatErrorBanner, {
+    error: "Extraction timed out",
+    onDismissError: () => {},
+  }),
+);
+assert.match(
+  modalErrorMarkup,
+  /role="alert"/,
+  "ChatErrorBanner renders an alert region",
+);
+assert.match(
+  modalErrorMarkup,
+  /Extraction timed out/,
+  "ChatErrorBanner renders the error message",
+);
+assert.match(
+  modalErrorMarkup,
+  />Dismiss</,
+  "ChatErrorBanner renders a Dismiss button",
+);
+assert.doesNotMatch(
+  modalErrorMarkup,
+  /chat-error-signin/,
+  "ChatErrorBanner omits Sign in link when signInHref is absent",
+);
+const authExpiredModalMarkup = renderToStaticMarkup(
+  createElement(ChatErrorBanner, {
+    error: "Your session expired. Sign in to continue.",
+    signInHref: "/account?next=%2Fchat",
+    onDismissError: () => {},
+  }),
+);
+assert.match(
+  authExpiredModalMarkup,
+  /class="chat-error-retry chat-error-signin"/,
+  "ChatErrorBanner renders the Sign in link when signInHref is set",
+);
+assert.match(
+  authExpiredModalMarkup,
+  /href="\/account\?next=%2Fchat"/,
+  "ChatErrorBanner links to signInHref",
+);
+assert.equal(
+  renderToStaticMarkup(
+    createElement(ChatErrorBanner, {
+      error: "",
+      onDismissError: () => {},
+    }),
+  ),
+  "",
+  "ChatErrorBanner renders nothing when error is empty",
+);
+
+const modelStatusStart = chatDialogs.indexOf("export function ModelStatusDialog");
+assert.ok(modelStatusStart > 0);
+const modelStatusDialog = chatDialogs.slice(modelStatusStart);
+assert.match(
+  filesDialog,
+  /<ChatErrorBanner[\s\S]*?error=\{error\}[\s\S]*?signInHref=\{signInHref\}[\s\S]*?onDismissError=\{onDismissError\}/,
+  "FilesDialog renders shared ChatErrorBanner inline",
+);
+assert.match(
+  filesDialog,
+  /a\.status === "uploaded"\s*\?\s*"Not extracted yet"/,
+  "FilesDialog labels non-active uploaded attachments as unextracted instead of Processing",
+);
+assert.match(
+  filesDialog,
+  /const retryDisabled = Boolean\(busy\) \|\| retryingIds\.length > 0;/,
+  "FilesDialog disables all retry buttons while busy or any retry is active",
+);
+assert.match(
+  filesDialog,
+  /if \(busy \|\| retryingIdsRef\.current\.size > 0\) return;/,
+  "FilesDialog blocks same-tick concurrent retries across rows",
+);
+assert.match(
+  modelStatusDialog,
+  /<ChatErrorBanner[\s\S]*?error=\{error\}[\s\S]*?signInHref=\{signInHref\}[\s\S]*?onDismissError=\{onDismissError\}/,
+  "ModelStatusDialog renders shared ChatErrorBanner inline",
+);
+assert.match(
+  desk,
+  /let extractingAttachmentId: string \| null = null;/,
+  "executeSend tracks active extractingAttachmentId across try/catch",
+);
+assert.match(
+  desk,
+  /item\.id === failedId\s*\?\s*\{ \.\.\.item, status: aborted \? "uploaded" : "failed" \}/,
+  "executeSend catch marks failed send-time extraction attachments as failed",
+);
+assert.match(
+  desk,
+  /const indexAttachmentInBackground = \(/,
+  "ChatDesk defines shared background indexing helper",
+);
+assert.match(
+  desk,
+  /onRetryExtraction=\{async \(a\) => \{\s*if \(!current \|\| busyRef\.current\) return;\s*busyRef\.current = true;/,
+  "onRetryExtraction guards against concurrent execution with busyRef.current",
+);
+assert.match(
+  desk,
+  /indexAttachmentInBackground\(threadId, a\.id, controller\.signal\);\s*const opened = await open\(threadId, false, true\);/,
+  "onRetryExtraction runs background indexing and preserves checked selections on reload",
+);
+const retryExtractionStart = desk.indexOf("onRetryExtraction={async");
+const retryExtractionBlock = desk.slice(
+  retryExtractionStart,
+  desk.indexOf("onDeleteAttachment=", retryExtractionStart),
+);
+assert.doesNotMatch(
+  retryExtractionBlock,
+  /status: "ready"/,
+  "onRetryExtraction does not optimistically mark attachments ready before server refresh",
+);
+assert.match(
+  retryExtractionBlock,
+  /const opened = await open\(threadId, false, true\);/,
+  "onRetryExtraction refreshes attachment status from the server via open()",
+);
+assert.match(
+  desk,
+  /clearErrorFor\("grade"\);\s*await openRef\.current\(thread\.id, false, true\);/,
+  "quiz grading preserves valid selectedAttachments",
+);
+assert.match(
+  desk,
+  /clearErrorFor\("branch"\);\s*await openRef\.current\(thread\.id, false, true\);/,
+  "branch switching preserves valid selectedAttachments",
+);
+assert.match(
+  desk,
+  /if \(current\?\.id === id\) await open\(id, false, true\);/,
+  "thread rename preserves valid selectedAttachments",
+);
+assert.match(
+  desk,
+  /if \(keepSelection\) \{\s*const validIds = new Set\(nextAttachments\.map\(\(a\) => a\.id\)\);\s*setSelectedAttachments\(\(prev\) =>\s*prev\.filter\(\(attachmentId\) => validIds\.has\(attachmentId\)\),\s*\);/,
+  "open() filters deleted attachment IDs when keepSelection is true",
 );
 
 // 11. Local markdown error boundary, inline fallback guardrails, preload rejection safety, and retry recovery.
