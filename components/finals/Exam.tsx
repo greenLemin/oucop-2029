@@ -13,8 +13,11 @@ import {
   CircleCheck,
   CircleX,
   Clock3,
+  Eraser,
   EyeOff,
   FileText,
+  FlaskConical,
+  Highlighter,
   MessageCircle,
   Minus,
   NotebookPen,
@@ -71,6 +74,19 @@ import {
   writeTimerHiddenPreference,
 } from "./TimeRemaining";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
+import {
+  addHighlightRange,
+  countQuestionHighlights,
+  hasOverlappingHighlight,
+  readHighlightStorage,
+  removeHighlightRange,
+  splitTextByHighlights,
+  writeHighlightStorage,
+  type AttemptHighlightStore,
+  type HighlightRange,
+  type StemHighlightMap,
+} from "@/lib/finals/stem-highlights";
+import { LabValuesDrawer } from "./LabValuesDrawer";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -239,6 +255,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [queueState, setQueueState] = useState<ExamQueueSnapshot>(emptyQueueSnapshot);
   const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>({});
   const [struckLoadedId, setStruckLoadedId] = useState<string | null>(null);
+  const [stemHighlights, setStemHighlights] = useState<AttemptHighlightStore>({});
+  const [highlightsLoadedId, setHighlightsLoadedId] = useState<string | null>(null);
+  const [labDrawerOpen, setLabDrawerOpen] = useState(false);
+  const labTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const labDrawerId = useId();
   const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
   const [scratchpadLoadedId, setScratchpadLoadedId] = useState<string | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
@@ -341,6 +362,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       queueRef.current?.syncAttempt(data, { reset: true });
       setStruckOptions(readStruckStorage(id));
       setStruckLoadedId(id);
+      setStemHighlights(readHighlightStorage(id));
+      setHighlightsLoadedId(id);
       setScratchpadNotes(readScratchpadStorage(id));
       setScratchpadLoadedId(id);
       setLoadError("");
@@ -486,6 +509,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (struckLoadedId !== id) return;
     writeStruckStorage(id, struckOptions);
   }, [id, struckLoadedId, struckOptions]);
+
+  useEffect(() => {
+    if (highlightsLoadedId !== id) return;
+    writeHighlightStorage(id, stemHighlights);
+  }, [id, highlightsLoadedId, stemHighlights]);
 
   useEffect(() => {
     if (scratchpadLoadedId !== id) return;
@@ -769,6 +797,57 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const nextState = { ...prev };
       if (nextList.length) nextState[qid] = nextList;
       else delete nextState[qid];
+      return nextState;
+    });
+  }, []);
+
+  const addStemHighlights = useCallback(
+    (qid: string, updates: { segmentKey: string; range: HighlightRange; maxLength: number }[]) => {
+      if (updates.length === 0) return;
+      setStemHighlights((prev) => {
+        const currentMap: StemHighlightMap = { ...(prev[qid] ?? {}) };
+        for (const { segmentKey, range, maxLength } of updates) {
+          const nextRanges = addHighlightRange(currentMap[segmentKey] ?? [], range, maxLength);
+          if (nextRanges.length > 0) currentMap[segmentKey] = nextRanges;
+          else delete currentMap[segmentKey];
+        }
+        const nextState = { ...prev };
+        if (Object.keys(currentMap).length > 0) nextState[qid] = currentMap;
+        else delete nextState[qid];
+        return nextState;
+      });
+    },
+    [],
+  );
+
+  const removeStemHighlights = useCallback(
+    (qid: string, updates: { segmentKey: string; range: HighlightRange }[]) => {
+      if (updates.length === 0) return;
+      setStemHighlights((prev) => {
+        const existingMap = prev[qid];
+        if (!existingMap) return prev;
+        const currentMap: StemHighlightMap = { ...existingMap };
+        for (const { segmentKey, range } of updates) {
+          const existingRanges = currentMap[segmentKey];
+          if (!existingRanges) continue;
+          const nextRanges = removeHighlightRange(existingRanges, range);
+          if (nextRanges.length > 0) currentMap[segmentKey] = nextRanges;
+          else delete currentMap[segmentKey];
+        }
+        const nextState = { ...prev };
+        if (Object.keys(currentMap).length > 0) nextState[qid] = currentMap;
+        else delete nextState[qid];
+        return nextState;
+      });
+    },
+    [],
+  );
+
+  const clearQuestionHighlights = useCallback((qid: string) => {
+    setStemHighlights((prev) => {
+      if (!prev[qid]) return prev;
+      const nextState = { ...prev };
+      delete nextState[qid];
       return nextState;
     });
   }, []);
@@ -1087,6 +1166,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
+  const currentHighlights = stemHighlights[current.id] ?? {};
+  const currentHighlightCount = countQuestionHighlights(currentHighlights);
+
+  const labValuesTrigger = (
+    <button
+      ref={labTriggerRef}
+      type="button"
+      className={`${styles.labValuesButton}${labDrawerOpen ? ` ${styles.labValuesButtonActive}` : ""}`}
+      aria-expanded={labDrawerOpen}
+      aria-controls={labDrawerOpen ? labDrawerId : undefined}
+      onClick={() => setLabDrawerOpen((open) => !open)}
+    >
+      <FlaskConical size={14} aria-hidden="true" />
+      <span>Lab values</span>
+    </button>
+  );
+
   const currentScratchpad = scratchpadNotes[current.id] ?? "";
   const hasCurrentScratchpad = currentScratchpad.trim().length > 0;
   const scratchpadPanelId = `${scratchpadIdPrefix}-scratchpad-panel`;
@@ -1202,7 +1298,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
-  return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }} data-shortcuts={shortcutsEnabled ? "on" : "off"}>
+  return <div
+    className={`workspace ${styles.exam}`}
+    style={{ marginTop: 0 }}
+    data-shortcuts={shortcutsEnabled ? "on" : "off"}
+    data-lab-drawer-open={labDrawerOpen ? "true" : undefined}
+  >
     {!submitted && hasUnifiedHeader && createPortal(
       <>
         <span className="focus-sep" aria-hidden="true">/</span>
@@ -1236,6 +1337,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           )}
         </div>
         {timerToggleButton}
+        {labValuesTrigger}
         {formulaPage && attempt.version && (
           <button
             type="button"
@@ -1302,6 +1404,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               )}
             </div>
             {timerToggleButton}
+            {labValuesTrigger}
             {formulaPage && attempt.version && (
               <button
                 type="button"
@@ -1343,6 +1446,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <a className="back-link" href={reviewReturn}><ArrowLeft size={14} aria-hidden="true" />{section === "history" ? "Back to history" : "Back to review"}</a>
           <h1 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h1>
           <p>{attempt.title}</p>
+        </div>
+        <div className={styles.submittedHeaderActions}>
+          {labValuesTrigger}
         </div>
       </div>
     ) : null}
@@ -1438,35 +1544,47 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
           <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
-          {!submitted ? (
-            <div className={styles.questionMetaActions}>
+          <div className={styles.questionMetaActions}>
+            {currentHighlightCount > 0 && (
               <button
                 type="button"
-                className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
-                aria-expanded={scratchpadOpen}
-                aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
-                disabled={expired || submitting}
-                onClick={() => setScratchpadOpen((open) => !open)}
+                className="button secondary small"
+                onClick={() => clearQuestionHighlights(current.id)}
               >
-                <NotebookPen size={14} aria-hidden="true" />
-                <span>Scratchpad</span>
-                {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
+                <Eraser size={14} aria-hidden="true" />
+                <span>Clear highlights</span>
               </button>
-              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
-                onClick={toggleFlagCurrent}>
+            )}
+            {!submitted ? (
+              <>
+                <button
+                  type="button"
+                  className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
+                  aria-expanded={scratchpadOpen}
+                  aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
+                  disabled={expired || submitting}
+                  onClick={() => setScratchpadOpen((open) => !open)}
+                >
+                  <NotebookPen size={14} aria-hidden="true" />
+                  <span>Scratchpad</span>
+                  {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
+                </button>
+                <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
+                  onClick={toggleFlagCurrent}>
+                  <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
+                  <span>{isFlagged ? "Flagged" : "Flag"}</span>
+                  {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
+                </button>
+              </>
+            ) : (
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
+                onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
                 <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
                 <span>{isFlagged ? "Flagged" : "Flag"}</span>
                 {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
               </button>
-            </div>
-          ) : (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
-              onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
-              <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
-              <span>{isFlagged ? "Flagged" : "Flag"}</span>
-              {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
-            </button>
-          )}
+            )}
+          </div>
         </div>
 
         {!submitted && scratchpadOpen && (
@@ -1502,7 +1620,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         )}
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
-        <QuestionStem text={current.stem} />
+        <QuestionStem
+          questionId={current.id}
+          text={current.stem}
+          highlights={currentHighlights}
+          onAddHighlights={(updates) => addStemHighlights(current.id, updates)}
+          onRemoveHighlights={(updates) => removeStemHighlights(current.id, updates)}
+        />
         {current.figures?.map(({ id: figureId, alt, documentId }) => <figure className="exam-figure" key={figureId}>
           {/* eslint-disable-next-line @next/next/no-img-element -- Figures are served from authenticated course assets. */}
           <img src={sourceLink(course, { documentId, page: null, label: "" }) + "?figure=" + encodeURIComponent(figureId)} alt={alt} />
@@ -1772,10 +1896,216 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       onClose={() => setTimedExitDestination(null)}
       onConfirm={confirmTimedExit}
     />
+    <LabValuesDrawer
+      open={labDrawerOpen}
+      drawerId={labDrawerId}
+      onClose={() => setLabDrawerOpen(false)}
+      triggerRef={labTriggerRef}
+    />
   </div>;
 }
 
-function QuestionStem({ text }: { text: string }) {
+type StemSelectionSegment = {
+  segmentKey: string;
+  range: HighlightRange;
+  maxLength: number;
+};
+
+type StemSelectionPopover = {
+  questionId: string;
+  left: number;
+  top: number;
+  placement: "above" | "below";
+  segments: StemSelectionSegment[];
+  hasOverlap: boolean;
+};
+
+function computeSegmentSelectionRange(
+  segmentEl: HTMLElement,
+  selectionRange: Range,
+): HighlightRange | null {
+  if (!selectionRange.intersectsNode(segmentEl)) return null;
+  const fullLength = segmentEl.textContent?.length ?? 0;
+  if (fullLength === 0) return null;
+
+  const segmentRange = document.createRange();
+  segmentRange.selectNodeContents(segmentEl);
+
+  const clamped = selectionRange.cloneRange();
+  if (clamped.compareBoundaryPoints(Range.START_TO_START, segmentRange) < 0) {
+    clamped.setStart(segmentRange.startContainer, segmentRange.startOffset);
+  }
+  if (clamped.compareBoundaryPoints(Range.END_TO_END, segmentRange) > 0) {
+    clamped.setEnd(segmentRange.endContainer, segmentRange.endOffset);
+  }
+
+  const beforeStart = document.createRange();
+  beforeStart.selectNodeContents(segmentEl);
+  beforeStart.setEnd(clamped.startContainer, clamped.startOffset);
+  const start = beforeStart.toString().length;
+  const selectedLength = clamped.toString().length;
+  const end = Math.min(fullLength, start + selectedLength);
+
+  if (end <= start) return null;
+  return { start, end };
+}
+
+function QuestionStem({
+  questionId,
+  text,
+  highlights,
+  onAddHighlights,
+  onRemoveHighlights,
+}: {
+  questionId: string;
+  text: string;
+  highlights: StemHighlightMap;
+  onAddHighlights: (updates: StemSelectionSegment[]) => void;
+  onRemoveHighlights: (updates: { segmentKey: string; range: HighlightRange }[]) => void;
+}) {
+  const stemRef = useRef<HTMLDivElement | null>(null);
+  const [popover, setPopover] = useState<StemSelectionPopover | null>(null);
+  const activePopover = popover?.questionId === questionId ? popover : null;
+
+  useEffect(() => {
+    setPopover(null);
+  }, [questionId]);
+
+  useEffect(() => {
+    if (!activePopover) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && stemRef.current?.contains(target)) return;
+      setPopover(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPopover(null);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [activePopover]);
+
+  const updateSelectionPopover = useCallback((event?: { target: EventTarget | null }) => {
+    if (event?.target instanceof Element && event.target.closest("[data-highlight-popover]")) return;
+    const container = stemRef.current;
+    if (!container || typeof window === "undefined") return;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      setPopover(null);
+      return;
+    }
+    const selectionRange = selection.getRangeAt(0);
+    if (!selectionRange.toString().trim()) {
+      setPopover(null);
+      return;
+    }
+
+    const segmentNodes = container.querySelectorAll<HTMLElement>("[data-stem-segment]");
+    const segments: StemSelectionSegment[] = [];
+    for (const segmentEl of segmentNodes) {
+      const segmentKey = segmentEl.dataset.stemSegment;
+      if (!segmentKey) continue;
+      const range = computeSegmentSelectionRange(segmentEl, selectionRange);
+      if (range) {
+        segments.push({
+          segmentKey,
+          range,
+          maxLength: segmentEl.textContent?.length ?? range.end,
+        });
+      }
+    }
+
+    if (segments.length === 0) {
+      setPopover(null);
+      return;
+    }
+
+    const rect = selectionRange.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setPopover(null);
+      return;
+    }
+
+    const rawLeft = rect.left + rect.width / 2 - containerRect.left;
+    const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
+    const offsetTop = rect.top - containerRect.top;
+    const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
+    const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
+    const hasOverlap = segments.some((segment) =>
+      hasOverlappingHighlight(highlights[segment.segmentKey] ?? [], segment.range),
+    );
+
+    setPopover({
+      questionId,
+      left,
+      top,
+      placement,
+      segments,
+      hasOverlap,
+    });
+  }, [highlights, questionId]);
+
+  const handleMarkClick = useCallback(
+    (
+      event: React.MouseEvent<HTMLElement>,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+    ) => {
+      const selection = typeof window !== "undefined" ? window.getSelection() : null;
+      if (selection && !selection.isCollapsed) return;
+      const container = stemRef.current;
+      if (!container) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
+      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
+      const offsetTop = rect.top - containerRect.top;
+      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
+      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
+      setPopover({
+        questionId,
+        left,
+        top,
+        placement,
+        segments: [{ segmentKey, range, maxLength }],
+        hasOverlap: true,
+      });
+    },
+    [questionId],
+  );
+
+  const renderHighlighted = (segmentKey: string, segmentText: string) => {
+    const parts = splitTextByHighlights(segmentText, highlights[segmentKey]);
+    return parts.map((part, idx) =>
+      part.highlighted ? (
+        <mark
+          key={`${segmentKey}-${idx}`}
+          className={styles.stemHighlight}
+          onClick={(event) =>
+            handleMarkClick(
+              event,
+              segmentKey,
+              { start: part.start, end: part.end },
+              segmentText.length,
+            )
+          }
+        >
+          {part.text}
+        </mark>
+      ) : (
+        <span key={`${segmentKey}-${idx}`}>{part.text}</span>
+      ),
+    );
+  };
+
   const blocks: { rows: string[]; table: boolean }[] = [];
   for (const line of text.split("\n")) {
     const table = / {2,}\| {2,}/.test(line);
@@ -1783,20 +2113,132 @@ function QuestionStem({ text }: { text: string }) {
     if (previous?.table === table) previous.rows.push(line);
     else blocks.push({ rows: [line], table });
   }
-  return <div className="question-stem">{blocks.map(({ rows, table }, index) => {
-    if (!table) return <p key={index}>{rows.join("\n")}</p>;
-    const [head, ...body] = rows.map((row) => row.split(/ {2,}\| {2,}/).map((cell) => cell.trim()));
-    if (!body.length || body.some((row) => row.length !== head.length))
-      return <pre className="question-table" key={index} tabIndex={0}>{rows.join("\n")}</pre>;
-    const units = body[0].every((cell) => !cell || /^\(.+\)$/.test(cell)) ? body.shift() : undefined;
-    return <div className="question-table" role="region" tabIndex={0} aria-label="Question data table" key={index}>
-      <table><caption className="sr-only">Question data</caption>
-        <thead><tr>{head.map((label, col) => <th scope="col" key={col}>{label}{units?.[col] && <small>{units[col]}</small>}</th>)}</tr></thead>
-        <tbody>{body.map(([first, ...cells], row) => <tr key={row}><th scope="row">{first}</th>
-          {cells.map((cell, col) => <td key={col}>{/^_+$/.test(cell) ? <><span aria-hidden="true">{cell}</span><span className="sr-only">blank</span></> : cell}</td>)}</tr>)}</tbody>
-      </table>
-    </div>;
-  })}</div>;
+
+  return (
+    <div
+      ref={stemRef}
+      className={`question-stem ${styles.stemRoot}`}
+      onMouseUp={updateSelectionPopover}
+      onTouchEnd={updateSelectionPopover}
+      onKeyUp={updateSelectionPopover}
+    >
+      {activePopover && (
+        <div
+          className={styles.highlightPopover}
+          role="group"
+          aria-label="Text highlight actions"
+          data-highlight-popover="true"
+          data-placement={activePopover.placement}
+          style={{ left: `${activePopover.left}px`, top: `${activePopover.top}px` }}
+          onMouseDown={(event) => event.preventDefault()}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={styles.highlightAction}
+            onClick={() => {
+              onAddHighlights(activePopover.segments);
+              window.getSelection()?.removeAllRanges();
+              setPopover(null);
+            }}
+          >
+            <Highlighter size={14} aria-hidden="true" />
+            <span>Highlight</span>
+          </button>
+          <span className={styles.highlightDivider} aria-hidden="true" />
+          <button
+            type="button"
+            className={styles.highlightRemove}
+            disabled={!activePopover.hasOverlap}
+            onClick={() => {
+              onRemoveHighlights(activePopover.segments);
+              window.getSelection()?.removeAllRanges();
+              setPopover(null);
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+            <span>Remove</span>
+          </button>
+        </div>
+      )}
+
+      {blocks.map(({ rows, table }, blockIndex) => {
+        if (!table) {
+          const segmentKey = `p:${blockIndex}`;
+          const paragraphText = rows.join("\n");
+          return (
+            <p key={blockIndex} data-stem-segment={segmentKey}>
+              {renderHighlighted(segmentKey, paragraphText)}
+            </p>
+          );
+        }
+        const [head, ...body] = rows.map((row) => row.split(/ {2,}\| {2,}/).map((cell) => cell.trim()));
+        if (!body.length || body.some((row) => row.length !== head.length)) {
+          const segmentKey = `pre:${blockIndex}`;
+          const preText = rows.join("\n");
+          return (
+            <pre className="question-table" key={blockIndex} tabIndex={0} data-stem-segment={segmentKey}>
+              {renderHighlighted(segmentKey, preText)}
+            </pre>
+          );
+        }
+        const units = body[0].every((cell) => !cell || /^\(.+\)$/.test(cell)) ? body.shift() : undefined;
+        return (
+          <div className="question-table" role="region" tabIndex={0} aria-label="Question data table" key={blockIndex}>
+            <table>
+              <caption className="sr-only">Question data</caption>
+              <thead>
+                <tr>
+                  {head.map((label, col) => {
+                    const headKey = `t:${blockIndex}:h:${col}`;
+                    const unitText = units?.[col];
+                    const unitKey = `t:${blockIndex}:u:${col}`;
+                    return (
+                      <th scope="col" key={col}>
+                        <span data-stem-segment={headKey}>{renderHighlighted(headKey, label)}</span>
+                        {unitText && (
+                          <small data-stem-segment={unitKey}>{renderHighlighted(unitKey, unitText)}</small>
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {body.map(([first, ...cells], row) => {
+                  const rowHeadKey = `t:${blockIndex}:r:${row}:0`;
+                  return (
+                    <tr key={row}>
+                      <th scope="row" data-stem-segment={rowHeadKey}>
+                        {renderHighlighted(rowHeadKey, first)}
+                      </th>
+                      {cells.map((cell, col) => {
+                        if (/^_+$/.test(cell)) {
+                          return (
+                            <td key={col}>
+                              <span aria-hidden="true">{cell}</span>
+                              <span className="sr-only">blank</span>
+                            </td>
+                          );
+                        }
+                        const cellKey = `t:${blockIndex}:r:${row}:${col + 1}`;
+                        return (
+                          <td key={col} data-stem-segment={cellKey}>
+                            {renderHighlighted(cellKey, cell)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {

@@ -434,6 +434,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-finals-a11y.ts"],
   },
   {
+    name: "verify:lab-drawer-highlighter",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lab-drawer-highlighter.ts"],
+  },
+  {
     name: "verify:custom-exams-summary",
     phase: "Phase 1 (offline)",
     bin: "tsx",
