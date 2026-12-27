@@ -40,7 +40,15 @@ export function CourseWorkspace({ customOnly, course, format, view, documents, o
   if (kind === "exam" && attempt) {
     return (
       <Suspense fallback={<CourseViewFallback label="Loading exam…" />}>
-        <LazyExam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />
+        <LazyExam
+          customOnly={customOnly}
+          course={course}
+          id={attempt}
+          initialQuestion={question}
+          formulaPages={format.formulaPages}
+          pointsPerQuestion={format.pointsPerQuestion}
+          hasCatalogDrills={capabilities.hasCatalogDrills}
+        />
       </Suspense>
     );
   }

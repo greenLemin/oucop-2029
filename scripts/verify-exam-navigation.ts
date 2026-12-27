@@ -14,6 +14,7 @@ import {
   CAUTION_THRESHOLD,
   MASTERY_THRESHOLD,
   accuracyTone,
+  summarizeAttemptObjectives,
 } from "../lib/finals/objectives-mastery";
 import {
   FOCUS_RING_CLEARANCE_PX,
@@ -112,6 +113,11 @@ assert.match(
   /window\.history\.replaceState\(window\.history\.state, "", ensureReviewViewHref\(window\.location\.href\)\)/,
 );
 assert.match(examSource, /accuracyTone\(objPct\)/);
+assert.match(
+  examSource,
+  /!submitted && hasUnifiedHeader && createPortal\([\s\S]*?focus-mode-pill[\s\S]*?FEEDBACK_FIELD_LABEL[\s\S]*?feedbackModeLabel\(attempt\.mode\)[\s\S]*?metaSlot!/,
+  "unified focus metaSlot portal renders feedbackModeLabel(attempt.mode) with focus-mode-pill",
+);
 
 const shellSource = source("../components/finals/CourseShell.tsx");
 assert.match(shellSource, /resolveActiveCourseTab\(initialTab, attemptState\)/);
@@ -190,8 +196,71 @@ assert.match(examSource, /\[examFocusActive, attemptId, activeQuestionId, hasUni
 const examCss = source("../components/finals/Exam.module.css");
 assert.match(examCss, /\.review-actions summary[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\)/);
 
-// 9. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
-//    while excluding default plan records, notes, suspended/future cards, and deleted items.
+// 9. Post-exam objective summary: auto-expand when weak (<80%), collapse when all mastered (>=80%), sort lowest accuracy first.
+const weakSummary = summarizeAttemptObjectives([
+  { id: "o-steward", title: "Select targeted de-escalation therapy", topic: "Antibiotic Stewardship", correct: 4, total: 4 },
+  { id: "o-beta-b", title: "Identify beta-lactamase inhibitor combinations", topic: "Beta-Lactam Pharmacology", correct: 2, total: 3 },
+  { id: "o-beta-a", title: "Differentiate extended-spectrum penicillins", topic: "Beta-Lactam Pharmacology", correct: 2, total: 4 },
+  { id: "o-beta-tie", title: "Apply carbapenem dosing intervals", topic: "Beta-Lactam Pharmacology", correct: 2, total: 4 },
+  { id: "o-renal", title: "Adjust vancomycin loading and maintenance doses", topic: "Renal Dose Adjustments", correct: 1, total: 3 },
+]);
+assert.equal(weakSummary.hasWeakObjectives, true, "weak objectives below 80% expand Performance by objective");
+assert.equal(weakSummary.weakCount, 4);
+assert.equal(weakSummary.testedCount, 5);
+assert.equal(weakSummary.summaryLabel, "4 need review · 5 tested");
+assert.deepEqual(
+  weakSummary.groups.map((g) => g.topic),
+  ["Renal Dose Adjustments", "Beta-Lactam Pharmacology", "Antibiotic Stewardship"],
+  "topic groups sort by accuracy ascending",
+);
+assert.deepEqual(
+  weakSummary.groups[1].objectives.map((o) => o.id),
+  ["o-beta-tie", "o-beta-a", "o-beta-b"],
+  "objectives within a topic sort by accuracy ascending with title tie-breaker",
+);
+
+const singularWeak = summarizeAttemptObjectives([
+  { id: "o-1", title: "Objective A", topic: "Topic A", correct: 1, total: 2 },
+  { id: "o-2", title: "Objective B", topic: "Topic B", correct: 4, total: 5 },
+]);
+assert.equal(singularWeak.hasWeakObjectives, true);
+assert.equal(singularWeak.summaryLabel, "1 needs review · 2 tested");
+
+const masteredSummary = summarizeAttemptObjectives([
+  { id: "o-b", title: "Beta objective", topic: "Topic B", correct: 4, total: 5 },
+  { id: "o-a", title: "Alpha objective", topic: "Topic A", correct: 4, total: 5 },
+  { id: "o-c", title: "Gamma objective", topic: "Topic C", correct: 3, total: 3 },
+]);
+assert.equal(masteredSummary.hasWeakObjectives, false, "all objectives >=80% keep Performance by objective collapsed");
+assert.equal(masteredSummary.weakCount, 0);
+assert.equal(masteredSummary.summaryLabel, "All 3 mastered");
+assert.deepEqual(
+  masteredSummary.groups.map((g) => g.topic),
+  ["Topic A", "Topic B", "Topic C"],
+  "equal topic accuracies tie-break alphabetically",
+);
+
+const singleMastered = summarizeAttemptObjectives([
+  { id: "o-only", title: "Only objective", topic: "", correct: 5, total: 5 },
+]);
+assert.equal(singleMastered.hasWeakObjectives, false);
+assert.equal(singleMastered.summaryLabel, "1 mastered");
+assert.equal(singleMastered.groups[0].topic, "General");
+
+// 10. Verify Exam, CourseWorkspace, and GuestPractice wire hasCatalogDrills and inline objective actions.
+assert.match(examSource, /summarizeAttemptObjectives\(attempt\.objectives\)/);
+assert.match(examSource, /hasCatalogDrills = false/);
+assert.match(examSource, /\?tool=drills&objective=/);
+assert.match(examSource, /\?tool=ai&objective=/);
+assert.match(examSource, /`\$\{tutor\}&objective=\$\{encodedId\}`/);
+assert.match(examSource, /action:\s*"start"[\s\S]*mode:\s*"study"[\s\S]*focus:\s*objectiveId/);
+assert.match(workspaceSource, /hasCatalogDrills=\{capabilities\.hasCatalogDrills\}/);
+
+const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
+assert.match(guestPracticeSource, /hasCatalogDrills=\{hasCatalogDrills\}/);
+
+// 11. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
+//     while excluding default plan records, notes, suspended/future cards, and deleted items.
 const now = 1_700_000_000_000;
 const planOnly: StudyItem[] = [
   { id: "study-plan", kind: "plan", title: "Study plan", body: "", minutes: 20, updatedAt: now },
@@ -220,7 +289,7 @@ assert.equal(
   "saving a guide with 0 due flashcards produces badge count 1",
 );
 
-// 10. Verify aligned review handoffs, desk badge wiring, and labels across components.
+// 12. Verify aligned review handoffs, desk badge wiring, and labels across components.
 const chatDeskSource = source("../components/chat/ChatDesk.tsx");
 assert.match(chatDeskSource, /review:\s*courseHref \+ "\?view=review&section=desk"/);
 
@@ -232,15 +301,14 @@ assert.match(reviewNavSource, /setSection\(s === "desk" \|\| s === "history" \|\
 
 const reviewSource = source("../components/finals/Review.tsx");
 assert.match(reviewSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
-assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
+assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
 
-const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
 assert.match(guestPracticeSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
-assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
+assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
 
 assert.match(examSource, /href=\{tutor \+ "&focus=plan"\}[^>]*>Ask Tutor for study plan<\/a>/);
 
 const chatSidebarSource = source("../components/chat/ChatSidebar.tsx");
 assert.match(chatSidebarSource, /\{backHref \? "Back to course" : "Courses"\}/);
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, CourseWorkspace, and review handoff checks passed.");
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, and review handoff checks passed.");

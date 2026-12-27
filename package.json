@@ -32,13 +32,14 @@
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
+    "verify:finals-a11y": "npx tsx scripts/verify-finals-a11y.ts",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",
     "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
     "verify:audit": "npm audit --audit-level=high",
-    "verify:unit": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-answers.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-guest-import.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-finals-rag.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
+    "verify:unit": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-answers.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-lease-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-guest-import.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-finals-rag.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
     "verify:ai-exam": "node scripts/run-verify.mjs",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts && npm run verify:study-sync && npm run verify:quiz-eligibility && tsx scripts/verify-exam-navigation.ts",
     "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
@@ -67,8 +68,10 @@
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
+    "verify:mistake-notes": "npx tsx scripts/verify-mistake-notes.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
-    "verify:finals": "npx tsx scripts/verify-finals.ts"
+    "verify:finals": "npx tsx scripts/verify-finals.ts",
+    "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",
