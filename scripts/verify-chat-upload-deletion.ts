@@ -67,7 +67,21 @@ sqlite.exec(`
     thread_skill_ids TEXT NOT NULL DEFAULT '[]',
     revision INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
+        ELSE owner_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_messages (
     id TEXT PRIMARY KEY NOT NULL,
@@ -109,7 +123,21 @@ sqlite.exec(`
     object_key TEXT NOT NULL,
     status TEXT NOT NULL,
     extracted_text TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(user_id, instr(substr(user_id, 7), ':') + 15)
+        ELSE user_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_upload_sessions (
     attachment_id TEXT PRIMARY KEY NOT NULL,
@@ -217,17 +245,39 @@ const mockStudy = {
       throw err;
     }
     bucketState.events.push("db:batch");
-    return Promise.all(
-      items.map((item) =>
-        "lockKey" in (item as unknown as Record<string, unknown>)
-          ? Promise.resolve({
-              results: [] as T[],
-              meta: { changes: 0 },
-              success: true,
-            })
-          : item.all<T>(),
-      ),
-    );
+    let gatePassed = true;
+    for (const item of items) {
+      const raw = item as unknown as { gate?: SqliteStatement };
+      if ("gate" in raw && raw.gate) {
+        const gateResult = await raw.gate.all();
+        gatePassed = gateResult.results.length > 0;
+        break;
+      }
+    }
+    const results: Array<{
+      results: T[];
+      meta: { changes: number };
+      success: boolean;
+    }> = [];
+    for (const item of items) {
+      const raw = item as unknown as Record<string, unknown>;
+      if ("lockKey" in raw || "gate" in raw) {
+        results.push({
+          results: [] as T[],
+          meta: { changes: 0 },
+          success: true,
+        });
+      } else if (!gatePassed && !/^\s*select\s/i.test(item.sql)) {
+        results.push({
+          results: [] as T[],
+          meta: { changes: 0 },
+          success: true,
+        });
+      } else {
+        results.push(await item.all<T>());
+      }
+    }
+    return results;
   },
 };
 
