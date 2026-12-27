@@ -959,6 +959,17 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         const flagRequest = reviewFlagStore.index("course").getAll(course);
         flagRequest.onsuccess = () => {
           const overrides = indexReviewFlags(flagRequest.result as GuestReviewFlagRecord[] | undefined);
+          if (next.flags.length) {
+            const questionIds = new Set(next.questions.map(({ id: qid }) => qid));
+            for (const qid of next.flags) {
+              if (!questionIds.has(qid)) continue;
+              const override = overrides.get(qid);
+              if (override && !override.flagged) {
+                reviewFlagStore.delete(override.key);
+                overrides.delete(qid);
+              }
+            }
+          }
           result = toAttempt(overlayAttemptFlags(next, overrides), objectives, gradingDeferred);
         };
       } else {

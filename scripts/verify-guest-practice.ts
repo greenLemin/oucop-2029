@@ -1227,6 +1227,169 @@ function pause() {
   }
 }
 
+// 2d. Submitting an active guest attempt clears stale flagged: false overrides for re-flagged questions.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const choiceQuestions = all.filter((item) => Boolean(item.answer));
+    const [qExamReflag, qDrillReflag, qAutoReflag, qStayUnflagged, qKeepPositive] = choiceQuestions;
+    assert.ok(
+      qExamReflag && qDrillReflag && qAutoReflag && qStayUnflagged && qKeepPositive,
+      "five choice questions exist for live re-flagging checks",
+    );
+    const allFive = [qExamReflag, qDrillReflag, qAutoReflag, qStayUnflagged, qKeepPositive];
+    const flagStore = () => fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-review-flags")!;
+    const attemptsStore = () => fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!;
+
+    // Seed a submitted baseline attempt where all five questions are answered correctly,
+    // four are unflagged (writing flagged: false overrides), and one has an explicit flagged: true override.
+    const baseline = await startGuestAttempt(course.id, "V1", allFive, "exam", undefined, "rev-auto");
+    for (const item of allFive) {
+      await updateGuestAttempt(course.id, baseline.id, { qid: item.id, answer: item.answer!, flagged: true }, course.data.objectives);
+    }
+    await updateGuestAttempt(course.id, baseline.id, { submit: true }, course.data.objectives);
+    for (const item of [qExamReflag, qDrillReflag, qAutoReflag, qStayUnflagged]) {
+      await updateGuestAttempt(course.id, baseline.id, { qid: item.id, flagged: false }, course.data.objectives);
+    }
+    await updateGuestAttempt(course.id, baseline.id, { qid: qKeepPositive.id, flagged: true }, course.data.objectives);
+    const originalPositiveFlaggedAt = (
+      flagStore().data.get(`${course.id}\u0000${qKeepPositive.id}`) as unknown as GuestReviewFlagRecord
+    ).flaggedAt;
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 1, latestPercent: 100 } },
+      "only the explicitly flagged question is initially due after unflagging the others");
+
+    // 1) Live exam submission: re-flag qExamReflag, keep qKeepPositive flagged, leave qStayUnflagged unflagged.
+    //    Also verify gradingDeferred prevents clearing overrides and an invalid qid in next.flags does not clear qStayUnflagged.
+    const liveExam = await startGuestAttempt(course.id, "V1", [qExamReflag, qStayUnflagged, qKeepPositive], "exam", undefined, "rev-auto");
+    await updateGuestAttempt(course.id, liveExam.id, { qid: qExamReflag.id, answer: qExamReflag.answer!, flagged: true }, course.data.objectives);
+    await updateGuestAttempt(course.id, liveExam.id, { qid: qStayUnflagged.id, answer: qStayUnflagged.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, liveExam.id, { qid: qKeepPositive.id, answer: qKeepPositive.answer!, flagged: true }, course.data.objectives);
+    // Inject a stale/unrelated qid (qDrillReflag, not in liveExam.questions) into liveExam.flags.
+    await updateGuestAttempt(course.id, liveExam.id, { qid: qDrillReflag.id, flagged: true }, course.data.objectives);
+
+    // Deferred grading must not submit or clear the flagged: false override.
+    const deferredExam = await updateGuestAttempt(course.id, liveExam.id, { submit: true }, course.data.objectives, true);
+    assert.equal(deferredExam?.submittedAt, null, "gradingDeferred keeps active exam unsubmitted");
+    assert.equal(
+      (flagStore().data.get(`${course.id}\u0000${qExamReflag.id}`) as unknown as GuestReviewFlagRecord | undefined)?.flagged,
+      false,
+      "gradingDeferred does not clear stale flagged: false override before submission succeeds",
+    );
+
+    const submittedExam = await updateGuestAttempt(course.id, liveExam.id, { submit: true }, course.data.objectives);
+    assert.ok(submittedExam?.submittedAt !== null, "live exam submits when grading is available");
+    assert.ok(submittedExam?.flags.includes(qExamReflag.id), "submitted live exam retains re-flagged question");
+    assert.ok(submittedExam?.flags.includes(qKeepPositive.id), "submitted live exam retains positively overridden question");
+    assert.equal(submittedExam?.flags.includes(qStayUnflagged.id), false, "unflagged question not re-flagged stays unflagged");
+    assert.equal(flagStore().data.has(`${course.id}\u0000${qExamReflag.id}`), false,
+      "stale flagged: false override is deleted for re-flagged exam question");
+    assert.equal(
+      (flagStore().data.get(`${course.id}\u0000${qDrillReflag.id}`) as unknown as GuestReviewFlagRecord | undefined)?.flagged,
+      false,
+      "out-of-attempt qid in next.flags does not delete an unrelated flagged: false override",
+    );
+    assert.equal(
+      (flagStore().data.get(`${course.id}\u0000${qStayUnflagged.id}`) as unknown as GuestReviewFlagRecord | undefined)?.flagged,
+      false,
+      "untouched flagged: false override remains for non-reflagged question",
+    );
+    assert.equal(
+      (flagStore().data.get(`${course.id}\u0000${qKeepPositive.id}`) as unknown as GuestReviewFlagRecord | undefined)?.flaggedAt,
+      originalPositiveFlaggedAt,
+      "existing flagged: true override preserves its flaggedAt timestamp",
+    );
+
+    // 2) Drill submission: re-flag qDrillReflag while leaving qStayUnflagged unflagged.
+    const liveDrill = await startGuestDrill(course.id, "Reflag drill", [qDrillReflag, qStayUnflagged]);
+    await updateGuestAttempt(course.id, liveDrill.id, { qid: qDrillReflag.id, answer: qDrillReflag.answer!, flagged: true }, course.data.objectives);
+    await updateGuestAttempt(course.id, liveDrill.id, { qid: qStayUnflagged.id, answer: qStayUnflagged.answer! }, course.data.objectives);
+    const submittedDrill = await updateGuestAttempt(course.id, liveDrill.id, { submit: true }, course.data.objectives);
+    assert.deepEqual(submittedDrill?.flags, [qDrillReflag.id], "submitted drill retains re-flagged question");
+    assert.equal(flagStore().data.has(`${course.id}\u0000${qDrillReflag.id}`), false,
+      "stale flagged: false override is deleted on drill submission");
+
+    // 3) Deadline auto-submission via getGuestAttempt: re-flag qAutoReflag and expire its deadline.
+    const timedExam = await startGuestAttempt(course.id, "V1", [qAutoReflag, qStayUnflagged], "exam", 5, "rev-auto");
+    await updateGuestAttempt(course.id, timedExam.id, { qid: qAutoReflag.id, answer: qAutoReflag.answer!, flagged: true }, course.data.objectives);
+    await updateGuestAttempt(course.id, timedExam.id, { qid: qStayUnflagged.id, answer: qStayUnflagged.answer! }, course.data.objectives);
+    const rawTimed = attemptsStore().data.get(timedExam.id) as unknown as GuestRecord;
+    attemptsStore().data.set(timedExam.id, { ...rawTimed, deadline: Date.now() - 1_000 } as unknown as Record<string, unknown>);
+    const autoSubmitted = await getGuestAttempt(course.id, timedExam.id, course.data.objectives, {
+      revisions: { V1: "rev-auto" },
+      load: async () => { throw new Error("matching revision should not reload bank"); },
+    });
+    assert.ok(autoSubmitted?.submittedAt !== null, "expired timed exam auto-submits through getGuestAttempt");
+    assert.deepEqual(autoSubmitted?.flags, [qAutoReflag.id], "auto-submitted attempt retains re-flagged question");
+    assert.equal(flagStore().data.has(`${course.id}\u0000${qAutoReflag.id}`), false,
+      "stale flagged: false override is deleted on deadline auto-submission");
+
+    // Verify guestDashboard review items, guestCourseReadiness due counts, exportGuestMergeSnapshot, and exportGuestBrowserData.
+    const dash = await guestDashboard(course.id, course.data.objectives, {
+      revisions: { V1: "rev-auto" },
+      load: async () => ({ version: "V1", revision: "rev-auto", questions: allFive }),
+    });
+    const reviewFlaggedIds = new Set(dash.review.filter(({ flagged }) => flagged).map(({ question }) => question.id));
+    assert.equal(reviewFlaggedIds.has(qExamReflag.id), true, "guestDashboard review includes re-flagged exam question");
+    assert.equal(reviewFlaggedIds.has(qDrillReflag.id), true, "guestDashboard review includes re-flagged drill question");
+    assert.equal(reviewFlaggedIds.has(qAutoReflag.id), true, "guestDashboard review includes auto-submitted re-flagged question");
+    assert.equal(reviewFlaggedIds.has(qKeepPositive.id), true, "guestDashboard review keeps existing positive override");
+    assert.equal(reviewFlaggedIds.has(qStayUnflagged.id), false, "guestDashboard review keeps non-reflagged question unflagged");
+
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 4, latestPercent: 100 } },
+      "guestCourseReadiness counts all three re-flagged questions plus the existing positive override");
+
+    const mergeSnapshot = await exportGuestMergeSnapshot();
+    assert.ok(
+      mergeSnapshot.attempts.find(({ id }) => id === liveExam.id)?.flags.includes(qExamReflag.id),
+      "exportGuestMergeSnapshot includes re-flagged exam question",
+    );
+    assert.equal(
+      mergeSnapshot.attempts.find(({ id }) => id === liveExam.id)?.flags.includes(qStayUnflagged.id),
+      false,
+      "exportGuestMergeSnapshot keeps non-reflagged exam question unflagged",
+    );
+    assert.deepEqual(
+      mergeSnapshot.drills.find(({ id }) => id === liveDrill.id)?.flags,
+      [qDrillReflag.id],
+      "exportGuestMergeSnapshot includes re-flagged drill question",
+    );
+    assert.deepEqual(
+      mergeSnapshot.attempts.find(({ id }) => id === timedExam.id)?.flags,
+      [qAutoReflag.id],
+      "exportGuestMergeSnapshot includes auto-submitted re-flagged question",
+    );
+
+    const browserBackup = await exportGuestBrowserData();
+    const exportedAttempts = browserBackup.attempts as GuestRecord[];
+    assert.ok(
+      exportedAttempts.find(({ id }) => id === liveExam.id)?.flags.includes(qExamReflag.id),
+      "exportGuestBrowserData includes re-flagged exam question",
+    );
+    assert.deepEqual(
+      exportedAttempts.find(({ id }) => id === liveDrill.id)?.flags,
+      [qDrillReflag.id],
+      "exportGuestBrowserData includes re-flagged drill question",
+    );
+    assert.deepEqual(
+      exportedAttempts.find(({ id }) => id === timedExam.id)?.flags,
+      [qAutoReflag.id],
+      "exportGuestBrowserData includes auto-submitted re-flagged question",
+    );
+    assert.equal(
+      exportedAttempts.find(({ id }) => id === baseline.id)?.flags.includes(qStayUnflagged.id),
+      false,
+      "exportGuestBrowserData keeps non-reflagged question unflagged",
+    );
+    assert.deepEqual(
+      browserBackup.reviewFlags.map(({ questionId, flagged }) => [questionId, flagged]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+      [[qKeepPositive.id, true], [qStayUnflagged.id, false]].sort(([a], [b]) => String(a).localeCompare(String(b))),
+      "exportGuestBrowserData retains only the untouched positive and negative overrides",
+    );
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
 // 3. persistBank reconciliation refreshes the readiness projection.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
