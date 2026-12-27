@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { findCourseSummary } from "@/lib/finals/course-meta";
 import { messageFrom, readData } from "./client";
 import type { QuestionView, Source, WrittenFieldResult } from "@/lib/finals/types";
@@ -28,6 +28,7 @@ type ReportDetail = { proposal?: { prior: { answer: string; rationale: string };
 } };
 
 export function QuestionReportAdmin() {
+  const detailIdPrefix = useId();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -92,8 +93,9 @@ export function QuestionReportAdmin() {
       {message && <Notice>{message}</Notice>}
       {error && <Notice error>{error}</Notice>}
       {queue && !queue.reports.length && <p className="muted">No question reports yet.</p>}
-      {queue && <ul className="content-list">{queue.reports.map((report) => {
+      {queue && <ul className="content-list">{queue.reports.map((report, index) => {
         const detail = openReport?.id === report.id ? openReport.detail : undefined;
+        const detailId = `${detailIdPrefix}-${index}`;
         const courseTitle = findCourseSummary(report.course)?.title ?? report.course;
         const privateGuest = Boolean(report.private_guest || report.guest_ai || report.guest_calc);
         return <li className="content-row" key={report.id}>
@@ -101,7 +103,7 @@ export function QuestionReportAdmin() {
             <strong>{courseTitle}</strong>
             <p>{report.shared ? "Shared bank" : report.guest_ai ? "Guest AI question" : report.guest_calc ? "Guest calculation question" : "Private question"} · {formatReportStatus(report.status)}</p>
             {report.detail && <p>{report.detail}</p>}
-            {detail && <div>
+            {detail && <div id={detailId}>
               <p><strong>{detail.question.stem}</strong></p>
               {detail.question.options.map((option, index) => <p key={option}>{"ABCDE"[index]}. {option}</p>)}
               {detail.answer && <p>Current key {detail.answer}</p>}
@@ -118,8 +120,16 @@ export function QuestionReportAdmin() {
             </div>}
           </div>
           <div className="button-row">
-            <button type="button" className="button secondary small" disabled={busy} onClick={() =>
-              detail ? setOpenReport(undefined) : void inspect(report.id)}>{detail ? "Hide question" : "Inspect question"}</button>
+            <button
+              type="button"
+              className="button secondary small"
+              aria-expanded={Boolean(detail)}
+              aria-controls={detail ? detailId : undefined}
+              disabled={busy}
+              onClick={() => detail ? setOpenReport(undefined) : void inspect(report.id)}
+            >
+              {detail ? "Hide question" : "Inspect question"}
+            </button>
             {["pending", "needs_owner", "reviewing"].includes(report.status) && <button type="button"
               className="button secondary small" disabled={busy} onClick={() => void reportAction("retry-question-report", report.id)}>Retry AI review</button>}
             {report.status === "needs_owner" && !detail?.proposal && <button type="button"

@@ -5,6 +5,7 @@ import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportIte
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
+import { admitGuestStepClaim } from "@/lib/finals/ai-admission";
 import {
   applyUserPause,
   assertCalculationsSupported,
@@ -20,7 +21,7 @@ import {
   isRetryBlocked,
   resetPausedBuildState,
 } from "@/lib/finals/custom-exam-shared";
-import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
+import { advanceGuestBuild, focusIssue, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
@@ -224,7 +225,35 @@ export async function POST(request: Request, context: Context) {
       await deleteGuestStepResults(session.id, build.id);
       return withCookie(json({ deleted: true }), session.setCookie);
     }
+    if (build.state.questions.length === build.state.settings.total) {
+      const buildSummary = summary(build.title, build.state);
+      const artifact = guestExamArtifact(build.id, course, build.title, build.state);
+      return withCookie(
+        json({ build: buildSummary, artifact: await signGuestExamArtifact(artifact) }),
+        session.setCookie,
+      );
+    }
+    if (build.state.pause) {
+      return withCookie(
+        json({ continuation: await signGuestBuild(build), build: summary(build.title, build.state) }),
+        session.setCookie,
+      );
+    }
+    const savedFocusIssue = focusIssue(scope, build.state.settings);
+    if (savedFocusIssue) {
+      const state: BuildState = {
+        ...build.state,
+        issue: savedFocusIssue,
+        pause: { kind: "focus-changed" },
+      };
+      return withCookie(
+        json({ continuation: await signGuestBuild({ ...build, state }), build: summary(build.title, state) }),
+        session.setCookie,
+      );
+    }
+
     if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
+    await admitGuestStepClaim({ clientIp: scope.clientIp });
 
     if (action.stepId) {
       const claim = await claimGuestStep({
