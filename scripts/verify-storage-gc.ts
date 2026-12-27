@@ -2135,6 +2135,40 @@ async function main() {
         allowlistOnlyBucket.objects.has(bundledStaleSnapshot),
         "allowlist without finalsSnapshots fails closed and keeps retired snapshot",
       );
+
+      // Non-finite caller clocks fail closed and preserve retired snapshots.
+      for (const [label, badNow] of [
+        ["NaN", Number.NaN],
+        ["+Infinity", Number.POSITIVE_INFINITY],
+        ["-Infinity", Number.NEGATIVE_INFINITY],
+      ] as const) {
+        const nonFiniteBucket = new FakeR2Bucket([]);
+        nonFiniteBucket.put(bundledSnapshot, undefined, oldUploaded);
+        nonFiniteBucket.put(bundledStaleSnapshot, undefined, oldUploaded);
+        const nonFiniteResult = await reconcileFinalsR2(
+          nonFiniteBucket,
+          false,
+          { ...DEFAULT_STORAGE_GC_LIMITS },
+          logger,
+          {
+            catalog: verifiedCatalog,
+            now: badNow,
+          },
+        );
+        assert.equal(
+          nonFiniteResult.deleted,
+          0,
+          `${label}: non-finite now must not delete retired snapshots`,
+        );
+        assert.ok(
+          nonFiniteBucket.objects.has(bundledSnapshot),
+          `${label}: active snapshot preserved`,
+        );
+        assert.ok(
+          nonFiniteBucket.objects.has(bundledStaleSnapshot),
+          `${label}: non-finite now preserves retired snapshot`,
+        );
+      }
     }
 
     // Active snapshot allowlist includes courses.revision -> corpus-revision key;

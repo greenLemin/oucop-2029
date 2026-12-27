@@ -1986,8 +1986,13 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
     return { deleted: 0, skippedReason: "empty_allowlist" };
   }
 
-  const now = options?.now ?? Date.now();
-  const snapshotCutoff = now - CORPUS_SNAPSHOT_RETENTION_GRACE_MS;
+  const requestedNow = options?.now ?? Date.now();
+  const nowIsFinite = Number.isFinite(requestedNow);
+  const now = nowIsFinite ? requestedNow : Date.now();
+  // Non-finite caller clocks must never bypass the snapshot age gate.
+  const snapshotCutoff = nowIsFinite
+    ? now - CORPUS_SNAPSHOT_RETENTION_GRACE_MS
+    : Number.NaN;
   const verifiedSnapshotPrefixes = new Set<string>();
   for (const snapshotKey of snapshots) {
     const prefix = corpusSnapshotCoursePrefix(snapshotKey);
@@ -2057,6 +2062,7 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
           // older than CORPUS_SNAPSHOT_RETENTION_GRACE_MS.
           const coursePrefix = corpusSnapshotCoursePrefix(object.key);
           if (!coursePrefix || !verifiedSnapshotPrefixes.has(coursePrefix)) continue;
+          if (!Number.isFinite(snapshotCutoff)) continue;
           if (!(object.uploaded instanceof Date)) continue;
           const uploadedMs = object.uploaded.getTime();
           if (!Number.isFinite(uploadedMs) || uploadedMs >= snapshotCutoff) continue;
