@@ -1696,7 +1696,7 @@ export function ChatDesk({
             retry: () => deskRef.current.retry(),
             href:
               courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
-            review: courseHref + "?view=review",
+            review: courseHref + "?view=review&section=desk",
           }
         : undefined,
     [tutor, currentId, courseHref, deskItems, deskItemsById, deskStatus, deskReady],

@@ -16,6 +16,7 @@ import {
   commitBoundedInteger,
   commitNumericDraft,
   numericDraftValue,
+  previewNumericDraft,
   type BlueprintSettings,
   type NumericDraft,
 } from "../lib/finals/exam-builder-state";
@@ -327,8 +328,110 @@ assert.equal(
   );
   assert.match(calcField, /onBlur=\{commitCalculations\}/);
   assert.match(calcField, /flushSync\(commitCalculations\)/);
+
+  // Live preview derives calculation max and summary from drafts without firing parent callbacks
+  assert.match(controls, /previewTotal = previewNumericDraft\(totalDraft, boundedTotal, 1, safeLimit\)/);
+  assert.match(controls, /max=\{previewTotal\}/);
+  assert.match(controls, /estimateBuildTime\(previewTotal\)/);
+}
+
+// 8. previewNumericDraft parses valid integers, clamps to [min, max], and falls back cleanly
+{
+  // Null and stale drafts return the committed value clamped to [min, max]
+  assert.equal(previewNumericDraft(null, 15, 1, 50), 15, "null draft previews committed value");
+  assert.equal(
+    previewNumericDraft(null, 10, 0, 5),
+    5,
+    "null draft clamps committed calculations to lower live previewTotal",
+  );
+  assert.equal(
+    previewNumericDraft({ synced: 15, value: "9" }, 34, 1, 50),
+    34,
+    "stale draft ignores outdated text and previews updated committed value",
+  );
+
+  // Valid integers parse, trim, and clamp
+  assert.equal(previewNumericDraft({ synced: 15, value: "25" }, 15, 1, 50), 25, "valid integer previews live");
+  assert.equal(previewNumericDraft({ synced: 15, value: " 25 " }, 15, 1, 50), 25, "trimmed integer previews live");
+  assert.equal(previewNumericDraft({ synced: 15, value: "025" }, 15, 1, 50), 25, "leading zeros preview live");
+  assert.equal(previewNumericDraft({ synced: 15, value: "0" }, 15, 1, 50), 1, "zero total previews clamped to min=1");
+  assert.equal(previewNumericDraft({ synced: 15, value: "-5" }, 15, 1, 50), 1, "negative total previews clamped to min=1");
+  assert.equal(previewNumericDraft({ synced: 15, value: "999" }, 15, 1, 50), 50, "over-limit total previews clamped to max");
+  assert.equal(previewNumericDraft({ synced: 5, value: "0" }, 5, 0, 25), 0, "zero calculations previews cleanly");
+  assert.equal(previewNumericDraft({ synced: 5, value: "40" }, 5, 0, 25), 25, "over-total calculations previews clamped to previewTotal");
+
+  // Empty and invalid drafts fall back to committed value (clamped to [min, max])
+  assert.equal(previewNumericDraft({ synced: 15, value: "" }, 15, 1, 50), 15, "empty draft falls back to committed total");
+  assert.equal(previewNumericDraft({ synced: 15, value: "   " }, 15, 1, 50), 15, "whitespace draft falls back to committed total");
+  assert.equal(previewNumericDraft({ synced: 15, value: "abc" }, 15, 1, 50), 15, "non-numeric draft falls back to committed total");
+  assert.equal(previewNumericDraft({ synced: 15, value: "12.5" }, 15, 1, 50), 15, "fractional draft falls back to committed total");
+  assert.equal(previewNumericDraft({ synced: 15, value: "12abc" }, 15, 1, 50), 15, "trailing text falls back to committed total");
+
+  // Multi-digit typing updates live preview without mutating committed calculations
+  const committedTotal = 15;
+  const committedCalculations = 5;
+  const draftFirstDigit: NumericDraft = { synced: committedTotal, value: "2" };
+  const previewTotal1 = previewNumericDraft(draftFirstDigit, committedTotal, 1, 50);
+  const previewCalc1 = previewNumericDraft(null, committedCalculations, 0, previewTotal1);
+  assert.equal(previewTotal1, 2, "typing first digit '2' previews total=2");
+  assert.equal(previewCalc1, 2, "live preview clamps calculations to previewTotal=2");
+  assert.equal(committedCalculations, 5, "committed calculations remains untouched mid-typing");
+
+  const draftSecondDigit: NumericDraft = { synced: committedTotal, value: "25" };
+  const previewTotal2 = previewNumericDraft(draftSecondDigit, committedTotal, 1, 50);
+  const previewCalc2 = previewNumericDraft(null, committedCalculations, 0, previewTotal2);
+  assert.equal(previewTotal2, 25, "typing second digit '25' previews total=25");
+  assert.equal(previewCalc2, 5, "live preview restores full committed calculations=5");
+}
+
+// 9. Builder load gating and scoped error placement in CustomExams and GuestAIExams
+{
+  const customExams = fs.readFileSync(
+    path.join(process.cwd(), "components/finals/CustomExams.tsx"),
+    "utf8",
+  );
+  const guestExams = fs.readFileSync(
+    path.join(process.cwd(), "components/finals/GuestAIExams.tsx"),
+    "utf8",
+  );
+
+  for (const [name, src] of [
+    ["CustomExams.tsx", customExams],
+    ["GuestAIExams.tsx", guestExams],
+  ] as const) {
+    assert.match(src, /<ExamBuilderLoadGate\b/, `${name} uses shared ExamBuilderLoadGate`);
+    assert.match(src, /useState\(""\);\s*const \[createError, setCreateError\]/, `${name} splits loadError and createError`);
+    assert.match(src, /const \[listError, setListError\] = useState\(""\)/, `${name} defines scoped listError`);
+
+    const builderStart = src.indexOf("ai-builder-panel");
+    const actionsPos = src.indexOf("custom-actions");
+    const createErrPos = src.indexOf("{createError && <Notice error>{createError}</Notice>}");
+    assert.ok(
+      builderStart > 0 && createErrPos > builderStart && createErrPos < actionsPos,
+      `${name} renders createError inside .ai-builder-panel above .custom-actions`,
+    );
+
+    const ledgerStart = src.indexOf("ledger-section");
+    const listPos = src.indexOf("content-list");
+    const listErrPos = src.indexOf("{listError && <Notice error>{listError}</Notice>}");
+    assert.ok(
+      ledgerStart > 0 && listErrPos > ledgerStart && listErrPos < listPos,
+      `${name} renders listError inside .ledger-section above .content-list`,
+    );
+  }
+
+  assert.match(
+    customExams,
+    /ready=\{library\?\.generationReady === true\}/,
+    "CustomExams gates builder form strictly on library?.generationReady === true",
+  );
+  assert.match(
+    guestExams,
+    /ready=\{availability\?\.available === true\}/,
+    "GuestAIExams gates builder form strictly on availability?.available === true",
+  );
 }
 
 console.log(
-  "verify-exam-builder-controls: all checks passed (draft buffering, stale-draft sync, presets, and calculation eligibility).",
+  "verify-exam-builder-controls: all checks passed (draft buffering, live preview, load gating, scoped errors, presets, and calculation eligibility).",
 );

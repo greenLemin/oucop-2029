@@ -91,6 +91,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-builder-controls.ts"],
   },
   {
+    name: "verify:custom-exam-shared",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-custom-exam-shared.ts"],
+  },
+  {
     name: "verify:guest-practice",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -355,6 +361,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-finals.ts"],
   },
   {
+    name: "verify:finals-a11y",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-a11y.ts"],
+  },
+  {
     name: "verify:custom-exams-summary",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -377,6 +389,12 @@ export const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "node",
     args: ["scripts/verify-worker-size.mjs"],
+  },
+  {
+    name: "verify:client-bundles",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-client-bundles.mjs"],
   },
   {
     name: "verify:body-caps",
