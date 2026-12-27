@@ -542,11 +542,11 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const r2 = bucket();
   let createdSnapshot = false;
   if (r2) {
-    let existed = true;
+    let existed: boolean;
     try {
       existed = Boolean(await r2.head(key));
     } catch {
-      existed = true;
+      throw new FinalsError("Course update failed.", 503);
     }
     await r2.put(key, bytes, {
       httpMetadata: { contentType: "application/json" },

@@ -9,6 +9,7 @@ import {
   buildActiveFinalsPdfAllowlist,
   CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_UPLOAD_LEASE_MS,
+  CORPUS_SNAPSHOT_RETENTION_GRACE_MS,
   FINALS_R2_PREFIX,
   GUEST_STEPS_R2_PREFIX,
   isCorpusSnapshotKey,
@@ -1658,14 +1659,55 @@ async function main() {
       assert.ok(warnings.length > 0, `${variant.name}: warns about unverified catalog keys`);
     }
 
-    // Complete verified loader result unblocks the stripped course prefix while
-    // preserving active/stale corpus snapshots and the bundled active snapshot.
+    // Complete verified loader result unblocks the stripped course prefix and
+    // age-gates retired corpus snapshots for verified courses while preserving
+    // active, recent/in-flight, timestamp-less, and unverified-course snapshots.
     {
+      const gcNow = 1_800_500_000_000;
+      const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+      const boundaryUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS);
+      const recentUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS + 60_000);
+      const invalidUploaded = new Date(Number.NaN);
+
+      const bundledRecentSnapshot = activeFinalsSnapshotKey("bundled", "2".repeat(64));
+      const bundledBoundarySnapshot = activeFinalsSnapshotKey("bundled", "3".repeat(64));
+      const bundledNoTimestampSnapshot = activeFinalsSnapshotKey("bundled", "4".repeat(64));
+      const bundledInvalidTimestampSnapshot = activeFinalsSnapshotKey("bundled", "5".repeat(64));
+      const noRevActive = `finals/no-rev/${docA.id}/${docA.sha256}.pdf`;
+      const noRevOldSnapshot = activeFinalsSnapshotKey("no-rev", "6".repeat(64));
+
+      const verifiedCatalog = {
+        courses: [{ id: "bundled" }, { id: "stripped" }, { id: "no-rev" }],
+        findCourse: (id: string) => {
+          if (id === "bundled") {
+            return { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }], revision: bundledRevision } };
+          }
+          if (id === "no-rev") {
+            return { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }] } };
+          }
+          return { data: { documents: [] } };
+        },
+      };
+
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, ...snapshotKeys]) {
-        bucket.put(key);
+      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, noRevActive]) {
+        bucket.put(key, undefined, oldUploaded);
       }
+      // Active snapshots are protected even when older than the grace window.
+      bucket.put(bundledSnapshot, undefined, oldUploaded);
+      bucket.put(strippedSnapshot, undefined, oldUploaded);
+      // Retired snapshots older than the grace window for verified courses are deleted.
+      bucket.put(bundledStaleSnapshot, undefined, oldUploaded);
+      bucket.put(strippedStaleSnapshot, undefined, oldUploaded);
+      // Retired snapshots within the grace window, at boundary, or with missing/invalid timestamps stay protected.
+      bucket.put(bundledRecentSnapshot, undefined, recentUploaded);
+      bucket.put(bundledBoundarySnapshot, undefined, boundaryUploaded);
+      bucket.put(bundledNoTimestampSnapshot);
+      bucket.put(bundledInvalidTimestampSnapshot, undefined, invalidUploaded);
+      // Courses without a verified revision keep even old snapshots.
+      bucket.put(noRevOldSnapshot, undefined, oldUploaded);
+
       const { logger } = makeSilentLogger();
       const result = await reconcileFinalsR2(
         bucket,
@@ -1673,7 +1715,8 @@ async function main() {
         { ...DEFAULT_STORAGE_GC_LIMITS },
         logger,
         {
-          catalog,
+          catalog: verifiedCatalog,
+          now: gcNow,
           loadCatalogDocumentKeys: async () => ({
             documents: strippedRows,
             manifests: { stripped: fullManifest },
@@ -1681,14 +1724,44 @@ async function main() {
           }),
         },
       );
-      assert.equal(result.deleted, 2, "verified loader allows bundled + stripped stale PDF deletion");
+      assert.equal(result.deleted, 4, "verified loader deletes 2 stale PDFs + 2 expired retired snapshots");
       assert.ok(bucket.objects.has(strippedA));
       assert.ok(bucket.objects.has(strippedB));
       assert.ok(!bucket.objects.has(strippedStale));
       assert.ok(bucket.objects.has(bundledActive));
-      assert.ok(bucket.objects.has(bundledSnapshot), "active bundled snapshot preserved");
-      assert.ok(bucket.objects.has(strippedSnapshot), "active stripped snapshot preserved");
-      assert.ok(bucket.objects.has(strippedStaleSnapshot), "stale snapshot preserved safely");
+      assert.ok(!bucket.objects.has(bundledStale));
+      assert.ok(bucket.objects.has(noRevActive));
+      assert.ok(bucket.objects.has(bundledSnapshot), "active bundled snapshot preserved even when old");
+      assert.ok(bucket.objects.has(strippedSnapshot), "active stripped snapshot preserved even when old");
+      assert.ok(!bucket.objects.has(bundledStaleSnapshot), "expired retired bundled snapshot deleted");
+      assert.ok(!bucket.objects.has(strippedStaleSnapshot), "expired retired stripped snapshot deleted");
+      assert.ok(bucket.objects.has(bundledRecentSnapshot), "recent retired snapshot within grace window preserved");
+      assert.ok(bucket.objects.has(bundledBoundarySnapshot), "boundary retired snapshot preserved");
+      assert.ok(bucket.objects.has(bundledNoTimestampSnapshot), "retired snapshot missing uploaded timestamp preserved");
+      assert.ok(bucket.objects.has(bundledInvalidTimestampSnapshot), "retired snapshot with invalid uploaded timestamp preserved");
+      assert.ok(bucket.objects.has(noRevOldSnapshot), "unverified course without revision preserves old snapshots");
+
+      // Callers passing finalsAllowlist without finalsSnapshots fail closed for snapshots.
+      const allowlistOnlyBucket = new FakeR2Bucket([]);
+      allowlistOnlyBucket.put(bundledActive, undefined, oldUploaded);
+      allowlistOnlyBucket.put(bundledStale, undefined, oldUploaded);
+      allowlistOnlyBucket.put(bundledStaleSnapshot, undefined, oldUploaded);
+      const allowlistOnlyResult = await reconcileFinalsR2(
+        allowlistOnlyBucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          finalsAllowlist: new Set([bundledActive]),
+          now: gcNow,
+        },
+      );
+      assert.equal(allowlistOnlyResult.deleted, 1, "allowlist-only caller deletes stale PDF only");
+      assert.ok(!allowlistOnlyBucket.objects.has(bundledStale));
+      assert.ok(
+        allowlistOnlyBucket.objects.has(bundledStaleSnapshot),
+        "allowlist without finalsSnapshots fails closed and keeps retired snapshot",
+      );
     }
 
     // Active snapshot allowlist includes courses.revision -> corpus-revision key;
