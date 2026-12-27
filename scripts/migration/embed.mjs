@@ -1,8 +1,8 @@
-import { createClient } from "@supabase/supabase-js";
+import { createPostgrestClient } from "./supabase-clients.mjs";
 const env = process.env;
 if (!env.OU_LITELLM_API_KEY || env.FINALS_EMBEDDING_DIMENSIONS !== "512")
   throw Error("Missing OU configuration");
-const db = createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY);
+const db = createPostgrestClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY);
 async function batch() {
   const { data: rows, error } = await db
     .from("chunks")

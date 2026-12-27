@@ -8,6 +8,11 @@ import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { getData, messageFrom } from "./client";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
+import {
+  FilterStatusRegion,
+  StatusAnnouncer,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";
 
@@ -80,6 +85,7 @@ function StudyMenu({
         type="button"
         className={styles.studyTrigger}
         popoverTarget={id}
+        aria-controls={id}
         aria-label={`Study ${doc.title}`}
         aria-expanded={open}
       >
@@ -184,6 +190,18 @@ export function Materials({ course, documents }: { course: string; documents: Do
   }, [course, normalized, groupFilter, searchRetry]);
 
   const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
+  const pdfFilterStatus = useFilterStatusAnnouncement({
+    count: docs.length,
+    singular: "PDF",
+    plural: "PDFs",
+    emptyMessage: "No matching PDFs.",
+    filterKey: groupFilter,
+    searchQuery: query,
+  });
+  const excerptStatusMessage =
+    active && !active.error
+      ? `${active.matches.length} matching course text ${active.matches.length === 1 ? "excerpt" : "excerpts"}.`
+      : "";
 
   return (
     <div className={`workspace ${styles.materials}`}>
@@ -227,6 +245,9 @@ export function Materials({ course, documents }: { course: string; documents: Do
           </select>
         </label>
 
+        <FilterStatusRegion message={pdfFilterStatus} />
+        <StatusAnnouncer srOnly message={excerptStatusMessage} />
+
         {normalized.length >= 2 && (
           <section aria-labelledby="materials-text-heading" style={{ marginTop: "1.1rem" }}>
             <div className="panel-split">
@@ -237,9 +258,6 @@ export function Materials({ course, documents }: { course: string; documents: Do
                 </span>
               )}
             </div>
-            <p className="sr-only" role="status">
-              {active && !active.error ? active.matches.length + " matching course text excerpts." : ""}
-            </p>
             {!active ? (
               <Notice>Searching course text…</Notice>
             ) : active.error ? (

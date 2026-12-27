@@ -56,6 +56,19 @@ type StaleUpload = {
   state: string | null;
 };
 
+async function deleteAttachmentR2Keys(
+  objectKey: string,
+  shardKeys: readonly string[],
+) {
+  const r2Keys = [...new Set([objectKey, ...shardKeys].filter(Boolean))];
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    await bucket()
+      .delete(chunk.length === 1 ? chunk[0] : chunk)
+      .catch(() => {});
+  }
+}
+
 export async function purgeExpiredUploads(
   tier: "guest" | "tutor-account" = "guest",
   now = Date.now(),
@@ -95,9 +108,10 @@ export async function purgeExpiredUploads(
           .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
           .bind(row.id)
           .all<{ object_key: string }>();
-        for (const shard of shards.results)
-          await bucket().delete(shard.object_key).catch(() => {});
-        await bucket().delete(row.object_key).catch(() => {});
+        await deleteAttachmentR2Keys(
+          row.object_key,
+          shards.results.map((shard) => shard.object_key),
+        );
         await db().batch([
           db()
             .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -134,9 +148,10 @@ export async function purgeExpiredUploads(
         .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
         .bind(row.id)
         .all<{ object_key: string }>();
-      for (const shard of shards.results)
-        await bucket().delete(shard.object_key).catch(() => {});
-      await bucket().delete(row.object_key).catch(() => {});
+      await deleteAttachmentR2Keys(
+        row.object_key,
+        shards.results.map((shard) => shard.object_key),
+      );
       await db().batch([
         db()
           .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -209,7 +224,6 @@ export async function reserveAttachmentSlot({
 }) {
   await beforeWrite?.();
   const policy = quotaPolicyForTier(tier);
-  if (policy) await purgeExpiredUploads(policy.tier).catch(() => {});
   const id = crypto.randomUUID(),
     prefix = policy ? policy.r2Prefix : "private-chat",
     key = `${prefix}/${crypto.randomUUID()}/${id}`;

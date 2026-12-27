@@ -1,3 +1,8 @@
+export const LINE_WRAP_HYPHEN_RE = /[-\u2010-\u2015\u2212]\s*\n\s*/u;
+export const LINE_WRAP_HYPHEN_GLOBAL_RE = /[-\u2010-\u2015\u2212]\s*\n\s*/gu;
+export const COMPACT_HYPHEN_RE = /(\S)-\s+(?=\S)/u;
+export const COMPACT_HYPHEN_GLOBAL_RE = /(\S)-\s+(?=\S)/gu;
+
 const WRAP_SENTINEL = "\uE000";
 const WRAP_SENTINEL_GLOBAL = /\uE000/gu;
 const lineWrapBoundaryGlobal = /(?<=\S)[-\u2010-\u2015\u2212][ \t]*\r?\n[ \t]*(?=\S)/gu;
@@ -26,7 +31,7 @@ function buildPerBoundaryWrapRegex(target: string) {
       }
       const afterSpace = i + 2 < chars.length ? chars[i + 2] : "";
       if (next === " " && afterSpace && !/\s/u.test(afterSpace)) {
-        pattern += `(?:- |${WRAP_SENTINEL})`;
+        pattern += `(?:- ?|${WRAP_SENTINEL})`;
         i += 1;
         continue;
       }
@@ -40,12 +45,16 @@ export function normalizedQuote(text: string) {
   return text.normalize("NFKC").replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
 }
 
-export function canonicalQuote(text: string) {
-  return normalizedQuote(text)
+export function foldCanonicalPunctuation(text: string): string {
+  return text
     .replace(/[\u2018\u2019\u201A\u201B]/gu, "'")
     .replace(/[\u201C\u201D\u201E\u201F]/gu, '"')
     .replace(/[\u2010-\u2015\u2212]/gu, "-")
     .replace(/\u2044/gu, "/");
+}
+
+export function canonicalQuote(text: string) {
+  return foldCanonicalPunctuation(normalizedQuote(text));
 }
 
 export type QuoteMatchOptions = { caseInsensitive?: boolean };
