@@ -5,6 +5,7 @@ import { brotliDecompressSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
+import { PGlite } from "@electric-sql/pglite";
 import { courseData } from "./vite/course-data";
 import type { CourseData, Question } from "../lib/finals/types";
 
@@ -14,7 +15,9 @@ type SelectSpec = {
   table: string;
   columns: string;
   eq: [string, unknown][];
+  inFilters: [string, unknown[]][];
   order: string[];
+  limit: number | null;
   range: [number, number] | null;
   signal: AbortSignal | null;
 };
@@ -145,7 +148,7 @@ const bundled = await build({
       export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
       export { backfillPublicHealthScores, reconcileScore } from "./lib/finals/attempts";
-      export { inspectQuestionReport, probeQuestionReport, retryQuestionReport } from "./lib/finals/question-reports";
+      export { inspectQuestionReport, probeQuestionReport, reportQuestion, retryQuestionReport } from "./lib/finals/question-reports";
       export { probeBuilderProfile } from "./lib/finals/custom-generator";
     `,
     resolveDir: root,
@@ -217,11 +220,13 @@ const bundled = await build({
                   return builder;
                 },
                 from(table) {
-                  const spec = { table, columns: "*", eq: [], order: [], range: null, signal: null };
+                  const spec = { table, columns: "*", eq: [], inFilters: [], order: [], limit: null, range: null, signal: null };
                   const builder = {
                     select(columns) { spec.columns = columns; return builder; },
                     eq(column, value) { spec.eq.push([column, value]); return builder; },
+                    in(column, values) { spec.inFilters.push([column, values]); return builder; },
                     order(column) { spec.order.push(column); return builder; },
+                    limit(count) { spec.limit = count; return builder; },
                     range(from, to) { spec.range = [from, to]; return builder; },
                     abortSignal(nextSignal) { spec.signal = nextSignal; return builder; },
                     then(resolve, reject) {
@@ -352,6 +357,9 @@ type CatalogModule = {
   loadDrillPool(course: string, data: CourseData): Promise<Question[]>;
   loadResolveQuestions(course: string, data: CourseData, ids: string[], version?: string | null): Promise<Question[]>;
   loadDrillQuestions(course: string, data: CourseData, objective: string, count?: number, progress?: ReadonlyMap<string, boolean>): Promise<Question[]>;
+  hasCourseDrillPool(course: string, data?: CourseData, versions?: string[], options?: { timeoutMs?: number }): Promise<boolean>;
+  isCourseSharedQuestion(course: string, questionId: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<boolean>;
+  loadDrillQuestionIds(course: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<Set<string>>;
   courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }>;
   courseExamVersions(data: Pick<CourseData, "exams" | "examMeta">): string[];
   isInactiveCourseStub(data?: Partial<CourseData>): boolean;
@@ -384,6 +392,10 @@ type CatalogModule = {
   ): Promise<{ score: number | null; revision: number }>;
   inspectQuestionReport(id: string): Promise<unknown>;
   probeQuestionReport(user: string): Promise<{ verified: boolean }>;
+  reportQuestion(
+    scope: { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string },
+    input: { attemptId: string; qid: string; category: "answer_key" | "rationale" | "wording" | "citation" },
+  ): Promise<{ id: string; status: string; detail: string | null }>;
   retryQuestionReport(id: string): Promise<{ id: string; status: string; detail: string | null }>;
   probeBuilderProfile(
     user: string, profileName: "primary" | "alternate", signal: AbortSignal, clientIp?: string, cycle?: number,
@@ -404,6 +416,9 @@ const {
   loadDrillPool,
   loadResolveQuestions,
   loadDrillQuestions,
+  hasCourseDrillPool,
+  isCourseSharedQuestion,
+  loadDrillQuestionIds,
   courseExamMeta,
   courseExamVersions,
   isInactiveCourseStub,
@@ -428,6 +443,7 @@ const {
   reconcileScore,
   inspectQuestionReport,
   probeQuestionReport,
+  reportQuestion,
   retryQuestionReport,
   probeBuilderProfile,
 } = catalog;
@@ -1731,6 +1747,361 @@ try {
       "submitted review queue marker skips guest bank hydration");
     assert.equal(guestAttemptSkipsBank({ section: "history", result: "all" }), false,
       "view without an attempt still hydrates the guest bank");
+  }
+
+  // 17. Lightweight catalog lookups: hasCourseDrillPool, isCourseSharedQuestion, reportQuestion, loadDrillQuestionIds, and SQL RPCs.
+  {
+    const scopedData: CourseData = {
+      documents: [{
+        id: "doc-1", title: "Doc", file: "doc.pdf", bytes: 10, sha256: "a".repeat(64),
+        pages: 1, group: "Group", kind: "slide", relativePath: "doc.pdf",
+      }],
+      pages: [],
+      objectives: [
+        { id: "O1", title: "Active objective", topic: "Topic" },
+        { id: "O2", title: "Excluded objective", topic: "Topic" },
+      ],
+      exams: {},
+      drills: [],
+      examMeta: {},
+      finalScope: { teaching: { "doc-1": true }, excludedObjectiveIds: ["O2"], topics: [] },
+    };
+
+    // 17a. hasCourseDrillPool: RPC path, PostgREST fallback, warm bankCache shortcut, and inactive stub.
+    reset();
+    assert.equal(await hasCourseDrillPool("public-health-policy", findCourse("public-health-policy")?.data, []), false,
+      "inactive course stub reports no drill pool without touching DB");
+    assert.equal(fixture.databaseCalls, 0);
+
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_has_drill_pool");
+        assert.deepEqual(args, {
+          course_id: "fixture-has-drill-rpc",
+          exam_versions: null,
+          active_objective_ids: ["O1"],
+        });
+        return { data: true, error: null };
+      },
+    });
+    assert.equal(await hasCourseDrillPool("fixture-has-drill-rpc", scopedData, []), true,
+      "hasCourseDrillPool uses course_has_drill_pool RPC without calling course_question_bank");
+    assert.equal(fixture.rpcCalls.length, 1);
+    assert.equal(fixture.selectCalls.length, 0);
+
+    // PostgREST fallback when RPC is missing: skips archived and excluded-objective drills.
+    reset({
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
+      select: async (spec) => {
+        assert.equal(spec.table, "drills");
+        assert.equal(spec.columns, "archived:payload->archived,objectiveIds:payload->objectiveIds");
+        return {
+          data: [
+            { archived: true, objectiveIds: ["O1"] },
+            { archived: false, objectiveIds: ["O2"] },
+          ],
+          error: null,
+        };
+      },
+    });
+    assert.equal(await hasCourseDrillPool("fixture-has-drill-fallback-false", scopedData, []), false,
+      "PostgREST fallback excludes archived and out-of-scope drills");
+
+    reset({
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
+      select: async (spec) => {
+        assert.equal(spec.table, "drills");
+        return {
+          data: [
+            { archived: true, objectiveIds: ["O1"] },
+            { archived: false, objectiveIds: ["O1"] },
+          ],
+          error: null,
+        };
+      },
+    });
+    assert.equal(await hasCourseDrillPool("fixture-has-drill-fallback-true", scopedData, []), true,
+      "PostgREST fallback returns true when an active in-scope drill exists");
+
+    // 17b. isCourseSharedQuestion: RPC path, PostgREST fallback, and warm bankCache parity.
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_is_shared_question");
+        assert.equal(args.course_id, "fixture-shared-rpc");
+        assert.deepEqual(args.active_objective_ids, ["O1"]);
+        return { data: args.question_id === "shared-q1", error: null };
+      },
+    });
+    assert.equal(await isCourseSharedQuestion("fixture-shared-rpc", "shared-q1", scopedData), true);
+    assert.equal(await isCourseSharedQuestion("fixture-shared-rpc", "custom-q9", scopedData), false);
+    assert.ok(fixture.rpcCalls.every(({ name }) => name === "course_is_shared_question"),
+      "isCourseSharedQuestion never calls course_question_bank");
+
+    // PostgREST fallback for isCourseSharedQuestion.
+    reset({
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
+      select: async (spec) => {
+        const qid = spec.eq.find(([col]) => col === "payload->>id")?.[1];
+        if (spec.table === "practice_questions") {
+          return { data: qid === "exam-q1" ? [{ id: "exam-q1" }] : [], error: null };
+        }
+        if (spec.table === "drills") {
+          if (qid === "active-d1") return { data: [{ id: "active-d1", archived: false, objectiveIds: ["O1"] }], error: null };
+          if (qid === "archived-d1") return { data: [{ id: "archived-d1", archived: true, objectiveIds: ["O1"] }], error: null };
+          if (qid === "excluded-d1") return { data: [{ id: "excluded-d1", archived: false, objectiveIds: ["O2"] }], error: null };
+          return { data: [], error: null };
+        }
+        return { data: [], error: null };
+      },
+    });
+    assert.equal(await isCourseSharedQuestion("fixture-shared-fb", "exam-q1", scopedData), true, "exam question is shared");
+    assert.equal(await isCourseSharedQuestion("fixture-shared-fb", "active-d1", scopedData), true, "active in-scope drill is shared");
+    assert.equal(await isCourseSharedQuestion("fixture-shared-fb", "archived-d1", scopedData), false, "archived drill is personal");
+    assert.equal(await isCourseSharedQuestion("fixture-shared-fb", "excluded-d1", scopedData), false, "excluded drill is personal");
+    assert.equal(await isCourseSharedQuestion("fixture-shared-fb", "custom-1", scopedData), false, "custom question is personal");
+
+    // 17c. reportQuestion uses isCourseSharedQuestion without calling course_question_bank.
+    const recordedSubjects: string[] = [];
+    const gradedAttemptState = JSON.stringify({
+      questionIds: ["exam-q1", "custom-q1"],
+      answers: { "exam-q1": "A", "custom-q1": "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: { "exam-q1": [], "custom-q1": [] },
+      snapshot: [
+        makeQuestion("exam-q1"),
+        makeQuestion("custom-q1"),
+      ],
+    });
+    const makeReportStudyMock = () => ({
+      studyAll: (sql: string, values: unknown[]): StudyResult => {
+        if (/FROM finals_attempts\b/i.test(sql)) {
+          return {
+            results: [{
+              id: "attempt-1", user_id: "user-1", course: "fixture-report-narrow", version: null,
+              custom_exam_id: null, title: "Drill", mode: "study", created_at: 1, updated_at: 1,
+              deadline: null, submitted_at: 2, score: 100, revision: 1, state: gradedAttemptState,
+            }],
+            meta: { changes: 0 },
+            success: true,
+          };
+        }
+        if (/INSERT INTO finals_question_reports\b/i.test(sql)) {
+          recordedSubjects.push(String(values[2]));
+          // Return no inserted row so reportQuestion falls through to the existing prior row without invoking AI review.
+          return { results: [], meta: { changes: 0 }, success: true };
+        }
+        if (/FROM finals_question_reports\b/i.test(sql)) {
+          return {
+            results: [{
+              id: "rep-1", course: "fixture-report-narrow", subject: String(values[1]), question_id: String(values[2]),
+              reporter_id: "user-1", attempt_id: "attempt-1", based_on: "orig", category: "rationale",
+              status: "needs_owner", lease: null, detail: "Queued", updated_at: 2,
+            }],
+            meta: { changes: 0 },
+            success: true,
+          };
+        }
+        return { results: [], meta: { changes: 0 }, success: true };
+      },
+    });
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_is_shared_question", "reportQuestion must not invoke course_question_bank");
+        return { data: args.question_id === "exam-q1", error: null };
+      },
+      ...makeReportStudyMock(),
+    });
+    await reportQuestion(
+      { course: "fixture-report-narrow", user: "user-1", data: scopedData },
+      { attemptId: "attempt-1", qid: "exam-q1", category: "rationale" },
+    );
+    await reportQuestion(
+      { course: "fixture-report-narrow", user: "user-1", data: scopedData },
+      { attemptId: "attempt-1", qid: "custom-q1", category: "rationale" },
+    );
+    assert.deepEqual(recordedSubjects, ["", "user-1"],
+      "reportQuestion records shared subject '' for shared questions and user subject for custom questions");
+
+    // 17d. loadDrillQuestionIds: RPC path and paginated PostgREST fallback without reading practice_questions.
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_drill_ids");
+        assert.deepEqual(args, { course_id: "fixture-drill-ids-rpc" });
+        return { data: ["d-1", "d-2"], error: null };
+      },
+    });
+    const rpcIds = await loadDrillQuestionIds("fixture-drill-ids-rpc", makeData({ V1: 5 }));
+    assert.deepEqual([...rpcIds], ["d-1", "d-2"]);
+    assert.equal(fixture.selectCalls.length, 0);
+
+    const pagedDrillRows = Array.from({ length: 1001 }, (_, i) => ({ id: "d-" + (i + 1) }));
+    const drillRanges: [number, number][] = [];
+    reset({
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
+      select: async (spec) => {
+        assert.equal(spec.table, "drills", "loadDrillQuestionIds never queries practice_questions");
+        assert.equal(spec.columns, "id:payload->>id");
+        const [from, to] = spec.range ?? [0, 999];
+        drillRanges.push([from, to]);
+        return { data: pagedDrillRows.slice(from, to + 1), error: null };
+      },
+    });
+    const fallbackIds = await loadDrillQuestionIds("fixture-drill-ids-fb", makeData({ V1: 5 }));
+    assert.equal(fallbackIds.size, 1001);
+    assert.ok(fallbackIds.has("d-1") && fallbackIds.has("d-1001"));
+    assert.deepEqual(drillRanges, [[0, 999], [1000, 1999]]);
+
+    // Warm bankCache shortcut: hasCourseDrillPool, isCourseSharedQuestion, and loadDrillQuestionIds avoid DB calls.
+    const warmCourse = "fixture-warm-cache";
+    reset({
+      rpc: async (name) => {
+        assert.equal(name, "course_question_bank");
+        return {
+          data: {
+            exams: { V1: [makeQuestion("warm-e1", { objectiveIds: ["O2"], archived: true })] },
+            drills: [
+              makeQuestion("warm-d1", { objectiveIds: ["O1"] }),
+              makeQuestion("warm-d2", { objectiveIds: ["O1"], archived: true }),
+              makeQuestion("warm-d3", { objectiveIds: ["O2"] }),
+            ],
+          },
+          error: null,
+        };
+      },
+    });
+    await loadCourseBank(warmCourse, scopedData);
+    reset();
+    assert.equal(await hasCourseDrillPool(warmCourse, scopedData, []), true);
+    assert.equal(await isCourseSharedQuestion(warmCourse, "warm-e1", scopedData), true);
+    assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d1", scopedData), true);
+    assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d2", scopedData), false);
+    assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d3", scopedData), false);
+    assert.deepEqual([...await loadDrillQuestionIds(warmCourse, scopedData)], ["warm-d1", "warm-d2", "warm-d3"]);
+    assert.equal(fixture.databaseCalls, 0, "warm bankCache serves all lightweight lookups with 0 DB calls");
+
+    // 17e. PGlite SQL verification of 202612180016_catalog_lightweight_lookups.sql RPCs and service_role grants.
+    const pg = new PGlite();
+    try {
+      await pg.exec(`
+        do $$ begin
+          if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+          if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+          if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin; end if;
+        end $$;
+        create table public.courses(id text primary key, manifest text not null, revision text not null, final_scope jsonb);
+        create table public.practice_exams(course text references public.courses, version text, primary key(course, version));
+        create table public.practice_questions(course text, version text, ordinal int, payload jsonb not null, primary key(course, version, ordinal), foreign key(course, version) references public.practice_exams);
+        create table public.drills(course text, ordinal int, payload jsonb not null, primary key(course, ordinal));
+      `);
+      const migrationSql = readFileSync(
+        path.join(root, "supabase/migrations/202612180016_catalog_lightweight_lookups.sql"),
+        "utf8",
+      );
+      await pg.exec(migrationSql);
+      await pg.exec(migrationSql); // idempotent re-run
+
+      for (const sig of [
+        "public.course_has_drill_pool(text, text[], text[])",
+        "public.course_is_shared_question(text, text, text[])",
+        "public.course_drill_ids(text)",
+      ]) {
+        const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+          `select
+            has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+            has_function_privilege('anon', $1, 'EXECUTE') as anon,
+            has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+            has_function_privilege('public', $1, 'EXECUTE') as pub`,
+          [sig],
+        );
+        assert.equal(rows[0]?.svc, true, `${sig} executable by service_role`);
+        assert.equal(rows[0]?.anon, false, `${sig} not executable by anon`);
+        assert.equal(rows[0]?.auth, false, `${sig} not executable by authenticated`);
+        assert.equal(rows[0]?.pub, false, `${sig} not executable by public`);
+      }
+
+      await pg.query(`insert into public.courses(id, manifest, revision) values ('c1', 'm', 'r')`);
+      await pg.query(`insert into public.practice_exams(course, version) values ('c1', 'V1')`);
+      await pg.query(
+        `insert into public.practice_questions(course, version, ordinal, payload) values
+          ('c1', 'V1', 1, '{"id":"eq-1","objectiveIds":["O2"],"archived":true}'::jsonb)`,
+      );
+      await pg.query(
+        `insert into public.drills(course, ordinal, payload) values
+          ('c1', 1, '{"id":"dq-arch","objectiveIds":["O1"],"archived":true}'::jsonb),
+          ('c1', 2, '{"id":"dq-excl","objectiveIds":["O2"]}'::jsonb),
+          ('c1', 3, '{"id":"dq-ok","objectiveIds":["O1"]}'::jsonb)`,
+      );
+
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c1', null, array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c1', null, array['O3']) as r`)).rows[0].r, false);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c1', 'eq-1', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c1', 'dq-ok', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c1', 'dq-arch', array['O1']) as r`)).rows[0].r, false);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c1', 'dq-excl', array['O1']) as r`)).rows[0].r, false);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c1', 'custom-1', array['O1']) as r`)).rows[0].r, false);
+      assert.deepEqual(
+        (await pg.query<{ r: string[] }>(`select public.course_drill_ids('c1') as r`)).rows[0].r,
+        ["dq-arch", "dq-excl", "dq-ok"],
+      );
+
+      // Regression: JSON null/scalar/object objectiveIds must not throw cannot extract elements from a scalar,
+      // and null elements inside objectiveIds arrays must exclude the row (matching matchesDrillScope).
+      await pg.query(`insert into public.courses(id, manifest, revision) values ('c-edge', 'm', 'r')`);
+      await pg.query(`insert into public.practice_exams(course, version) values ('c-edge', 'V1')`);
+      await pg.query(
+        `insert into public.drills(course, ordinal, payload) values
+          ('c-edge', 1, '{"id":"d-json-null","objectiveIds":null}'::jsonb),
+          ('c-edge', 2, '{"id":"d-scalar-str","objectiveIds":"O1"}'::jsonb),
+          ('c-edge', 3, '{"id":"d-scalar-num","objectiveIds":42}'::jsonb),
+          ('c-edge', 4, '{"id":"d-arr-null","objectiveIds":["O1",null]}'::jsonb)`,
+      );
+      await pg.query(
+        `insert into public.practice_questions(course, version, ordinal, payload) values
+          ('c-edge', 'V1', 1, '{"id":"pq-json-null","objectiveIds":null}'::jsonb),
+          ('c-edge', 'V1', 2, '{"id":"pq-scalar","objectiveIds":"O1"}'::jsonb),
+          ('c-edge', 'V1', 3, '{"id":"pq-arr-null","objectiveIds":[null]}'::jsonb)`,
+      );
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c-edge', array['V1'], array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-json-null', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-scalar-str', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-scalar-num', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-arr-null', array['O1']) as r`)).rows[0].r, false);
+
+      // Confirm only null-element array rows are excluded in both drills and practice_questions.
+      await pg.query(`insert into public.courses(id, manifest, revision) values ('c-null-only', 'm', 'r')`);
+      await pg.query(`insert into public.practice_exams(course, version) values ('c-null-only', 'V1')`);
+      await pg.query(
+        `insert into public.drills(course, ordinal, payload) values
+          ('c-null-only', 1, '{"id":"dn-1","objectiveIds":["O1",null]}'::jsonb)`,
+      );
+      await pg.query(
+        `insert into public.practice_questions(course, version, ordinal, payload) values
+          ('c-null-only', 'V1', 1, '{"id":"pqn-1","objectiveIds":[null]}'::jsonb)`,
+      );
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c-null-only', array['V1'], array['O1']) as r`)).rows[0].r, false);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-null-only', 'dn-1', array['O1']) as r`)).rows[0].r, false);
+    } finally {
+      await pg.close();
+    }
+
+    // 17f. Transient non-missing RPC errors must surface as 503 without falling back to PostgREST scans.
+    for (const [label, fn] of [
+      ["hasCourseDrillPool", () => hasCourseDrillPool("fixture-err-pool", scopedData, [])],
+      ["isCourseSharedQuestion", () => isCourseSharedQuestion("fixture-err-shared", "q1", scopedData)],
+      ["loadDrillQuestionIds", () => loadDrillQuestionIds("fixture-err-ids", scopedData)],
+    ] as const) {
+      reset({
+        rpc: async (name) => ({ data: null, error: { code: "57014", message: `statement timeout calling ${name}` } }),
+      });
+      await assert.rejects(
+        fn,
+        (err: { status?: number }) => err.status === 503,
+        `${label} must throw 503 on transient RPC error`,
+      );
+      assert.equal(fixture.selectCalls.length, 0, `${label} must not fall back to PostgREST on transient error`);
+    }
   }
 
   console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability, bank TTL/retention, scoped figure redirects, timeout aborts, guest result view markers.");
