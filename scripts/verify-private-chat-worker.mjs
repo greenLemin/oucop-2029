@@ -114,7 +114,7 @@ const worker = new Miniflare({
     }
     if (content.startsWith("Independently solve")) {
       assert.equal(JSON.parse(last).questions[0].answer,undefined);
-      return reply(JSON.stringify({checks:[{index:0,answer:0,unambiguous:true,source:"S1",quote:"Bioavailability measures how much drug reaches the systemic circulation."}]}),10);
+      return reply(JSON.stringify({checks:[{index:0,answer:0,unambiguous:true,rationaleAligned:true,source:"S1",quote:"Bioavailability measures how much drug reaches the systemic circulation."}]}),10);
     }
     if (typeof last === "string" && last.startsWith("Create a quiz using")) {
       return reply(

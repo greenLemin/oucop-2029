@@ -62,6 +62,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-citation-drawer.ts"],
   },
   {
+    name: "verify:citation-sanitization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-citation-sanitization.ts"],
+  },
+  {
     name: "verify:final-sync",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -200,6 +206,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-memoization.ts"],
   },
   {
+    name: "verify:exam-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -210,6 +222,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-storage-gc.ts"],
+  },
+  {
+    name: "verify:r2-lifecycle",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-r2-lifecycle.mjs"],
   },
   {
     name: "verify:ai-admission-sql",
@@ -372,6 +390,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-migrations.mjs"],
+  },
+  {
+    name: "verify:schema-parity:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-schema-parity.test.mjs"],
   },
   {
     name: "verify:chat-thread-detail",

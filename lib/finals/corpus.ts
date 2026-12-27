@@ -184,8 +184,8 @@ async function fetchPagesByKeys(
   keys: PageKey[],
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
-  if (!keys.length) return [];
   signal?.throwIfAborted();
+  if (!keys.length) return [];
   let query = database().rpc("corpus_pages_by_keys", {
     course_id: course,
     page_keys: keys,
@@ -207,6 +207,7 @@ export async function fetchDocumentPages(
   allowedPurposes: readonly string[],
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
+  signal?.throwIfAborted();
   if (!documentIds.length || !allowedPurposes.length) return [];
   const client = database();
   const rows: PageRow[] = [];
@@ -352,9 +353,9 @@ export async function currentCorpusRevisions(
   scopes: { course: string; manifest: string }[],
   signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const result = new Map<string, string>();
   if (!scopes.length) return result;
-  signal?.throwIfAborted();
   const manifestByCourse = new Map(scopes.map(({ course, manifest }) => [course, manifest]));
   const client = database();
   let query = client
@@ -458,17 +459,6 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
   }).slice(0, 4);
 }
 
-function waitForRead<T>(promise: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
-  const task = Promise.resolve(promise);
-  if (!signal) return task;
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-    void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
-}
-
 export async function importCorpus(scope: CorpusScope, request: Request) {
   if (!request.body || request.headers.get("Content-Type")?.split(";")[0] !== "application/json")
     throw new FinalsError("Choose the verified course corpus JSON.", 415);
@@ -524,11 +514,11 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const r2 = bucket();
   let createdSnapshot = false;
   if (r2) {
-    let existed = true;
+    let existed: boolean;
     try {
       existed = Boolean(await r2.head(key));
     } catch {
-      existed = true;
+      throw new FinalsError("Course update failed.", 503);
     }
     await r2.put(key, bytes, {
       httpMetadata: { contentType: "application/json" },
@@ -716,7 +706,7 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const user=identity??{user:"index-service",pool:"diagnostic"};
   if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
-  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(releaseProviderCall(lease))}
+  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
@@ -987,26 +977,38 @@ export async function retrieveEvidence(
   const verifiedPages = new Set(objective?.evidencePages?.map(({ documentId, page }) => documentId + ":" + page));
   const anchorPages = new Set(opts.anchorSources?.map(({ documentId, page }) => documentId + ":" + page));
   const docs = new Map(scope.data.documents.map((document) => [document.id, document]));
+  const allowedDocIds = opts.documentIds?.length ? new Set(opts.documentIds) : undefined;
   if (variant && question) {
-    const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
-    signal?.throwIfAborted();
-    if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
-      const item = examQuestions?.find(({ number }) => number === Number(question));
-      const source = item?.sources.find(({ documentId }) => documentId === examDocumentId(variant, true));
-      if (item && source) {
-        const answer = item.answer
-          ? item.answer + ". " + item.options["ABCDE".indexOf(item.answer)]
-          : item.fields?.map(({ expected, unit }) => [expected, unit].filter(Boolean).join(" ")).join(", ");
-        return result("exact", [{
-          id: "S1", source,
-          text: excerpt("Question " + question + " · Correct answer: " + answer + "\n" + item.rationale, [], maxExcerptChars ?? 1420),
-        }]);
+    const bookDocId = examDocumentId(variant);
+    const keyDocId = examDocumentId(variant, true);
+    const allowExactBook = !allowedDocIds || allowedDocIds.has(bookDocId);
+    const allowExactKey = !allowedDocIds || allowedDocIds.has(keyDocId);
+    if (allowExactBook || (allowKey && allowExactKey)) {
+      const examQuestions = await loadCourseExam(scope.course, variant, scope.data, { signal }).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey && allowExactKey) {
+        const item = examQuestions?.find(({ number }) => number === Number(question));
+        const source = item?.sources.find(({ documentId }) => documentId === keyDocId);
+        if (item && source) {
+          const answer = item.answer
+            ? item.answer + ". " + item.options["ABCDE".indexOf(item.answer)]
+            : item.fields?.map(({ expected, unit }) => [expected, unit].filter(Boolean).join(" ")).join(", ");
+          return result("exact", [{
+            id: "S1", source,
+            text: excerpt("Question " + question + " · Correct answer: " + answer + "\n" + item.rationale, [], maxExcerptChars ?? 1420),
+          }]);
+        }
       }
+      const exactRaw = await practiceQuestion(scope, variant, question, {
+        includeKey: allowKey && allowExactKey, wantsKey, maxExcerptChars, physicalOnly: false, examQuestions, signal,
+      });
+      const exact = allowedDocIds
+        ? exactRaw
+            .filter((item) => allowedDocIds.has(item.source.documentId))
+            .map((item, index) => ({ ...item, id: "S" + (index + 1) }))
+        : exactRaw;
+      if (exact.length || (!inferReference && !allowedDocIds)) return result("exact", exact);
     }
-    const exact = await practiceQuestion(scope, variant, question, {
-      includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: false, examQuestions, signal,
-    });
-    if (exact.length || !inferReference) return result("exact", exact);
   }
   const versionTitle = variant && !isMockVersion(variant) ? new RegExp("\\b(?:version\\s*|v)" + variant.slice(1) + "\\b", "i") : null;
   const eligibleDocs = scope.data.documents.filter((doc) => {
@@ -1279,7 +1281,7 @@ export async function retrieveWorkspaceCourseEvidence(
   if (reference?.question) {
     const [revision, examQuestions] = await Promise.all([
       revisionPromise,
-      waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined),
+      loadCourseExam(scope.course, reference.version, scope.data, { signal }).catch(() => undefined),
     ]);
     signal.throwIfAborted();
     if (!revision) throw new FinalsError("Course index unavailable.", 503);
@@ -1397,6 +1399,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
 // Keep lecture order and page boundaries intact. Search rankings are inappropriate
 // here: the author needs the surrounding material as well as the citation.
 export async function lecturePages(scope: CorpusScope, objectives: CourseData["objectives"], ids: string[] | undefined, signal: AbortSignal) {
+  signal?.throwIfAborted();
   const { data } = scope;
   const topics = new Set(objectives.map((o) => o.topic));
   const linked = new Set(objectives.flatMap((o) => o.evidencePages?.map((p) => p.documentId) ?? []));

@@ -19,10 +19,21 @@ const summaryShape = z.object({
   sourceReferences: z.array(z.string()).max(24),
 });
 
-export function jsonOutput(text: string) {
-  return JSON.parse(
-    text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"),
-  ) as unknown;
+export function jsonOutput(
+  text: string,
+  errorMessage = "Model returned invalid JSON.",
+  status = 502,
+) {
+  const cleaned = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim()
+    .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")
+    .trim();
+  try {
+    return JSON.parse(cleaned) as unknown;
+  } catch {
+    throw new FinalsError(errorMessage, status);
+  }
 }
 
 const fields =
@@ -119,7 +130,9 @@ export async function fitContext(options: {
         },
         20_000,
       );
-      const validated = summaryShape.safeParse(jsonOutput(text));
+      const validated = summaryShape.safeParse(
+        jsonOutput(text, pausedMessage, 503),
+      );
       if (!validated.success)
         throw new FinalsError(pausedMessage, 503);
       summary = JSON.stringify(validated.data);

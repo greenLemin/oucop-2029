@@ -13,6 +13,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { isMissingMultipartUploadError } from "@/lib/r2-multipart-abort";
 import { encodeUploadLeaseToken } from "./upload-lease";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -389,12 +390,23 @@ export async function uploadAttachment(
       const upload = await bucket().createMultipartUpload(key, {
         httpMetadata: { contentType: mime },
       });
-      const reader = request.body.getReader();
-      const parts: R2UploadedPart[] = [];
-      let pending = new Uint8Array(8 * 1024 * 1024),
-        used = 0,
-        total = 0;
+      const leaseToken = encodeUploadLeaseToken(crypto.randomUUID(), key);
+      let sessionInserted = false;
+      let completed = false;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
+        await db()
+          .prepare(
+            "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'part', ?, ?, ?)",
+          )
+          .bind(id, upload.uploadId, created, leaseToken, created)
+          .run();
+        sessionInserted = true;
+        reader = request.body.getReader();
+        const parts: R2UploadedPart[] = [];
+        let pending = new Uint8Array(8 * 1024 * 1024),
+          used = 0,
+          total = 0;
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -422,12 +434,65 @@ export async function uploadAttachment(
             ),
           );
         await upload.complete(parts);
+        completed = true;
       } catch (error) {
-        await upload.abort();
+        if (!completed) {
+          let aborted = false;
+          try {
+            await upload.abort();
+            aborted = true;
+          } catch (abortError) {
+            if (isMissingMultipartUploadError(abortError)) {
+              aborted = true;
+            } else {
+              console.warn("chat_upload_multipart_abort_failed", {
+                attachmentId: id,
+                objectKey: key,
+                error:
+                  abortError instanceof Error
+                    ? abortError.message
+                    : String(abortError),
+              });
+            }
+          }
+          if (sessionInserted) {
+            try {
+              if (aborted) {
+                await db()
+                  .prepare(
+                    "DELETE FROM chat_upload_sessions WHERE attachment_id = ?",
+                  )
+                  .bind(id)
+                  .run();
+              } else {
+                await db()
+                  .prepare(
+                    "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ?",
+                  )
+                  .bind(leaseToken, Date.now(), id)
+                  .run();
+              }
+            } catch (sessionError) {
+              console.warn("chat_upload_session_cleanup_failed", {
+                attachmentId: id,
+                objectKey: key,
+                aborted,
+                error:
+                  sessionError instanceof Error
+                    ? sessionError.message
+                    : String(sessionError),
+              });
+            }
+          }
+        }
         throw error;
       } finally {
-        reader.releaseLock();
+        reader?.releaseLock();
       }
+      await db()
+        .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
+        .bind(id)
+        .run();
     }
     const status = await indexTextAttachment(
       id,

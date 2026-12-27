@@ -161,10 +161,14 @@ async function fetchCourseBankFromSupabase(
   course: string,
   version?: string,
   timeoutMs = BANK_FETCH_TIMEOUT_MS,
+  callerSignal?: AbortSignal,
 ): Promise<CourseBank> {
+  callerSignal?.throwIfAborted();
   const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  callerSignal?.throwIfAborted();
   const client = database();
-  const signal = AbortSignal.timeout(timeoutMs);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
   const unavailable = (message = "Course questions are temporarily unavailable.") =>
     new FinalsError(message, 503);
 
@@ -177,9 +181,11 @@ async function fetchCourseBankFromSupabase(
       })
       .abortSignal(signal);
   } catch (error) {
+    callerSignal?.throwIfAborted();
     if (signal.aborted) throw unavailable();
     throw error;
   }
+  callerSignal?.throwIfAborted();
   if (signal.aborted) throw unavailable();
   if (!rpc.error) {
     const bank = normalizeBank(rpc.data);
@@ -189,6 +195,7 @@ async function fetchCourseBankFromSupabase(
   // Fallback to direct PostgREST queries on primary-key-indexed tables if the
   // read RPC has not been applied yet.
   if (version) {
+    callerSignal?.throwIfAborted();
     let result: { data: { payload: unknown }[] | null; error: unknown };
     try {
       result = await client
@@ -199,9 +206,11 @@ async function fetchCourseBankFromSupabase(
         .order("ordinal")
         .abortSignal(signal);
     } catch (error) {
+      callerSignal?.throwIfAborted();
       if (signal.aborted) throw unavailable();
       throw error;
     }
+    callerSignal?.throwIfAborted();
     const { data: rows, error } = result;
     if (error || !rows || signal.aborted) throw unavailable();
     const questions = rows.map((row) => row.payload as Question);
@@ -211,6 +220,7 @@ async function fetchCourseBankFromSupabase(
   const fetchAllPractice = async () => {
     const all: { version: string; payload: Question }[] = [];
     for (let offset = 0; ; offset += 1000) {
+      callerSignal?.throwIfAborted();
       if (signal.aborted) throw unavailable();
       let result: { data: { version: unknown; payload: unknown }[] | null; error: unknown };
       try {
@@ -223,9 +233,11 @@ async function fetchCourseBankFromSupabase(
           .range(offset, offset + 999)
           .abortSignal(signal);
       } catch (error) {
+        callerSignal?.throwIfAborted();
         if (signal.aborted) throw unavailable();
         throw error;
       }
+      callerSignal?.throwIfAborted();
       const { data: rows, error } = result;
       if (error || !rows || signal.aborted) throw unavailable();
       for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
@@ -236,6 +248,7 @@ async function fetchCourseBankFromSupabase(
   const fetchAllDrills = async () => {
     const all: Question[] = [];
     for (let offset = 0; ; offset += 1000) {
+      callerSignal?.throwIfAborted();
       if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
       let result: { data: { payload: unknown }[] | null; error: unknown };
       try {
@@ -247,9 +260,11 @@ async function fetchCourseBankFromSupabase(
           .range(offset, offset + 999)
           .abortSignal(signal);
       } catch (error) {
+        callerSignal?.throwIfAborted();
         if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
         throw error;
       }
+      callerSignal?.throwIfAborted();
       const { data: rows, error } = result;
       if (error || !rows || signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
       for (const row of rows) all.push(row.payload as Question);
@@ -291,8 +306,9 @@ export async function loadCourseExam(
   course: string,
   version: string,
   data?: CourseData,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<Question[] | undefined> {
+  options?.signal?.throwIfAborted();
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return undefined;
   if (courseData && isHydratedCourseData(courseData)) {
@@ -307,16 +323,18 @@ export async function loadCourseExam(
   const cacheKey = course + ":" + version;
   const cachedExam = examCache.get(cacheKey);
   if (cachedExam && cachedExam.until > now) return cachedExam.questions;
-  const pendingState = pendingForCall();
-  const pending = pendingState.exams.get(cacheKey);
-  if (pending) return pending;
-  return trackPending(pendingState.exams, cacheKey, (async () => {
-    const fetched = await fetchCourseBankFromSupabase(course, version, options?.timeoutMs);
+  const runFetch = async () => {
+    const fetched = await fetchCourseBankFromSupabase(course, version, options?.timeoutMs, options?.signal);
     const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
     if (!questions?.length) return undefined;
     pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
     return questions;
-  })());
+  };
+  if (options?.signal) return runFetch();
+  const pendingState = pendingForCall();
+  const pending = pendingState.exams.get(cacheKey);
+  if (pending) return pending;
+  return trackPending(pendingState.exams, cacheKey, runFetch());
 }
 
 export async function hydrateCourseData(
@@ -374,9 +392,10 @@ export async function loadDrillQuestions(
   data: CourseData,
   objective: string,
   count = 10,
-  progress?: ReadonlyMap<string, boolean>,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+  options?: DrillSelectionOptions,
 ): Promise<Question[]> {
-  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress);
+  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress, options);
 }
 
 function activeObjectiveIdList(data?: CourseData): string[] | null {
@@ -756,18 +775,99 @@ export function resolveQuestions(data: CourseData, ids: string[]) {
   });
 }
 
-export function drillQuestions(data: CourseData, objective: string, count = 10, progress?: ReadonlyMap<string, boolean>) {
-  const objectives = new Set(data.objectives.filter((item) => item.id === objective || item.topic === objective).map((item) => item.id));
-  const bank = drillPool(data).filter((question) => objective === "mixed" || question.objectiveIds.some((id) => objectives.has(id)));
-  const byStem = new Map<string, { question: Question; rank: number }>();
-  for (const question of bank) {
+import {
+  matchesDrillPool,
+  normalizeDrillProgressEntry,
+  type DrillPoolItem,
+  type DrillQuestionProgress,
+  type DrillSelectionOptions,
+} from "./drill-pool";
+
+export type { DrillPool, DrillPoolItem, DrillQuestionProgress, DrillSelectionOptions } from "./drill-pool";
+export { matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
+
+function drillProgressRank(state: DrillQuestionProgress | undefined): number {
+  if (!state || !state.answered) return 0;
+  return state.missed ? 1 : 2;
+}
+
+export function deduplicateDrillQuestions(
+  questions: Question[],
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+): Array<{ question: Question; state: DrillQuestionProgress | undefined; rank: number }> {
+  const byStem = new Map<
+    string,
+    { question: Question; state: DrillQuestionProgress | undefined; rank: number }
+  >();
+  for (const question of questions) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
-    const missed = progress?.get(question.id);
-    const rank = missed === undefined ? 0 : missed ? 1 : 2;
+    const entry = normalizeDrillProgressEntry(progress?.get(question.id));
+    const rank = drillProgressRank(entry);
     const existing = byStem.get(key);
-    if (!existing || rank >= existing.rank) byStem.set(key, { question, rank });
+    if (!existing) {
+      byStem.set(key, { question, state: entry, rank });
+      continue;
+    }
+    const mergedState: DrillQuestionProgress | undefined =
+      existing.state || entry
+        ? {
+            answered: Boolean(existing.state?.answered || entry?.answered),
+            missed: Boolean(existing.state?.missed || entry?.missed),
+            flagged: Boolean(existing.state?.flagged || entry?.flagged),
+          }
+        : undefined;
+    const preferredQuestion = rank >= existing.rank ? question : existing.question;
+    byStem.set(key, {
+      question: preferredQuestion,
+      state: mergedState,
+      rank: Math.max(existing.rank, rank),
+    });
   }
-  const sample = [...byStem.values()].map((item) => ({ ...item, tie: Math.random() }));
+  return [...byStem.values()];
+}
+
+export function drillPoolItems(
+  data: CourseData,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+): DrillPoolItem[] {
+  return deduplicateDrillQuestions(drillPool(data), progress).map(({ question, state }) => ({
+    objectiveIds: question.objectiveIds,
+    answered: Boolean(state?.answered),
+    missed: Boolean(state?.missed),
+    flagged: Boolean(state?.flagged),
+  }));
+}
+
+export function drillQuestions(
+  data: CourseData,
+  objective: string,
+  count = 10,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+  options?: DrillSelectionOptions,
+) {
+  const pool = options?.pool ?? "all";
+  const selectedTopics = options?.topics?.length ? options.topics : undefined;
+  let objectives: Set<string> | null = null;
+  if (selectedTopics) {
+    const topicSet = new Set(selectedTopics);
+    objectives = new Set(
+      data.objectives
+        .filter((item) => topicSet.has(item.id) || topicSet.has(item.topic))
+        .map((item) => item.id),
+    );
+  } else if (objective !== "mixed") {
+    objectives = new Set(
+      data.objectives
+        .filter((item) => item.id === objective || item.topic === objective)
+        .map((item) => item.id),
+    );
+  }
+  const deduplicated = deduplicateDrillQuestions(drillPool(data), progress).filter(
+    ({ question, state }) =>
+      (!objectives || question.objectiveIds.some((id) => objectives.has(id))) &&
+      matchesDrillPool(pool, state),
+  );
+  const sample = deduplicated.map((item) => ({ ...item, tie: Math.random() }));
   return sample.sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, count).map(({ question }) => question);
 }
 

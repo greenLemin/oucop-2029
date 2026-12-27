@@ -1,8 +1,14 @@
 "use client";
 
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import {
+  COURSE_VIEW_KEY,
+  formatCourseViewCookie,
+  parseCourseView,
+  type CourseView,
+} from "@/lib/finals/course-view";
 import { buildTodayStudySummary, formatExamCountdownBadge, localIsoDate } from "@/lib/finals/today-study";
 import type { AttemptSummary, CourseReadiness, CourseStudySummary } from "@/lib/finals/types";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
@@ -19,7 +25,6 @@ type Book = {
   objectives: number;
 };
 type Resume = { course: string; attempt: AttemptSummary; serverTime: number };
-const viewKey = "p2-finals-course-view";
 
 const shortcuts = [
   ["Premade exams", "?tool=premade", ClipboardList],
@@ -30,34 +35,82 @@ const shortcuts = [
   ["Materials", "?view=materials", Files],
 ] as const;
 
-function ReadinessLine({ entry, examDays, inline = false }: {
+function writeCourseViewCookie(view: CourseView) {
+  try {
+    const secure = typeof window !== "undefined" && window.location.protocol === "https:";
+    document.cookie = formatCourseViewCookie(view, secure);
+  } catch {}
+}
+
+function ReadinessLine({
+  courseId,
+  courseTitle,
+  entry,
+  examDays,
+  readinessKnown = true,
+  inline = false,
+}: {
+  courseId: string;
+  courseTitle: string;
   entry?: CourseReadiness;
   examDays?: number | null;
+  readinessKnown?: boolean;
   inline?: boolean;
 }) {
   const examBadge = formatExamCountdownBadge(examDays);
-  const due = entry?.due ?? 0;
-  const latestPercent = entry?.latestPercent ?? null;
-  if (!examBadge && due === 0 && latestPercent === null) return null;
+  const hasDue = Boolean(entry && entry.due > 0);
+  const hasScore = Boolean(entry && entry.latestPercent !== null);
+  if (!examBadge && !hasDue && !hasScore) {
+    if (inline) return null;
+    return (
+      <div className="book-readiness">
+        {readinessKnown ? (
+          <span className="book-readiness-empty">No reviews due</span>
+        ) : (
+          <span className="book-readiness-empty" aria-hidden="true">—</span>
+        )}
+      </div>
+    );
+  }
+  const baseHref = courseLink(courseId);
   const parts: ReactNode[] = [];
   if (examBadge) {
     parts.push(<span key="exam" className="book-readiness-exam">{examBadge}</span>);
   }
-  if (due > 0) {
-    parts.push(<span key="due" className="book-readiness-due">{due} due</span>);
+  if (hasDue && entry) {
+    parts.push(
+      <a
+        key="due"
+        className="book-readiness-link book-readiness-due"
+        href={baseHref + "?view=review"}
+        aria-label={`${entry.due} due — ${courseTitle} review`}
+      >
+        {entry.due} due
+      </a>,
+    );
   }
-  if (latestPercent !== null) {
-    parts.push(<span key="score" className="book-readiness-score">{latestPercent}% latest</span>);
+  if (hasScore && entry && entry.latestPercent !== null) {
+    parts.push(
+      <a
+        key="score"
+        className="book-readiness-link book-readiness-score"
+        href={baseHref + "?view=review&section=history"}
+        aria-label={`${entry.latestPercent}% latest — ${courseTitle} review history`}
+      >
+        {entry.latestPercent}% latest
+      </a>,
+    );
   }
-  const content = parts.map((part, index) => (
-    <span key={index}>
-      {index > 0 && <span className="book-readiness-sep" aria-hidden="true"> · </span>}
-      {part}
-    </span>
-  ));
-  return inline
-    ? <span className="book-readiness book-readiness-inline">{content}</span>
-    : <p className="book-readiness">{content}</p>;
+  return (
+    <div className={inline ? "book-readiness book-readiness-inline" : "book-readiness"}>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && <span className="book-readiness-sep" aria-hidden="true">·</span>}
+          {part}
+        </Fragment>
+      ))}
+    </div>
+  );
 }
 
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
@@ -86,20 +139,33 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, study = {}, initialToday = "" }: {
+export function Bookshelf({
+  courses,
+  signedIn,
+  resume,
+  recent,
+  readiness = {},
+  study = {},
+  readinessKnown = true,
+  initialToday = "",
+  initialView = null,
+}: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
   readiness?: Record<string, CourseReadiness>;
   study?: Record<string, CourseStudySummary>;
+  readinessKnown?: boolean;
   initialToday?: string;
+  initialView?: CourseView | null;
 }) {
   const [result, setResult] = useState(recent);
-  const [list, setList] = useState(false);
+  const [list, setList] = useState(initialView === "list");
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
   const [guestReadiness, setGuestReadiness] = useState<Record<string, CourseReadiness>>({});
+  const [guestReadinessLoaded, setGuestReadinessLoaded] = useState(false);
   const [guestStudy, setGuestStudy] = useState<Record<string, CourseStudySummary>>({});
   const [guestStudyLoaded, setGuestStudyLoaded] = useState(signedIn);
   const [todayIso, setTodayIso] = useState(initialToday);
@@ -116,10 +182,17 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, s
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setTodayIso(localIsoDate(Date.now()));
-      try { setList(localStorage.getItem(viewKey) === "list"); } catch {}
+      if (initialView !== null) return;
+      try {
+        const stored = parseCourseView(localStorage.getItem(COURSE_VIEW_KEY));
+        if (stored) {
+          setList(stored === "list");
+          writeCourseViewCookie(stored);
+        }
+      } catch {}
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [initialView]);
 
   useEffect(() => {
     if (signedIn) return;
@@ -156,8 +229,11 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, s
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
       store.guestCourseReadiness(ids).then((records) => {
-        if (active) setGuestReadiness(records);
-      }).catch(() => { if (active) setGuestReadiness({}); });
+        if (active) {
+          setGuestReadiness(records);
+          setGuestReadinessLoaded(true);
+        }
+      }).catch(() => { if (active) setGuestReadinessLoaded(false); });
     };
     const handleRefresh = () => { void refresh(); };
     handleRefresh();
@@ -171,8 +247,10 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, s
   }, [courses, signedIn]);
 
   function switchView() {
-    setList(!list);
-    try { localStorage.setItem(viewKey, list ? "books" : "list"); } catch {}
+    const nextView: CourseView = list ? "books" : "list";
+    setList(nextView === "list");
+    try { localStorage.setItem(COURSE_VIEW_KEY, nextView); } catch {}
+    writeCourseViewCookie(nextView);
   }
 
   const last = signedIn ? recent : result;
@@ -181,6 +259,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, s
   const course = courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
   const activeReadiness = signedIn ? readiness : guestReadiness;
+  const activeReadinessKnown = signedIn ? readinessKnown : guestReadinessLoaded;
   const activeStudy = signedIn ? study : guestStudy;
   const todayStudy = useMemo(
     () => buildTodayStudySummary(courses, activeReadiness, activeStudy, todayIso),
@@ -277,10 +356,16 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, s
               <span className={list ? "book-description" : "sr-only"}>
                 <strong>{book.title}</strong>{" "}
                 <span className="book-description-stats">{stats}</span>
-                {list && <ReadinessLine entry={entry} examDays={examDays} inline />}
               </span>
             </a>
-            {!list && <ReadinessLine entry={entry} examDays={examDays} />}
+            <ReadinessLine
+              courseId={book.id}
+              courseTitle={book.title}
+              entry={entry}
+              examDays={examDays}
+              readinessKnown={activeReadinessKnown}
+              inline={list}
+            />
             <StudyTools book={book} list={list} />
           </div>
         );

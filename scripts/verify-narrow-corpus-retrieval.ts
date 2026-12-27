@@ -96,6 +96,12 @@ const migration0014Sql = adaptForPglite(
     "utf8",
   ),
 );
+const migration0028Sql = adaptForPglite(
+  await readFile(
+    new URL("../supabase/migrations/202612180028_bound_workspace_hybrid_page_match.sql", import.meta.url),
+    "utf8",
+  ),
+);
 
 // Verify service_role-only execution grants on all 5 new RPCs.
 const rpcSignatures = [
@@ -1281,8 +1287,251 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
+  // Guard practiceQuestion exact-match shortcut against opts.documentIds.
+  type ScopedEvidenceItem = { id: string; source: { documentId: string } };
+  resetMetrics();
+  const lectureScopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain Practice Exam V1 Question 1 about Matzke daily dose",
+    undefined,
+    {
+      documentIds: ["lec-1-renal"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    lectureScopedPractice.length > 0,
+    "scoped retrieveEvidence must still search permitted lecture documents",
+  );
+  assert.ok(
+    lectureScopedPractice.every((item) => item.source.documentId === "lec-1-renal"),
+    `retrieveEvidence with opts.documentIds excluding exam/key must not return unscoped practice docs, got ${JSON.stringify(lectureScopedPractice.map((i) => i.source.documentId))}`,
+  );
+
+  resetMetrics();
+  const bookOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    bookOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1 must return the exact question",
+  );
+  assert.ok(
+    bookOnlyPractice.every((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence with opts.documentIds=['practice-v1'] must not leak practice-v1-key",
+  );
+  assert.equal(bookOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const keyOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1-key"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    keyOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1-key must return the exact key",
+  );
+  assert.ok(
+    keyOnlyPractice.every((item) => item.source.documentId === "practice-v1-key"),
+    "retrieveEvidence with opts.documentIds=['practice-v1-key'] must filter out practice-v1",
+  );
+  assert.equal(keyOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const unscopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    unscopedPractice.some((item) => item.source.documentId === "practice-v1-key") &&
+      unscopedPractice.some((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence without opts.documentIds must preserve exact exam and key lookup",
+  );
+
+  // 14. Migration 0028: gate workspace_hybrid_search page_match on non-empty
+  // doc_ids and bound page_match deterministically to clamped_limit.
+  await pg.exec("begin");
+  try {
+    await pg.exec(migration0028Sql);
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(migration0028Sql);
+
+  // Re-verify service_role-only execution grants on workspace_hybrid_search after 0028.
+  const wsSig = "public.workspace_hybrid_search(text[], text, extensions.halfvec, text[], int, text[], int)";
+  {
+    const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+      `select
+        has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+        has_function_privilege('anon', $1, 'EXECUTE') as anon,
+        has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+        has_function_privilege('public', $1, 'EXECUTE') as pub`,
+      [wsSig],
+    );
+    assert.equal(rows[0]?.svc, true, `${wsSig} must remain executable by service_role after 0028`);
+    assert.equal(rows[0]?.anon, false, `${wsSig} must remain revoked from anon after 0028`);
+    assert.equal(rows[0]?.auth, false, `${wsSig} must remain revoked from authenticated after 0028`);
+    assert.equal(rows[0]?.pub, false, `${wsSig} must remain revoked from public after 0028`);
+  }
+
+  // Seed a 50-document course where every document has page 3 without keyword
+  // overlap and 15 documents have keyword hits on page 1.
+  const boundDocIds = Array.from({ length: 50 }, (_, idx) => `bound-doc-${String(idx + 1).padStart(2, "0")}`);
+  const boundTeachingScope = Object.fromEntries(boundDocIds.map((id) => [id, true]));
+  await seedCourse(
+    "page-match-bound",
+    boundDocIds.map((id, idx) => ({
+      id,
+      title: `Bound Lecture ${idx + 1}`,
+      group: "renal",
+      kind: "slide",
+      pages: [
+        {
+          page: 1,
+          purpose: "teaching",
+          text: idx < 15
+            ? `Bound lecture ${idx + 1}: vancomycin trough monitoring and renal clearance.`
+            : `Bound lecture ${idx + 1}: general antimicrobial stewardship overview.`,
+        },
+        {
+          page: 2,
+          purpose: "teaching",
+          text: `Bound lecture ${idx + 1}: secondary clinical pharmacy review.`,
+        },
+        {
+          page: 3,
+          purpose: "teaching",
+          text: `Bound lecture ${idx + 1}: reference slide three with distinct appendix notes.`,
+        },
+      ],
+    })),
+    { teaching: boundTeachingScope, excludedObjectiveIds: [], topics: ["renal"] },
+  );
+
+  // Unscoped doc_ids = null with requested_page = 3 across 50 docs must return
+  // at most limit_count rows and zero score=0 page_match rows.
+  const unscopedRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: '"vancomycin"',
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.ok(unscopedRequested.length > 0 && unscopedRequested.length <= 10,
+    `doc_ids=null with requested_page must return at most 10 rows (got ${unscopedRequested.length})`);
+  assert.equal(unscopedRequested.filter((row) => row.score === 0).length, 0,
+    "doc_ids=null must not append zero-score page_match rows");
+
+  // Blank keywords + null query_vector + doc_ids = null + requested_page must
+  // hit the early return and produce 0 rows.
+  const unscopedBlankRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as unknown[];
+  assert.equal(unscopedBlankRequested.length, 0,
+    "blank keywords + null vector + doc_ids=null + requested_page must return 0 rows");
+
+  // Empty doc_ids array must also disable page_match cleanly.
+  const emptyDocIdsRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: [],
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as unknown[];
+  assert.equal(emptyDocIdsRequested.length, 0,
+    "empty doc_ids array must disable page_match and return 0 rows");
+
+  // Non-null doc_ids larger than limit_count must cap page_match at clamped_limit
+  // with deterministic (course, document_id, page) ordering.
+  const boundedPageMatchOnly = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: boundDocIds,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.equal(boundedPageMatchOnly.length, 10,
+    "page_match with 50 doc_ids and limit_count=10 must cap at 10 rows");
+  assert.deepEqual(
+    boundedPageMatchOnly.map((row) => row.document_id),
+    boundDocIds.slice(0, 10),
+    "bounded page_match must order deterministically by course, document_id, page",
+  );
+  assert.ok(boundedPageMatchOnly.every((row) => row.course === "page-match-bound" && row.page === 3 && row.score === 0));
+
+  const boundedPageMatchWithKeywords = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: '"vancomycin"',
+    query_vector: null,
+    doc_ids: boundDocIds,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  const rankedBoundHits = boundedPageMatchWithKeywords.filter((row) => row.score > 0);
+  const zeroScoreBoundHits = boundedPageMatchWithKeywords.filter((row) => row.score === 0);
+  assert.equal(rankedBoundHits.length, 10, "ranked_top must fill limit_count=10 positive hits");
+  assert.equal(zeroScoreBoundHits.length, 10, "page_match must cap zero-score rows at clamped_limit=10");
+  assert.deepEqual(
+    zeroScoreBoundHits.map((row) => row.document_id),
+    boundDocIds.slice(0, 10),
+    "zero-score page_match rows alongside ranked hits must preserve deterministic ordering",
+  );
+
+  // Scoped single-document calls must still return requested_page alongside ranked hits.
+  const scopedSingleDoc = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["requested-page-regression"],
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["requested-doc"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 12,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.equal(scopedSingleDoc.filter((row) => row.score > 0).length, 5,
+    "scoped single-document call must preserve ranked top hits after 0028");
+  assert.ok(
+    scopedSingleDoc.some((row) => row.course === "requested-page-regression" && row.document_id === "requested-doc" && row.page === 12),
+    "scoped single-document call must still include requested_page after 0028",
+  );
+  assert.equal(
+    new Set(scopedSingleDoc.map((row) => `${row.course}:${row.document_id}:${row.page}`)).size,
+    scopedSingleDoc.length,
+    "scoped single-document call must dedupe ranked and requested rows after 0028",
+  );
+
   console.log(
-    `Narrow Postgres corpus retrieval & 0014 plpgsql dispatch checks passed (${parityCases.length} parity cases, 8 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, & 0028 bounded page_match checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });

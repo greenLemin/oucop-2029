@@ -4,7 +4,11 @@ import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
 import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
-import { settleCleanup, waitUntil } from "@/lib/worker-context";
+import {
+  runWithDetachedSupabaseContext,
+  settleCleanup,
+  waitUntil,
+} from "@/lib/worker-context";
 import { quotaPolicyForTier } from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration } from "./models";
@@ -18,7 +22,8 @@ import {
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
   filterReferencedCitations,
-  normalizeCitationMarkers,
+  finalizeCitationText,
+  stripCitationMarkers,
 } from "./citations";
 import {
   CANCELLATION_RESERVE,
@@ -50,7 +55,13 @@ const SAVE_QUIZ_SUBREQUESTS = 1;
 const INDEX_HISTORY_TIMEOUT_MS = 3500;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
-const quizOutput = z.object({
+export function normalizeQuizChoiceKey(value: string): string {
+  const collapsed = value.trim().replace(/\s+/g, " ").toLowerCase();
+  const stripped = collapsed.replace(/[\s.,;:!?\u2026]+$/g, "");
+  return stripped || collapsed;
+}
+
+export const quizOutput = z.object({
   title: z.string().trim().min(1).max(120),
   questions: z
     .array(
@@ -64,7 +75,7 @@ const quizOutput = z.object({
         .refine(
           ({ choices, answer }) =>
             answer < choices.length &&
-            new Set(choices.map((value) => value.toLowerCase())).size ===
+            new Set(choices.map(normalizeQuizChoiceKey)).size ===
               choices.length,
         ),
     )
@@ -404,9 +415,8 @@ async function startRunWithinBudget(
   let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
   const finalizePartialCitations = () => {
-    if (!text || !candidateCitations.length) return;
-    text = normalizeCitationMarkers(text);
-    citations = filterReferencedCitations(text, candidateCitations);
+    if (!text) return;
+    ({ text, citations } = finalizeCitationText(text, candidateCitations));
   };
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
@@ -542,10 +552,18 @@ async function startRunWithinBudget(
       });
 
       const attachmentIds = run.input.attachmentIds ?? [];
-      const rawHistory = run.history.filter(
-        ({ role, status }) =>
-          role === "user" || status === "complete" || status === "cancelled",
-      );
+      // Source numbers are assigned afresh for each turn. Don't let an old
+      // [S1] in a previous answer point the model at a different document.
+      const rawHistory = run.history
+        .filter(
+          ({ role, status }) =>
+            role === "user" || status === "complete" || status === "cancelled",
+        )
+        .map((turn) =>
+          turn.role === "assistant"
+            ? { ...turn, text: stripCitationMarkers(turn.text) }
+            : turn,
+        );
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
       let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
@@ -559,14 +577,6 @@ async function startRunWithinBudget(
       } else if (tutor && !precursor && query.length < 180) {
         const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
         query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
-      }
-      // Source numbers are assigned afresh for each turn. Don't let an old
-      // [S1] in a previous answer point the model at a different document.
-      if (tutor) {
-        for (const turn of rawHistory) {
-          if (turn.role === "assistant")
-            turn.text = turn.text.replace(/ *\[S\d+(?:,\s*S\d+)*\]/gi, "");
-        }
       }
       const [context] = await Promise.all([
         retrieveContext({
@@ -619,7 +629,7 @@ async function startRunWithinBudget(
         evidenceOnly: Boolean(run.input.evidenceOnly),
         sources: evidence,
         skills: skillSnapshot,
-        earlier: context.history,
+        earlier: context.history.map(stripCitationMarkers),
         focus: precursor
           ? "Make a quiz based on this finished answer:\n" +
             precursor.text.slice(0, 12_000)
@@ -710,7 +720,13 @@ async function startRunWithinBudget(
           },
           55_000,
         );
-        const parsed = quizOutput.safeParse(jsonOutput(output));
+        const parsed = quizOutput.safeParse(
+          jsonOutput(
+            output,
+            "OU did not return a usable quiz. Regenerate to try again.",
+            502,
+          ),
+        );
         if (!parsed.success)
           throw new FinalsError(
             "OU did not return a usable quiz. Regenerate to try again.",
@@ -785,17 +801,18 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = normalizeCitationMarkers(text);
-        {
-          const available = new Set(evidence.map(({ id }) => id));
-          text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
-            available.has(id.toUpperCase()) ? marker : "(source unverified)",
-          );
-        }
-        citations = filterReferencedCitations(text, candidateCitations);
-        if (tutor&&preference?.mode==="cards"){
-          const cards=text.split("\n").filter(line=>line.includes("::")&&citations.some(c=>line.includes("["+c.id+"]")));
-          text=cards.length?cards.slice(0,preference.count).join("\n"):"No flashcards had linked evidence. Select a different page or try a narrower topic.";
+        ({ text, citations } = finalizeCitationText(text, candidateCitations));
+        if (tutor && preference?.mode === "cards") {
+          const cards = text
+            .split("\n")
+            .filter(
+              (line) =>
+                line.includes("::") &&
+                filterReferencedCitations(line, citations).length > 0,
+            );
+          text = cards.length
+            ? cards.slice(0, preference.count).join("\n")
+            : "No flashcards had linked evidence. Select a different page or try a narrower topic.";
           citations = filterReferencedCitations(text, candidateCitations);
         }
         if (result.finish !== "stop") {
@@ -854,26 +871,31 @@ async function startRunWithinBudget(
         };
         await emit("done", { message }).catch(() => {});
       }
-      await settleCleanup(signal.aborted ? writer.abort() : writer.close());
+      await settleCleanup(() =>
+        signal.aborted ? writer.abort() : writer.close(),
+      );
       writerClosed = true;
+      const embeddingAlias = registry.embedding?.alias;
       if (
-        registry.embedding?.alias &&
+        embeddingAlias &&
         context.semantic &&
         finalStatus === "complete" &&
         !completed.cancelled &&
         remainingSubrequests() >= INDEX_HISTORY_SUBREQUESTS
       ) {
         waitUntil(
-          indexHistory({
-            thread: threadId,
-            credential: registry.key,
-            alias: registry.embedding.alias,
-            turns: [
-              { id: run.userId, text: run.text },
-              { id: run.assistantId, text },
-            ],
-            signal: AbortSignal.timeout(INDEX_HISTORY_TIMEOUT_MS),
-          }).catch(() => {}),
+          runWithDetachedSupabaseContext(() =>
+            indexHistory({
+              thread: threadId,
+              credential: registry.key,
+              alias: embeddingAlias,
+              turns: [
+                { id: run.userId, text: run.text },
+                { id: run.assistantId, text },
+              ],
+              signal: AbortSignal.timeout(INDEX_HISTORY_TIMEOUT_MS),
+            }).catch(() => {}),
+          ),
         );
       }
     } catch (error) {
@@ -885,7 +907,7 @@ async function startRunWithinBudget(
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         finalizePartialCitations();
-        const saved = await settleCleanup(
+        const saved = await settleCleanup(() =>
           save(stopped ? "cancelled" : "interrupted"),
         );
         if (saved !== undefined) finalized = true;
@@ -895,7 +917,7 @@ async function startRunWithinBudget(
           status: failure instanceof ProviderError ? failure.status : undefined,
           kind: failure instanceof ProviderError ? failure.code : "interrupted",
         });
-        await settleCleanup(
+        await settleCleanup(() =>
           writer.write(
             encoder.encode(
               "event: error\ndata: " +
@@ -913,13 +935,13 @@ async function startRunWithinBudget(
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         finalizePartialCitations();
-        const saved = await settleCleanup(
+        const saved = await settleCleanup(() =>
           save(stopped ? "cancelled" : "interrupted"),
         );
         if (saved !== undefined) finalized = true;
       }
       if (!writerClosed) {
-        await settleCleanup(stopped ? writer.abort() : writer.close());
+        await settleCleanup(() => (stopped ? writer.abort() : writer.close()));
       }
     }
   })();
