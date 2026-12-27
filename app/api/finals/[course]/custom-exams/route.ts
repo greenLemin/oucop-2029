@@ -50,7 +50,9 @@ async function requireGenerationProvider() {
 
 function builderResponse(summary: CustomSummary) {
   const response = json(summary, summary.leaseBusy ? 202 : 200);
-  if (summary.leaseBusy) response.headers.set("Retry-After", "1");
+  if (summary.leaseBusy) {
+    response.headers.set("Retry-After", String(Math.max(1, Math.ceil((summary.retryAfterMs ?? 1_000) / 1_000))));
+  }
   return response;
 }
 

@@ -123,6 +123,7 @@ export function GuestAIExams({
   const [loadError, setLoadError] = useState("");
   const [createError, setCreateError] = useState("");
   const [listError, setListError] = useState("");
+  const [visibilityEpoch, setVisibilityEpoch] = useState(0);
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
   const [leaseTimedOut, setLeaseTimedOut] = useState<{ id: string; owner: LeaseOwner } | null>(null);
   const [stalled, setStalled] = useState<{ id: string; message: string } | null>(null);
@@ -208,11 +209,19 @@ export function GuestAIExams({
   }, [course, refresh, availabilityReload]);
 
   useEffect(() => {
-    if (activeId || busy || !availability?.available) return;
+    if (activeId || busy || !availability?.available || document.visibilityState === "hidden") return;
     const candidate = rows.find((row) => !autoStarted.current.has(row.id) && !row.manualPause && row.continuation &&
       (row.status === "building" || row.status === "paused" && isProviderRetryPause((row.build as Build | undefined)?.pause)));
     if (candidate) { autoStarted.current.add(candidate.id); pauseRequested.current = false; setActiveId(candidate.id); }
-  }, [activeId, availability, busy, rows]);
+  }, [activeId, availability, busy, rows, visibilityEpoch]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") setVisibilityEpoch((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   useEffect(() => {
     const online = () => { autoStarted.current.clear(); setAvailabilityReload((value) => value + 1); void refresh(); };
@@ -309,6 +318,7 @@ export function GuestAIExams({
     const leaseOwner = crypto.randomUUID();
     const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks?.request);
     const useLease = !hasWebLocks;
+    let hiddenYielded = false;
     const wait = (ms: number) => new Promise<void>((resolve) => {
       const finish = () => { clearTimeout(timer); owner.signal.removeEventListener("abort", finish); resolve(); };
       const timer = window.setTimeout(finish, Math.min(ms, 2_147_000_000));
@@ -332,7 +342,7 @@ export function GuestAIExams({
       let retries = 0;
       let progress = -1;
       let observingLocalLease = false;
-      const leasePoller = createLeasePoller({ signal: owner.signal });
+      const leasePoller = createLeasePoller({ signal: owner.signal, yieldOnHidden: hasWebLocks });
       try {
         while (isObservableGuestDraft(row) && !stopped && !owner.signal.aborted) {
           try {
@@ -393,6 +403,10 @@ export function GuestAIExams({
               setLeaseStatus(ownerKind);
               const waitResult = await leasePoller.waitForNextPoll();
               if (waitResult === "aborted") break;
+              if (waitResult === "hidden") {
+                hiddenYielded = true;
+                break;
+              }
               if (waitResult === "capped") {
                 setLeaseTimedOut({ id: row.id, owner: ownerKind });
                 break;
@@ -443,7 +457,12 @@ export function GuestAIExams({
       }
     };
     void locked().catch((cause) => { if (!owner.signal.aborted) setListError(cause instanceof Error ? cause.message : "Could not continue the draft."); })
-      .finally(() => { if (!owner.signal.aborted) { setLeaseStatus(null); setActiveId(""); setPausingId(""); } });
+      .finally(() => {
+        if (!owner.signal.aborted) {
+          if (hiddenYielded) autoStarted.current.delete(activeId);
+          setLeaseStatus(null); setActiveId(""); setPausingId("");
+        }
+      });
     return () => { stopped = true; owner.abort(); if (controller.current === owner) controller.current = undefined; };
   }, [activeId, step]);
 

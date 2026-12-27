@@ -2,7 +2,7 @@ export const LEASE_POLL_BACKOFF_MS = [2_000, 4_000, 8_000, 12_000, 15_000] as co
 export const MAX_LEASE_POLL_VISIBLE_MS = 180_000;
 export const DEFAULT_LEASE_POLL_JITTER_RATIO = 0.15;
 
-export type LeasePollWaitResult = "poll" | "capped" | "aborted";
+export type LeasePollWaitResult = "poll" | "capped" | "aborted" | "hidden";
 
 export type LeasePollDelayOptions = {
   maxVisibleMs?: number;
@@ -34,6 +34,7 @@ export type LeasePollerOptions = {
   signal: AbortSignal;
   maxVisibleMs?: number;
   jitterRatio?: number;
+  yieldOnHidden?: boolean;
   now?: () => number;
   random?: () => number;
   getVisibilityState?: () => DocumentVisibilityState;
@@ -54,6 +55,7 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
     signal,
     maxVisibleMs = MAX_LEASE_POLL_VISIBLE_MS,
     jitterRatio = DEFAULT_LEASE_POLL_JITTER_RATIO,
+    yieldOnHidden = false,
     now = () => Date.now(),
     random = () => Math.random(),
     getVisibilityState = () => (typeof document === "undefined" ? "visible" : document.visibilityState),
@@ -76,6 +78,20 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
   let visibleSince: number | null = null;
   let disposed = false;
   let activeCleanup: (() => void) | null = null;
+  let activeAbort: (() => void) | null = null;
+
+  const onLifetimeVisibilityChange = () => {
+    if (disposed || activeCleanup || signal.aborted) return;
+    if (getVisibilityState() === "hidden") {
+      if (visibleSince !== null) {
+        visibleElapsedMs += Math.max(0, now() - visibleSince);
+        visibleSince = null;
+      }
+    } else if (visibleSince === null) {
+      visibleSince = now();
+    }
+  };
+  addVisibilityListener(onLifetimeVisibilityChange);
 
   function flushVisibleElapsed() {
     if (visibleSince !== null) {
@@ -95,9 +111,14 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
   }
 
   function dispose() {
+    if (disposed) return;
     disposed = true;
+    const abortActive = activeAbort;
+    activeAbort = null;
+    abortActive?.();
     activeCleanup?.();
     activeCleanup = null;
+    removeVisibilityListener(onLifetimeVisibilityChange);
   }
 
   function waitForNextPoll(): Promise<LeasePollWaitResult> {
@@ -106,6 +127,14 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
     }
 
     const isHidden = () => getVisibilityState() === "hidden";
+
+    if (yieldOnHidden && isHidden()) {
+      if (visibleSince !== null) {
+        visibleElapsedMs += Math.max(0, now() - visibleSince);
+        visibleSince = null;
+      }
+      return Promise.resolve("hidden");
+    }
 
     if (isHidden()) {
       if (visibleSince !== null) {
@@ -147,6 +176,9 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
         if (activeCleanup === cleanup) {
           activeCleanup = null;
         }
+        if (activeAbort === abortWait) {
+          activeAbort = null;
+        }
       };
 
       const finish = (result: LeasePollWaitResult) => {
@@ -159,6 +191,9 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
       const onAbort = () => {
         finish("aborted");
       };
+      const abortWait = () => {
+        finish("aborted");
+      };
 
       const onVisibilityChange = () => {
         if (settled || disposed || signal.aborted) return;
@@ -169,6 +204,9 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
           }
           clearPendingTimer();
           pausedWhileHidden = true;
+          if (yieldOnHidden) {
+            finish("hidden");
+          }
         } else {
           if (visibleSince === null) {
             visibleSince = now();
@@ -181,6 +219,7 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
       };
 
       activeCleanup = cleanup;
+      activeAbort = abortWait;
       signal.addEventListener("abort", onAbort, { once: true });
       addVisibilityListener(onVisibilityChange);
 
@@ -193,6 +232,9 @@ export function createLeasePoller(options: LeasePollerOptions): LeasePoller {
             if (visibleSince !== null) {
               visibleElapsedMs += Math.max(0, now() - visibleSince);
               visibleSince = null;
+            }
+            if (yieldOnHidden) {
+              finish("hidden");
             }
             return;
           }

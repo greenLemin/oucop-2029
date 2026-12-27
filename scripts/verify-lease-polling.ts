@@ -271,4 +271,81 @@ assert.ok(baseline2_5sPolls >= 42 && baseline1sPolls <= 105);
   poller.dispose();
 }
 
+// 6. yieldOnHidden releases WebLock polling loops immediately when hidden
+{
+  const env = createFakeClockEnv("hidden");
+  const controller = new AbortController();
+  const poller = createLeasePoller({
+    signal: controller.signal,
+    now: env.now,
+    random: () => 0,
+    yieldOnHidden: true,
+    getVisibilityState: env.getVisibilityState,
+    addVisibilityListener: env.addVisibilityListener,
+    removeVisibilityListener: env.removeVisibilityListener,
+    setTimer: env.setTimer,
+    clearTimer: env.clearTimer,
+  });
+  assert.equal(await poller.waitForNextPoll(), "hidden", "hidden tab yields immediately when configured");
+  await env.setVisibility("visible");
+  const pending = poller.waitForNextPoll();
+  await env.advanceTo(1_000);
+  await env.setVisibility("hidden");
+  assert.equal(await pending, "hidden", "hiding mid-wait yields a hidden result");
+  poller.dispose();
+  assert.equal(env.listenerCount(), 0, "yieldOnHidden poller removes listeners on dispose");
+  controller.abort();
+}
+
+// 7. dispose during an active wait settles the promise and cleans up timers/listeners
+{
+  const env = createFakeClockEnv("visible");
+  const controller = new AbortController();
+  const poller = createLeasePoller({
+    signal: controller.signal,
+    now: env.now,
+    random: () => 0,
+    getVisibilityState: env.getVisibilityState,
+    addVisibilityListener: env.addVisibilityListener,
+    removeVisibilityListener: env.removeVisibilityListener,
+    setTimer: env.setTimer,
+    clearTimer: env.clearTimer,
+  });
+  const pending = poller.waitForNextPoll();
+  assert.equal(env.activeTimerCount(), 1, "wait schedules a timer");
+  poller.dispose();
+  assert.equal(await pending, "aborted", "dispose settles a pending wait as aborted");
+  assert.equal(env.activeTimerCount(), 0, "dispose clears pending timer");
+  assert.equal(env.listenerCount(), 0, "dispose removes visibility listeners");
+  controller.abort();
+}
+
+// 8. Hidden time between waits is excluded from visible elapsed time
+{
+  const env = createFakeClockEnv("visible");
+  const controller = new AbortController();
+  const poller = createLeasePoller({
+    signal: controller.signal,
+    now: env.now,
+    random: () => 0,
+    getVisibilityState: env.getVisibilityState,
+    addVisibilityListener: env.addVisibilityListener,
+    removeVisibilityListener: env.removeVisibilityListener,
+    setTimer: env.setTimer,
+    clearTimer: env.clearTimer,
+  });
+  const first = poller.waitForNextPoll();
+  await env.advanceTo(2_000);
+  assert.equal(await first, "poll");
+  await env.setVisibility("hidden");
+  await env.advanceTo(202_000);
+  await env.setVisibility("visible");
+  const next = poller.waitForNextPoll();
+  assert.equal(env.activeTimerCount(), 1, "hidden gap between waits must not immediately cap visible time");
+  await env.advanceTo(206_000);
+  assert.equal(await next, "poll");
+  poller.dispose();
+  controller.abort();
+}
+
 console.log("Lease polling backoff, visibility pause/resume, and retryAfterMs bounds verified.");
