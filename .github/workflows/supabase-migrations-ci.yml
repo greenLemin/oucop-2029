@@ -2,6 +2,7 @@ name: Supabase Migrations CI
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches:
       - main
@@ -17,9 +18,10 @@ jobs:
   verify-migrations:
     name: Lint and replay migrations (PostgreSQL 17 + pgvector)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres_ci_password
@@ -34,6 +36,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

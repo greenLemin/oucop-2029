@@ -403,14 +403,92 @@ function roundEqual(a: string, b: string, decimals: number) {
   return left.minus(right).abs().lte(halfStep);
 }
 
+const isAsciiDigit = (ch: string) => ch >= "0" && ch <= "9";
+
+function isFollowedByNumber(text: string, index: number) {
+  return index < text.length && (isAsciiDigit(text[index]) || (text[index] === "." && index + 1 < text.length && isAsciiDigit(text[index + 1])));
+}
+
+function shouldKeepHyphenRun(text: string, start: number, end: number) {
+  // Preserve signs before percentages even when attached to a word (e.g. "change-5%", "change-1e-5%").
+  let after = end;
+  while (after < text.length && /\s/.test(text[after])) after += 1;
+  if (isFollowedByNumber(text, after)) {
+    const hasLeadingDot = text[after] === ".";
+    let pctCursor = after + (hasLeadingDot ? 1 : 0);
+    while (pctCursor < text.length && isAsciiDigit(text[pctCursor])) pctCursor += 1;
+    if (!hasLeadingDot && pctCursor < text.length && text[pctCursor] === "." && pctCursor + 1 < text.length && isAsciiDigit(text[pctCursor + 1])) {
+      pctCursor += 1;
+      while (pctCursor < text.length && isAsciiDigit(text[pctCursor])) pctCursor += 1;
+    }
+    if (text[pctCursor] === "e") {
+      let expCursor = pctCursor + 1;
+      if (expCursor < text.length && (text[expCursor] === "+" || text[expCursor] === "-")) expCursor += 1;
+      while (expCursor < text.length && /\s/.test(text[expCursor])) expCursor += 1;
+      if (expCursor < text.length && isAsciiDigit(text[expCursor])) {
+        while (expCursor < text.length && isAsciiDigit(text[expCursor])) expCursor += 1;
+        pctCursor = expCursor;
+      }
+    }
+    while (pctCursor < text.length && /\s/.test(text[pctCursor])) pctCursor += 1;
+    if (text[pctCursor] === "%") return true;
+  }
+
+  // Preserve numeric ranges/subtraction (e.g. "5-10 mg", "pH 7.35-7.45", "10-3").
+  let before = start - 1;
+  while (before >= 0 && /\s/.test(text[before])) before -= 1;
+  const afterDigit = before >= 0 && (isAsciiDigit(text[before]) || (text[before] === "." && before > 0 && isAsciiDigit(text[before - 1])));
+  if (afterDigit && isFollowedByNumber(text, after)) return true;
+
+  // Preserve unary minus chains (e.g. "- 5", "-- .5", "x = - 5", "x--5", "x- -5", "10^-3", "L^-1")
+  // and negative exponents in scientific notation (e.g. "1e-5", "1e- 5", "10e-5", "1.5e-3", "2.5E-04").
+  // Hyphen in "change-5e-2" separates word from "5e-2" intentionally ("change-5e-2" == "change 5e-2" != "change-5e2").
+  if (!isFollowedByNumber(text, after)) return false;
+  if (end - start > 1 || start === 0 || !/[\p{L}\p{N}]/u.test(text[start - 1])) return true;
+  if (start < 2 || text[start - 1] !== "e") return false;
+  let sciCursor = start - 2;
+  let hasDigits = false;
+  while (sciCursor >= 0 && isAsciiDigit(text[sciCursor])) {
+    hasDigits = true;
+    sciCursor -= 1;
+  }
+  if (sciCursor >= 0 && text[sciCursor] === ".") {
+    sciCursor -= 1;
+    while (sciCursor >= 0 && isAsciiDigit(text[sciCursor])) {
+      hasDigits = true;
+      sciCursor -= 1;
+    }
+  }
+  return hasDigits && (sciCursor < 0 || !/\p{L}/u.test(text[sciCursor]));
+}
+
+function comparableText(value: string) {
+  // Insert "^" before superscript-minus exponents (e.g. "L⁻¹", "L⁻1", "10⁻³", "x-²", "1e-⁵")
+  // before NFKC folds superscripts to plain digits/hyphens, avoiding full replaceSuperscripts()
+  // which would inject "^" between "-" and digits in "1e-⁵", "5-¹⁰ mg", "-⁵", etc.
+  // Plain ASCII labels ("H-1", "D-2", "IL-6", "L-1"), ion charges ("Na⁺-K⁺"), and trailing
+  // word hyphens ("first-pass-") stay untouched. Trade-off: trailing anion signs ("Cl⁻",
+  // "SO₄²⁻") fold to "-" under NFKC and are stripped like trailing word hyphens (so "Cl⁻"
+  // still matches "Cl-", though both collide with "Cl").
+  let text = normalized(
+    value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d]|\s+[⁰¹²³⁴⁵⁶⁷⁸⁹])|[-−](?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
+  );
+  let end = text.length;
+  while (end > 0 && ".!?".includes(text[end - 1])) end -= 1;
+  text = text.slice(0, end);
+  return text
+    .replace(/-(?:\s*-)*/g, (match, offset: number) => (shouldKeepHyphenRun(text, offset, offset + match.length) ? match : ""))
+    .replace(/(?<!\.)\.(?![\d.])/gu, "")
+    .replace(/[^\p{L}\p{N}.+%\-]/gu, "");
+}
+
 export function fieldCorrect(field: WrittenField, response: string): boolean {
   if (!response.trim()) return false;
   const accepted = [field.expected, ...(field.accepted ?? [])];
-  const comparable = (value: string) => normalized(value).replace(/[.!?]+$/g, "").replace(/[^\p{L}\p{N}.+%\-]/gu, "");
   const numericAlias = (value: string) => normalized(value).replace(/\s+/g, " ").replace(/(?<=\d) (?=[\p{L}%])/u, "");
   if (field.decimals !== undefined && field.accepted?.some((alias) => numericAlias(alias) === numericAlias(response))) return true;
   return accepted.some((expected) => {
-    if (field.decimals === undefined) return comparable(response) === comparable(expected);
+    if (field.decimals === undefined) return comparableText(response) === comparableText(expected);
     const submitted = normalizeNumeric(response, field.unit);
     const target = normalizeNumeric(expected, field.unit);
     if (field.exactPrecision) {
