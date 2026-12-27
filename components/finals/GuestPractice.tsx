@@ -12,6 +12,7 @@ import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-pr
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -159,6 +160,20 @@ export function GuestPractice({
       (reviewSectionParam ? "&section=" + reviewSectionParam + (reviewSectionParam === "history" ? "&result=all" : "") : "");
     location.assign(url);
   }, [course]);
+
+  const resumeGuestAttempt = useCallback((attemptId: string) => {
+    openAttempt(attemptId);
+  }, [openAttempt]);
+
+  const viewGuestResult = useCallback((attemptId: string) => {
+    openAttempt(attemptId, undefined, "history");
+  }, [openAttempt]);
+
+  const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
+    setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+    setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
+    setContexts((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+  }, []);
 
   const chooseSection = useCallback((next: Section) => {
     const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
@@ -313,7 +328,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -531,8 +546,19 @@ export function GuestPractice({
       </section>}
 
     {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams documents={documents} coverage={objectiveCoverage} course={course} objectives={objectives} customOnly={customOnly} onLaunch={launchAIExam}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
+      <GuestAIExams
+        documents={documents}
+        coverage={objectiveCoverage}
+        course={course}
+        objectives={objectives}
+        customOnly={customOnly}
+        attempts={history}
+        onLaunch={launchAIExam}
+        onResumeAttempt={resumeGuestAttempt}
+        onViewResult={viewGuestResult}
+        onRenamed={handleGuestAIRenamed}
+        onPremade={hasPremade ? () => chooseSection("premade") : undefined}
+      />
     </div>}
 
     {section === "drills" && hasDrills && (
@@ -551,7 +577,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
