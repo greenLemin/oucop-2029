@@ -9,10 +9,11 @@ import { dropChat, getChat, listChats } from "@/lib/finals/tutor";
 import { questionReportStatus, reportCategories, reportQuestion } from "@/lib/finals/question-reports";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import { choices } from "@/lib/finals/types";
+import { withOrCreateSubrequestBudget } from "@/lib/subrequest-budget";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 const version = z.string().regex(/^V[1-9][0-9]?$/);
 const topic = z.string().trim().min(1).max(115);
 const qid = z.string().min(1).max(100);
@@ -20,7 +21,7 @@ const revision = z.number().int().nonnegative();
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), id: uuid, mode: z.enum(["exam", "study"]), version: version.optional(),
     focus: topic.optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
-    reviewFilter: z.enum(["all", "missed", "flagged"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
+    reviewFilter: z.enum(["all", "missed", "flagged", "due"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
   z.object({ action: z.literal("save"), id: uuid, revision, finalSync: z.boolean().optional(), qid: qid.optional(), answer: z.union([z.enum(choices), z.record(z.string().min(1).max(40), z.string().max(140))]).optional(),
     flagged: z.boolean().optional(), check: z.boolean().optional(), cursor: z.number().int().min(0).max(999).optional() }),
   z.object({ action: z.literal("submit"), id: uuid, revision }),
@@ -47,7 +48,8 @@ function requiredId(value: string | null) {
   return id.data;
 }
 
-export async function GET(request: Request, context: Context) {
+export function GET(request: Request, context: Context) {
+  return withOrCreateSubrequestBudget(async () => {
   try {
     const search = new URL(request.url).searchParams;
     const id = search.get("id");
@@ -132,9 +134,11 @@ export async function GET(request: Request, context: Context) {
   } catch (error) {
     return errorResponse(error);
   }
+  });
 }
 
-export async function POST(request: Request, context: Context) {
+export function POST(request: Request, context: Context) {
+  return withOrCreateSubrequestBudget(async () => {
   try {
     const scope = await scopeFor(request, context);
     const parsed = actions.safeParse(await readBoundedJson(request, { maxBytes: 8_000 }));
@@ -154,4 +158,5 @@ export async function POST(request: Request, context: Context) {
   } catch (error) {
     return errorResponse(error);
   }
+  });
 }

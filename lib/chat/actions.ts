@@ -32,7 +32,7 @@ import { quotaPolicyForTier } from "@/lib/chat/guest-limits";
 import { config, FinalsError, json } from "@/lib/finals/db";
 
 
-const id = z.string().uuid();
+const id = z.uuid();
 const ids = z.array(id).max(50);
 const title = z.string().trim().min(1).max(120);
 const runShape = z

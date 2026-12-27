@@ -4,26 +4,32 @@ import { useEffect, useState } from "react";
 import styles from "./ReviewNavigation.module.css";
 
 export type ReviewSection = "queue" | "desk" | "history" | "objectives";
-export type ReviewFilter = "all" | "missed" | "flagged";
+export type ReviewFilter = "all" | "missed" | "flagged" | "due";
+export type StudyDeskIntent = "plan";
 export function useReviewNavigation() {
   const [section, setSection] = useState<ReviewSection>("queue");
   const [filter, setFilter] = useState<ReviewFilter>("all");
+  const [deskIntent, setDeskIntent] = useState<StudyDeskIntent | undefined>(undefined);
   useEffect(() => {
     const restore = () => {
       const params = new URLSearchParams(location.search);
-      const s = params.get("section"), f = params.get("filter");
+      const s = params.get("section"), f = params.get("filter"), d = params.get("desk");
       setSection(s === "desk" || s === "history" || s === "objectives" ? s : "queue");
-      setFilter(f === "missed" || f === "flagged" ? f : "all");
+      setFilter(f === "missed" || f === "flagged" || f === "due" ? f : "all");
+      setDeskIntent(s === "desk" && d === "plan" ? "plan" : undefined);
     };
     restore(); window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
-  function navigate(s: ReviewSection, f: ReviewFilter = filter) {
+  function navigate(s: ReviewSection, f: ReviewFilter = filter, options?: { desk?: StudyDeskIntent }) {
     const url = new URL(location.href);
+    const nextDeskIntent = s === "desk" && options?.desk === "plan" ? "plan" : undefined;
     url.searchParams.set("view", "review"); url.searchParams.set("section", s); url.searchParams.set("filter", f);
-    history.pushState({}, "", url); setSection(s); setFilter(f);
+    if (nextDeskIntent) url.searchParams.set("desk", nextDeskIntent);
+    else url.searchParams.delete("desk");
+    history.pushState({}, "", url); setSection(s); setFilter(f); setDeskIntent(nextDeskIntent);
   }
-  return { section, filter, navigate };
+  return { section, filter, deskIntent, navigate };
 }
 export function ReviewNavigation({ section, navigate, queue, desk, historyCount, objectives, loading = false }: {
   section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number | string; desk: number | string; historyCount: number | string; objectives: number | string; loading?: boolean;

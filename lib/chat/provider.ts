@@ -1,11 +1,26 @@
 import { env } from "cloudflare:workers";
 import {measured} from "./meter";
-import { trackedFetch } from "@/lib/subrequest-budget";
+import {
+  POST_STREAM_RESERVE,
+  remainingSubrequests,
+  trackedFetch,
+} from "@/lib/subrequest-budget";
+import {
+  MAX_RETRIES,
+  RETRY_MAX_MS,
+  jitteredBackoffMs,
+  readUtf8Lines,
+  waitForRetry,
+} from "../ai-transport";
 export type MediaKind = "image" | "video";
+export type MediaData = {
+  mime: string;
+  bytes: Uint8Array;
+};
 export type ChatContent =
   | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string } }
-  | { type: "video_url"; video_url: { url: string } };
+  | { type: "image_url"; image_url: { url: string } | { media: MediaData } }
+  | { type: "video_url"; video_url: { url: string } | { media: MediaData } };
 export type ProviderMessage = {
   role: "system" | "user" | "assistant";
   content: string | ChatContent[];
@@ -99,12 +114,58 @@ export class ProviderError extends Error {
   }
 }
 
-const retryBaseMs = 250;
-const retryMaxMs = 2_000;
-const maxRetries = 3;
-
+// POST /chat/completions is not idempotent. A 5xx or a network failure after
+// the request was dispatched may already have generated (and billed) a
+// completion, so only 429s (rejected before dispatch) and transport failures
+// known to happen while connecting are retried automatically.
 function isRetryableStatus(status: number) {
-  return status === 429 || (status >= 500 && status <= 599);
+  return status === 429;
+}
+
+const connectFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EADDRNOTAVAIL",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function connectFailureCode(cause: unknown, depth = 0): string | undefined {
+  if (!cause || typeof cause !== "object" || depth > 4) return undefined;
+  const record = cause as {
+    code?: unknown;
+    message?: unknown;
+    errors?: unknown;
+    cause?: unknown;
+  };
+  if (typeof record.code === "string")
+    return connectFailureCodes.has(record.code) ? record.code : undefined;
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    let matched: string | undefined;
+    for (const nested of record.errors) {
+      const code = connectFailureCode(nested, depth + 1);
+      if (!code) return undefined;
+      matched = code;
+    }
+    return matched;
+  }
+  if (typeof record.message === "string") {
+    const match =
+      /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)\b/.exec(
+        record.message,
+      );
+    if (match) return match[1];
+  }
+  return connectFailureCode(record.cause, depth + 1);
+}
+
+function isRetryableTransportError(cause: unknown, signal?: AbortSignal) {
+  if (signal?.aborted) return false;
+  if (cause instanceof Error && cause.name === "TimeoutError") return false;
+  return connectFailureCode(cause) !== undefined;
 }
 
 function retryAfterMs(response: Response) {
@@ -112,50 +173,49 @@ function retryAfterMs(response: Response) {
   if (!header) return undefined;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(retryMaxMs, Math.round(seconds * 1000));
+    return Math.min(RETRY_MAX_MS, Math.round(seconds * 1000));
   }
   return undefined;
 }
 
-function retryDelayMs(attempt: number, response: Response) {
-  const hinted = retryAfterMs(response);
+function retryDelayMs(attempt: number, response?: Response) {
+  const hinted = response ? retryAfterMs(response) : undefined;
   if (hinted !== undefined) return hinted;
-  const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
-  return Math.floor(ceiling * (0.5 + Math.random() * 0.5));
-}
-
-function waitForRetry(ms: number, signal: AbortSignal) {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  return jitteredBackoffMs(attempt);
 }
 
 async function fetchWithRetry(
   url: string,
   code: string,
-  buildInit: () => RequestInit,
+  buildInit: () => RequestInit & { duplex?: "half" },
   signal: AbortSignal,
+  reserve = 1,
 ): Promise<Response & { body: NonNullable<Response["body"]> }> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    const response = await trackedFetch(url, { ...buildInit(), signal });
+    let response: Response;
+    try {
+      response = await trackedFetch(url, { ...buildInit(), signal });
+    } catch (cause) {
+      if (
+        attempt < MAX_RETRIES &&
+        isRetryableTransportError(cause, signal) &&
+        remainingSubrequests(reserve) > 0
+      ) {
+        const delay = retryDelayMs(attempt);
+        await waitForRetry(delay, signal);
+        continue;
+      }
+      throw cause;
+    }
     if (response.ok && response.body) {
       return response as Response & { body: NonNullable<Response["body"]> };
     }
     if (
-      attempt < maxRetries &&
+      attempt < MAX_RETRIES &&
       isRetryableStatus(response.status) &&
-      !signal.aborted
+      !signal.aborted &&
+      remainingSubrequests(reserve) > 0
     ) {
       const delay = retryDelayMs(attempt, response);
       await response.body?.cancel().catch(() => {});
@@ -164,6 +224,144 @@ async function fetchWithRetry(
     }
     throw await failedResponse(code, response);
   }
+}
+
+const BASE64_ALPHABET = new TextEncoder().encode(
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+);
+// Multiple of 3 bytes so each intermediate slice encodes with no '=' padding.
+const BASE64_CHUNK_BYTES = 24_576;
+const jsonEncoder = new TextEncoder();
+
+export function encodeBase64Chunk(bytes: Uint8Array): Uint8Array {
+  const length = bytes.length;
+  if (length === 0) return new Uint8Array(0);
+  const out = new Uint8Array(Math.ceil(length / 3) * 4);
+  let outIndex = 0;
+  let i = 0;
+  for (; i + 2 < length; i += 3) {
+    const triple = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out[outIndex++] = BASE64_ALPHABET[(triple >> 18) & 63];
+    out[outIndex++] = BASE64_ALPHABET[(triple >> 12) & 63];
+    out[outIndex++] = BASE64_ALPHABET[(triple >> 6) & 63];
+    out[outIndex++] = BASE64_ALPHABET[triple & 63];
+  }
+  const remaining = length - i;
+  if (remaining === 1) {
+    const value = bytes[i];
+    out[outIndex++] = BASE64_ALPHABET[(value >> 2) & 63];
+    out[outIndex++] = BASE64_ALPHABET[(value & 3) << 4];
+    out[outIndex++] = 61; // '='
+    out[outIndex++] = 61; // '='
+  } else if (remaining === 2) {
+    const value = (bytes[i] << 8) | bytes[i + 1];
+    out[outIndex++] = BASE64_ALPHABET[(value >> 10) & 63];
+    out[outIndex++] = BASE64_ALPHABET[(value >> 4) & 63];
+    out[outIndex++] = BASE64_ALPHABET[(value & 15) << 2];
+    out[outIndex++] = 61; // '='
+  }
+  return out;
+}
+
+function isMediaRef(value: unknown): value is { media: MediaData } {
+  if (!value || typeof value !== "object") return false;
+  const candidate = (value as { media?: unknown }).media;
+  return (
+    Boolean(candidate) &&
+    typeof candidate === "object" &&
+    typeof (candidate as MediaData).mime === "string" &&
+    (candidate as MediaData).bytes instanceof Uint8Array
+  );
+}
+
+function containsMediaRef(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (isMediaRef(value)) return true;
+  if (Array.isArray(value)) return value.some(containsMediaRef);
+  for (const entry of Object.values(value as Record<string, unknown>)) {
+    if (containsMediaRef(entry)) return true;
+  }
+  return false;
+}
+
+function* jsonBodyChunks(value: unknown): Generator<Uint8Array> {
+  if (isMediaRef(value)) {
+    const prefix = JSON.stringify("data:" + value.media.mime + ";base64,").slice(
+      0,
+      -1,
+    );
+    yield jsonEncoder.encode('{"url":' + prefix);
+    const bytes = value.media.bytes;
+    for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+      yield encodeBase64Chunk(
+        bytes.subarray(offset, Math.min(bytes.length, offset + BASE64_CHUNK_BYTES)),
+      );
+    }
+    yield jsonEncoder.encode('"}');
+    return;
+  }
+  if (!containsMediaRef(value)) {
+    yield jsonEncoder.encode(JSON.stringify(value));
+    return;
+  }
+  if (Array.isArray(value)) {
+    yield jsonEncoder.encode("[");
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) yield jsonEncoder.encode(",");
+      const item = value[i];
+      if (item === undefined) {
+        yield jsonEncoder.encode("null");
+      } else {
+        yield* jsonBodyChunks(item);
+      }
+    }
+    yield jsonEncoder.encode("]");
+    return;
+  }
+  yield jsonEncoder.encode("{");
+  let first = true;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined) continue;
+    if (!first) yield jsonEncoder.encode(",");
+    first = false;
+    yield jsonEncoder.encode(JSON.stringify(key) + ":");
+    yield* jsonBodyChunks(entry);
+  }
+  yield jsonEncoder.encode("}");
+}
+
+export function createJsonBody(payload: unknown): {
+  body: string | ReadableStream<Uint8Array>;
+  duplex?: "half";
+} {
+  if (!containsMediaRef(payload)) {
+    return { body: JSON.stringify(payload) };
+  }
+  let iterator: Generator<Uint8Array> | null = null;
+  const stream = new ReadableStream<Uint8Array>({
+    start() {
+      iterator = jsonBodyChunks(payload);
+    },
+    pull(controller) {
+      if (!iterator) {
+        controller.close();
+        return;
+      }
+      const next = iterator.next();
+      if (next.done) {
+        iterator = null;
+        controller.close();
+        return;
+      }
+      if (next.value.byteLength > 0) {
+        controller.enqueue(next.value);
+      }
+    },
+    cancel() {
+      iterator = null;
+    },
+  });
+  return { body: stream, duplex: "half" };
 }
 
 async function failedResponse(code: string, response: Response) {
@@ -195,52 +393,25 @@ export async function* ssePackets(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
 ) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const stop = () => {
-    void reader.cancel(signal?.reason).catch(() => {});
-  };
-  signal?.addEventListener("abort", stop, { once: true });
-  let buffer = "";
   let data: string[] = [];
   let size = 0;
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const result = await reader.read();
-      signal?.throwIfAborted();
-      buffer += result.done
-        ? decoder.decode()
-        : decoder.decode(result.value, { stream: true });
-      let end: number;
-      while ((end = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, end).replace(/\r$/, "");
-        buffer = buffer.slice(end + 1);
-        if (!line && data.length) {
-          yield data.join("\n");
-          data = [];
-          size = 0;
-        } else if (line.startsWith("data:")) {
-          size += line.length;
-          if (size > 1_000_000)
-            throw new ProviderError("oversized_stream_event");
-          data.push(line.slice(5).replace(/^ /, ""));
-        }
-      }
-      if (buffer.length > 1_000_000)
+  for await (const line of readUtf8Lines(body, {
+    signal,
+    maxBufferChars: 1_000_000,
+    onMaxBufferChars: () => new ProviderError("oversized_stream_event"),
+  })) {
+    if (!line && data.length) {
+      yield data.join("\n");
+      data = [];
+      size = 0;
+    } else if (line.startsWith("data:")) {
+      size += line.length;
+      if (size > 1_000_000)
         throw new ProviderError("oversized_stream_event");
-      if (result.done) {
-        if (buffer.startsWith("data:"))
-          data.push(buffer.slice(5).replace(/^ /, ""));
-        if (data.length) yield data.join("\n");
-        break;
-      }
+      data.push(line.slice(5).replace(/^ /, ""));
     }
-  } finally {
-    signal?.removeEventListener("abort", stop);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
+  if (data.length) yield data.join("\n");
 }
 
 export type StreamCallbacks = {
@@ -305,9 +476,10 @@ async function streamCompletionRaw(input: {
   signal: AbortSignal;
   maxTokens?: number;
   includeUsage?: boolean;
+  subrequestReserve?: number;
   callbacks?: StreamCallbacks;
 }) {
-  const body = JSON.stringify({
+  const payload = {
     model: input.alias,
     messages: input.messages,
     stream: true,
@@ -318,7 +490,7 @@ async function streamCompletionRaw(input: {
     ...(input.effort === "off"
       ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
       : { reasoning_effort: input.effort }),
-  });
+  };
   const response = await fetchWithRetry(
     env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
     "chat_http",
@@ -332,9 +504,10 @@ async function streamCompletionRaw(input: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body,
+      ...createJsonBody(payload),
     }),
     input.signal,
+    input.subrequestReserve ?? POST_STREAM_RESERVE,
   );
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     await response.body.cancel().catch(() => {});
@@ -438,8 +611,9 @@ async function embedContentRaw(
   alias: string,
   input: string[] | ChatContent[][],
   signal: AbortSignal,
+  subrequestReserve = POST_STREAM_RESERVE,
 ) {
-  const payload = JSON.stringify({ model: alias, input });
+  const payload = { model: alias, input };
   const response = await fetchWithRetry(
     env.FINALS_EMBEDDING_ENDPOINT,
     "embeddings_http",
@@ -452,9 +626,10 @@ async function embedContentRaw(
         "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
         "Content-Type": "application/json",
       },
-      body: payload,
+      ...createJsonBody(payload),
     }),
     signal,
+    subrequestReserve,
   );
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

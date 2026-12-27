@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { courses, drillPool, findCourse, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
+import { registerHooks } from "node:module";
+import * as realAnswers from "../lib/finals/answers";
+import { courses, drillPool, findCourse, objectiveScores, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
 import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
@@ -16,35 +18,36 @@ import {
   computeGuestCourseReadiness,
   computeGuestReviewItems,
   countUnimportableGuestAIRecords,
-  countUnimportableGuestAttempts,
-  exportGuestAIDrafts,
-  exportGuestAIImports,
-  exportGuestAttempts,
   exportGuestBrowserData,
-  exportGuestDrillAttempts,
   exportGuestMergeSnapshot,
-  exportGuestTutorChats,
+  getGuestAI,
   getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
   guestQuestionReportSource,
   guestReadinessProjection,
   listGuestStudyEntries,
+  listGuestTutorAttemptContexts,
   putGuestAI,
   reconcileGuestPreset,
+  renameGuestAI,
   reviewItems,
+  saveGuestAIResponse,
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
   startGuestReview,
+  summarizeGuestAIAttempts,
   updateGuestAttempt,
   verifyGuestAttempt,
 } from "../lib/finals/guest-store";
-import type { GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
-import type { Answer, Question } from "../lib/finals/types";
+import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import type { Answer, Objective, Question } from "../lib/finals/types";
+import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 import { planRetryDrillWaves } from "../components/finals/GuestMerge";
+import { readData, type RetryableRequestError } from "../components/finals/client";
 import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 
 const course = findCourse("pharmacokinetics");
@@ -1118,7 +1121,7 @@ function pause() {
       "in-progress draft flag does not affect submitted attempts");
 
     // Exports carry authentic historical updatedAt and resolved flag overrides.
-    const exportedDrills = await exportGuestDrillAttempts(course.id);
+    const exportedDrills = (await exportGuestMergeSnapshot()).drills;
     const exportedOlder = exportedDrills.find(({ id }) => id === olderAttempt.id)!;
     const exportedNewer = exportedDrills.find(({ id }) => id === newerAttempt.id)!;
     assert.equal(exportedOlder.updatedAt, oldTime, "exported older attempt preserves original updatedAt");
@@ -1127,13 +1130,13 @@ function pause() {
     assert.deepEqual(exportedNewer.flags, [q2.id], "exported newer attempt reflects its reflag override");
 
     await updateGuestAttempt(course.id, newerAttempt.id, { qid: q2.id, flagged: false }, course.data.objectives);
-    const unflagExport = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === newerAttempt.id)!;
+    const unflagExport = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === newerAttempt.id)!;
     assert.deepEqual(unflagExport.flags, [], "unflag override removes a legacy submission-time flag from exports");
     assert.deepEqual((await guestDashboard(course.id, course.data.objectives, emptyBanks)).review.some(({ question }) => question.id === q2.id), false,
       "unflag override removes a legacy submission-time flag from guestDashboard review");
 
     await updateGuestAttempt(course.id, olderAttempt.id, { qid: q1.id, flagged: true }, course.data.objectives);
-    const draftExport = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === draft.id)!;
+    const draftExport = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === draft.id)!;
     assert.deepEqual(draftExport.flags, [q1.id], "unsubmitted draft export keeps its own draft flag isolated from submitted overrides");
   } finally {
     restoreIndexedDB();
@@ -1167,17 +1170,6 @@ function pause() {
     assert.equal(deferred?.gradingDeferred, true, "post-submission flag updates preserve gradingDeferred");
     assert.deepEqual(deferred?.flags, [q.id], "post-submission flag updates overlay flags while grading is deferred");
 
-    const exportedExams = await exportGuestAttempts(course.id);
-    assert.deepEqual(exportedExams.find(({ id }) => id === exam.id)?.flags, [q.id],
-      "exportGuestAttempts overlays post-submission flag overrides");
-    const exportedDrills = await exportGuestDrillAttempts(course.id);
-    assert.deepEqual(exportedDrills.find(({ id }) => id === drill.id)?.flags, [q.id],
-      "exportGuestDrillAttempts overlays post-submission flag overrides");
-    assert.deepEqual(exportedDrills.find(({ id }) => id === draft.id)?.flags, [],
-      "exportGuestDrillAttempts keeps unsubmitted draft flags isolated");
-    const aiBatches = await exportGuestAIImports();
-    assert.deepEqual(aiBatches.find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [q.id],
-      "exportGuestAIImports overlays post-submission flag overrides");
     const backup = await exportGuestBrowserData();
     const backupFlag = backup.reviewFlags.find(({ course: flagCourse, questionId }) => flagCourse === course.id && questionId === q.id);
     assert.equal(backupFlag?.flagged, true, "exportGuestBrowserData includes review flag overrides in the backup");
@@ -1196,9 +1188,10 @@ function pause() {
       "exportGuestMergeSnapshot overlays resolved flags on AI exports");
 
     await updateGuestAttempt(course.id, exam.id, { qid: q.id, flagged: false }, course.data.objectives, true);
-    assert.deepEqual((await exportGuestAttempts(course.id)).find(({ id }) => id === exam.id)?.flags, [],
+    const unflaggedSnapshot = await exportGuestMergeSnapshot();
+    assert.deepEqual(unflaggedSnapshot.attempts.find(({ id }) => id === exam.id)?.flags, [],
       "unflag override removes the question from exported exams");
-    assert.deepEqual((await exportGuestAIImports()).find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [],
+    assert.deepEqual(unflaggedSnapshot.aiBatches.find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [],
       "unflag override removes the question from exported AI attempts");
     const unflaggedBackup = await exportGuestBrowserData();
     assert.equal(unflaggedBackup.reviewFlags.find(({ course: flagCourse, questionId }) => flagCourse === course.id && questionId === q.id)?.flagged, false,
@@ -1413,7 +1406,7 @@ function pause() {
 
     const premadeId = (await startGuestAttempt(course.id, "V1", [q], "exam")).id;
     await updateGuestAttempt(course.id, premadeId, { submit: true }, course.data.objectives);
-    const exportedAttempt = (await exportGuestAttempts(course.id)).find(({ id }) => id === premadeId)!;
+    const exportedAttempt = (await exportGuestMergeSnapshot()).attempts.find(({ id }) => id === premadeId)!;
     assert.deepEqual(await acknowledgeUnchangedGuestAttempts([{ ...exportedAttempt, updatedAt: exportedAttempt.updatedAt + 1 }]), [],
       "stale merge acknowledgement must not delete the projection");
     assert.ok(readinessStore().data.has(premadeId));
@@ -1421,7 +1414,7 @@ function pause() {
     assert.equal(readinessStore().data.has(premadeId), false, "merge acknowledge removes exam projection");
 
     const drillId = await submitDrill("Exported drill");
-    const exportedDrill = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === drillId)!;
+    const exportedDrill = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === drillId)!;
     assert.deepEqual(await acknowledgeUnchangedGuestDrills([{ ...exportedDrill, title: "Stale title" }]), [],
       "stale drill merge acknowledgement must not delete the projection");
     assert.ok(readinessStore().data.has(drillId));
@@ -1437,7 +1430,7 @@ function pause() {
     const aiAttempt = await startGuestAIExam(course.id, "AI exam", [q], "exam", 30, aiId);
     await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
     assert.ok(readinessStore().data.has(aiAttempt.id));
-    const batches = await exportGuestAIImports();
+    const batches = (await exportGuestMergeSnapshot()).aiBatches;
     assert.deepEqual(await acknowledgeGuestAIImports(batches[0]!.attempts), [aiAttempt.id]);
     assert.equal(readinessStore().data.has(aiAttempt.id), false, "AI import acknowledge removes projection");
     assert.equal(await acknowledgeGuestAIArtifact(aiId, artifact), true);
@@ -1476,7 +1469,7 @@ function pause() {
     await updateGuestAttempt(course.id, sharedDraft, { qid: qShared.id, flagged: true }, course.data.objectives);
     await updateGuestAttempt(course.id, sharedA, { qid: qShared.id, flagged: true }, course.data.objectives);
     assert.deepEqual(flagKeys(), [`${course.id}\u0000${qShared.id}`], "flag override exists while submitted attempts contain the question");
-    const sharedExports = await exportGuestDrillAttempts(course.id);
+    const sharedExports = (await exportGuestMergeSnapshot()).drills;
     const exportedSharedA = sharedExports.find(({ id }) => id === sharedA)!;
     const exportedSharedB = sharedExports.find(({ id }) => id === sharedB)!;
     assert.deepEqual(exportedSharedA.flags, [qShared.id], "shared attempt export includes the resolved override");
@@ -1492,7 +1485,7 @@ function pause() {
     await updateGuestAttempt(course.id, exam.id, { qid: qExam.id, answer: qExam.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, exam.id, { submit: true }, course.data.objectives);
     await updateGuestAttempt(course.id, exam.id, { qid: qExam.id, flagged: true }, course.data.objectives);
-    const exportedExam = (await exportGuestAttempts(course.id)).find(({ id }) => id === exam.id)!;
+    const exportedExam = (await exportGuestMergeSnapshot()).attempts.find(({ id }) => id === exam.id)!;
     assert.deepEqual(exportedExam.flags, [qExam.id], "exported exam includes the resolved flag override");
     assert.deepEqual(await acknowledgeUnchangedGuestAttempts([{ ...exportedExam, flags: [] }]), [],
       "stale exam acknowledgement must not delete the attempt or override");
@@ -1502,7 +1495,7 @@ function pause() {
 
     const drill = await submitDrill("Orphan drill", qDrill);
     await updateGuestAttempt(course.id, drill, { qid: qDrill.id, flagged: true }, course.data.objectives);
-    const exportedDrill = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === drill)!;
+    const exportedDrill = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === drill)!;
     assert.deepEqual(exportedDrill.flags, [qDrill.id], "exported drill includes the resolved flag override");
     assert.deepEqual(await acknowledgeUnchangedGuestDrills([{ ...exportedDrill, flags: [] }]), [],
       "stale drill acknowledgement must not delete the attempt or override");
@@ -1519,7 +1512,7 @@ function pause() {
     await updateGuestAttempt(course.id, aiAttempt.id, { qid: qAI.id, answer: qAI.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
     await updateGuestAttempt(course.id, aiAttempt.id, { qid: qAI.id, flagged: true }, course.data.objectives);
-    const exportedAI = (await exportGuestAIImports()).find(({ id }) => id === aiId)!.attempts.find(({ id }) => id === aiAttempt.id)!;
+    const exportedAI = (await exportGuestMergeSnapshot()).aiBatches.find(({ id }) => id === aiId)!.attempts.find(({ id }) => id === aiAttempt.id)!;
     assert.deepEqual(exportedAI.flags, [qAI.id], "exported AI attempt includes the resolved flag override");
     assert.deepEqual(await acknowledgeGuestAIImports([{ ...exportedAI, flags: [] }]), [],
       "stale AI acknowledgement must not delete the attempt or override");
@@ -1917,7 +1910,7 @@ function pause() {
   }
 }
 
-// 9. Single-snapshot guest merge export parity and open-count reduction (7 -> 2 opens).
+// 9. Single-snapshot guest merge export contents and 2-open IndexedDB cap.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
@@ -1935,7 +1928,7 @@ function pause() {
       id: aiId, course: course.id, title: "AI snapshot exam", createdAt: now - 3000,
       updatedAt: now - 2000, status: "ready", artifact: "artifact.token",
     });
-    await startGuestAIExam(course.id, "AI snapshot exam", [q], "exam", 30, aiId);
+    const aiAttempt = await startGuestAIExam(course.id, "AI snapshot exam", [q], "exam", 30, aiId);
     await putGuestAI({
       id: "draft-active", course: course.id, title: "Active draft", createdAt: now - 2000,
       updatedAt: now - 1000, status: "building", continuation: encodePayload({ expiresAt: now + 60_000 }),
@@ -1979,37 +1972,27 @@ function pause() {
       openReq.onerror = () => reject(openReq.error);
     });
 
-    // Legacy 6 serial exports + 2 unimportable counts
-    fake.resetOpenCounts();
-    const legacyAttempts = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyDrills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyAI = await exportGuestAIImports();
-    const legacyDrafts = (await exportGuestAIDrafts(now)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyStudy = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
-    const legacyExportOpens = fake.getOpenCounts().total;
-    const legacyUnimportableAttempts = await countUnimportableGuestAttempts();
-    const legacyUnimportableAI = await countUnimportableGuestAIRecords(now);
-    const legacyMountTotalOpens = fake.getOpenCounts().total;
-    assert.equal(legacyExportOpens, 7, "legacy 6 serial exports open IndexedDB 7 times");
-    assert.equal(legacyMountTotalOpens, 10, "legacy GuestMerge mount opens IndexedDB 10 times including unimportable counts");
-
-    // New single-snapshot export
+    // Single-snapshot export opens each IndexedDB database at most once.
     fake.resetOpenCounts();
     const snapshot = await exportGuestMergeSnapshot(now);
     const snapshotOpens = fake.getOpenCounts();
     assert.equal(snapshotOpens.total, 2, "exportGuestMergeSnapshot opens IndexedDB only 2 times");
     assert.deepEqual(snapshotOpens.byDb, { "p2-finals-guest-v1": 1, "finals-study-v1": 1 },
       "exportGuestMergeSnapshot opens each database once");
-    assert.deepEqual(snapshot.attempts, legacyAttempts, "snapshot attempts match exportGuestAttempts");
-    assert.deepEqual(snapshot.drills, legacyDrills, "snapshot drills match exportGuestDrillAttempts");
-    assert.deepEqual(snapshot.aiBatches, legacyAI, "snapshot AI batches match exportGuestAIImports");
-    assert.deepEqual(snapshot.aiDrafts, legacyDrafts, "snapshot AI drafts match exportGuestAIDrafts");
-    assert.deepEqual(snapshot.tutorChats, legacyChats, "snapshot tutor chats match exportGuestTutorChats");
-    assert.deepEqual(snapshot.studyEntries, legacyStudy, "snapshot study entries match listGuestStudyEntries");
-    assert.equal(snapshot.unimportableAttempts, legacyUnimportableAttempts, "snapshot unimportableAttempts matches");
-    assert.equal(snapshot.unimportableAIRecords, legacyUnimportableAI, "snapshot unimportableAIRecords matches");
-    console.log(`Benchmark [GuestMerge mount]: IndexedDB opens ${legacyExportOpens} -> ${snapshotOpens.total} (${legacyMountTotalOpens} -> ${snapshotOpens.total} including unimportable counts).`);
+    assert.deepEqual(snapshot.attempts.map(({ id }) => id), [premade.id], "snapshot exports premade exam attempts");
+    assert.deepEqual(snapshot.drills.map(({ id }) => id), [drill.id], "snapshot exports drill attempts");
+    assert.equal(snapshot.aiBatches.length, 1, "snapshot exports ready AI batch");
+    assert.equal(snapshot.aiBatches[0]!.id, aiId, "snapshot AI batch matches seeded AI exam");
+    assert.deepEqual(snapshot.aiBatches[0]!.attempts.map(({ id }) => id), [aiAttempt.id], "snapshot AI batch links AI attempt");
+    assert.deepEqual(snapshot.aiDrafts.map(({ id }) => id), ["draft-active"], "snapshot exports non-expired AI drafts");
+    assert.deepEqual(snapshot.tutorChats.map(({ id }) => id), ["chat-1"], "snapshot exports tutor chats");
+    assert.deepEqual(snapshot.studyEntries.map(({ item }) => item.id), ["study-snap-1"], "snapshot exports guest study entries");
+    assert.equal(snapshot.unimportableAttempts, 1, "snapshot counts unimportable legacy attempts");
+    assert.equal(snapshot.unimportableAIRecords, 1, "snapshot counts expired unimportable AI records");
+    assert.deepEqual(snapshot.studyEntries, (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt),
+      "snapshot study entries match listGuestStudyEntries");
+    assert.equal(snapshot.unimportableAIRecords, await countUnimportableGuestAIRecords(now),
+      "snapshot unimportableAIRecords matches countUnimportableGuestAIRecords");
   } finally {
     restoreIndexedDB();
   }
@@ -2263,6 +2246,881 @@ function pause() {
     assert.throws(() => planRetryDrillWaves(independent20, invalidBatchSize), RangeError,
       `non-positive/invalid maxBatchSize ${invalidBatchSize} is rejected instead of looping`);
   }
+}
+
+// 12. Equivalence regression tests & 50x50x40 before-and-after microbenchmark for guestDashboard, toAttempt, computeGuestReviewItems, and tutorContexts.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  const emptyBanks = {
+    revisions: {} as Record<string, string>,
+    load: async () => { throw new Error("unexpected bank load"); },
+  };
+  const seedAttemptRows = async (rows: GuestRecord[]) => {
+    await new Promise<void>((resolve, reject) => {
+      const openReq = fake.indexedDB.open("p2-finals-guest-v1", 6);
+      openReq.onupgradeneeded = () => {
+        const db = openReq.result;
+        if (!db.objectStoreNames.contains("attempts")) {
+          const store = db.createObjectStore("attempts", { keyPath: "id" });
+          store.createIndex("course", "course");
+          store.createIndex("updatedAt", "updatedAt");
+          store.createIndex("guestAIId", "guestAIId");
+        }
+        if (!db.objectStoreNames.contains("guest-readiness")) {
+          db.createObjectStore("guest-readiness", { keyPath: "id" }).createIndex("course", "course");
+        }
+        if (!db.objectStoreNames.contains("guest-readiness-meta")) {
+          db.createObjectStore("guest-readiness-meta", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("guest-review-flags")) {
+          db.createObjectStore("guest-review-flags", { keyPath: "key" }).createIndex("course", "course");
+        }
+      };
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction();
+        const store = tx.objectStore("attempts");
+        for (const row of rows) store.put(row as unknown as Record<string, unknown>);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.arm();
+      };
+      openReq.onerror = () => reject(openReq.error);
+    });
+  };
+
+  try {
+    // 12a. Equivalence across submitted exams, study-mode checked questions, multi-field calculation questions,
+    // flagged items, duplicate objective IDs, and stale preset records.
+    const eqCourse = "guest-equivalence-course";
+    const eqObjectives: Objective[] = [
+      { id: "EQ-OBJ-1", topic: "Topic A", title: "Objective 1" },
+      { id: "EQ-OBJ-2", topic: "Topic A", title: "Objective 2" },
+      { id: "EQ-OBJ-3", topic: "Topic B", title: "Objective 3" },
+    ];
+    const eqMc1: Question = {
+      id: "eq-mc-1", number: 1, stem: "MC 1?", options: ["A", "B", "C", "D"], answer: "A",
+      rationale: "R1", objectiveIds: ["EQ-OBJ-1", "EQ-OBJ-1", "EQ-OBJ-2"], sources: [],
+    };
+    const eqMc2: Question = {
+      id: "eq-mc-2", number: 2, stem: "MC 2?", options: ["A", "B", "C", "D"], answer: "B",
+      rationale: "R2", objectiveIds: ["EQ-OBJ-2", "EQ-OBJ-UNKNOWN"], sources: [],
+    };
+    const eqCalc: Question = {
+      id: "eq-calc-1", number: 3, stem: "Multi-field calc?", options: [],
+      fields: [
+        { id: "cl", label: "Clearance", unit: "L/h", expected: "4.5", decimals: 1 },
+        { id: "vd", label: "Volume", unit: "L", expected: "30", decimals: 0 },
+      ],
+      answerText: "4.5 L/h; 30 L", rationale: "R3", objectiveIds: ["EQ-OBJ-1", "EQ-OBJ-3"], sources: [],
+    };
+    const eqNow = 1_750_000_000_000;
+    const submittedExam: GuestRecord = {
+      id: "eq-submitted", course: eqCourse, version: "V1", kind: "premade", title: "Practice Exam V1", mode: "exam",
+      createdAt: eqNow - 20_000, updatedAt: eqNow - 10_000, deadline: null, submittedAt: eqNow - 10_000,
+      answers: {
+        [eqMc1.id]: "A", // correct
+        [eqMc2.id]: "C", // missed
+        [eqCalc.id]: { cl: "4.5", vd: "25" }, // partially wrong -> overall incorrect
+      },
+      flags: [eqMc1.id], checked: [], cursor: 0,
+      questions: [eqMc1, eqMc2, eqCalc], bankRevision: "rev-eq-v1",
+    };
+    const studyDraft: GuestRecord = {
+      id: "eq-study-draft", course: eqCourse, version: null, kind: "drill", title: "Study drill", mode: "study",
+      createdAt: eqNow - 5_000, updatedAt: eqNow - 2_000, deadline: null, submittedAt: null,
+      answers: {
+        [eqMc1.id]: "A", // checked + correct
+        [eqMc2.id]: "B", // answered but UNCHECKED -> counts in summary.answered, hidden from tutorContexts & toAttempt.feedback
+        [eqCalc.id]: { cl: "4.5", vd: "30" }, // checked + correct
+      },
+      flags: [eqMc2.id], checked: [eqMc1.id, eqCalc.id], cursor: 1,
+      questions: [eqMc1, eqMc2, eqCalc],
+    };
+    const stalePreset: GuestRecord = {
+      id: "eq-stale", course: eqCourse, version: "V-STALE", kind: "premade", title: "Stale Exam", mode: "exam",
+      createdAt: eqNow - 30_000, updatedAt: eqNow - 25_000, deadline: null, submittedAt: eqNow - 25_000,
+      answers: { [eqMc1.id]: "A" }, flags: [], checked: [], cursor: 0,
+      questions: [eqMc1], bankRevision: "rev-missing",
+    };
+
+    await seedAttemptRows([submittedExam, studyDraft, stalePreset]);
+    const eqBanks = {
+      revisions: { V1: "rev-eq-v1" },
+      load: async () => { throw new Error("stale preset bank unavailable"); },
+    };
+
+    // Apply a post-submission flag override on eqCalc to exercise flag overrides too.
+    const flaggedAttempt = await updateGuestAttempt(eqCourse, submittedExam.id, { qid: eqCalc.id, flagged: true }, eqObjectives);
+    assert.ok(flaggedAttempt, "updateGuestAttempt returns Attempt for submitted exam");
+    assert.equal(flaggedAttempt.score, 1, "submitted exam score counts 1 of 3 correct");
+    assert.equal(flaggedAttempt.answered, 3, "submitted exam counts all 3 answered");
+    assert.deepEqual(
+      flaggedAttempt.feedback[eqCalc.id]?.fieldResults?.map(({ id, correct }) => ({ id, correct })),
+      [{ id: "cl", correct: true }, { id: "vd", correct: false }],
+      "toAttempt preserves multi-field fieldResults grading",
+    );
+    assert.deepEqual(
+      flaggedAttempt.objectives,
+      objectiveScores(eqObjectives, Object.values(flaggedAttempt.feedback)),
+      "toAttempt indexed objectiveScores matches catalog.ts objectiveScores and deduplicates repeated objective IDs",
+    );
+    assert.deepEqual(
+      flaggedAttempt.objectives.map(({ id, total, correct }) => ({ id, total, correct })),
+      [
+        { id: "EQ-OBJ-1", total: 2, correct: 1 },
+        { id: "EQ-OBJ-2", total: 2, correct: 1 },
+        { id: "EQ-OBJ-3", total: 1, correct: 0 },
+      ],
+      "duplicate EQ-OBJ-1 on eqMc1 is counted once in toAttempt",
+    );
+
+    const draftAttempt = await getGuestAttempt(eqCourse, studyDraft.id, eqObjectives, eqBanks);
+    assert.ok(draftAttempt, "getGuestAttempt returns study draft");
+    assert.equal(draftAttempt.score, null, "unsubmitted study draft has score: null");
+    assert.equal(draftAttempt.answered, 3, "unsubmitted study draft counts all answered questions including unchecked");
+    assert.deepEqual(Object.keys(draftAttempt.feedback).sort(), [eqCalc.id, eqMc1.id],
+      "unsubmitted study draft exposes feedback only for checked questions");
+    assert.deepEqual(draftAttempt.objectives, [], "unsubmitted study draft has empty objective scores");
+
+    const dash = await guestDashboard(eqCourse, eqObjectives, eqBanks);
+    assert.equal(dash.staleCount, 1, "stale submitted preset increments staleCount");
+    const staleSummary = dash.attempts.find(({ id }) => id === stalePreset.id);
+    assert.equal(staleSummary?.needsRefresh, true, "stale preset summary preserves needsRefresh: true");
+    const draftSummary = dash.attempts.find(({ id }) => id === studyDraft.id);
+    assert.equal(draftSummary?.score, null, "guestDashboard study draft summary preserves score: null");
+    assert.equal(draftSummary?.answered, 3, "guestDashboard study draft summary counts all answered questions");
+    const submittedSummary = dash.attempts.find(({ id }) => id === submittedExam.id);
+    assert.equal(submittedSummary?.score, 1, "guestDashboard submitted exam summary matches toAttempt score");
+
+    // Verify guestDashboard contexts match standalone listGuestTutorAttemptContexts for reconciled records.
+    const standaloneContexts = await listGuestTutorAttemptContexts(eqCourse, eqObjectives, { V1: [eqMc1, eqMc2, eqCalc] });
+    assert.deepEqual(dash.contexts, standaloneContexts, "guestDashboard contexts match standalone listGuestTutorAttemptContexts");
+    const draftContext = dash.contexts.find(({ id }) => id === studyDraft.id);
+    assert.deepEqual(
+      draftContext?.questions.map(({ id, correct }) => ({ id, correct })),
+      [{ id: eqMc1.id, correct: true }, { id: eqCalc.id, correct: true }],
+      "tutorContexts includes only checked questions on unsubmitted study-mode attempt",
+    );
+    const submittedContext = dash.contexts.find(({ id }) => id === submittedExam.id);
+    assert.ok(!submittedContext?.objectives.some(({ id }) => id === "EQ-OBJ-UNKNOWN"),
+      "tutorContexts filters out objectives not in the course objective set");
+    assert.deepEqual(
+      submittedContext?.questions.map(({ id, correct }) => ({ id, correct })),
+      [{ id: eqMc1.id, correct: true }, { id: eqMc2.id, correct: false }, { id: eqCalc.id, correct: false }],
+      "tutorContexts preserves multi-field calculation and MC correctness",
+    );
+
+    // Verify guestDashboard review items match standalone computeGuestReviewItems (including fieldResults).
+    const dashCalcReview = dash.review.find(({ question }) => question.id === eqCalc.id);
+    assert.ok(dashCalcReview?.flagged && dashCalcReview.missed, "flagged missed calculation question appears in guestDashboard review");
+    assert.deepEqual(
+      dashCalcReview?.review.fieldResults?.map(({ id, correct }) => ({ id, correct })),
+      [{ id: "cl", correct: true }, { id: "vd", correct: false }],
+      "guestDashboard review preserves multi-field fieldResults",
+    );
+    const standaloneReview = computeGuestReviewItems(
+      [submittedExam, studyDraft],
+      new Set([eqMc1.id, eqCalc.id]),
+      Date.now(),
+      new Map([[eqCalc.id, { flagged: true, flaggedAt: dashCalcReview!.dueAt ?? eqNow }]]),
+    );
+    assert.deepEqual(
+      dash.review.map(({ question, review: r, attemptId, flagged, missed }) => ({ qid: question.id, review: r, attemptId, flagged, missed })),
+      standaloneReview.map(({ question, review: r, attemptId, flagged, missed }) => ({ qid: question.id, review: r, attemptId, flagged, missed })),
+      "guestDashboard review matches standalone computeGuestReviewItems",
+    );
+
+    // 12b. Before-and-after benchmark on 50 submitted attempts x 50 questions x 40 objectives
+    // verifying wall-clock runtime and that gradeAnswer runs once per question per dashboard load.
+    const benchCourse = "guest-dashboard-bench-50x50x40";
+    const benchObjectives: Objective[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `BENCH-OBJ-${i}`, topic: `Topic ${i % 8}`, title: `Benchmark objective ${i}`,
+    }));
+    const benchQuestions: Question[] = Array.from({ length: 50 }, (_, i) => {
+      if (i % 5 === 0) {
+        return {
+          id: `bench-q-${i}`, number: i + 1, stem: `Calc question ${i}`, options: [],
+          fields: [
+            { id: "a", label: "Dose", unit: "mg", expected: String(100 + i), decimals: 0 },
+            { id: "b", label: "Rate", unit: "mg/h", expected: String(10 + (i % 7)), decimals: 1 },
+          ],
+          answerText: `${100 + i} mg; ${10 + (i % 7)} mg/h`, rationale: "Calc rationale.",
+          objectiveIds: [`BENCH-OBJ-${i % 40}`, `BENCH-OBJ-${(i + 13) % 40}`], sources: [],
+        };
+      }
+      const choicesList = ["A", "B", "C", "D"] as const;
+      return {
+        id: `bench-q-${i}`, number: i + 1, stem: `MC question ${i}`, options: ["A", "B", "C", "D"],
+        answer: choicesList[i % 4], rationale: "MC rationale.",
+        objectiveIds: [`BENCH-OBJ-${i % 40}`, `BENCH-OBJ-${(i + 11) % 40}`], sources: [],
+      };
+    });
+    const benchT0 = 1_760_000_000_000;
+    const benchDay = 86_400_000;
+    const benchAttempts: GuestRecord[] = Array.from({ length: 50 }, (_, a) => {
+      const answers: Record<string, Answer> = {};
+      for (let q = 0; q < benchQuestions.length; q++) {
+        const question = benchQuestions[q]!;
+        const shouldMiss = (a + q) % 4 === 0;
+        if (question.fields?.length) {
+          answers[question.id] = {
+            a: shouldMiss ? "9999" : question.fields[0]!.expected,
+            b: question.fields[1]!.expected,
+          };
+        } else {
+          answers[question.id] = shouldMiss ? (question.answer === "A" ? "B" : "A") : question.answer!;
+        }
+      }
+      const submittedAt = benchT0 + a * benchDay;
+      return {
+        id: `bench-att-${a}`, course: benchCourse, version: null, kind: "drill", title: "Benchmark drill", mode: "exam",
+        createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
+        answers, flags: a % 5 === 0 ? [benchQuestions[0]!.id] : [], checked: [], cursor: 0, questions: benchQuestions,
+      };
+    });
+    await seedAttemptRows(benchAttempts);
+
+    // Inline "before" reference: 3 separate grading passes (summary + reviewItems + tutorContexts with objectives.some)
+    let baselineGradeCalls = 0;
+    const baselineGradeAnswer = (q: Question, ans: Answer | undefined) => {
+      baselineGradeCalls++;
+      return realAnswers.gradeAnswer(q, ans);
+    };
+    const runBaselinePass = () => {
+      const summaries = benchAttempts.map((item) => ({
+        id: item.id,
+        score: item.questions.filter((q) => baselineGradeAnswer(q, item.answers[q.id])).length,
+        answered: item.questions.filter((q) => realAnswers.answerComplete(q, item.answers[q.id])).length,
+      }));
+      const latest = new Map<string, { q: Question; item: GuestRecord }>();
+      for (const item of benchAttempts) {
+        for (const q of item.questions) {
+          latest.set(q.id, { q, item });
+          baselineGradeAnswer(q, item.answers[q.id]);
+        }
+      }
+      for (const { q, item } of latest.values()) {
+        if (!q.fields?.length) baselineGradeAnswer(q, item.answers[q.id]);
+        else q.fields.forEach((f) => realAnswers.fieldCorrect(f, (item.answers[q.id] as Record<string, string>)?.[f.id] ?? ""));
+      }
+      const contexts = benchAttempts.map((item) => {
+        const objectiveTotals = new Map<string, { correct: number; total: number }>();
+        for (const q of item.questions) {
+          const ok = q.fields?.length
+            ? q.fields.every((f) => realAnswers.fieldCorrect(f, (item.answers[q.id] as Record<string, string>)?.[f.id] ?? ""))
+            : baselineGradeAnswer(q, item.answers[q.id]);
+          for (const oid of q.objectiveIds) {
+            const cur = objectiveTotals.get(oid) ?? { correct: 0, total: 0 };
+            cur.total++;
+            if (ok) cur.correct++;
+            objectiveTotals.set(oid, cur);
+          }
+        }
+        return {
+          id: item.id,
+          objectives: [...objectiveTotals].flatMap(([id, s]) => benchObjectives.some((o) => o.id === id) ? [{ id, ...s }] : []),
+        };
+      });
+      return { summaries, contexts };
+    };
+    // Warm up baseline
+    runBaselinePass();
+    baselineGradeCalls = 0;
+    const baselineStart = performance.now();
+    runBaselinePass();
+    const baselineElapsedMs = performance.now() - baselineStart;
+
+    // Instrumented "after" measurement using registerHooks on a query-tagged import of guest-store.ts
+    let optimizedGradeCalls = 0;
+    const globalCounters = globalThis as unknown as {
+      __verifyGuestGradeAnswers?: typeof realAnswers;
+    };
+    globalCounters.__verifyGuestGradeAnswers = {
+      ...realAnswers,
+      gradeAnswer: (question: Question, answer: Answer | undefined) => {
+        optimizedGradeCalls++;
+        return realAnswers.gradeAnswer(question, answer);
+      },
+    };
+    const gradeHook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (context.parentURL?.includes("instrument=grade-count") && specifier === "@/lib/finals/answers") {
+          return { shortCircuit: true, url: "stub:verify-guest-grade-answers" };
+        }
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === "stub:verify-guest-grade-answers") {
+          return {
+            shortCircuit: true,
+            format: "module",
+            source: `
+              const answers = globalThis.__verifyGuestGradeAnswers;
+              export const answerComplete = answers.answerComplete;
+              export const fieldCorrect = answers.fieldCorrect;
+              export const gradeAnswer = answers.gradeAnswer;
+              export const sanitizeAnswer = answers.sanitizeAnswer;
+              export const writtenValues = answers.writtenValues;
+            `,
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+    try {
+      const instrumentedStore = await import("../lib/finals/guest-store.ts?instrument=grade-count" as string) as {
+        guestDashboard: typeof guestDashboard;
+      };
+      // Warm up JIT
+      for (let i = 0; i < 2; i++) await instrumentedStore.guestDashboard(benchCourse, benchObjectives, emptyBanks);
+      optimizedGradeCalls = 0;
+      const optStart = performance.now();
+      const benchResult = await instrumentedStore.guestDashboard(benchCourse, benchObjectives, emptyBanks);
+      const optElapsedMs = performance.now() - optStart;
+
+      const totalQuestions = benchAttempts.length * benchQuestions.length;
+      assert.equal(benchResult.attempts.length, 50, "50x50x40 benchmark returns all 50 attempts");
+      assert.equal(benchResult.contexts.length, 50, "50x50x40 benchmark returns all 50 tutor contexts");
+      assert.equal(
+        optimizedGradeCalls,
+        totalQuestions,
+        `guestDashboard grades each question once per dashboard load (expected ${totalQuestions}, got ${optimizedGradeCalls})`,
+      );
+      assert.ok(
+        baselineGradeCalls > optimizedGradeCalls * 2,
+        `baseline performed >2x as many gradeAnswer calls (${baselineGradeCalls} vs ${optimizedGradeCalls})`,
+      );
+      console.log(
+        `Benchmark [50x50x40 guestDashboard]: gradeAnswer calls ${baselineGradeCalls} -> ${optimizedGradeCalls}, ` +
+        `runtime ${baselineElapsedMs.toFixed(2)}ms -> ${optElapsedMs.toFixed(2)}ms.`,
+      );
+    } finally {
+      gradeHook.deregister();
+      delete globalCounters.__verifyGuestGradeAnswers;
+    }
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 13. Guest AI attempt summary guestAIId, lifecycle state derivation, and local rename.
+{
+  const now = Date.now();
+  const baseSummary = (overrides: Partial<GuestAttemptSummary>): GuestAttemptSummary => ({
+    id: "att-1",
+    version: null,
+    kind: "ai",
+    guestAIId: "ai-1",
+    title: "PK Practice",
+    mode: "study",
+    createdAt: now - 5_000,
+    updatedAt: now - 4_000,
+    deadline: null,
+    submittedAt: null,
+    score: null,
+    total: 5,
+    answered: 1,
+    ...overrides,
+  });
+
+  assert.deepEqual(
+    summarizeGuestAIAttempts([], "ai-1", now),
+    { hasAttempts: false },
+    "summarizeGuestAIAttempts reports no attempts when empty",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "expired", deadline: now - 1, submittedAt: null }),
+      baseSummary({ id: "expired-exact", deadline: now, submittedAt: null }),
+    ], "ai-1", now),
+    { hasAttempts: true },
+    "expired timed attempts (deadline <= now) are non-resumable",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "sub-old", submittedAt: now - 2_000, updatedAt: now - 2_000 }),
+      baseSummary({ id: "sub-new", submittedAt: now - 1_000, updatedAt: now - 1_000 }),
+      baseSummary({ id: "open-older", submittedAt: null, updatedAt: now - 3_000, deadline: now + 60_000 }),
+      baseSummary({ id: "open-newer", submittedAt: null, updatedAt: now - 500, deadline: null }),
+      baseSummary({ id: "other-exam", guestAIId: "ai-2", submittedAt: null, updatedAt: now }),
+    ], "ai-1", now),
+    { openAttemptId: "open-newer", latestSubmittedAttemptId: "sub-new", hasAttempts: true },
+    "summarizeGuestAIAttempts selects latest open unexpired attempt and latest submitted attempt for matching guestAIId",
+  );
+
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const aiId = "guest-ai-rename-1";
+    const otherAiId = "guest-ai-rename-2";
+    const artifact = "signed-token-payload.signature";
+    await putGuestAI({
+      id: aiId,
+      course: course.id,
+      title: "Original AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact,
+      build: {
+        title: "Original AI Exam",
+        status: "ready",
+        readyCount: 1,
+        calculationsReady: 0,
+        multipleChoiceReady: 1,
+        issue: null,
+        settings: { total: 1, multipleChoice: 1, calculations: 0, focus: { kind: "all" }, mode: "study" },
+      },
+    });
+    await putGuestAI({
+      id: otherAiId,
+      course: course.id,
+      title: "Other AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact: "other-token.sig",
+    });
+
+    const started = await startGuestAIExam(course.id, "Original AI Exam", [first], "study", undefined, aiId);
+    assert.equal(started.guestAIId, aiId, "startGuestAIExam summary includes guestAIId");
+    const otherStarted = await startGuestAIExam(course.id, "Other AI Exam", [first], "study", undefined, otherAiId);
+    const drill = await startGuestDrill(course.id, "Quick drill", [first], "catalog");
+
+    await assert.rejects(() => renameGuestAI(aiId, "   "), /1 and 80 characters/, "blank title rejected");
+    await assert.rejects(() => renameGuestAI(aiId, "x".repeat(81)), /1 and 80 characters/, "overlong title rejected");
+    await assert.rejects(() => renameGuestAI("missing-id", "Valid Title"), /could not be found/, "missing record rejected");
+
+    const renamed = await renameGuestAI(aiId, "  Clearance & Half-Life Practice  ");
+    assert.equal(renamed.title, "Clearance & Half-Life Practice", "renameGuestAI trims and updates record title");
+    assert.equal((renamed.build as { title: string }).title, "Clearance & Half-Life Practice", "renameGuestAI updates build.title");
+    assert.equal(renamed.artifact, artifact, "renameGuestAI preserves signed artifact untouched");
+
+    const persistedAI = await getGuestAI(aiId);
+    assert.equal(persistedAI?.title, "Clearance & Half-Life Practice");
+    assert.equal((persistedAI?.build as { title: string }).title, "Clearance & Half-Life Practice");
+    const renamedSnapshot = await exportGuestMergeSnapshot();
+    assert.equal(
+      renamedSnapshot.aiBatches.find(({ id }) => id === aiId)?.title,
+      "Clearance & Half-Life Practice",
+      "guest merge snapshot carries the local renamed AI exam title",
+    );
+
+    const dashboard = await guestDashboard(course.id, course.data.objectives, { revisions: {}, load: async () => { throw new Error("unused"); } });
+    const linkedSummary = dashboard.attempts.find((a) => a.id === started.id);
+    const otherSummary = dashboard.attempts.find((a) => a.id === otherStarted.id);
+    const drillSummary = dashboard.attempts.find((a) => a.id === drill.id);
+    assert.equal(drillSummary?.guestAIId, undefined, "non-AI attempts omit guestAIId");
+    assert.equal(linkedSummary?.guestAIId, aiId, "guestDashboard includes guestAIId on AI attempt summaries");
+    assert.equal(linkedSummary?.title, "Clearance & Half-Life Practice", "renameGuestAI updates linked attempt title in IndexedDB");
+    assert.equal(linkedSummary?.updatedAt, started.updatedAt, "renameGuestAI preserves linked attempt updatedAt");
+    assert.equal(otherSummary?.title, "Other AI Exam", "renameGuestAI leaves unrelated attempts untouched");
+
+    // saveGuestAIResponse preserves a concurrent local rename.
+    const draftId = "guest-ai-draft-rename";
+    const draftRecord = {
+      id: draftId,
+      course: course.id,
+      title: "Draft Before Rename",
+      createdAt: now,
+      updatedAt: now,
+      status: "building",
+      continuation: "cont-1",
+      build: { title: "Draft Before Rename", status: "building" },
+    };
+    await putGuestAI(draftRecord);
+    await renameGuestAI(draftId, "Draft After Rename");
+    const savedStep = await saveGuestAIResponse(draftRecord, {
+      ...draftRecord,
+      continuation: "cont-2",
+      build: { title: "Draft Before Rename", status: "building" },
+      updatedAt: now + 100,
+    });
+    assert.equal(savedStep?.title, "Draft After Rename", "saveGuestAIResponse preserves concurrent local rename");
+    assert.equal((savedStep?.build as { title: string }).title, "Draft After Rename", "saveGuestAIResponse preserves renamed build.title");
+
+    // A rename made before the next server-signed step also survives a stale server build.title.
+    const renamedBeforeStep = await saveGuestAIResponse(
+      { ...savedStep!, updatedAt: savedStep!.updatedAt },
+      {
+        ...savedStep!,
+        continuation: "cont-3",
+        build: { title: "Draft Before Rename", status: "building" },
+        updatedAt: now + 200,
+      },
+    );
+    assert.equal(renamedBeforeStep?.title, "Draft After Rename", "renamed draft keeps its top-level title across advance");
+    assert.equal(
+      (renamedBeforeStep?.build as { title: string }).title,
+      "Draft After Rename",
+      "renamed draft keeps its build.title when the server response has the old signed title",
+    );
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 13. readData guards non-JSON/malformed responses and supports custom guest fallback copy.
+{
+  const guestMessages = {
+    unreadable: "The AI service returned an unreadable response. Try again.",
+    nonJsonError: "Could not connect to the AI service. Reload and try again.",
+    fallback: "AI exam generation is unavailable.",
+  };
+
+  // Valid 200 JSON response passes through unchanged.
+  const okData = await readData<{ available: boolean }>(
+    new Response(JSON.stringify({ available: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+    guestMessages,
+  );
+  assert.deepEqual(okData, { available: true }, "readData returns parsed JSON for valid 200 responses");
+
+  // Non-JSON 502 HTML response uses default copy when messages omitted, and guest copy when provided.
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "Sign in or reload the page to continue.");
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses default non-JSON error message for 502 HTML when messages omitted",
+  );
+
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.nonJsonError);
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest nonJsonError message for 502 HTML",
+  );
+
+  // Malformed 200 JSON response uses unreadable fallback instead of throwing SyntaxError.
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, "The app returned an unreadable response. Try again.");
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default unreadable message for malformed 200 JSON",
+  );
+
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, guestMessages.unreadable);
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses custom guest unreadable message for malformed 200 JSON",
+  );
+
+  // Structured JSON { error } preserves the server-provided message even with custom fallbacks.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "AI quota reached for today." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "AI quota reached for today.");
+      assert.equal(reqErr.status, 429);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData preserves structured JSON error message from server",
+  );
+
+  // Structured JSON error body without an error string uses default or custom fallback copy.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ ok: false }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "This request couldn’t be completed. Try again.");
+      assert.equal(reqErr.status, 400);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default fallback for structured JSON error without error string",
+  );
+
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.fallback);
+      assert.equal(reqErr.status, 503);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest fallback for structured JSON error with empty error string",
+  );
+}
+
+// 14. Shared objective coverage: deduplication, newest-first override, blank answers, unsubmitted study checks, duplicate objectiveIds, and stale exclusion.
+{
+  const fake = createFakeIndexedDB();
+  installFakeIndexedDB(fake);
+  try {
+    const objA = course.data.objectives[0]!;
+    const objB = course.data.objectives[1]!;
+    const qBase = all.find((item) => Boolean(item.answer) && item.options.length >= 2)!;
+    const correctChoice = qBase.answer!;
+    const wrongChoice = (["A", "B", "C", "D"] as const).find((c) => c !== correctChoice)!;
+
+    const qRepeated: Question = { ...qBase, id: "cov-q-repeated", objectiveIds: [objA.id, objA.id] };
+    const qBlankOnly: Question = { ...qBase, id: "cov-q-blank", objectiveIds: [objA.id] };
+    const qStudyChecked: Question = { ...qBase, id: "cov-q-study-checked", objectiveIds: [objB.id] };
+    const qTieBreak: Question = { ...qBase, id: "cov-q-tie", objectiveIds: [objB.id] };
+    const qStale: Question = { ...qBase, id: "cov-q-stale", objectiveIds: [objB.id] };
+
+    const t1 = Date.now() - 60_000;
+    const t2 = Date.now() - 30_000;
+    const t3 = Date.now() - 10_000;
+
+    // Older attempt misses qRepeated and leaves qBlankOnly blank.
+    const olderMiss: GuestRecord = {
+      id: "cov-attempt-1", course: course.id, version: null, kind: "drill", title: "Older drill", mode: "exam",
+      createdAt: t1 - 1000, updatedAt: t1, deadline: null, submittedAt: t1,
+      answers: { [qRepeated.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Newer attempt answers qRepeated correctly (overrides older miss) and still leaves qBlankOnly blank.
+    const newerHit: GuestRecord = {
+      id: "cov-attempt-2", course: course.id, version: null, kind: "drill", title: "Newer drill", mode: "exam",
+      createdAt: t2 - 1000, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qRepeated.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Even newer attempt includes qRepeated again but leaves it blank: must NOT erase newerHit's complete answer.
+    const newestBlank: GuestRecord = {
+      id: "cov-attempt-3", course: course.id, version: null, kind: "drill", title: "Newest blank drill", mode: "exam",
+      createdAt: t3 - 1000, updatedAt: t3, deadline: null, submittedAt: t3,
+      answers: {}, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated],
+    };
+    // Same-timestamp tie-breaking: id DESC ("cov-tie-b" wins over "cov-tie-a"), matching SQL ORDER BY submitted_at DESC, id DESC.
+    const tieOlderId: GuestRecord = {
+      id: "cov-tie-a", course: course.id, version: null, kind: "drill", title: "Tie A", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    const tieNewerId: GuestRecord = {
+      id: "cov-tie-b", course: course.id, version: null, kind: "drill", title: "Tie B", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    // Unsubmitted study draft with a checked item: must NOT affect coverage, MUST remain in tutor contexts.
+    const unsubmittedStudy: GuestRecord = {
+      id: "cov-study-draft", course: course.id, version: null, kind: "drill", title: "Study draft", mode: "study",
+      createdAt: t3, updatedAt: t3, deadline: null, submittedAt: null,
+      answers: { [qStudyChecked.id]: wrongChoice }, flags: [], checked: [qStudyChecked.id], cursor: 0,
+      questions: [qStudyChecked],
+    };
+    // Stale premade attempt whose bank cannot be verified against current revisions: must remain excluded from coverage.
+    const stalePremade: GuestRecord = {
+      id: "cov-stale-premade", course: course.id, version: "V1", kind: "premade", title: "Stale V1", mode: "exam",
+      createdAt: t2, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qStale.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qStale], bankRevision: "stale-rev",
+    };
+
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unavailable"); } };
+    await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    await putRaw(fake, "attempts", [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy, stalePremade,
+    ] as unknown as Record<string, unknown>[]);
+
+    const dash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+
+    const covA = dash.coverage.find((entry) => entry.id === objA.id);
+    const covB = dash.coverage.find((entry) => entry.id === objB.id);
+    assert.ok(covA && covB, "guestDashboard returns coverage for all course objectives");
+    assert.equal(dash.coverage.length, course.data.objectives.length, "coverage length matches course objectives");
+    assert.equal(dash.staleCount, 1, "stale premade attempt is counted as stale");
+
+    // objA: qRepeated counted once (deduplicated across 3 attempts and duplicate objectiveIds) as correct; qBlankOnly excluded.
+    assert.equal(covA.answered, 1, "repeated question counts once and blank submitted question is excluded");
+    assert.equal(covA.correct, 1, "newer hit overrides older miss and newer blank does not erase it");
+
+    // objB: qTieBreak counted once as correct (id DESC tie-breaker); unsubmitted checked qStudyChecked and stale qStale excluded.
+    assert.equal(covB.answered, 1, "unsubmitted checked study item and stale premade attempt are excluded from coverage");
+    assert.equal(covB.correct, 1, "same-timestamp tie-breaker uses attempt id DESC matching signed-in SQL");
+
+    // Tutor contexts still see the unsubmitted checked study item.
+    const studyCtx = dash.contexts.find((ctx) => ctx.id === unsubmittedStudy.id);
+    assert.ok(studyCtx && studyCtx.questions.some((q) => q.id === qStudyChecked.id),
+      "tutorContexts preserves unsubmitted checked study items for Tutor");
+
+    // Order-independence and direct parity with shared pure helper.
+    const directForward = computeObjectiveCoverage(course.data.objectives, [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy,
+    ]);
+    const directReversed = computeObjectiveCoverage(course.data.objectives, [
+      unsubmittedStudy, tieNewerId, tieOlderId, newestBlank, newerHit, olderMiss,
+    ]);
+    assert.deepEqual(directForward, dash.coverage, "guestDashboard coverage matches computeObjectiveCoverage");
+    assert.deepEqual(directReversed, directForward, "computeObjectiveCoverage is independent of input array order");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+// 15. Due review filter across URL state, ReviewQueuePanel, GuestPractice, Exam return links, and course page focusContext.
+{
+  const day = 86_400_000;
+  const qs = all.filter((item) => Boolean(item.answer)).slice(0, 4);
+  assert.equal(qs.length, 4, "four MC questions available for due-filter verification");
+  const wrong = (q: Question) => (q.answer === "A" ? "B" : "A");
+  const t0 = 1_700_000_000_000;
+  const now = t0 + 4 * day;
+
+  const historyRecords: GuestRecord[] = [
+    // Initial miss on qs[0], qs[1], qs[2]; correct on qs[3]
+    {
+      id: "due-filter-attempt-1",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0,
+      updatedAt: t0,
+      deadline: null,
+      submittedAt: t0,
+      answers: {
+        [qs[0].id]: wrong(qs[0]), // missed at t0 -> due at t0 + 1d (<= now, due)
+        [qs[1].id]: wrong(qs[1]), // missed at t0, then answered correctly at t0 + 1d -> due at t0 + 4d (<= now, due-only!)
+        [qs[2].id]: wrong(qs[2]), // missed at t0, then answered correctly & flagged at t0 + 2d -> due at t0 + 5d (> now, flagged + not due)
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[0], qs[1], qs[2]],
+    },
+    // Second attempt: qs[1] answered correctly at t0 + 1d -> streak 1 -> due at t0 + 4d (due-only at now!)
+    {
+      id: "due-filter-attempt-2",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Review drill",
+      mode: "study",
+      createdAt: t0 + day,
+      updatedAt: t0 + day,
+      deadline: null,
+      submittedAt: t0 + day,
+      answers: {
+        [qs[1].id]: qs[1].answer!,
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[1]],
+    },
+    // Third attempt: qs[2] answered correctly & flagged at t0 + 2d -> streak 1 -> due at t0 + 5d (> now, flagged + not due)
+    {
+      id: "due-filter-attempt-3",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0 + 2 * day,
+      updatedAt: t0 + 2 * day,
+      deadline: null,
+      submittedAt: t0 + 2 * day,
+      answers: {
+        [qs[2].id]: qs[2].answer!,
+      },
+      flags: [qs[2].id],
+      checked: [],
+      cursor: 0,
+      questions: [qs[2]],
+    },
+  ];
+  const computed = computeGuestReviewItems(historyRecords, new Set([qs[2].id]), now);
+  const dueOnly = computed.find((item) => item.question.id === qs[1].id);
+  assert.ok(dueOnly, "guest review queue includes due-only spaced-repetition question");
+  assert.equal(dueOnly.missed, false, "due-only item is not missed");
+  assert.equal(dueOnly.flagged, false, "due-only item is not flagged");
+  assert.ok(dueOnly.dueAt !== undefined && dueOnly.dueAt <= now, "due-only item is due at reviewClock");
+
+  const flaggedNotDue = computed.find((item) => item.question.id === qs[2].id);
+  assert.ok(flaggedNotDue, "guest review queue includes flagged question not yet due");
+  assert.equal(flaggedNotDue.flagged, true, "flagged item is marked flagged");
+  assert.ok(flaggedNotDue.dueAt === undefined || flaggedNotDue.dueAt > now, "recently flagged correct item is not yet due");
+
+  const dueFiltered = computed.filter((item) => item.dueAt !== undefined && item.dueAt <= now);
+  const dueIds = new Set(dueFiltered.map((item) => item.question.id));
+  assert.ok(dueIds.has(qs[0].id), "due filter includes missed+due item");
+  assert.ok(dueIds.has(qs[1].id), "due filter includes due-only item");
+  assert.ok(!dueIds.has(qs[2].id), "due filter excludes flagged item whose dueAt is in the future");
+
+  const reviewNavSource = readFileSync("components/finals/ReviewNavigation.tsx", "utf8");
+  assert.match(reviewNavSource, /export type ReviewFilter = "all" \| "missed" \| "flagged" \| "due";/, "ReviewFilter includes 'due'");
+  assert.match(reviewNavSource, /f === "missed" \|\| f === "flagged" \|\| f === "due" \? f : "all"/, "useReviewNavigation preserves ?filter=due");
+
+  const reviewPanelSource = readFileSync("components/finals/ReviewQueuePanel.tsx", "utf8");
+  assert.equal((reviewPanelSource.match(/\["due", "Due"\]/g) ?? []).length, 2, "ReviewQueuePanel renders Due chip in both loading and loaded states");
+  assert.match(reviewPanelSource, /filter === "due" && item\.dueAt !== undefined && item\.dueAt <= reviewClock/, "ReviewQueuePanel filters due items using reviewClock");
+  assert.doesNotMatch(reviewPanelSource, /reviewClock === 0\s*\?\s*dueCount/, "ReviewQueuePanel Due chip count uses the same predicate as the filtered list");
+  assert.equal((reviewPanelSource.match(/item\.dueAt !== undefined && item\.dueAt <= reviewClock/g) ?? []).length, 3, "ReviewQueuePanel uses the same due predicate for filtering, chip counts, and row badges");
+
+  const guestPracticeSource = readFileSync("components/finals/GuestPractice.tsx", "utf8");
+  assert.ok(
+    guestPracticeSource.indexOf("const [reviewClock, setReviewClock] = useState(0);") <
+      guestPracticeSource.indexOf("const filteredReview ="),
+    "GuestPractice declares reviewClock before filteredReview",
+  );
+  assert.match(guestPracticeSource, /filter === "due" && dueAt !== undefined && dueAt <= reviewClock/, "GuestPractice filters queued review drills when filter === 'due'");
+
+  const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
+  assert.match(examSource, /\["all", "missed", "flagged", "due"\]\.includes\(params\.get\("filter"\) \|\| ""\)/, "Exam returnFilter preserves filter=due");
+
+  const coursePageSource = readFileSync("app/courses/[course]/page.tsx", "utf8");
+  assert.match(coursePageSource, /\["missed", "flagged", "due"\]\.includes\(get\("filter"\) \?\? ""\)/, "Course page focusContext.href preserves filter=due");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

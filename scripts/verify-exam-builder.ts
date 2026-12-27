@@ -149,4 +149,223 @@ assert.equal(estimateBuildTime(81), "Est. 5–7 min build", "eighty-one question
 assert.equal(estimateBuildTime(240), "Est. 5–7 min build", "large counts stay in longest bucket");
 assert.equal(estimateBuildTime(Number.NaN), "Est. 20–40 sec build", "invalid count falls back to minimum time");
 
+// In-place partial draft finalization tests (finalizeSavedPartial)
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+  CREATE TABLE finals_custom_exams (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    state TEXT NOT NULL,
+    summary_json TEXT,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER DEFAULT 0 NOT NULL,
+    lease TEXT,
+    lease_until INTEGER DEFAULT 0 NOT NULL
+  );
+  CREATE TABLE finals_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    custom_exam_id TEXT,
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    submitted_at INTEGER,
+    deadline INTEGER,
+    updated_at INTEGER NOT NULL
+  );
+`);
+
+class StubStatement {
+  constructor(
+    readonly sql: string,
+    readonly values: unknown[] = [],
+  ) {}
+  bind(...args: unknown[]) {
+    return new StubStatement(this.sql, args);
+  }
+  async all<T = Record<string, unknown>>() {
+    const stmt = sqlite.prepare(this.sql);
+    const params = this.values.map((v) => (v === undefined ? null : v)) as (string | number | bigint | Uint8Array | null)[];
+    const returnsRows = /^\s*select\b|\breturning\b/i.test(this.sql);
+    if (returnsRows) {
+      const results = stmt.all(...params) as T[];
+      return { results, meta: { changes: results.length }, success: true };
+    }
+    const info = stmt.run(...params);
+    return { results: [] as T[], meta: { changes: Number(info.changes) }, success: true };
+  }
+  run<T = Record<string, unknown>>() {
+    return this.all<T>();
+  }
+  async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+    const row = (await this.all<T>()).results[0];
+    return column ? ((row as Record<string, T>)?.[column] ?? null) : (row ?? null);
+  }
+}
+
+const stubStudy = {
+  prepare: (sql: string) => new StubStatement(sql),
+  async batch<T = Record<string, unknown>>(items: StubStatement[]) {
+    const out = [];
+    for (const item of items) out.push(await item.all<T>());
+    return out;
+  },
+};
+
+(globalThis as unknown as { __verifyBuilderStudy?: typeof stubStudy }).__verifyBuilderStudy = stubStudy;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") return { shortCircuit: true, url: "stub:cloudflare-workers" };
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === "stub:cloudflare-workers") {
+      return { shortCircuit: true, format: "module", source: "export const env = {};" };
+    }
+    if (url.endsWith("/db/index.ts")) {
+      return {
+        shortCircuit: true,
+        format: "module",
+        source: "export const study = globalThis.__verifyBuilderStudy; export function database() { throw new Error('unused'); }",
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { buildState, customSummary, finalizeSavedPartial, listSaved, readySet } = await import("../lib/finals/custom-store");
+
+const scope = { user: "user-1", course: "pharmacokinetics" };
+const baseSettings = {
+  total: 5,
+  multipleChoice: 3,
+  calculations: 2,
+  focus: { kind: "all" as const },
+  mode: "study" as const,
+};
+const sampleQuestions = [
+  {
+    id: "q-mc-1",
+    number: 1,
+    stem: "Which parameter represents volume of distribution?",
+    choices: [{ id: "A", text: "Vd" }, { id: "B", text: "CL" }],
+    answer: "A",
+    rationale: "Vd is volume of distribution.",
+    objectiveIds: ["L1-LO1"],
+  },
+  {
+    id: "q-calc-1",
+    number: 2,
+    stem: "Calculate half-life given k = 0.1 h^-1.",
+    fields: [{ id: "t12", label: "Half-life", unit: "h", answer: "6.93", tolerance: 0.1 }],
+    rationale: "t1/2 = 0.693 / 0.1 = 6.93 h.",
+    objectiveIds: ["L1-LO2"],
+  },
+];
+
+const pausedState = {
+  settings: baseSettings,
+  questions: sampleQuestions,
+  pending: { items: [], evidence: [] },
+  recovery: {
+    batchId: "b1",
+    stage: "course-proposal" as const,
+    objectiveId: "L1-LO1",
+    requestedCount: 2,
+    verifiedCount: 1,
+    singleItem: false,
+    outputLimitCount: 0,
+    malformedCount: 0,
+  },
+  providerFailure: { kind: "provider-timeout" as const, attempts: 2, stage: "builder" },
+  stalls: 2,
+  issue: "Generated 2 of 5 questions from the selected course sources. Retry to search the sources again or keep the verified questions.",
+  pause: { kind: "evidence" as const },
+};
+
+const now = Date.now();
+sqlite.prepare(
+  `INSERT INTO finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision, lease, lease_until)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+).run("draft-1", scope.user, scope.course, "Anticoagulation Practice", "paused", JSON.stringify(pausedState), now - 5_000, 4, "tab1:tok", now + 60_000);
+
+// 1. Rejects stale revision
+await assert.rejects(
+  () => finalizeSavedPartial(scope, "draft-1", 3),
+  (err: unknown) => Boolean(err && typeof err === "object" && "status" in err && err.status === 409),
+  "stale revision must be rejected with 409",
+);
+
+// 2. Rejects active lease
+await assert.rejects(
+  () => finalizeSavedPartial(scope, "draft-1", 4),
+  (err: unknown) => Boolean(err && typeof err === "object" && "status" in err && err.status === 409),
+  "active lease must block in-place finalization with 409",
+);
+
+// Expire lease so finalization can proceed
+sqlite.prepare("UPDATE finals_custom_exams SET lease_until=? WHERE id=?").run(now - 1_000, "draft-1");
+
+// 3. Finalizes draft in place
+const finalized = await finalizeSavedPartial(scope, "draft-1", 4);
+assert.equal(finalized.id, "draft-1", "finalization preserves draft ID");
+assert.equal(finalized.title, "Anticoagulation Practice", "finalization preserves draft title");
+assert.equal(finalized.status, "ready", "status transitions to ready");
+assert.equal(finalized.revision, 5, "revision increments atomically");
+assert.equal(finalized.lease, null, "lease is cleared");
+assert.equal(finalized.lease_until, 0, "lease_until is reset to 0");
+
+const finalizedState = buildState(finalized);
+assert.equal(finalizedState.settings.total, 2, "settings.total matches verified question count");
+assert.equal(finalizedState.settings.calculations, 1, "settings.calculations matches verified calculation count");
+assert.equal(finalizedState.settings.multipleChoice, 1, "settings.multipleChoice matches verified MC count");
+assert.equal(finalizedState.issue, null, "issue is cleared");
+assert.equal(finalizedState.pause, undefined, "pause is cleared");
+assert.equal(finalizedState.pending, undefined, "pending is cleared");
+assert.equal(finalizedState.recovery, undefined, "recovery is cleared");
+assert.equal(finalizedState.providerFailure, undefined, "providerFailure is cleared");
+
+const summary = customSummary(finalized);
+assert.equal(summary.status, "ready");
+assert.equal(summary.readyCount, 2);
+assert.equal(summary.issue, null);
+assert.equal(summary.pause, undefined);
+
+assert.ok(finalized.summary_json, "summary_json is materialized on finalization");
+const listed = await listSaved(scope);
+assert.equal(listed.exams.length, 1, "listSaved returns single finalized exam");
+assert.equal(listed.exams[0]?.status, "ready");
+assert.equal(listed.exams[0]?.readyCount, 2);
+assert.equal(listed.exams[0]?.settings.total, 2);
+assert.equal(listed.exams[0]?.issue, null);
+assert.equal(listed.exams[0]?.pause, undefined);
+
+const rowCount = sqlite.prepare("SELECT COUNT(*) AS count FROM finals_custom_exams").get() as { count: number };
+assert.equal(rowCount.count, 1, "no duplicate exam row is created");
+
+const launchable = await readySet(scope, "draft-1");
+assert.equal(launchable.questions.length, 2, "finalized exam launches cleanly via readySet");
+
+// 4. Rejects already-ready exam
+await assert.rejects(
+  () => finalizeSavedPartial(scope, "draft-1", 5),
+  (err: unknown) => Boolean(err && typeof err === "object" && "status" in err && err.status === 409),
+  "already-ready exam cannot be finalized again",
+);
+
+// 5. Rejects 0-question draft
+sqlite.prepare(
+  `INSERT INTO finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision, lease, lease_until)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+).run("draft-empty", scope.user, scope.course, "Empty Draft", "paused", JSON.stringify({ ...pausedState, questions: [] }), now, 1, null, 0);
+await assert.rejects(
+  () => finalizeSavedPartial(scope, "draft-empty", 1),
+  (err: unknown) => Boolean(err && typeof err === "object" && "status" in err && err.status === 409),
+  "0-question draft cannot be finalized",
+);
+
 console.log("verify-exam-builder: ok");

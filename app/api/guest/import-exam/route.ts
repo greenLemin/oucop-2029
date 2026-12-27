@@ -11,15 +11,19 @@ import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 const answerSchema = z.union([z.enum(["A", "B", "C", "D", "E"]), z.record(z.string().min(1).max(40), z.string().max(140))]);
-const attemptSchema = z.object({
-  id: z.string().uuid(), guestAIId: z.string().uuid(), mode: z.enum(["exam", "study"]),
+const attemptSchema = z.strictObject({
+  id: z.uuid(), guestAIId: z.uuid(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
   deadline: z.number().int().positive().nullable(), submittedAt: z.number().int().positive().nullable(),
   answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(100),
   checked: z.array(z.string().min(1).max(100)).max(100), cursor: z.number().int().nonnegative().max(999),
-}).strict();
-const importBodySchema = z.object({ artifact: z.string().min(1).max(1_400_000), attempts: z.array(attemptSchema).max(20).optional() }).strict();
+});
+const importBodySchema = z.strictObject({
+  artifact: z.string().min(1).max(1_400_000),
+  attempts: z.array(attemptSchema).max(20).optional(),
+  title: z.string().trim().min(1).max(80).optional(),
+});
 
 async function importId(userId: string, token: string) {
   return stableUuidV5(userId + "\0exam\0" + token);
@@ -32,13 +36,14 @@ async function importAttemptId(userId: string, artifact: string, guestAttemptId:
 export async function POST(request: Request) {
   try {
     const user = await requireApiUser(request);
-    const { artifact: token, attempts = [] } = await readBoundedJson(request, {
+    const { artifact: token, attempts = [], title } = await readBoundedJson(request, {
       maxBytes: 2_000_000,
       tooLargeMessage: "This guest exam is too large to import.",
       invalidMessage: "This guest exam import is invalid.",
       schema: importBodySchema,
     });
     const { artifact, canonicalToken } = await verifyGuestExamArtifactWithToken(token);
+    const examTitle = title ?? artifact.title;
     const catalog = findCourse(artifact.course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const scope = { user: user.userId, course: catalog.id, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly };
@@ -62,12 +67,12 @@ export async function POST(request: Request) {
     const [, examResult] = await database.batch<StoredExam>([
       database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .bind(id, user.userId, catalog.id, artifact.title, "ready", serialized, summaryJson, Date.now()),
+        .bind(id, user.userId, catalog.id, examTitle, "ready", serialized, summaryJson, Date.now()),
       database.prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
         .bind(id),
     ]);
     const storedExam = examResult?.results[0];
-    if (!storedExam || storedExam.user_id !== user.userId || storedExam.course !== catalog.id || storedExam.title !== artifact.title ||
+    if (!storedExam || storedExam.user_id !== user.userId || storedExam.course !== catalog.id || storedExam.title !== examTitle ||
       storedExam.status !== "ready" || storedExam.state !== serialized)
       throw new FinalsError("This guest exam import conflicts with an existing saved exam.", 409);
     const questionById = new Map(artifact.questions.map((question) => [question.id, question]));
@@ -111,7 +116,7 @@ export async function POST(request: Request) {
         database.prepare(`INSERT INTO finals_attempts
           (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,review_synced,state)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-          .bind(imported.id, user.userId, catalog.id, null, id, artifact.title, imported.mode, imported.createdAt, imported.updatedAt,
+          .bind(imported.id, user.userId, catalog.id, null, id, examTitle, imported.mode, imported.createdAt, imported.updatedAt,
             imported.deadline, imported.submittedAt, imported.score, 0, imported.submittedAt === null ? 0 : 2, JSON.stringify(imported.state))));
 
       type StoredAttempt = {
@@ -128,7 +133,7 @@ export async function POST(request: Request) {
       for (const imported of validAttempts) {
         const stored = storedById.get(imported.id);
         if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.version !== null ||
-          stored.custom_exam_id !== id || stored.title !== artifact.title || stored.mode !== imported.mode ||
+          stored.custom_exam_id !== id || stored.title !== examTitle || stored.mode !== imported.mode ||
           stored.created_at !== imported.createdAt || stored.updated_at !== imported.updatedAt || stored.deadline !== imported.deadline ||
           stored.submitted_at !== imported.submittedAt || stored.score !== imported.score ||
           canonicalJson(JSON.parse(stored.state)) !== canonicalJson(imported.state)) continue;
@@ -136,7 +141,7 @@ export async function POST(request: Request) {
         attemptIdMap[imported.sourceId] = imported.id;
       }
     }
-    return json({ exam: { id, artifactId: artifact.id, title: artifact.title, course: catalog.id, status: "ready" },
+    return json({ exam: { id, artifactId: artifact.id, title: examTitle, course: catalog.id, status: "ready" },
       acknowledgedArtifactIds: [artifact.id], acknowledgedIds, attemptIdMap }, 201);
   } catch (error) { return errorResponse(error); }
 }

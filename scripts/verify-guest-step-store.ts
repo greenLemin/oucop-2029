@@ -26,12 +26,12 @@ sqlite.exec(`
   );
   CREATE UNIQUE INDEX finals_guest_step_continuation
     ON finals_guest_steps (session_hash, build_id, continuation_hash);
-  CREATE TABLE finals_ai_admissions (
-    call_id TEXT NOT NULL,
+  CREATE TABLE finals_ai_rate_counters (
     scope_key TEXT NOT NULL,
     window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    PRIMARY KEY(call_id, scope_key)
+    PRIMARY KEY(scope_key, window_start)
   );
 `);
 
@@ -86,6 +86,8 @@ class StubStatement {
 type StubBatchLock = { readonly lockKey: string };
 type StubBatchItem = StubStatement | StubBatchLock;
 const observedLockKeys: string[][] = [];
+let quotaLockBatches = 0;
+let quotaScanQueries = 0;
 
 function isStubBatchLock(item: StubBatchItem): item is StubBatchLock {
   return "lockKey" in item && typeof item.lockKey === "string";
@@ -98,7 +100,20 @@ const stubStudy = {
     const locks = items
       .filter(isStubBatchLock)
       .map((item) => item.lockKey);
-    if (locks.length) observedLockKeys.push(locks);
+    if (locks.length) {
+      observedLockKeys.push(locks);
+      if (locks.includes("quota:guest-steps")) {
+        quotaLockBatches += 1;
+      }
+    }
+    for (const item of items) {
+      if (
+        !isStubBatchLock(item) &&
+        /\bCOUNT\s*\(\s*\*\s*\)|\bSUM\s*\(\s*COALESCE\s*\(\s*result_bytes/i.test(item.sql)
+      ) {
+        quotaScanQueries += 1;
+      }
+    }
     sqlite.exec("BEGIN");
     try {
       const out = items.map((item) =>
@@ -148,17 +163,80 @@ const stubEnv: {
   FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
+  FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
+  FINALS_GUEST_STEPS_IP_PER_DAY?: string;
 } = {
   FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
   COURSE_PDFS: stubBucket,
 };
 
+const stubDatabase = {
+  async rpc(name: string, args: Record<string, unknown>) {
+    if (name !== "admit_rate_scopes") {
+      return { data: null, error: { code: "P0001", message: `Unsupported RPC: ${name}` } };
+    }
+    const scopes = (args.p_scopes as {
+      scope_key: string;
+      limit: number;
+      window_start?: number;
+      expires_at?: number;
+    }[]) ?? [];
+    const defaultWindowStart = Number(args.p_window_start);
+    const defaultExpiresAt = Number(args.p_expires_at);
+    const normalized = scopes
+      .map((s) => ({
+        scope_key: s.scope_key.trim(),
+        limit: Number(s.limit),
+        window_start: s.window_start !== undefined ? Number(s.window_start) : defaultWindowStart,
+        expires_at: s.expires_at !== undefined ? Number(s.expires_at) : defaultExpiresAt,
+      }))
+      .sort((a, b) => a.scope_key.localeCompare(b.scope_key) || a.window_start - b.window_start);
+
+    sqlite.exec("BEGIN");
+    try {
+      for (const scope of normalized) {
+        if (scope.limit <= 0) {
+          sqlite.exec("ROLLBACK");
+          return { data: { admitted: false, scope: scope.scope_key }, error: null };
+        }
+        const existing = sqlite
+          .prepare("SELECT count, expires_at FROM finals_ai_rate_counters WHERE scope_key = ? AND window_start = ?")
+          .get(scope.scope_key, scope.window_start) as { count: number; expires_at: number } | undefined;
+        if (existing) {
+          if (existing.count >= scope.limit) {
+            sqlite.exec("ROLLBACK");
+            return { data: { admitted: false, scope: scope.scope_key }, error: null };
+          }
+          sqlite
+            .prepare(
+              "UPDATE finals_ai_rate_counters SET count = count + 1, expires_at = MAX(expires_at, ?) WHERE scope_key = ? AND window_start = ?",
+            )
+            .run(scope.expires_at, scope.scope_key, scope.window_start);
+        } else {
+          sqlite
+            .prepare(
+              "INSERT INTO finals_ai_rate_counters (scope_key, window_start, count, expires_at) VALUES (?, ?, 1, ?)",
+            )
+            .run(scope.scope_key, scope.window_start, scope.expires_at);
+        }
+      }
+      sqlite.exec("COMMIT");
+      return { data: { admitted: true }, error: null };
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  },
+};
+
 const globalState = globalThis as unknown as {
   __verifyGuestStepEnv?: typeof stubEnv;
   __verifyGuestStepStudy?: typeof stubStudy;
+  __verifyGuestStepDatabase?: typeof stubDatabase;
 };
 globalState.__verifyGuestStepEnv = stubEnv;
 globalState.__verifyGuestStepStudy = stubStudy;
+globalState.__verifyGuestStepDatabase = stubDatabase;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -179,7 +257,7 @@ registerHooks({
       return {
         shortCircuit: true,
         format: "module",
-        source: "export const study = globalThis.__verifyGuestStepStudy; export function database() { throw new Error('unused'); }",
+        source: "export const study = globalThis.__verifyGuestStepStudy; export function database() { return globalThis.__verifyGuestStepDatabase; }",
       };
     }
     if (url.endsWith("/app/account.ts")) {
@@ -199,6 +277,7 @@ const {
   deleteGuestStepResults,
   releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
+const { admitGuestStepClaim } = await import("../lib/finals/ai-admission");
 const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
@@ -1165,7 +1244,7 @@ try {
   }
   stubEnv.FINALS_GUEST_SIGNING_KEY = "test-guest-signing-key";
 
-  // 12. Scoped advisory lock key and bounded expired-row pruning (LIMIT 200).
+  // 13. Scoped advisory lock key and bounded expired-row pruning (LIMIT 200).
   assert.ok(observedLockKeys.length > 0, "expected locked guest-step batches");
   for (const locks of observedLockKeys) {
     assert.deepEqual(locks, ["quota:guest-steps"], "guest step batches must lock quota:guest-steps");
@@ -1248,9 +1327,196 @@ try {
     "completeGuestStep expired-row deletes must stay bounded per statement",
   );
 
+  // 14. Lock-free fast path benchmark: 50 contended polls against an active guest step
+  //     execute 0 guestQuotaLock() batches and 0 COUNT(*)/SUM(result_bytes) scans.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  const fastPathClaim = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-step",
+    operation: "advance",
+    continuation: "fast-path-cont",
+    clientTabId: "tab-owner",
+  });
+  assert.equal(fastPathClaim.kind, "claimed");
+  assert.equal(quotaLockBatches, 1, "initial step claim still executes under guestQuotaLock()");
+
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  for (let i = 0; i < 50; i += 1) {
+    const poll = await claimGuestStep({
+      sessionId: "fast-path-session",
+      buildId: "fast-path-build",
+      stepId: "fast-path-step",
+      operation: "advance",
+      continuation: "fast-path-cont",
+      clientTabId: i % 2 === 0 ? "tab-observer" : "tab-owner",
+    });
+    assert.equal(poll.kind, "running", `contended poll ${i + 1} returns running`);
+    assert.equal(poll.leaseOwner, i % 2 === 0 ? "other" : "self");
+    assert.ok(poll.retryAfterMs >= 250);
+  }
+  assert.equal(
+    quotaLockBatches,
+    0,
+    "50 contended guest step polls execute 0 guestQuotaLock() batches (down from 50)",
+  );
+  assert.equal(
+    quotaScanQueries,
+    0,
+    "50 contended guest step polls execute 0 COUNT(*)/SUM(result_bytes) scans",
+  );
+  console.log("Guest step fast-path benchmark: 50 contended polls -> 0 guestQuotaLock() batches, 0 quota scans.");
+
+  // 15. Cached step lookup also executes 0 guestQuotaLock() batches and 0 quota scans,
+  //     while expired-lease takeover still falls through to guestQuotaLock().
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "fast-path-session",
+      buildId: "fast-path-build",
+      stepId: "fast-path-step",
+      leaseToken: fastPathClaim.leaseToken,
+      resultKey: fastPathClaim.resultKey,
+      body: JSON.stringify({ fast: true }),
+    }),
+    true,
+  );
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  const fastCached = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-step",
+    operation: "advance",
+    continuation: "fast-path-cont",
+  });
+  assert.equal(fastCached.kind, "cached");
+  assert.equal(fastCached.body, JSON.stringify({ fast: true }));
+  assert.equal(quotaLockBatches, 0, "cached guest step lookup executes 0 guestQuotaLock() batches");
+  assert.equal(quotaScanQueries, 0, "cached guest step lookup executes 0 quota scans");
+
+  // Expired lease takeover falls through to guestQuotaLock() and re-claims.
+  const expiredLeaseClaim = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-expired-lease",
+    operation: "advance",
+    continuation: "fast-path-expired-cont",
+    clientTabId: "tab-1",
+  });
+  assert.equal(expiredLeaseClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET lease_until = ? WHERE build_id = ? AND step_id = ?")
+    .run(clock - 1, "fast-path-build", "fast-path-expired-lease");
+  quotaLockBatches = 0;
+  const reclaimed = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-expired-lease",
+    operation: "advance",
+    continuation: "fast-path-expired-cont",
+    clientTabId: "tab-2",
+  });
+  assert.equal(reclaimed.kind, "claimed", "expired lease is reclaimed via locked batch");
+  assert.equal(quotaLockBatches, 1, "expired lease reclaim executes guestQuotaLock() batch");
+
   delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;
+
+  // 13. admitGuestStepClaim enforces per-IP minute, daily, and missing-IP caps with 429 + Retry-After.
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
+  clock = Math.floor(clock / 86_400_000) * 86_400_000 + 86_400_000;
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE = "3";
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY = "5";
+
+  const ipA = "203.0.113.10";
+  const ipB = "198.51.100.20";
+  for (let i = 0; i < 3; i += 1) {
+    await admitGuestStepClaim({ clientIp: ipA });
+  }
+  const totalCountBeforeMinuteDeny = (sqlite
+    .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM finals_ai_rate_counters")
+    .get() as { total: number }).total;
+  assert.equal(totalCountBeforeMinuteDeny, 6, "3 admitted claims increment minute + day counters to 6 total");
+
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "admitGuestStepClaim rejects 4th claim in same minute with HTTP 429 and minute Retry-After",
+  );
+  const totalCountAfterMinuteDeny = (sqlite
+    .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM finals_ai_rate_counters")
+    .get() as { total: number }).total;
+  assert.equal(totalCountAfterMinuteDeny, 6, "minute denial leaves counters unchanged (atomic rollback)");
+
+  // A different IP has an independent bucket.
+  await admitGuestStepClaim({ clientIp: ipB });
+
+  // Advance past the 1-minute window; ipA can use its remaining 2 daily claims (total 5), then hits daily cap.
+  clock += 61_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+  await admitGuestStepClaim({ clientIp: ipA });
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "admitGuestStepClaim rejects 6th claim in 24h with HTTP 429 and daily Retry-After",
+  );
+
+  // Advance past the 24-hour window; new daily bucket opens and ipA is admitted again.
+  clock += 24 * 60 * 60 * 1000 + 1_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+
+  // Missing/blank IP uses stricter shared caps (10/min, 20/day) under default env limits.
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE;
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY;
+  clock = Math.floor(clock / 86_400_000) * 86_400_000 + 86_400_000;
+
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({ clientIp: i % 2 === 0 ? undefined : "   " });
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "missing-IP bucket enforces 10/min cap with HTTP 429 and Retry-After",
+  );
+
+  // Next minute: 10 more succeed (20 total in 24h), then 21st hits the 20/day missing-IP cap.
+  clock += 61_000;
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({});
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "missing-IP bucket enforces 20/day cap with HTTP 429 and daily Retry-After",
+  );
+  sqlite.exec("DELETE FROM finals_ai_rate_counters");
 } finally {
   Date.now = realDateNow;
 }

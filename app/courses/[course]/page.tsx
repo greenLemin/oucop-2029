@@ -6,10 +6,10 @@ import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
 import { CourseShell } from "@/components/finals/CourseShell";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
-import { GuestPractice } from "@/components/finals/GuestPractice";
+import { LazyGuestPractice } from "@/components/finals/LazyGuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
-import { Materials } from "@/components/finals/Materials";
+import { LazyMaterials } from "@/components/finals/LazyMaterials";
 import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hasCourseDrillPool, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
@@ -120,6 +120,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
+              {user && <GuestMerge />}
               {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>
@@ -245,7 +246,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const focusContext = {
     label: catalog.title,
     href: get("section") === "history" || get("section") === "queue"
-      ? path + "?view=review&section=" + get("section") + (["missed", "flagged"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
+      ? path + "?view=review&section=" + get("section") + (["missed", "flagged", "due"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
       : path + "?view=practice",
   };
 
@@ -298,9 +299,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               </p>
             )}
             {current === "materials" ? (
-              <Materials course={course} documents={documents} />
+              <LazyMaterials course={course} documents={documents} />
             ) : (
-              <GuestPractice documents={documents}
+              <LazyGuestPractice documents={documents}
                 course={course}
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}

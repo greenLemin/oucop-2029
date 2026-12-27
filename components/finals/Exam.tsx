@@ -19,6 +19,10 @@ import {
   Minus,
   X,
 } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import {
   deriveExamAttemptState,
@@ -27,11 +31,11 @@ import {
   examFocusAfterAttemptState,
   shouldRewriteReviewView,
 } from "@/lib/finals/course-navigation";
-import { accuracyTone } from "@/lib/finals/objectives-mastery";
+import { accuracyTone, summarizeAttemptObjectives } from "@/lib/finals/objectives-mastery";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
-import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
+import { FEEDBACK_FIELD_LABEL, feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
@@ -57,7 +61,8 @@ import {
 } from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -171,11 +176,12 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
+export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, guestTransport }: {
+  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; guestTransport?: GuestExamTransport;
 }) {
   const { openCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
+  const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -199,6 +205,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [retrying, setRetrying] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [retryError, setRetryError] = useState("");
+  const [performanceToggle, setPerformanceToggle] = useState<{ attemptId: string; open: boolean } | null>(null);
+  const [practicingObjectiveId, setPracticingObjectiveId] = useState<string | null>(null);
+  const [objectiveDrillError, setObjectiveDrillError] = useState("");
+  const objectiveDrillRequestRef = useRef<{ objectiveId: string; id: string } | undefined>(undefined);
   const [flagBusy, setFlagBusy] = useState(false);
   const flagBusyRef = useRef(false);
   const [flagError, setFlagError] = useState("");
@@ -722,6 +732,27 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
   }
 
+  const startObjectiveDrill = useCallback(async (objectiveId: string) => {
+    if (guestTransport || practicingObjectiveId) return;
+    setPracticingObjectiveId(objectiveId);
+    setObjectiveDrillError("");
+    try {
+      if (objectiveDrillRequestRef.current?.objectiveId !== objectiveId) {
+        objectiveDrillRequestRef.current = { objectiveId, id: crypto.randomUUID() };
+      }
+      const next = await postData<Attempt>(course, {
+        action: "start",
+        id: objectiveDrillRequestRef.current.id,
+        mode: "study",
+        focus: objectiveId,
+      });
+      location.assign(attemptLink(course, next.id));
+    } catch (cause) {
+      setObjectiveDrillError(messageFrom(cause));
+      setPracticingObjectiveId(null);
+    }
+  }, [course, guestTransport, practicingObjectiveId]);
+
   // Derived helpers for keyboard handler even before render return
   const effectiveAnswer = useCallback((qid: string): Answer | undefined => {
     if (!attempt) return undefined;
@@ -812,6 +843,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const shown = attempt
     ? (submitted ? groups![resultFilter] : activeGroups![activeFilter])
     : [];
+  const navFilterStatus = useFilterStatusAnnouncement({
+    count: shown.length,
+    singular: "question",
+    plural: "questions",
+    emptyMessage: activeFilter === "all" ? "No questions." : `No ${activeFilter} questions.`,
+    filterKey: activeFilter,
+    loading: !attempt,
+    enabled: Boolean(attempt) && !submitted,
+  });
   const activeIndex = current ? shown.findIndex((q) => q.id === current.id) : -1;
 
   const jumpTo = (offset: number) => {
@@ -960,10 +1000,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   };
   const guest = Boolean(guestTransport);
   const tutorView = customOnly ? "ask" : "tutor";
-  const tutor = courseLink(course) + "?view=" + tutorView + "&attempt=" + encodeURIComponent(attempt.id);
+  const coursePath = courseLink(course);
+  const tutor = coursePath + "?view=" + tutorView + "&attempt=" + encodeURIComponent(attempt.id);
+  const objectiveSummary = submitted && attempt.objectives.length > 0
+    ? summarizeAttemptObjectives(attempt.objectives)
+    : null;
+  const performanceOpen = objectiveSummary
+    ? (performanceToggle?.attemptId === attempt.id
+      ? performanceToggle.open
+      : objectiveSummary.hasWeakObjectives)
+    : false;
   const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const section = params.get("section") === "history" ? "history" : "queue";
-  const returnFilter = ["all", "missed", "flagged"].includes(params.get("filter") || "") ? params.get("filter") : "all";
+  const returnFilter = ["all", "missed", "flagged", "due"].includes(params.get("filter") || "") ? params.get("filter") : "all";
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
   const isFlagged = effectiveFlagged(current.id);
 
@@ -998,19 +1047,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </span>
     </summary>
     {!submitted && (
-      <div className={styles.navFilters} role="group" aria-label="Filter questions">
-        {activeFilterOptions.map(({ key, label, count }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={activeFilter === key}
-            onClick={() => setActiveFilter(key)}
-          >
-            <span>{label}</span>
-            <span className={styles.navFilterCount}>{count}</span>
-          </button>
-        ))}
-      </div>
+      <>
+        <div className={styles.navFilters} role="group" aria-label="Filter questions">
+          {activeFilterOptions.map(({ key, label, count }) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={activeFilter === key}
+              onClick={() => setActiveFilter(key)}
+            >
+              <span>{label}</span>
+              <span className={styles.navFilterCount}>{count}</span>
+            </button>
+          ))}
+        </div>
+        <FilterStatusRegion message={navFilterStatus} />
+      </>
     )}
     <div className="question-numbers-scroll">
       {shown.length > 0 ? (
@@ -1060,6 +1112,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <span className="focus-sep" aria-hidden="true">/</span>
         <h1 className="focus-exam-title">{attempt.title}</h1>
         <span className="focus-answered-pill">{answered}/{attempt.total} answered</span>
+        <span
+          className="meta-pill focus-mode-pill"
+          aria-label={`${FEEDBACK_FIELD_LABEL}: ${feedbackModeLabel(attempt.mode)}`}
+        >
+          {feedbackModeLabel(attempt.mode)}
+        </span>
       </>,
       metaSlot!,
     )}
@@ -1398,7 +1456,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          guestReport={guestTransport?.reportQuestion} />}
+          study={study} guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -1445,50 +1503,93 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </section>
     </div>
 
-    {submitted && !!attempt.objectives.length && (() => {
-      const topics = [...new Set(attempt.objectives.map((objective) => objective.topic || "General"))];
-      return <details className={"panel " + styles.performance}>
-        <summary>Performance by objective</summary>
-        <div className="button-row">
-          <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
-          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
+    {objectiveSummary && (
+      <details
+        key={attempt.id}
+        className={"panel " + styles.performance}
+        open={performanceOpen}
+        onToggle={(event) => {
+          setPerformanceToggle({ attemptId: attempt.id, open: event.currentTarget.open });
+        }}
+      >
+        <summary className={styles.performanceSummary}>
+          <span className={styles.performanceSummaryMain}>
+            <span>Performance by objective</span>
+            <span className={`status-tag ${objectiveSummary.hasWeakObjectives ? "missed" : "correct"} ${styles.performanceSummaryBadge}`}>
+              {objectiveSummary.summaryLabel}
+            </span>
+          </span>
+          <ChevronDown size={16} className={`accordion-chevron ${styles.performanceChevron}`} aria-hidden="true" />
+        </summary>
+        <div className={styles.performanceHeader}>
+          <a className={`text-link ${styles.performanceSecondaryLink}`} href={coursePath + "?view=review&section=objectives"}>
+            Practice by objective
+          </a>
+          <a className={`text-link ${styles.performanceSecondaryLink}`} href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
         </div>
+        {objectiveDrillError && <Notice error>{objectiveDrillError}</Notice>}
         <div className="topic-group-list">
-          {topics.map((topic) => {
-            const group = attempt.objectives.filter((objective) => (objective.topic || "General") === topic);
-            const topicCorrect = group.reduce((sum, item) => sum + item.correct, 0);
-            const topicTotal = group.reduce((sum, item) => sum + item.total, 0);
-            const topicPct = topicTotal ? Math.round((topicCorrect / topicTotal) * 100) : 0;
-            return <div className="topic-group" key={topic}>
+          {objectiveSummary.groups.map((topicGroup) => {
+            const topicStatusClass = topicGroup.tone === "good" ? "correct" : topicGroup.tone === "caution" ? "missed" : "danger";
+            return <div className={`topic-group ${styles.performanceTopicGroup}`} key={topicGroup.topic}>
               <div className="topic-group-head">
-                <strong>{topic}</strong>
-                <span className={"status-tag " + (topicPct >= 80 ? "correct" : topicPct >= 60 ? "missed" : "danger")}>
-                  {topicCorrect}/{topicTotal} · {topicPct}%
+                <strong>{topicGroup.topic}</strong>
+                <span className={`status-tag ${topicStatusClass} ${styles.scoreBadge}`}>
+                  {topicGroup.correct}/{topicGroup.total} · {topicGroup.pct}%
                 </span>
               </div>
-              <ul className="content-list">
-                {group.map((objective) => {
+              <ul className={styles.objectiveList}>
+                {topicGroup.objectives.map((objective) => {
                   const objPct = objective.total ? Math.round((objective.correct / objective.total) * 100) : 0;
                   const objTone = accuracyTone(objPct);
                   const objStatusClass = objTone === "good" ? "correct" : objTone === "caution" ? "missed" : "danger";
-                  return <li className="content-row" key={objective.id}>
-                    <div>
-                      <strong>{objective.title}</strong>
-                      <div className="progress-track" style={{ maxWidth: "18rem", marginTop: ".4rem" }} aria-hidden="true">
-                        <div className={`progress-fill ${objTone}`} style={{ width: `${objPct}%` }} />
+                  const encodedId = encodeURIComponent(objective.id);
+                  const drillHref = `${coursePath}?tool=drills&objective=${encodedId}`;
+                  const aiHref = `${coursePath}?tool=ai&objective=${encodedId}`;
+                  const tutorHref = `${tutor}&objective=${encodedId}`;
+                  const isStartingThis = practicingObjectiveId === objective.id;
+                  return <li className={styles.objectiveRow} key={objective.id}>
+                    <div className={styles.objectiveMain}>
+                      <p className={styles.objectiveTitle}>{objective.title}</p>
+                      <div className={styles.objectiveProgressRow}>
+                        <div className={`progress-track ${styles.objectiveProgressTrack}`} aria-hidden="true">
+                          <div className={`progress-fill ${objTone}`} style={{ width: `${objPct}%` }} />
+                        </div>
+                        <span className={`status-tag ${objStatusClass} ${styles.scoreBadge}`}>
+                          {objective.correct}/{objective.total} · {objPct}%
+                        </span>
                       </div>
                     </div>
-                    <span className={"status-tag " + objStatusClass}>
-                      {objective.correct}/{objective.total} · {objPct}%
-                    </span>
+                    <div className={styles.objectiveActions}>
+                      {hasCatalogDrills && (guest ? (
+                        <a className={styles.practiceAction} href={drillHref}>
+                          Practice
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.practiceAction}
+                          disabled={Boolean(practicingObjectiveId)}
+                          onClick={() => void startObjectiveDrill(objective.id)}
+                        >
+                          {isStartingThis ? "Opening drill…" : "Practice"}
+                        </button>
+                      ))}
+                      <a className={styles.secondaryAction} href={aiHref}>
+                        Build AI exam
+                      </a>
+                      <a className={styles.secondaryAction} href={tutorHref}>
+                        Ask Tutor
+                      </a>
+                    </div>
                   </li>;
                 })}
               </ul>
             </div>;
           })}
         </div>
-      </details>;
-    })()}
+      </details>
+    )}
 
     <ModalDialog
       open={submitDialogOpen}
@@ -1569,19 +1670,24 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, guestReport }: {
+function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
-  guestReport?: GuestExamTransport["reportQuestion"];
+  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
-  const study = useStudy(course);
-  const { items, save, status } = study;
+  const { items, save, ready } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const confidenceId = "confidence:" + question;
-  const noteId = `mistake:${attempt}:${question}`;
-  const noteItem = items.find((entry) => entry.id === noteId);
-  const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+  const noteId = mistakeNoteId(question);
+  const noteItem = findMistakeNote(items, question).item;
+  const hasNote = hasMistakeNoteContent(noteItem);
   const noteOpen = Boolean(openNotes[noteId]);
+  const noteSources = review.sources.map((source) => ({
+    label: source.label,
+    href: sourceLink(course, source),
+  }));
+  const firstNoteSource = noteSources[0];
+  const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
@@ -1609,7 +1715,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
         <a className="button secondary small" href={tutor + "&mode=cards"}>Make flashcards</a>
       </div>
       <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={status === "Loading…"} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
+        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
       </div>
     </details>
     <div className="feedback-footer">
@@ -1631,7 +1737,18 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
     </div>
     {noteOpen && (
       <div className={styles.feedbackNote}>
-        <MistakeNoteDrawer key={noteId} attemptId={attempt} questionId={question} stem={stem} study={study} />
+        <MistakeNoteDrawer
+          key={noteId}
+          attemptId={attempt}
+          questionId={question}
+          stem={stem}
+          study={study}
+          href={noteHref}
+          sources={noteSources}
+          objectiveIds={review.objectiveIds}
+          sourceHref={firstNoteSource?.href}
+          sourceLabel={firstNoteSource?.label}
+        />
       </div>
     )}
   </div>;
