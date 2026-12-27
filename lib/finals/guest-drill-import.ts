@@ -33,6 +33,7 @@ const reviewRecordSchema = common.extend({
   flags: z.array(z.string().min(1).max(100)).max(200), checked: z.array(z.string().min(1).max(100)).max(200),
 });
 const batchSchema = z.strictObject({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) });
+export const MAX_BATCH_REVIEW_SOURCES = 20;
 type RecordInput = z.infer<typeof batchSchema>["records"][number];
 type CourseCatalog = NonNullable<ReturnType<typeof findCourse>>;
 
@@ -139,16 +140,20 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   const now = Date.now();
   const prevalidated = records.map((record) => prevalidateRecord(record, now));
 
-  const validated = await runWithCatalogRequestScope(async () => {
-    const reviewLookupEntries = new Map<string, { course: string; data: CourseCatalog["data"]; sourceId: string }>();
-    for (const { catalog, uniqueReviewSources } of prevalidated) {
-      for (const sourceId of uniqueReviewSources) {
-        const key = `${catalog.id}\0${sourceId}`;
-        if (!reviewLookupEntries.has(key)) {
-          reviewLookupEntries.set(key, { course: catalog.id, data: catalog.data, sourceId });
-        }
+  const reviewLookupEntries = new Map<string, { course: string; data: CourseCatalog["data"]; sourceId: string }>();
+  for (const { catalog, uniqueReviewSources } of prevalidated) {
+    for (const sourceId of uniqueReviewSources) {
+      const key = `${catalog.id}\0${sourceId}`;
+      if (!reviewLookupEntries.has(key)) {
+        reviewLookupEntries.set(key, { course: catalog.id, data: catalog.data, sourceId });
       }
     }
+  }
+  if (prevalidated.length > 1 && reviewLookupEntries.size > MAX_BATCH_REVIEW_SOURCES) {
+    throw new FinalsError("Too many review sources in a single batch.", 422);
+  }
+
+  const validated = await runWithCatalogRequestScope(async () => {
     const reviewLookups: ReviewSourceLookup[] = await Promise.all(
       [...reviewLookupEntries.values()].map(async (entry) => ({
         ...entry,
