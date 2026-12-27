@@ -19,6 +19,7 @@ import {
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
+  StorageGcBudget,
   sweepAbandonedChatUploads,
   type CatalogDocumentLoader,
   type StorageGcBucket,
@@ -34,6 +35,7 @@ import {
 import {
   decodeUploadLeaseToken,
   encodeUploadLeaseToken,
+  uploadLeaseObjectKey,
 } from "../lib/chat/upload-lease";
 
 type AiAdmissionRow = { call_id: string; scope_key: string; window_start: number; expires_at: number };
@@ -135,6 +137,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   requests = 0;
   onGuestActiveCheck?: () => void;
   onChatR2ActiveCheck?: () => void;
+  onBatch?: (items: FakeStatement[]) => void;
 
   private isGlobalCounterScope(scopeKey: string): boolean {
     return scopeKey === "global" || scopeKey.startsWith("global:");
@@ -277,6 +280,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
 
   async batch<T = Record<string, unknown>>(items: FakeStatement[]): Promise<StudyStatementResult<T>[]> {
     assert.ok(items.length <= 500, "study_batch limit <= 500 statements");
+    this.onBatch?.(items);
     this.requests += 1;
     return items.map((stmt) => this.execute(stmt) as StudyStatementResult<T>);
   }
@@ -419,29 +423,25 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id IN (")) {
-      const [token, now] = args as [string, number];
-      const tail = args.slice(2);
-      assert.ok(tail.length >= 4, "batch lock requires ids and cutoffs");
-      const cutoffs = tail.slice(tail.length - 3) as [number, number, number];
-      const ids = new Set(tail.slice(0, -3) as string[]);
-      const locked: Array<{ attachment_id: string }> = [];
-      for (const row of this.chatUploadSessions) {
-        if (!ids.has(row.attachment_id)) continue;
+    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND (")) {
+      const [token, now, attachmentId, c1, c2, c3] = args as [string, number, string, number, number, number];
+      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId);
+      if (row) {
         const eligible =
-          (row.state === "open" && row.created_at < cutoffs[0]) ||
+          (row.state === "open" && row.created_at < c1) ||
           (["part", "completing", "deleting"].includes(row.state) &&
-            (row.lease_at === null || row.lease_at < cutoffs[1]) &&
-            row.created_at < cutoffs[2]);
-        if (!eligible) continue;
-        row.state = "deleting";
-        row.lease_token = token;
-        row.lease_at = now;
-        this.mutations += 1;
-        this.events.push(`db:lease:deleting:${row.attachment_id}`);
-        locked.push({ attachment_id: row.attachment_id });
+            (row.lease_at === null || row.lease_at < c2) &&
+            row.created_at < c3);
+        if (eligible) {
+          row.state = "deleting";
+          row.lease_token = token;
+          row.lease_at = now;
+          this.mutations += 1;
+          this.events.push(`db:lease:deleting:${row.attachment_id}`);
+          return { results: [{ attachment_id: row.attachment_id }], meta: { changes: 1 }, success: true };
+        }
       }
-      return { results: locked, meta: { changes: locked.length }, success: true };
+      return { results: [], meta: { changes: 0 }, success: true };
     }
     if (sql === "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?") {
       const [attachmentId, token] = args as [string, string];
@@ -2087,6 +2087,127 @@ async function main() {
     assert.equal(retried.sessionsDeleted, 1);
     assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
     assert.equal(db.chatUploadSessions.length, 0, "successful retry deletes session row");
+  }
+
+  // 15b. Budget-exhausted GC run preserves encoded object key in lease_token so the next run aborts R2.
+  {
+    const budgetNow = 1_800_700_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const attachmentId = "att-budget-exhausted";
+    const objectKey = "tutor-chat/u4/att-budget-exhausted";
+    const uploadId = "upload-budget-exhausted";
+    const originalToken = encodeUploadLeaseToken("initial-token", objectKey);
+    db.chatUploadSessions.push({
+      attachment_id: attachmentId,
+      upload_id: uploadId,
+      state: "deleting",
+      created_at: budgetNow - 2 * CHAT_UPLOAD_LEASE_MS,
+      lease_token: originalToken,
+      lease_at: budgetNow - 2 * CHAT_UPLOAD_LEASE_MS,
+    });
+    const { logger } = makeSilentLogger();
+    const limits = { ...DEFAULT_STORAGE_GC_LIMITS };
+    const budget = new StorageGcBudget(6);
+    let sawClaimBatch = false;
+    db.onBatch = (items) => {
+      if (items.some((stmt) => stmt.sql.includes("UPDATE chat_upload_sessions"))) {
+        sawClaimBatch = true;
+        // Exhaust remaining subrequest budget immediately after claiming rows so abort and final batch cannot run.
+        budget.tryConsume(budget.remaining);
+      }
+    };
+    const exhausted = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      budgetNow,
+      false,
+      limits,
+      logger,
+      budget,
+    );
+    db.onBatch = undefined;
+    assert.equal(sawClaimBatch, true, "claim db.batch must have executed");
+    assert.equal(exhausted.sessionsAborted, 0);
+    assert.equal(exhausted.sessionsDeleted, 0);
+    assert.equal(bucket.abortedUploads.length, 0, "no R2 abort when budget runs out after claim");
+    const retained = db.chatUploadSessions.find((row) => row.attachment_id === attachmentId);
+    assert.ok(retained, "budget-exhausted run keeps orphaned deleting row");
+    assert.equal(retained.state, "deleting");
+    assert.equal(retained.lease_at, budgetNow);
+    assert.notEqual(retained.lease_token, originalToken, "claim rotates UUID prefix");
+    assert.equal(
+      uploadLeaseObjectKey(retained.lease_token),
+      objectKey,
+      "claim preserves encoded object key immediately without needing final db.batch",
+    );
+
+    const nextRun = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      budgetNow + CHAT_UPLOAD_LEASE_MS + 1,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(nextRun.sessionsAborted, 1);
+    assert.equal(nextRun.sessionsDeleted, 1);
+    assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
+    assert.equal(db.chatUploadSessions.length, 0, "next GC run aborts R2 and deletes session row");
+  }
+
+  // 15c. Interrupted / db.batch-throwing GC run preserves encoded object key so the next run aborts R2 and cleans up.
+  {
+    const crashNow = 1_800_800_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const attachmentId = "att-batch-crash";
+    const objectKey = "tutor-chat/u5/att-batch-crash";
+    const uploadId = "upload-batch-crash";
+    db.chatUploadSessions.push({
+      attachment_id: attachmentId,
+      upload_id: uploadId,
+      state: "deleting",
+      created_at: crashNow - 2 * CHAT_UPLOAD_LEASE_MS,
+      lease_token: encodeUploadLeaseToken("pre-crash-token", objectKey),
+      lease_at: crashNow - 2 * CHAT_UPLOAD_LEASE_MS,
+    });
+    const { logger } = makeSilentLogger();
+    const limits = { ...DEFAULT_STORAGE_GC_LIMITS };
+    db.onBatch = (items) => {
+      if (items.some((stmt) => stmt.sql.startsWith("DELETE FROM chat_upload_sessions"))) {
+        throw new Error("Simulated final db.batch failure");
+      }
+    };
+    await assert.rejects(
+      () => sweepAbandonedChatUploads(db, bucket, crashNow, false, limits, logger),
+      /Simulated final db\.batch failure/,
+    );
+    db.onBatch = undefined;
+
+    const retained = db.chatUploadSessions.find((row) => row.attachment_id === attachmentId);
+    assert.ok(retained, "throwing final db.batch leaves orphaned deleting row in DB");
+    assert.equal(retained.state, "deleting");
+    assert.equal(retained.lease_at, crashNow);
+    assert.equal(
+      uploadLeaseObjectKey(retained.lease_token),
+      objectKey,
+      "encoded object key remains intact after final db.batch throws",
+    );
+
+    bucket.abortedUploads.length = 0;
+    const recovered = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      crashNow + CHAT_UPLOAD_LEASE_MS + 1,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(recovered.sessionsAborted, 1);
+    assert.equal(recovered.sessionsDeleted, 1);
+    assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
+    assert.equal(db.chatUploadSessions.length, 0, "subsequent GC run aborts R2 and deletes session row");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
