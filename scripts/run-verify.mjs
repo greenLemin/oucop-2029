@@ -6,7 +6,8 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const DEFAULT_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_CHECK_TIMEOUT_MS = 3 * 60 * 1000;
+const activeChildren = new Set();
 
 // Invoke local package CLIs through Node so spawning works on Windows without a
 // shell (and without Node's .cmd-without-shell deprecation/EINVAL behavior).
@@ -217,6 +218,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-ai-admission-sql.mjs"],
   },
   {
+    name: "verify:chat-quota-scope",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-chat-quota-scope.ts"],
+  },
+  {
     name: "verify:course-indexes",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -269,6 +276,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-provider-transport.ts"],
+  },
+  {
+    name: "verify:branch-protection:offline",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-branch-protection.mjs", "--offline"],
   },
   {
     name: "verify:smoke-config",
@@ -337,6 +350,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-auth-outage.ts"],
   },
   {
+    name: "verify:supabase-timeouts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-supabase-timeouts.ts"],
+  },
+  {
     name: "verify:narrow-corpus-retrieval",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -379,6 +398,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-ai-observer.ts"],
   },
   {
+    name: "verify:lazy-ai-builders",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lazy-ai-builders.ts"],
+  },
+  {
     name: "verify:finals",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -395,6 +420,18 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
+  },
+  {
+    name: "verify:custom-exams-dedup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-dedup.ts"],
+  },
+  {
+    name: "verify:run-verify",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-run-verify.mjs"],
   },
 ];
 
@@ -476,6 +513,7 @@ function printUsage() {
 Options:
   --stage=<name>        Stage to run: all, static, offline, build, dist (default: all)
   --concurrency=<n>     Max concurrent suites (default: min(availableParallelism, 4))
+  --timeout=<ms>        Per-check timeout in ms (default: ${DEFAULT_CHECK_TIMEOUT_MS})
   -h, --help            Show this help message
 
 Environment:
@@ -490,7 +528,7 @@ function parsePositiveInt(raw, label) {
   return Number.parseInt(String(raw), 10);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv, env = process.env) {
   let stage = "all";
   let concurrencyOverride = null;
   let timeoutOverride = null;
@@ -521,6 +559,18 @@ function parseArgs(argv) {
       }
       concurrencyOverride = parsePositiveInt(next, "--concurrency");
       i += 1;
+    } else if (arg.startsWith("--timeout=")) {
+      timeoutOverride = parsePositiveInt(
+        arg.slice("--timeout=".length),
+        "--timeout",
+      );
+    } else if (arg === "--timeout") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --timeout.");
+      }
+      timeoutOverride = parsePositiveInt(next, "--timeout");
+      i += 1;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -536,18 +586,18 @@ function parseArgs(argv) {
   let concurrency = defaultConcurrency;
   if (concurrencyOverride !== null) {
     concurrency = concurrencyOverride;
-  } else if (process.env.VERIFY_CONCURRENCY !== undefined && process.env.VERIFY_CONCURRENCY !== "") {
-    concurrency = parsePositiveInt(process.env.VERIFY_CONCURRENCY, "VERIFY_CONCURRENCY");
+  } else if (env.VERIFY_CONCURRENCY !== undefined && env.VERIFY_CONCURRENCY !== "") {
+    concurrency = parsePositiveInt(env.VERIFY_CONCURRENCY, "VERIFY_CONCURRENCY");
   }
 
   let timeoutMs = DEFAULT_CHECK_TIMEOUT_MS;
   if (timeoutOverride !== null) {
     timeoutMs = timeoutOverride;
   } else if (
-    process.env.VERIFY_CHECK_TIMEOUT_MS !== undefined &&
-    process.env.VERIFY_CHECK_TIMEOUT_MS !== ""
+    env.VERIFY_CHECK_TIMEOUT_MS !== undefined &&
+    env.VERIFY_CHECK_TIMEOUT_MS !== ""
   ) {
-    timeoutMs = parsePositiveInt(process.env.VERIFY_CHECK_TIMEOUT_MS, "VERIFY_CHECK_TIMEOUT_MS");
+    timeoutMs = parsePositiveInt(env.VERIFY_CHECK_TIMEOUT_MS, "VERIFY_CHECK_TIMEOUT_MS");
   }
 
   return { stage, concurrency, timeoutMs };
@@ -557,7 +607,31 @@ function formatSeconds(ms) {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-function runCheck(check, runStartMs, timeoutMs) {
+function terminateChildProcessGroup(child) {
+  if (process.platform !== "win32" && typeof child.pid === "number") {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if (error?.code !== "ESRCH") {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Child already exited.
+        }
+      }
+    }
+  } else {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Child already exited.
+    }
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+}
+
+export function runCheck(check, runStartMs, timeoutMs) {
   return new Promise((resolve) => {
     const startOffsetMs = performance.now() - runStartMs;
     const startedAt = performance.now();
@@ -615,7 +689,9 @@ function runCheck(check, runStartMs, timeoutMs) {
       cwd: repoRoot,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
+    activeChildren.add(child);
 
     child.stdout.on("data", (chunk) => {
       stdoutChunks.push(chunk);
@@ -629,6 +705,7 @@ function runCheck(check, runStartMs, timeoutMs) {
         return;
       }
       settled = true;
+      activeChildren.delete(child);
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
       }
@@ -671,7 +748,7 @@ function runCheck(check, runStartMs, timeoutMs) {
     if (timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGKILL");
+        terminateChildProcessGroup(child);
       }, timeoutMs);
     }
 
@@ -900,56 +977,75 @@ async function main() {
   const runStartMs = performance.now();
   const allResults = [];
 
-  console.log(
-    `Running verification stage "${stage}" (concurrency=${concurrency}, dist concurrency=${phase3Concurrency}, check timeout=${formatSeconds(timeoutMs)})`,
-  );
-
-  if (stage === "static") {
-    const [typecheck, ...restStatic] = STATIC_CHECKS;
-    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
-    if (restStatic.length > 0) {
-      allResults.push(...(await runPool(restStatic, concurrency, runStartMs, timeoutMs)));
+  let interrupted = false;
+  const handleSignal = (signal) => {
+    if (interrupted) {
+      return;
     }
-  } else if (stage === "offline") {
-    allResults.push(...(await runPool(OFFLINE_CHECKS, concurrency, runStartMs, timeoutMs)));
-  } else if (stage === "build") {
-    allResults.push(...(await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs)));
-  } else if (stage === "dist") {
-    allResults.push(
-      ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+    interrupted = true;
+    for (const child of activeChildren) {
+      terminateChildProcessGroup(child);
+    }
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
+
+  try {
+    console.log(
+      `Running verification stage "${stage}" (concurrency=${concurrency}, dist concurrency=${phase3Concurrency}, check timeout=${formatSeconds(timeoutMs)})`,
     );
-  } else {
-    // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all offline suites in parallel
-    console.log("\n-- Phase 1: Static & offline checks --");
-    const [typecheck, ...restStatic] = STATIC_CHECKS;
-    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
-    const phase1PoolChecks = [...restStatic, ...OFFLINE_CHECKS];
-    allResults.push(...(await runPool(phase1PoolChecks, concurrency, runStartMs, timeoutMs)));
 
-    // Phase 2: Build dist/server and dist/client
-    console.log("\n-- Phase 2: Build --");
-    const phase2Results = await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs);
-    allResults.push(...phase2Results);
-
-    // Phase 3: Build-artifact checks (only when Phase 2 succeeded)
-    console.log("\n-- Phase 3: Build-artifact (dist/) checks --");
-    const buildPassed = phase2Results.every((r) => r.status === "PASS");
-    if (buildPassed) {
+    if (stage === "static") {
+      const [typecheck, ...restStatic] = STATIC_CHECKS;
+      allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
+      if (restStatic.length > 0) {
+        allResults.push(...(await runPool(restStatic, concurrency, runStartMs, timeoutMs)));
+      }
+    } else if (stage === "offline") {
+      allResults.push(...(await runPool(OFFLINE_CHECKS, concurrency, runStartMs, timeoutMs)));
+    } else if (stage === "build") {
+      allResults.push(...(await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs)));
+    } else if (stage === "dist") {
       allResults.push(
         ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
       );
     } else {
-      allResults.push(
-        ...makeSkippedResults(DIST_CHECKS, "Skipped because Phase 2 (build) failed"),
-      );
+      // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all offline suites in parallel
+      console.log("\n-- Phase 1: Static & offline checks --");
+      const [typecheck, ...restStatic] = STATIC_CHECKS;
+      allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
+      const phase1PoolChecks = [...restStatic, ...OFFLINE_CHECKS];
+      allResults.push(...(await runPool(phase1PoolChecks, concurrency, runStartMs, timeoutMs)));
+
+      // Phase 2: Build dist/server and dist/client
+      console.log("\n-- Phase 2: Build --");
+      const phase2Results = await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs);
+      allResults.push(...phase2Results);
+
+      // Phase 3: Build-artifact checks (only when Phase 2 succeeded)
+      console.log("\n-- Phase 3: Build-artifact (dist/) checks --");
+      const buildPassed = phase2Results.every((r) => r.status === "PASS");
+      if (buildPassed) {
+        allResults.push(
+          ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+        );
+      } else {
+        allResults.push(
+          ...makeSkippedResults(DIST_CHECKS, "Skipped because Phase 2 (build) failed"),
+        );
+      }
     }
+
+    const totalDurationMs = performance.now() - runStartMs;
+    printSummary(allResults, totalDurationMs, stage);
+
+    const hasFailure = allResults.some((r) => r.status === "FAIL");
+    process.exitCode = hasFailure ? 1 : 0;
+  } finally {
+    process.off("SIGINT", handleSignal);
+    process.off("SIGTERM", handleSignal);
   }
-
-  const totalDurationMs = performance.now() - runStartMs;
-  printSummary(allResults, totalDurationMs, stage);
-
-  const hasFailure = allResults.some((r) => r.status === "FAIL");
-  process.exitCode = hasFailure ? 1 : 0;
 }
 
 const isMainModule =

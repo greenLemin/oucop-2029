@@ -3,7 +3,8 @@ import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
 import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
-import { readySet, readySets } from "./custom-store";
+import { buildState, readySet, readySets } from "./custom-store";
+import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
@@ -181,6 +182,141 @@ export async function submittedQuestions(scope: Scope, id: string) {
   const source = await required(scope, id);
   if (source.submitted_at === null) throw new FinalsError("Complete the source session before importing this review.", 422);
   return originalQuestions(scope, source, parse(source));
+}
+
+export type ReviewSourceLookup = {
+  course: string;
+  data: CourseData;
+  sourceId: string;
+  derivedId: string;
+};
+
+export async function submittedQuestionsBatch(
+  userId: string,
+  lookups: readonly ReviewSourceLookup[],
+): Promise<Map<string, Map<string, Question[]>>> {
+  const byCourse = new Map<string, Map<string, Question[]>>();
+  if (!lookups.length) return byCourse;
+
+  // Deduplicate lookups by (course, sourceId) and group candidate attempt IDs per course.
+  const uniqueLookups = new Map<string, ReviewSourceLookup>();
+  const candidateIdsByCourse = new Map<string, Set<string>>();
+  for (const lookup of lookups) {
+    const key = `${lookup.course}\0${lookup.sourceId}`;
+    if (!uniqueLookups.has(key)) uniqueLookups.set(key, lookup);
+    let ids = candidateIdsByCourse.get(lookup.course);
+    if (!ids) {
+      ids = new Set<string>();
+      candidateIdsByCourse.set(lookup.course, ids);
+    }
+    ids.add(lookup.derivedId);
+    if (lookup.sourceId !== lookup.derivedId) ids.add(lookup.sourceId);
+  }
+
+  const database = db();
+  const attemptStatements: import("@/db").Statement[] = [];
+  const attemptStatementCourses: string[] = [];
+  for (const [course, idSet] of candidateIdsByCourse) {
+    const ids = [...idSet];
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const chunk = ids.slice(offset, offset + 50);
+      attemptStatements.push(
+        database
+          .prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(userId, course, ...chunk),
+      );
+      attemptStatementCourses.push(course);
+    }
+  }
+
+  const attemptsByCourse = new Map<string, Map<string, AttemptRow>>();
+  for (let offset = 0; offset < attemptStatements.length; offset += 500) {
+    const results = await database.batch<AttemptRow>(attemptStatements.slice(offset, offset + 500));
+    for (let i = 0; i < results.length; i++) {
+      const course = attemptStatementCourses[offset + i];
+      let courseRows = attemptsByCourse.get(course);
+      if (!courseRows) {
+        courseRows = new Map<string, AttemptRow>();
+        attemptsByCourse.set(course, courseRows);
+      }
+      for (const row of results[i].results) courseRows.set(row.id, row);
+    }
+  }
+
+  const resolved: Array<{ lookup: ReviewSourceLookup; source: AttemptRow; state: AttemptState }> = [];
+  const customIdsByCourse = new Map<string, Set<string>>();
+  for (const lookup of uniqueLookups.values()) {
+    const courseRows = attemptsByCourse.get(lookup.course);
+    const derivedRow = courseRows?.get(lookup.derivedId);
+    const rawRow = lookup.derivedId === lookup.sourceId ? undefined : courseRows?.get(lookup.sourceId);
+    const source = derivedRow ?? rawRow;
+    if (!source) throw new FinalsError("This attempt could not be found.", 404);
+    if (source.submitted_at === null) {
+      throw new FinalsError("Complete the source session before importing this review.", 422);
+    }
+    const state = parse(source);
+    resolved.push({ lookup, source, state });
+    if (!state.snapshot && source.custom_exam_id) {
+      let customIds = customIdsByCourse.get(lookup.course);
+      if (!customIds) {
+        customIds = new Set<string>();
+        customIdsByCourse.set(lookup.course, customIds);
+      }
+      customIds.add(source.custom_exam_id);
+    }
+  }
+
+  const customExamsByCourse = new Map<string, Map<string, Question[]>>();
+  if (customIdsByCourse.size) {
+    const customStatements: import("@/db").Statement[] = [];
+    const customStatementCourses: string[] = [];
+    for (const [course, idSet] of customIdsByCourse) {
+      const ids = [...idSet];
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const chunk = ids.slice(offset, offset + 50);
+        customStatements.push(
+          database
+            .prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
+              AND id IN (${chunk.map(() => "?").join(",")})`)
+            .bind(userId, course, ...chunk),
+        );
+        customStatementCourses.push(course);
+      }
+    }
+    for (let offset = 0; offset < customStatements.length; offset += 500) {
+      const results = await database.batch<SavedRow>(customStatements.slice(offset, offset + 500));
+      for (let i = 0; i < results.length; i++) {
+        const course = customStatementCourses[offset + i];
+        let courseExams = customExamsByCourse.get(course);
+        if (!courseExams) {
+          courseExams = new Map<string, Question[]>();
+          customExamsByCourse.set(course, courseExams);
+        }
+        for (const row of results[i].results) {
+          courseExams.set(row.id, buildState(row).questions);
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    resolved.map(async ({ lookup, source, state }) => {
+      const courseCustomExams = customExamsByCourse.get(lookup.course);
+      if (!state.snapshot && source.custom_exam_id && !courseCustomExams?.has(source.custom_exam_id)) {
+        throw new FinalsError("Exam questions are unavailable.", 404);
+      }
+      const scope: Scope = { user: userId, course: lookup.course, data: lookup.data };
+      const questions = await originalQuestions(scope, source, state, { customExams: courseCustomExams });
+      let courseMap = byCourse.get(lookup.course);
+      if (!courseMap) {
+        courseMap = new Map<string, Question[]>();
+        byCourse.set(lookup.course, courseMap);
+      }
+      courseMap.set(lookup.sourceId, questions);
+    }),
+  );
+
+  return byCourse;
 }
 
 async function buildFinalizationStatements(
