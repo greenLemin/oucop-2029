@@ -1,6 +1,7 @@
--- Fold finals_ai_calls usage logging and optional 30-day retention cleanup
--- into public.admit_ai_call so admitted AI calls complete admission + usage
--- logging in a single database round-trip without extra serial queries.
+-- Fold finals_ai_calls usage logging into public.admit_ai_call so admitted AI
+-- calls complete admission + usage logging in a single database round-trip
+-- without extra serial queries. 30-day retention cleanup is handled by
+-- public.sweep_expired_ai_admissions.
 
 drop function if exists public.admit_ai_call(
   text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint,
@@ -28,8 +29,7 @@ create or replace function public.admit_ai_call(
   p_anon_global_concurrent integer default null,
   p_user_id text default null,
   p_day text default null,
-  p_pool text default null,
-  p_cutoff_day text default null
+  p_pool text default null
 ) returns jsonb
 language plpgsql
 security invoker
@@ -367,12 +367,8 @@ begin
       );
   end;
 
-  -- Admission succeeded: run optional 30-day retention cleanup and log daily usage
-  -- inside the same transaction.
-  if p_cutoff_day is not null then
-    delete from finals_ai_calls where day < p_cutoff_day;
-  end if;
-
+  -- Admission succeeded: log daily usage inside the same transaction.
+  -- 30-day retention cleanup is handled by public.sweep_expired_ai_admissions.
   if p_user_id is not null and p_day is not null and p_pool is not null then
     insert into finals_ai_calls(id, user_id, day, pool)
     values (p_call_id, p_user_id, p_day, p_pool)
@@ -386,10 +382,10 @@ $$;
 revoke all on function public.admit_ai_call(
   text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint,
   text, integer, integer, integer, integer,
-  text, text, text, text
+  text, text, text
 ) from public, anon, authenticated;
 grant execute on function public.admit_ai_call(
   text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint,
   text, integer, integer, integer, integer,
-  text, text, text, text
+  text, text, text
 ) to service_role;

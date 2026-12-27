@@ -9,8 +9,8 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
-const migration0014Sql = await readFile(
-  new URL("../supabase/migrations/202612180014_admit_ai_call_usage_logging.sql", import.meta.url),
+const migration0019Sql = await readFile(
+  new URL("../supabase/migrations/202612180019_admit_ai_call_usage_logging.sql", import.meta.url),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -939,9 +939,27 @@ if (!PGlite) {
       );
     }
 
-    // 9. Verify migration 0014 (folded finals_ai_calls usage logging & retention cleanup).
-    await pg.exec(migration0014Sql);
-    await pg.exec(migration0014Sql);
+    // 9. Verify migration 0019 (folded finals_ai_calls usage logging; retention lives in sweep_expired_ai_admissions).
+    assert.ok(
+      !migration0019Sql.includes("p_cutoff_day"),
+      "migration 0019 admit_ai_call must not accept p_cutoff_day",
+    );
+    assert.ok(
+      !/delete\s+from\s+(?:study\.)?finals_ai_calls/i.test(migration0019Sql),
+      "migration 0019 admit_ai_call must not delete from finals_ai_calls",
+    );
+    await pg.exec(migration0019Sql);
+    await pg.exec(migration0019Sql);
+    const { rows: m19Overloads } = await pg.query(
+      `select oid::regprocedure::text as sig, pronargs
+       from pg_proc
+       where pronamespace = 'public'::regnamespace
+         and proname = 'admit_ai_call'
+       order by pronargs`,
+    );
+    assert.equal(m19Overloads.length, 1, "migration 0019 must leave a single public.admit_ai_call overload");
+    assert.equal(Number(m19Overloads[0].pronargs), 21, "public.admit_ai_call must accept exactly 21 arguments");
+
     await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
     await pg.exec(`
       insert into study.finals_ai_calls(id, user_id, day, pool) values
@@ -951,59 +969,60 @@ if (!PGlite) {
 
     // 9a. Backward-compatible 18-arg call works and writes no finals_ai_calls row.
     const compatRes = await callAdmit({
-      callId: "m14-compat",
-      userScope: "user:m14-compat",
+      callId: "m19-compat",
+      userScope: "user:m19-compat",
     });
     assert.deepEqual(compatRes, { admitted: true });
     const { rows: afterCompat } = await pg.query("select id from study.finals_ai_calls order by id");
     assert.deepEqual(afterCompat.map((r) => r.id), ["old-usage", "recent-usage"], "18-arg call must not insert or delete finals_ai_calls");
 
-    // 9b. Admitted call with usage fields inserts a row and leaves old rows untouched when p_cutoff_day is null.
-    const { rows: m14AdmitRows } = await pg.query(
+    // 9b. Admitted 21-arg call with usage fields inserts a row and leaves existing usage rows untouched.
+    const { rows: m19AdmitRows } = await pg.query(
       `select public.admit_ai_call(
         $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
         null, null, null, null, null,
-        $7, $8, $9, $10
+        $7, $8, $9
       ) as out`,
-      ["m14-admit-1", "user:m14-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner", null],
+      ["m19-admit-1", "user:m19-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner"],
     );
-    assert.deepEqual(m14AdmitRows[0].out, { admitted: true });
+    assert.deepEqual(m19AdmitRows[0].out, { admitted: true });
     const { rows: insertedUsage } = await pg.query(
-      "select id, user_id, day, pool from study.finals_ai_calls where id = 'm14-admit-1'",
+      "select id, user_id, day, pool from study.finals_ai_calls where id = 'm19-admit-1'",
     );
-    assert.deepEqual(insertedUsage, [{ id: "m14-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" }]);
+    assert.deepEqual(insertedUsage, [{ id: "m19-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" }]);
     const { rows: stillHasOld } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
-    assert.equal(stillHasOld.length, 1, "old usage row must remain when p_cutoff_day is null");
+    assert.equal(stillHasOld.length, 1, "old usage row must remain untouched by admit_ai_call");
 
-    // 9c. Denied call writes NO finals_ai_calls row and skips p_cutoff_day delete.
-    const { rows: m14DeniedRows } = await pg.query(
+    // 9c. Denied 21-arg call writes NO finals_ai_calls row and leaves existing usage rows untouched.
+    const { rows: m19DeniedRows } = await pg.query(
       `select public.admit_ai_call(
         $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
         null, null, null, null, null,
-        $7, $8, $9, $10
+        $7, $8, $9
       ) as out`,
-      ["m14-denied-1", "user:m14-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner", "2026-11-26"],
+      ["m19-denied-1", "user:m19-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner"],
     );
-    assert.equal(m14DeniedRows[0].out.admitted, false);
-    const { rows: deniedUsage } = await pg.query("select id from study.finals_ai_calls where id = 'm14-denied-1'");
+    assert.equal(m19DeniedRows[0].out.admitted, false);
+    const { rows: deniedUsage } = await pg.query("select id from study.finals_ai_calls where id = 'm19-denied-1'");
     assert.equal(deniedUsage.length, 0, "denied call must not insert into finals_ai_calls");
     const { rows: oldStillPresent } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
     assert.equal(oldStillPresent.length, 1, "denied call must not delete old usage rows");
 
-    // 9d. Admitted call with p_cutoff_day deletes rows older than cutoff while preserving recent rows and inserting new row.
-    const { rows: m14CleanupRows } = await pg.query(
+    // 9d. Second admitted call with question-report pool inserts cleanly without deleting old usage rows.
+    const { rows: m19SecondRows } = await pg.query(
       `select public.admit_ai_call(
         $1, $2, 10, 2, null, null, null, 1200, 96, $3, $4, $5, $6,
         null, null, null, null, null,
-        $7, $8, $9, $10
+        $7, $8, $9
       ) as out`,
-      ["m14-cleanup-1", "user:m14-u2", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-2", "2026-12-26", "question-report", "2026-11-26"],
+      ["m19-admit-2", "user:m19-u2", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-2", "2026-12-26", "question-report"],
     );
-    assert.deepEqual(m14CleanupRows[0].out, { admitted: true });
-    const { rows: afterCleanup } = await pg.query("select id, user_id, day, pool from study.finals_ai_calls order by id");
-    assert.deepEqual(afterCleanup, [
-      { id: "m14-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" },
-      { id: "m14-cleanup-1", user_id: "user-2", day: "2026-12-26", pool: "question-report" },
+    assert.deepEqual(m19SecondRows[0].out, { admitted: true });
+    const { rows: allUsage } = await pg.query("select id, user_id, day, pool from study.finals_ai_calls order by id");
+    assert.deepEqual(allUsage, [
+      { id: "m19-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" },
+      { id: "m19-admit-2", user_id: "user-2", day: "2026-12-26", pool: "question-report" },
+      { id: "old-usage", user_id: "u-old", day: "2026-10-01", pool: "learner" },
       { id: "recent-usage", user_id: "u-recent", day: "2026-12-20", pool: "learner" },
     ]);
 
