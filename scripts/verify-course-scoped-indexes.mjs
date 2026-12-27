@@ -9,8 +9,20 @@ const migration0006 = await readFile(
   new URL("../supabase/migrations/202612180006_dual_fts_purpose_filter.sql", import.meta.url),
   "utf8",
 );
+const migration0010 = await readFile(
+  new URL("../supabase/migrations/202612180010_narrow_corpus_retrieval.sql", import.meta.url),
+  "utf8",
+);
 const migration0011 = await readFile(
   new URL("../supabase/migrations/202612180011_course_scoped_indexes.sql", import.meta.url),
+  "utf8",
+);
+const migration0012 = await readFile(
+  new URL("../supabase/migrations/202612180012_nfkc_fts_normalization.sql", import.meta.url),
+  "utf8",
+);
+const migration0014 = await readFile(
+  new URL("../supabase/migrations/202612180014_search_rpcs_plpgsql_dispatch.sql", import.meta.url),
   "utf8",
 );
 
@@ -120,6 +132,86 @@ assert.ok(
   "hybrid_search must grant execute to service_role",
 );
 
+// 1b. Static contract checks on 202612180014_search_rpcs_plpgsql_dispatch.sql
+assert.ok(
+  !/^\s*(begin|commit)\s*;/im.test(migration0014),
+  "migration 0014 must not open/commit its own transaction",
+);
+assert.ok(
+  !/\b(?:create|drop)\s+index\s+concurrently\b/i.test(migration0014),
+  "migration 0014 must avoid CREATE/DROP INDEX CONCURRENTLY so it runs in transaction blocks",
+);
+assert.ok(
+  migration0014.includes("alter table public.pages\n  alter column search set storage main;"),
+  "migration 0014 must keep MAIN storage on public.pages.search",
+);
+assert.ok(
+  migration0014.includes("create index if not exists pages_course_purpose_search_gin\n  on public.pages using gin (course, purpose, search);"),
+  "migration 0014 must keep pages_course_purpose_search_gin",
+);
+assert.ok(
+  migration0014.includes("drop index if exists public.pages_search;"),
+  "migration 0014 must drop duplicate public.pages_search GIN index",
+);
+assert.ok(
+  !/drop\s+index\s+(?:if\s+exists\s+)?(?:public\.)?chunks_embedding\s*;/i.test(migration0014),
+  "migration 0014 must retain global fallback public.chunks_embedding HNSW index",
+);
+assert.ok(
+  migration0014.includes("create or replace function public.search_course_pages(") &&
+    migration0014.includes("language plpgsql") &&
+    migration0014.includes("set hnsw.iterative_scan = 'relaxed_order'"),
+  "migration 0014 must redefine search_course_pages in plpgsql with hnsw.iterative_scan = 'relaxed_order'",
+);
+assert.ok(
+  migration0014.includes("select c.final_scope\n    into v_final_scope\n  from public.courses c\n  where c.id = course_id;"),
+  "search_course_pages must validate course_id and load final_scope once from public.courses",
+);
+assert.ok(
+  migration0014.includes("where c.course = %L") && migration0014.includes("where p.course = %L"),
+  "search_course_pages must quote course_id with %L in both semantic and lexical CTEs",
+);
+const semanticBlockMatch = migration0014.match(/semantic as \(([\s\S]*?)\)\s*\$q\$,/);
+assert.ok(semanticBlockMatch, "migration 0014 must define semantic CTE");
+assert.ok(
+  !/\bjoin\s+public\.pages\b/i.test(semanticBlockMatch[1]) &&
+    semanticBlockMatch[1].includes("c.purpose <> 'noncontent'") &&
+    migration0014.includes("c.purpose = any($4)"),
+  "search_course_pages semantic CTE must filter chunks.purpose without joining public.pages",
+);
+assert.ok(
+  migration0014.includes("and (doc_ids is null or d.id = any(doc_ids))"),
+  "workspace_hybrid_search per-course doc count query must filter by doc_ids when provided",
+);
+assert.ok(
+  migration0014.includes("'semantic as ' || sem_branches[1]"),
+  "workspace_hybrid_search must omit outer semantic_union wrapper for a single branch",
+);
+assert.ok(
+  migration0014.includes(
+    "revoke all on function public.search_course_pages(text, text, halfvec, text[], int, text[], jsonb, int, boolean, boolean) from public, anon, authenticated;",
+  ),
+  "search_course_pages must revoke access from public, anon, and authenticated",
+);
+assert.ok(
+  migration0014.includes(
+    "grant execute on function public.search_course_pages(text, text, halfvec, text[], int, text[], jsonb, int, boolean, boolean) to service_role;",
+  ),
+  "search_course_pages must grant execute to service_role",
+);
+assert.ok(
+  migration0014.includes(
+    "revoke all on function public.workspace_hybrid_search(text[], text, halfvec, text[], int, text[], int) from public, anon, authenticated;",
+  ),
+  "workspace_hybrid_search must revoke access from public, anon, and authenticated",
+);
+assert.ok(
+  migration0014.includes(
+    "grant execute on function public.workspace_hybrid_search(text[], text, halfvec, text[], int, text[], int) to service_role;",
+  ),
+  "workspace_hybrid_search must grant execute to service_role",
+);
+
 // 2. Executable PGlite integration tests (real PostgreSQL + btree_gin)
 let PGlite;
 let btreeGin;
@@ -141,6 +233,7 @@ if (!PGlite) {
 function adaptForPglite(sql) {
   return sql
     .replace(/halfvec\(512\)/g, "halfvec")
+    .replace(/set\s+hnsw\.iterative_scan\s*=\s*'[^']*'/gi, "")
     .replace(/create index if not exists chunks_embedding_[\s\S]*?;/g, "");
 }
 
@@ -222,9 +315,10 @@ try {
     create sequence public.new_chunk_id start with 1000000;
   `);
 
-  // Apply 0003 (save_embeddings) and 0006 (dual FTS + baseline hybrid_search)
+  // Apply 0003 (save_embeddings), 0006 (dual FTS + baseline hybrid_search), and 0010 (baseline search_course_pages)
   await pg.exec(adaptForPglite(migration0003));
   await pg.exec(adaptForPglite(migration0006));
+  await pg.exec(adaptForPglite(migration0010));
 
   // Seed courses, documents, pages, and chunks BEFORE applying 0011 to verify
   // online backfill of chunks.purpose and preservation of existing embeddings.
@@ -333,6 +427,61 @@ try {
     baselineResults.set(item.label, res.rows);
     assert.ok(res.rows.length > 0, `baseline query "${item.label}" should return rows`);
   }
+
+  // Capture baseline 0010 search_course_pages outputs before applying 0011/0012/0014.
+  await pg.query(
+    `update public.courses set final_scope = $1::jsonb where id = 'pharmacokinetics'`,
+    [JSON.stringify({ teaching: { "pk-lec-1": [1, 2, 3], "pk-exam-1": [1] } })],
+  );
+  const searchCoursePagesCases = [
+    {
+      label: "hybrid default purposes with final_scope",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '"vancomycin" OR "t1/2"', '{1,0,0,0}'::extensions.halfvec, null, 10)`,
+    },
+    {
+      label: "semantic-only with doc_ids",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '', '{1,0,0,0}'::extensions.halfvec, array['pk-lec-1'], 10)`,
+    },
+    {
+      label: "lexical-only dual FTS",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '"t1/2" OR "eliminating"', null, null, 10)`,
+    },
+    {
+      label: "explicit practice+key purposes with respect_final_scope=false",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '"vancomycin"', '{1,0,0,0}'::extensions.halfvec, array['pk-exam-1'], 10, array['teaching','reference','formula','practice','key'], '[]'::jsonb, null, false, false)`,
+    },
+    {
+      label: "null allowed_purposes",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '"vancomycin"', '{1,0,0,0}'::extensions.halfvec, null, 10, null)`,
+    },
+    {
+      label: "extra_pages with blank keywords and null vector",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '   ', null, null, 10, array['teaching','reference','formula'], '[{"documentId":"pk-lec-1","page":2}]'::jsonb)`,
+    },
+    {
+      label: "requested_page with doc_ids",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '"vancomycin"', null, array['pk-lec-1'], 1, array['teaching','reference','formula'], '[]'::jsonb, 2, false, true)`,
+    },
+    {
+      label: "scoped fallback with blank keywords",
+      sql: `select * from public.search_course_pages('pharmacokinetics', '', null, array['pk-lec-1'], 2, array['teaching','reference','formula'], '[]'::jsonb, null, true, true)`,
+    },
+    {
+      label: "public-health-policy semantic-only",
+      sql: `select * from public.search_course_pages('public-health-policy', '', '{0,0,1,0}'::extensions.halfvec, null, 10)`,
+    },
+    {
+      label: "new-elective-course fallback",
+      sql: `select * from public.search_course_pages('new-elective-course', '"pharmacogenomics"', '{0,1,0,0}'::extensions.halfvec, null, 10)`,
+    },
+  ];
+  const baselineSearchCoursePages = new Map();
+  for (const item of searchCoursePagesCases) {
+    const res = await pg.query(item.sql);
+    baselineSearchCoursePages.set(item.label, res.rows);
+    assert.ok(res.rows.length > 0, `baseline search_course_pages "${item.label}" should return rows`);
+  }
+  await pg.query(`update public.courses set final_scope = null where id = 'pharmacokinetics'`);
 
   // Apply 0011 once inside an explicit transaction block (matching Supabase
   // migration tooling) and again to verify idempotency.
@@ -482,9 +631,142 @@ try {
   ]);
   assert.equal(savedAfter.rows[0].n, 1, "save_embeddings must continue working after migration 0011");
 
+  // 3. Apply 0012 (which recreates duplicate pages_search) then 0014 in a transaction + idempotency re-run.
+  await pg.exec(adaptForPglite(migration0012));
+  const post0012Indexes = await pg.query(`
+    select indexname from pg_indexes
+    where schemaname = 'public' and tablename = 'pages'
+  `);
+  assert.ok(
+    post0012Indexes.rows.some((r) => r.indexname === "pages_search"),
+    "migration 0012 recreates duplicate pages_search before migration 0014 drops it",
+  );
+
+  await pg.exec("begin");
+  try {
+    await pg.exec(adaptForPglite(migration0014));
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(adaptForPglite(migration0014));
+
+  // Verify 0014 drops pages_search while keeping pages_course_purpose_search_gin and MAIN storage.
+  const post0014Indexes = await pg.query(`
+    select indexname from pg_indexes
+    where schemaname = 'public' and tablename = 'pages'
+    order by indexname
+  `);
+  const post0014IndexNames = post0014Indexes.rows.map((r) => r.indexname);
+  assert.ok(post0014IndexNames.includes("pages_course_purpose_search_gin"), "composite GIN index must remain after 0014");
+  assert.ok(!post0014IndexNames.includes("pages_search"), "duplicate pages_search GIN index must be dropped by 0014");
+
+  const post0014Storage = await pg.query(`
+    select attstorage from pg_attribute
+    where attrelid = 'public.pages'::regclass and attname = 'search'
+  `);
+  assert.equal(post0014Storage.rows[0].attstorage, "m", "pages.search storage must remain MAIN ('m') after 0014");
+
+  // Remove the filler document added for the 0011 GIN EXPLAIN test and restore
+  // the baseline pharmacokinetics final_scope + new-elective-course page so
+  // 0014 search_course_pages outputs can be compared 1:1 against 0010 baseline.
+  await pg.exec(`
+    delete from public.pages where course = 'pharmacokinetics' and document_id = 'pk-filler';
+    delete from public.documents where course = 'pharmacokinetics' and id = 'pk-filler';
+  `);
+  await pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
+    "new-elective-course",
+    "m-new",
+    "rev-4",
+    JSON.stringify([
+      { documentId: "new-lec-1", page: 1, purpose: "teaching", text: "Novel elective course pharmacogenomics CYP2D6 metabolism." },
+    ]),
+  ]);
+  const restoredChunk = await pg.query("select id from public.chunks where course = 'new-elective-course'");
+  await pg.query("select public.save_embeddings($1::jsonb)", [
+    JSON.stringify([{ id: Number(restoredChunk.rows[0].id), embedding: "{0,1,0,0}" }]),
+  ]);
+  await pg.query(
+    `update public.courses set final_scope = $1::jsonb where id = 'pharmacokinetics'`,
+    [JSON.stringify({ teaching: { "pk-lec-1": [1, 2, 3], "pk-exam-1": [1] } })],
+  );
+
+  // Verify exact result parity between 0010 static SQL and 0014 dynamic PL/pgSQL search_course_pages.
+  for (const item of searchCoursePagesCases) {
+    const res = await pg.query(item.sql);
+    const expected = baselineSearchCoursePages.get(item.label);
+    const normalize = (rows) =>
+      rows.map((r) => ({
+        document_id: r.document_id,
+        page: r.page,
+        purpose: r.purpose,
+        body: r.body,
+        score: Number(r.score.toFixed(12)),
+      }));
+    assert.deepEqual(
+      normalize(res.rows),
+      normalize(expected),
+      `search_course_pages results changed after 0014 for "${item.label}"`,
+    );
+  }
+
+  // Verify search_course_pages skips empty channels cleanly and rejects invalid/injection course_id.
+  const emptySearch = await pg.query(
+    `select * from public.search_course_pages('pharmacokinetics', '   ', null, null, 10)`,
+  );
+  assert.equal(emptySearch.rows.length, 0, "empty keywords + null vector + no fallbacks must return 0 rows");
+
+  for (const badCourse of [null, "", "nonexistent-course", "pharmacokinetics' OR 1=1 --", "pharmacokinetics'; drop table public.courses; --"]) {
+    await assert.rejects(
+      pg.query(
+        "select * from public.search_course_pages($1, '\"vancomycin\"', null, null, 10)",
+        [badCourse],
+      ),
+      (err) => err.code === "22023" && /Invalid course_id/.test(err.message),
+      `search_course_pages must reject invalid course_id: ${String(badCourse)}`,
+    );
+  }
+
+  // Verify EXPLAIN partial index predicate matching for all 6 indexed courses
+  // using partial indexes with the exact migration 0011 WHERE predicates, and
+  // confirm no public.pages join occurs in the semantic candidate scan.
+  for (const [courseId, indexName] of EXPECTED_COURSES) {
+    await pg.exec(`
+      create index if not exists ${indexName}
+        on public.chunks (id)
+        where course = '${courseId}' and embedding is not null;
+    `);
+  }
+  await pg.exec("analyze public.chunks;");
+  await pg.exec("set enable_seqscan = off");
+  for (const [courseId, indexName] of EXPECTED_COURSES) {
+    const semExplain = await pg.query(`
+      explain (format json)
+      select c.document_id, c.page, c.embedding <=> '{1,0,0,0}'::extensions.halfvec as distance
+      from public.chunks c
+      where c.course = '${courseId}'
+        and c.embedding is not null
+        and c.purpose <> 'noncontent'
+        and c.purpose = any(array['teaching','reference','formula'])
+      order by c.embedding <=> '{1,0,0,0}'::extensions.halfvec
+      limit 150
+    `);
+    const semPlanText = JSON.stringify(semExplain.rows[0]["QUERY PLAN"]);
+    assert.ok(
+      semPlanText.includes(indexName),
+      `semantic EXPLAIN for ${courseId} must match partial index ${indexName}, got: ${semPlanText}`,
+    );
+    assert.ok(
+      !semPlanText.includes('"Relation Name":"pages"'),
+      `semantic EXPLAIN for ${courseId} must not join public.pages, got: ${semPlanText}`,
+    );
+  }
+  await pg.exec("set enable_seqscan = on");
+
   console.log(
-    `Verified migration 0011 static contracts, ${benchmarkQueries.length} hybrid_search equivalence cases, ` +
-    "invalid course_id rejection, composite GIN plan, MAIN storage, and replace_corpus/save_embeddings against PGlite.",
+    `Verified migrations 0011 & 0014 static contracts, ${benchmarkQueries.length} hybrid_search + ${searchCoursePagesCases.length} search_course_pages equivalence cases, ` +
+    "invalid course_id rejection, duplicate pages_search removal, partial index & composite GIN EXPLAIN plans, MAIN storage, and replace_corpus/save_embeddings against PGlite.",
   );
 } finally {
   await pg.close();

@@ -53,6 +53,9 @@ type CourseBank = { exams: Record<string, Question[]>; drills: Question[] };
 type PendingCatalog = {
   banks: Map<string, Promise<CourseBank>>;
   exams: Map<string, Promise<Question[] | undefined>>;
+  drillPoolAvailability: Map<string, Promise<boolean>>;
+  sharedQuestions: Map<string, Promise<boolean>>;
+  drillIds: Map<string, Promise<Set<string>>>;
 };
 const BANK_TTL_MS = 300_000;
 const MAX_CACHED_BANKS = 6;
@@ -66,15 +69,25 @@ type CatalogGlobal = typeof globalThis & {
 const catalogPending = ((globalThis as CatalogGlobal)[CATALOG_PENDING_SYMBOL] ??=
   new AsyncLocalStorage<PendingCatalog>());
 
+function emptyPendingCatalog(): PendingCatalog {
+  return {
+    banks: new Map(),
+    exams: new Map(),
+    drillPoolAvailability: new Map(),
+    sharedQuestions: new Map(),
+    drillIds: new Map(),
+  };
+}
+
 /** Run catalog work in one request-scoped pending dedupe context. */
 export function runWithCatalogRequestScope<T>(fn: () => T): T {
-  return catalogPending.getStore() ? fn() : catalogPending.run({ banks: new Map(), exams: new Map() }, fn);
+  return catalogPending.getStore() ? fn() : catalogPending.run(emptyPendingCatalog(), fn);
 }
 
 function pendingForCall(): PendingCatalog {
   // Outside a Worker request or an explicit request scope, keep pending promises
   // to this single loader call so no cross-request state is shared.
-  return catalogPending.getStore() ?? { banks: new Map(), exams: new Map() };
+  return catalogPending.getStore() ?? emptyPendingCatalog();
 }
 
 export function isInactiveCourseStub(data?: Partial<CourseData>): boolean {
@@ -363,6 +376,343 @@ export async function loadDrillQuestions(
   progress?: ReadonlyMap<string, boolean>,
 ): Promise<Question[]> {
   return drillQuestions(await hydrateCourseData(course, data), objective, count, progress);
+}
+
+function activeObjectiveIdList(data?: CourseData): string[] | null {
+  if (!data?.finalScope) return null;
+  return finalObjectives(data).map(({ id }) => id);
+}
+
+function matchesDrillScope(
+  question: { archived?: unknown; objectiveIds?: unknown },
+  activeIds: ReadonlySet<string> | null,
+): boolean {
+  if (question.archived === true || question.archived === "true") return false;
+  if (!activeIds) return true;
+  const objectiveIds = Array.isArray(question.objectiveIds) ? question.objectiveIds : [];
+  return objectiveIds.every((id) => typeof id === "string" && activeIds.has(id));
+}
+
+function bankHasDrillPool(
+  bank: CourseBank,
+  featured: string[],
+  activeIds: ReadonlySet<string> | null,
+): boolean {
+  for (const version of featured) {
+    const questions = Object.hasOwn(bank.exams, version) ? bank.exams[version] : [];
+    if (questions.some((question) => matchesDrillScope(question, activeIds))) return true;
+  }
+  return bank.drills.some((question) => matchesDrillScope(question, activeIds));
+}
+
+function bankHasSharedQuestion(
+  bank: CourseBank,
+  questionId: string,
+  activeIds: ReadonlySet<string> | null,
+): boolean {
+  if (Object.values(bank.exams).some((exam) => exam.some(({ id }) => id === questionId))) return true;
+  return bank.drills.some((question) => question.id === questionId && matchesDrillScope(question, activeIds));
+}
+
+function isMissingRpcError(error: unknown, name: string): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: unknown; message?: unknown };
+  if (record.code === "PGRST202" || record.code === "42883") return true;
+  return (
+    typeof record.message === "string" &&
+    /could not find the function|does not exist/i.test(record.message) &&
+    record.message.toLowerCase().includes(name.toLowerCase())
+  );
+}
+
+async function fetchHasDrillPoolFromSupabase(
+  course: string,
+  featured: string[],
+  activeList: string[] | null,
+  timeoutMs = BANK_FETCH_TIMEOUT_MS,
+): Promise<boolean> {
+  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  const client = database();
+  const signal = AbortSignal.timeout(timeoutMs);
+  const unavailable = (message = "Course drills are temporarily unavailable.") =>
+    new FinalsError(message, 503);
+
+  let rpc: { data: unknown; error: unknown };
+  try {
+    rpc = await client
+      .rpc("course_has_drill_pool", {
+        course_id: course,
+        exam_versions: featured.length ? featured : null,
+        active_objective_ids: activeList,
+      })
+      .abortSignal(signal);
+  } catch (error) {
+    if (signal.aborted) throw unavailable();
+    throw error;
+  }
+  if (signal.aborted) throw unavailable();
+  if (!rpc.error) {
+    if (typeof rpc.data === "boolean") return rpc.data;
+    throw unavailable();
+  }
+  if (!isMissingRpcError(rpc.error, "course_has_drill_pool")) throw unavailable();
+
+  // Fallback to narrow PostgREST metadata queries if the RPC has not been applied yet.
+  const activeSet = activeList ? new Set(activeList) : null;
+  for (let offset = 0; ; offset += 1000) {
+    if (signal.aborted) throw unavailable();
+    let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
+    try {
+      result = await client
+        .from("drills")
+        .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
+        .eq("course", course)
+        .order("ordinal")
+        .range(offset, offset + 999)
+        .abortSignal(signal);
+    } catch (error) {
+      if (signal.aborted) throw unavailable();
+      throw error;
+    }
+    const { data: rows, error } = result;
+    if (error || !rows || signal.aborted) throw unavailable();
+    if (rows.some((row) => matchesDrillScope(row, activeSet))) return true;
+    if (rows.length < 1000) break;
+  }
+
+  if (featured.length > 0) {
+    for (let offset = 0; ; offset += 1000) {
+      if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+      let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
+      try {
+        result = await client
+          .from("practice_questions")
+          .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
+          .eq("course", course)
+          .in("version", featured)
+          .order("version")
+          .order("ordinal")
+          .range(offset, offset + 999)
+          .abortSignal(signal);
+      } catch (error) {
+        if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+        throw error;
+      }
+      const { data: rows, error } = result;
+      if (error || !rows || signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+      if (rows.some((row) => matchesDrillScope(row, activeSet))) return true;
+      if (rows.length < 1000) break;
+    }
+  }
+  return false;
+}
+
+/** Lightweight drill-availability check matching guestDrillPool without downloading full payloads. */
+export async function hasCourseDrillPool(
+  course: string,
+  data?: CourseData,
+  versions?: string[],
+  options?: { timeoutMs?: number },
+): Promise<boolean> {
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return false;
+  const targetVersions = versions ?? (courseData ? courseExamVersions(courseData) : []);
+  const featured = featuredVersions(targetVersions);
+  const activeList = activeObjectiveIdList(courseData);
+  const activeSet = activeList ? new Set(activeList) : null;
+  if (courseData && isHydratedCourseData(courseData)) {
+    return bankHasDrillPool({ exams: courseData.exams, drills: courseData.drills ?? [] }, featured, activeSet);
+  }
+  const now = Date.now();
+  const cached = bankCache.get(course);
+  if (cached && cached.until > now) {
+    return bankHasDrillPool(cached.bank, featured, activeSet);
+  }
+  const pendingState = pendingForCall();
+  const pendingKey = `${course}:${featured.join(",")}`;
+  const pending = pendingState.drillPoolAvailability.get(pendingKey);
+  if (pending) return pending;
+  return trackPending(
+    pendingState.drillPoolAvailability,
+    pendingKey,
+    fetchHasDrillPoolFromSupabase(course, featured, activeList, options?.timeoutMs),
+  );
+}
+
+async function fetchIsSharedQuestionFromSupabase(
+  course: string,
+  questionId: string,
+  activeList: string[] | null,
+  timeoutMs = BANK_FETCH_TIMEOUT_MS,
+): Promise<boolean> {
+  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  const client = database();
+  const signal = AbortSignal.timeout(timeoutMs);
+  const unavailable = (message = "Course questions are temporarily unavailable.") =>
+    new FinalsError(message, 503);
+
+  let rpc: { data: unknown; error: unknown };
+  try {
+    rpc = await client
+      .rpc("course_is_shared_question", {
+        course_id: course,
+        question_id: questionId,
+        active_objective_ids: activeList,
+      })
+      .abortSignal(signal);
+  } catch (error) {
+    if (signal.aborted) throw unavailable();
+    throw error;
+  }
+  if (signal.aborted) throw unavailable();
+  if (!rpc.error) {
+    if (typeof rpc.data === "boolean") return rpc.data;
+    throw unavailable();
+  }
+  if (!isMissingRpcError(rpc.error, "course_is_shared_question")) throw unavailable();
+
+  // Fallback to narrow PostgREST single-question lookups if the RPC has not been applied yet.
+  let practiceResult: { data: { id?: unknown }[] | null; error: unknown };
+  let drillResult: { data: { id?: unknown; archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
+  try {
+    [practiceResult, drillResult] = await Promise.all([
+      client
+        .from("practice_questions")
+        .select("id:payload->>id")
+        .eq("course", course)
+        .eq("payload->>id", questionId)
+        .limit(1)
+        .abortSignal(signal),
+      client
+        .from("drills")
+        .select("id:payload->>id,archived:payload->archived,objectiveIds:payload->objectiveIds")
+        .eq("course", course)
+        .eq("payload->>id", questionId)
+        .limit(1)
+        .abortSignal(signal),
+    ]);
+  } catch (error) {
+    if (signal.aborted) throw unavailable();
+    throw error;
+  }
+  if (signal.aborted || practiceResult.error || !practiceResult.data || drillResult.error || !drillResult.data) {
+    throw unavailable();
+  }
+  if (practiceResult.data.length > 0) return true;
+  const activeSet = activeList ? new Set(activeList) : null;
+  return drillResult.data.some((row) => matchesDrillScope(row, activeSet));
+}
+
+/** Targeted single-question lookup matching isSharedQuestion(drillPool(data), allQuestions(data), qid). */
+export async function isCourseSharedQuestion(
+  course: string,
+  questionId: string,
+  data?: CourseData,
+  options?: { timeoutMs?: number },
+): Promise<boolean> {
+  if (!questionId) return false;
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return false;
+  const activeList = activeObjectiveIdList(courseData);
+  const activeSet = activeList ? new Set(activeList) : null;
+  if (courseData && isHydratedCourseData(courseData)) {
+    return bankHasSharedQuestion({ exams: courseData.exams, drills: courseData.drills ?? [] }, questionId, activeSet);
+  }
+  const now = Date.now();
+  const cached = bankCache.get(course);
+  if (cached && cached.until > now) {
+    return bankHasSharedQuestion(cached.bank, questionId, activeSet);
+  }
+  const pendingState = pendingForCall();
+  const pendingKey = `${course}:${questionId}`;
+  const pending = pendingState.sharedQuestions.get(pendingKey);
+  if (pending) return pending;
+  return trackPending(
+    pendingState.sharedQuestions,
+    pendingKey,
+    fetchIsSharedQuestionFromSupabase(course, questionId, activeList, options?.timeoutMs),
+  );
+}
+
+async function fetchDrillQuestionIdsFromSupabase(
+  course: string,
+  timeoutMs = BANK_FETCH_TIMEOUT_MS,
+): Promise<Set<string>> {
+  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  const client = database();
+  const signal = AbortSignal.timeout(timeoutMs);
+  const unavailable = (message = "Course drills are temporarily unavailable.") =>
+    new FinalsError(message, 503);
+
+  let rpc: { data: unknown; error: unknown };
+  try {
+    rpc = await client
+      .rpc("course_drill_ids", { course_id: course })
+      .abortSignal(signal);
+  } catch (error) {
+    if (signal.aborted) throw unavailable();
+    throw error;
+  }
+  if (signal.aborted) throw unavailable();
+  if (!rpc.error) {
+    if (Array.isArray(rpc.data) && rpc.data.every((item) => typeof item === "string")) {
+      return new Set(rpc.data);
+    }
+    throw unavailable();
+  }
+  if (!isMissingRpcError(rpc.error, "course_drill_ids")) throw unavailable();
+
+  // Fallback to paginated narrow PostgREST ID reads if the RPC has not been applied yet.
+  const ids = new Set<string>();
+  for (let offset = 0; ; offset += 1000) {
+    if (signal.aborted) throw unavailable();
+    let result: { data: { id?: unknown }[] | null; error: unknown };
+    try {
+      result = await client
+        .from("drills")
+        .select("id:payload->>id")
+        .eq("course", course)
+        .order("ordinal")
+        .range(offset, offset + 999)
+        .abortSignal(signal);
+    } catch (error) {
+      if (signal.aborted) throw unavailable();
+      throw error;
+    }
+    const { data: rows, error } = result;
+    if (error || !rows || signal.aborted) throw unavailable();
+    for (const row of rows) {
+      if (typeof row.id === "string" && row.id) ids.add(row.id);
+    }
+    if (rows.length < 1000) break;
+  }
+  return ids;
+}
+
+/** Lightweight lookup returning only drill question IDs without transferring full JSONB payloads. */
+export async function loadDrillQuestionIds(
+  course: string,
+  data?: CourseData,
+  options?: { timeoutMs?: number },
+): Promise<Set<string>> {
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return new Set();
+  if (courseData && isHydratedCourseData(courseData)) {
+    return new Set((courseData.drills ?? []).map(({ id }) => id));
+  }
+  const now = Date.now();
+  const cached = bankCache.get(course);
+  if (cached && cached.until > now) {
+    return new Set(cached.bank.drills.map(({ id }) => id));
+  }
+  const pendingState = pendingForCall();
+  const pending = pendingState.drillIds.get(course);
+  if (pending) return pending;
+  return trackPending(
+    pendingState.drillIds,
+    course,
+    fetchDrillQuestionIdsFromSupabase(course, options?.timeoutMs),
+  );
 }
 
 export function allQuestions(data: CourseData) {

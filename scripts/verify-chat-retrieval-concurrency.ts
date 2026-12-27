@@ -273,7 +273,7 @@ const bundled = await build({
                   success: true,
                 };
               }
-              if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s")) {
+              if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c") && normalized.includes("c.search @@")) {
                 return { results: f.chunks, meta: { changes: 0 }, success: true };
               }
               if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c")) {
@@ -282,7 +282,7 @@ const bundled = await build({
               if (normalized.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
                 return { results: [], meta: { changes: 0 }, success: true };
               }
-              if (normalized.startsWith("SELECT item_id AS id FROM chat_search WHERE")) {
+              if (normalized.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND (search @@")) {
                 return {
                   results: f.historyLexicalIds.map((id) => ({ id })),
                   meta: { changes: 0 },

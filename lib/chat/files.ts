@@ -173,12 +173,6 @@ export async function purgeExpiredUploads(
   }
   return removed;
 }
-export async function purgeExpiredGuestUploads(
-  now = Date.now(),
-  limit = 5,
-) {
-  return purgeExpiredUploads(GUEST_OWNER_LIKE, now, limit);
-}
 export function listAttachmentsStatement(thread: string, user: string) {
   return db()
     .prepare(
