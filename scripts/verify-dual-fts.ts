@@ -221,7 +221,7 @@ assert.equal(
 // 10. Chat FTS migration & SQL static checks: stored search columns, composite
 // btree_gin indexes, direct base-table queries, and study_batch SQL guard compatibility.
 const chatFtsMigration = readFileSync(
-  new URL("../supabase/migrations/202612180014_chat_fts_indexes.sql", import.meta.url),
+  new URL("../supabase/migrations/202612180015_chat_fts_indexes.sql", import.meta.url),
   "utf8",
 );
 assert.ok(chatFtsMigration.includes("create extension if not exists btree_gin with schema extensions;"));
