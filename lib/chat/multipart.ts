@@ -76,34 +76,34 @@ function attachmentCompletionQuotaSql(
   const policy = quotaPolicyForTier(tier)!;
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const active = activeGuestAttachmentSql("a");
-  const ownerMatch = ownerMatcherForTier(tier, user, "a.user_id");
+  const ownerMatch = ownerMatcherForTier(tier, user, "a");
   const args: unknown[] = [];
   const parts: string[] = [];
   const pushActive = () => args.push(cutoff, cutoff, cutoff);
   parts.push(
     `(SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) < ?`,
   );
-  args.push(ownerMatch.value, excludeId);
+  args.push(...ownerMatch.values, excludeId);
   pushActive();
   args.push(policy.maxFiles);
   parts.push(
     `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) + ? <= ?`,
   );
-  args.push(ownerMatch.value, excludeId);
+  args.push(...ownerMatch.values, excludeId);
   pushActive();
   args.push(size, policy.maxOwnerBytes);
   if (policy.maxGlobalFiles !== null) {
     parts.push(
-      `(SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) < ?`,
+      `(SELECT COUNT(*) FROM chat_attachments a WHERE a.quota_tier = ? AND a.id!=? AND ${active}) < ?`,
     );
-    args.push(policy.globalOwnerLike, excludeId);
+    args.push(policy.tier, excludeId);
     pushActive();
     args.push(policy.maxGlobalFiles);
   }
   parts.push(
-    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) + ? <= ?`,
+    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.quota_tier = ? AND a.id!=? AND ${active}) + ? <= ?`,
   );
-  args.push(policy.globalOwnerLike, excludeId);
+  args.push(policy.tier, excludeId);
   pushActive();
   args.push(size, policy.maxGlobalBytes);
   return { sql: parts.join(" AND "), args };

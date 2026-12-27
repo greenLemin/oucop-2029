@@ -94,10 +94,21 @@ export function database() {
 
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
 export type BatchLock = { readonly lockKey: string };
-export type BatchItem = Statement | BatchLock;
+export type BatchGate = { readonly gate: Statement };
+export type BatchItem = Statement | BatchLock | BatchGate;
 
 function isBatchLock(item: BatchItem): item is BatchLock {
   return "lockKey" in item && typeof item.lockKey === "string";
+}
+
+function isBatchGate(item: BatchItem): item is BatchGate {
+  return (
+    "gate" in item &&
+    item.gate != null &&
+    typeof item.gate === "object" &&
+    "compile" in item.gate &&
+    typeof item.gate.compile === "function"
+  );
 }
 
 export class Statement {
@@ -161,14 +172,19 @@ async function batch<T = Record<string, unknown>>(
   if (!items.length) return [];
   const lockKeys: string[] = [];
   const compiled: ReturnType<Statement["compile"]>[] = [];
-  const lockIndices = new Set<number>();
+  const placeholderIndices = new Set<number>();
+  let compiledGate: ReturnType<Statement["compile"]> | undefined;
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (isBatchLock(item)) {
       const key = item.lockKey.trim();
       if (!key) throw Error("Study batch lock key must be non-empty");
       lockKeys.push(key);
-      lockIndices.add(i);
+      placeholderIndices.add(i);
+    } else if (isBatchGate(item)) {
+      if (compiledGate) throw Error("Study batch supports at most one gate");
+      compiledGate = item.gate.compile();
+      placeholderIndices.add(i);
     } else {
       compiled.push(item.compile());
     }
@@ -179,9 +195,13 @@ async function batch<T = Record<string, unknown>>(
   const payload: {
     statements: ReturnType<Statement["compile"]>[];
     lock_keys?: string[];
+    gate?: ReturnType<Statement["compile"]>;
   } = { statements: compiled };
   if (lockKeys.length) {
     payload.lock_keys = [...new Set(lockKeys)].sort();
+  }
+  if (compiledGate) {
+    payload.gate = compiledGate;
   }
   const { data, error } = await database().rpc("study_batch", payload);
   if (error) {
@@ -190,11 +210,11 @@ async function batch<T = Record<string, unknown>>(
     if (error.code) wrapped.code = error.code;
     throw wrapped;
   }
-  if (!lockIndices.size) return data;
+  if (!placeholderIndices.size) return data;
   const out: Result<T>[] = [];
   let dataIdx = 0;
   for (let i = 0; i < items.length; i += 1) {
-    if (lockIndices.has(i)) {
+    if (placeholderIndices.has(i)) {
       out.push({ results: [], meta: { changes: 0 }, success: true });
     } else {
       out.push(data[dataIdx++]);
