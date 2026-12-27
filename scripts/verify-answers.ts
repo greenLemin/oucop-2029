@@ -72,15 +72,15 @@ assert.ok(fieldCorrect(numericField("%", "58.1", 1), "58.1 %"));
 assert.ok(fieldCorrect(numericField("fraction", "0.75", 2), "0.75 fraction"));
 assert.ok(fieldCorrect(numericField("unitless", "1.2", 1), "1.2 unitless"));
 
-// 2b. Parse-failure fallback still applies boundary-safe alias replacement and delimiter cleanup
+// 2b. Parse-failure fallback and algebraic dosing/time singular aliases
 assert.equal(canonicalizeUnit("MME/day"), "mme/d");
-assert.equal(canonicalizeUnit("applications/day"), "applications/d");
+assert.equal(canonicalizeUnit("applications/day"), "application/d");
 assert.equal(canonicalizeUnit("mg/day PO"), "mg/d po");
-assert.equal(canonicalizeUnit("units/kg/day"), "units/kg/d");
+assert.equal(canonicalizeUnit("units/kg/day"), "unit/d/kg");
 assert.equal(canonicalizeUnit("mg IV q12 hr"), "mg iv q12 h");
 assert.equal(canonicalizeUnit("mg / day PO"), "mg/d po");
-assert.equal(canonicalizeUnit("units / kg / day"), "units/kg/d");
-assert.equal(canonicalizeUnit("applications / days"), "applications/d");
+assert.equal(canonicalizeUnit("units / kg / day"), "unit/d/kg");
+assert.equal(canonicalizeUnit("applications / days"), "application/d");
 assert.ok(fieldCorrect(numericField("MME/day", "1000", 0), "1000 MME/day"));
 assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 applications/day"));
 assert.ok(fieldCorrect(numericField("mg/day PO", "100", 0), "100 mg/day PO"));
@@ -477,17 +477,103 @@ for (const malformed of [
   "mg/()",
   "mg^",
   "mg^1.5",
+  "hr^()",
+  "hr^( )",
+  "hr^(-1",
+  "hr^(1.5)",
+  "hr^(101)",
+  "hr^(-101)",
+  "hr^(- 1)",
+  "hr^(-1))",
   "mg--hr/L",
   "-mg/L",
   "mg-",
   "mg/-hr",
   "mg-1",
   "per",
+  "per / hr",
+  "MME per",
+  "MME per / day",
   "mg / / L",
   "(".repeat(64) + "mg" + ")".repeat(64),
 ]) {
   assert.doesNotThrow(() => canonicalizeUnit(malformed), `Expected malformed unit "${malformed}" not to throw`);
   assert.ok(!fieldCorrect(weightDayField, `15 ${malformed}`), `Expected malformed unit "${malformed}" to be rejected`);
 }
+
+// 12. Parenthesized integer exponents in algebraic and fallback units
+assert.equal(canonicalizeUnit("hr^(-1)"), "1/h");
+assert.equal(canonicalizeUnit("hr^( -1 )"), "1/h");
+assert.equal(canonicalizeUnit("L*hr^(-1)"), "l/h");
+assert.equal(canonicalizeUnit("mg*hr*L^(-1)"), "h*mg/l");
+assert.equal(canonicalizeUnit("mg*hr^(2)/L"), "h^2*mg/l");
+assert.equal(canonicalizeUnit("mg*hr^(+2)/L"), "h^2*mg/l");
+assert.equal(canonicalizeUnit("MME*day^(-1)"), "mme/d");
+assert.equal(canonicalizeUnit("MME*day^( -1 )"), "mme/d");
+assert.equal(canonicalizeUnit("MME^(-1)"), "1/mme");
+
+for (const variant of ["0.125 hr^(-1)", "0.125 hr^( -1 )", "0.125 h**(-1)"]) {
+  assert.ok(fieldCorrect(rateField, variant), `Expected parenthesized exponent "${variant}" to pass for h⁻¹`);
+  assert.ok(fieldCorrect(rateAsciiField, variant), `Expected parenthesized exponent "${variant}" to pass for hr^-1`);
+}
+assert.ok(fieldCorrect(clearanceField, "2.07 L*hr^(-1)"));
+assert.ok(fieldCorrect(clearanceField, "2.07 L*hr^( -1 )"));
+assert.ok(fieldCorrect(aucField, "480 mg*hr*L^(-1)"));
+assert.ok(fieldCorrect(aumcField, "120 mg*hr^(2)/L"));
+assert.ok(fieldCorrect(weightDayField, "15 mg*(kg*day)^(-1)"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME*day^(-1)"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME*day^( -1 )"));
+
+for (const badExp of ["0.125 hr^()", "0.125 hr^(-1", "0.125 hr^(1.5)", "0.125 hr^(101)", "0.125 hr^(- 1)"]) {
+  assert.ok(!fieldCorrect(rateField, badExp), `Expected malformed parenthesized exponent "${badExp}" to fail`);
+}
+
+// 13. Unicode micro aliases and "per" phrasing in algebraic and fallback units
+assert.equal(canonicalizeUnit("µg/dose"), "mcg/dose");
+assert.equal(canonicalizeUnit("μg/dose"), "mcg/dose");
+assert.equal(canonicalizeUnit("µg/day PO"), "mcg/d po");
+assert.equal(canonicalizeUnit("µg/mme"), "mcg/mme");
+assert.equal(canonicalizeUnit("µL/patch"), "ul/patch");
+assert.equal(canonicalizeUnit("MME per day"), "mme/d");
+assert.equal(canonicalizeUnit("mL per dose"), "ml/dose");
+assert.equal(canonicalizeUnit("mg per dose"), "mg/dose");
+assert.equal(canonicalizeUnit("g per application"), "g/application");
+assert.equal(canonicalizeUnit("mg per week"), "mg/week");
+assert.equal(canonicalizeUnit("mg per day PO"), "mg/d po");
+
+assert.ok(fieldCorrect(numericField("mcg/dose", "50", 0), "50 µg/dose"));
+assert.ok(fieldCorrect(numericField("mcg/dose", "50", 0), "50 μg/dose"));
+assert.ok(fieldCorrect(numericField("mcg/day PO", "50", 0), "50 µg/day PO"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME per day"));
+assert.ok(fieldCorrect(numericField("mL/dose", "10", 0), "10 mL per dose"));
+assert.ok(fieldCorrect(numericField("mg/dose", "25", 0), "25 mg per dose"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg per week"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/wk"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/wks"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/weeks"));
+assert.ok(fieldCorrect(numericField("g/application", "2.5", 1), "2.5 g per application"));
+assert.ok(fieldCorrect(numericField("g/application", "2.5", 1), "2.5 g/applications"));
+assert.ok(fieldCorrect(numericField("FTU/application", "2", 0), "2 FTU per application"));
+assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 application/day"));
+assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 applications per day"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 MME per"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 MME per / day"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 per"));
+
+// 14. Algebraic dosing compounds (units/kg/day) and distinction between units and u
+const unitsWeightDayField = numericField("units/kg/day", "0.5", 1);
+for (const variant of [
+  "0.5 units/(kg·day)",
+  "0.5 units/day/kg",
+  "0.5 units*day^-1*kg^-1",
+  "0.5 units*day^(-1)*kg^(-1)",
+  "0.5 units per kg per day",
+  "0.5 unit/kg/day",
+  "0.5 units/(kg*day)",
+]) {
+  assert.ok(fieldCorrect(unitsWeightDayField, variant), `Expected units/kg/day variant "${variant}" to pass`);
+}
+assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 u/kg/day"), "Expected u/kg/day to remain distinct from units/kg/day");
+assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 units/kg*day"), "Expected inverted day factor to fail for units/kg/day");
 
 console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
