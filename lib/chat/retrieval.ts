@@ -137,11 +137,10 @@ function chunksAtStatement(
   return match
     ? db()
         .prepare(
-          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
-      JOIN chat_attachment_chunks c ON s.item_id=c.id
+          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE (to_tsvector('english',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('simple',?)) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY item_id, c.id LIMIT 36`,
+      WHERE (c.search @@ websearch_to_tsquery('english',?) OR c.search @@ websearch_to_tsquery('simple',?)) AND a.thread_id=? AND a.user_id=? AND c.attachment_id IN (${param})
+      ORDER BY c.id LIMIT 36`,
         )
         .bind(match, match, thread, owner, ...ids)
     : db()
@@ -705,10 +704,10 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',?)) AND thread_id=?
-            AND kind='message' ORDER BY item_id LIMIT 30`,
+              `SELECT id FROM chat_messages WHERE thread_id=? AND (search @@ websearch_to_tsquery('english',?) OR search @@ websearch_to_tsquery('simple',?))
+            ORDER BY id LIMIT 30`,
             )
-            .bind(fts, fts, thread),
+            .bind(thread, fts, fts),
         ) - 1
       : -1;
   const historySemanticIdx =

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { createGuestStudyFixture } from './fixture-guest-import.mjs';
 
 const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== 'index.js' && /\.[cm]?js$/.test(file));
 const fixture = await createGuestStudyFixture();
 const database = fixture.database;
-const worker = new Miniflare({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
+const worker = new Miniflare(convertV4MiniflareOptions({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'],
-  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService });
+  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService }));
 try {
   const courseData = JSON.parse(await readFile(new URL('../data/pharmacokinetics.json', import.meta.url), 'utf8'));
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));
@@ -307,5 +307,146 @@ try {
   assert.equal(dueWrongRow.due_at, dueT2 + day, 'wrong due drill import schedules +1d');
   assert.equal(dueWrongRow.streak, 0);
 
-  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy raw-ID migration, due-drill scheduling, legacy review fallback, and retries passed.');
+  // Review drill retry survives a published question correction between initial insert and retry,
+  // stays idempotent without overwriting the row, syncs review state, and reconciles score on read.
+  const corrUser = 'dave';
+  const corrQuestions = courseData.exams.V6.filter((q) => q.answer && !q.fields?.length && !usedDrillQuestions.has(q.id));
+  const [retryCorrQuestion, legacyCorrQuestion] = corrQuestions;
+  assert.ok(retryCorrQuestion && legacyCorrQuestion, 'need two distinct MC questions for correction regression tests');
+  const retryCorrSource = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'catalog', title: 'Quick drill', mode: 'study',
+    createdAt: now - 12_000, updatedAt: now - 11_000, deadline: null, submittedAt: now - 11_000,
+    questionIds: [retryCorrQuestion.id, legacyCorrQuestion.id],
+    answers: { [retryCorrQuestion.id]: retryCorrQuestion.answer, [legacyCorrQuestion.id]: legacyCorrQuestion.answer },
+    flags: [], checked: [retryCorrQuestion.id, legacyCorrQuestion.id], cursor: 0,
+  };
+  const retryCorrSourceRes = await request({ version: 1, records: [retryCorrSource] }, corrUser);
+  assert.equal(retryCorrSourceRes.status, 200, await retryCorrSourceRes.clone().text());
+
+  const retryCorrAnswer = wrongChoice(retryCorrQuestion);
+  const retryCorrReview = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Review drill', mode: 'study',
+    createdAt: now - 10_000, updatedAt: now - 9_000, deadline: null, submittedAt: now - 9_000,
+    questionIds: [retryCorrQuestion.id], reviewSources: [retryCorrSource.id],
+    answers: { [retryCorrQuestion.id]: retryCorrAnswer }, flags: [], checked: [retryCorrQuestion.id], cursor: 0,
+  };
+  const retryCorrTarget = await guestAttemptId(corrUser, retryCorrReview.id);
+  const retryInitialRes = await request({ version: 1, records: [retryCorrReview] }, corrUser);
+  assert.equal(retryInitialRes.status, 200, await retryInitialRes.clone().text());
+  assert.deepEqual((await retryInitialRes.json()).acknowledgedIds, [retryCorrReview.id]);
+  const retryBeforeRow = await database.prepare(`SELECT score,revision,review_synced,state FROM finals_attempts WHERE id=?`)
+    .bind(retryCorrTarget).first();
+  assert.equal(retryBeforeRow.score, 0);
+  assert.equal(retryBeforeRow.revision, 0);
+  assert.equal(retryBeforeRow.review_synced, 2);
+
+  const retryCorrectionId = crypto.randomUUID();
+  await database.prepare(`INSERT INTO finals_question_corrections
+    (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+    VALUES (?,'pharmacokinetics',?,?,'original',NULL,?,?, '[]',?)`)
+    .bind(
+      retryCorrectionId,
+      corrUser,
+      retryCorrQuestion.id,
+      JSON.stringify({ answer: retryCorrQuestion.answer, rationale: retryCorrQuestion.rationale, sources: retryCorrQuestion.sources }),
+      JSON.stringify({ answer: retryCorrAnswer, rationale: 'Corrected rationale for retry test', sources: [{ documentId: 'doc-corr', page: 9, label: 'Corrected slide 9' }] }),
+      now,
+    ).run();
+
+  const retryAfterCorrRes = await request({ version: 1, records: [retryCorrReview] }, corrUser);
+  assert.equal(retryAfterCorrRes.status, 200, await retryAfterCorrRes.clone().text());
+  assert.deepEqual((await retryAfterCorrRes.json()).acknowledgedIds, [retryCorrReview.id],
+    'review drill retry must be acknowledged after a correction mutates snapshot answer/rationale/sources');
+  const retryAfterRow = await database.prepare(`SELECT score,revision,review_synced,state FROM finals_attempts WHERE id=?`)
+    .bind(retryCorrTarget).first();
+  assert.equal(retryAfterRow.revision, 0, 'retry must keep INSERT ON CONFLICT DO NOTHING and not overwrite existing row');
+  assert.equal(retryAfterRow.state, retryBeforeRow.state);
+
+  await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=review', { headers: headers(corrUser) });
+  assert.equal((await database.prepare(`SELECT review_synced FROM finals_attempts WHERE id=?`).bind(retryCorrTarget).first()).review_synced, 1);
+  const syncedCorrReviewState = await database.prepare(`SELECT missed,attempt_id FROM finals_review_state
+    WHERE user_id=? AND course='pharmacokinetics' AND question_id=?`).bind(corrUser, retryCorrQuestion.id).first();
+  assert.equal(syncedCorrReviewState.attempt_id, retryCorrTarget);
+  assert.equal(syncedCorrReviewState.missed, 0, 'review state must reflect the active question correction');
+
+  const reconciledRes = await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + retryCorrTarget,
+    { headers: headers(corrUser) });
+  assert.equal(reconciledRes.status, 200);
+  const reconciledAttempt = await reconciledRes.json();
+  assert.equal(reconciledAttempt.score, 1, 'attempt read must reconcile score with active correction');
+  const reconciledRow = await database.prepare(`SELECT score,revision,state FROM finals_attempts WHERE id=?`).bind(retryCorrTarget).first();
+  assert.equal(reconciledRow.score, 1);
+  assert.equal(reconciledRow.revision, 1);
+  assert.equal(JSON.parse(reconciledRow.state).gradingRevisions[retryCorrQuestion.id], retryCorrectionId);
+
+  // Retrying again after reconcileScore incremented revision and wrote gradingRevisions must still succeed.
+  const retryAfterReconcileRes = await request({ version: 1, records: [retryCorrReview] }, corrUser);
+  assert.equal(retryAfterReconcileRes.status, 200, await retryAfterReconcileRes.clone().text());
+  assert.deepEqual((await retryAfterReconcileRes.json()).acknowledgedIds, [retryCorrReview.id]);
+
+  // Legacy raw-ID review drill migrates atomically even after a correction mutates snapshot fields.
+  const legacyCorrAnswer = wrongChoice(legacyCorrQuestion);
+  const legacyCorrReview = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Legacy corrected review drill', mode: 'study',
+    createdAt: now - 15_000, updatedAt: now - 14_000, deadline: null, submittedAt: now - 14_000,
+    questionIds: [legacyCorrQuestion.id], reviewSources: [retryCorrSource.id],
+    answers: { [legacyCorrQuestion.id]: legacyCorrAnswer }, flags: [], checked: [legacyCorrQuestion.id], cursor: 0,
+  };
+  const legacyCorrTarget = await guestAttemptId(corrUser, legacyCorrReview.id);
+  const legacyCorrRawState = {
+    ...catalogState(legacyCorrReview, [legacyCorrQuestion]),
+    snapshot: [{ ...legacyCorrQuestion, number: 1 }],
+  };
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,'pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,0,?,2)`)
+    .bind(legacyCorrReview.id, corrUser, legacyCorrReview.title, legacyCorrReview.createdAt, legacyCorrReview.updatedAt,
+      legacyCorrReview.submittedAt, JSON.stringify(legacyCorrRawState)).run();
+
+  const legacyCorrectionId = crypto.randomUUID();
+  await database.prepare(`INSERT INTO finals_question_corrections
+    (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+    VALUES (?,'pharmacokinetics',?,?,'original',NULL,?,?, '[]',?)`)
+    .bind(
+      legacyCorrectionId,
+      corrUser,
+      legacyCorrQuestion.id,
+      JSON.stringify({ answer: legacyCorrQuestion.answer, rationale: legacyCorrQuestion.rationale, sources: legacyCorrQuestion.sources }),
+      JSON.stringify({ answer: legacyCorrAnswer, rationale: 'Corrected rationale for legacy migration', sources: [{ documentId: 'doc-corr', page: 12, label: 'Corrected slide 12' }] }),
+      now,
+    ).run();
+
+  const legacyCorrRes = await request({ version: 1, records: [legacyCorrReview] }, corrUser);
+  assert.equal(legacyCorrRes.status, 200, await legacyCorrRes.clone().text());
+  assert.deepEqual((await legacyCorrRes.json()).acknowledgedIds, [legacyCorrReview.id],
+    'legacy raw-ID review drill must migrate and be acknowledged after a question correction');
+  const legacyCorrRows = await database.prepare(`SELECT id,score,revision,review_synced,state FROM finals_attempts
+    WHERE user_id=? AND course='pharmacokinetics' AND id IN (?,?)`).bind(corrUser, legacyCorrReview.id, legacyCorrTarget).all();
+  assert.equal(legacyCorrRows.results.length, 1, 'legacy review drill migration must not leave a duplicate row');
+  assert.equal(legacyCorrRows.results[0].id, legacyCorrTarget);
+  assert.equal(legacyCorrRows.results[0].score, 1, 'legacy review drill migration must atomically update score');
+  assert.equal(legacyCorrRows.results[0].revision, 1);
+  assert.equal(JSON.parse(legacyCorrRows.results[0].state).gradingRevisions[legacyCorrQuestion.id], legacyCorrectionId);
+
+  // Negative conflict tests: different user answers or altered calculation inputs must remain rejected.
+  const conflictingAnswerRes = await request({
+    version: 1,
+    records: [{ ...retryCorrReview, answers: { [retryCorrQuestion.id]: retryCorrQuestion.answer } }],
+  }, corrUser);
+  assert.equal(conflictingAnswerRes.status, 200, await conflictingAnswerRes.clone().text());
+  assert.deepEqual((await conflictingAnswerRes.json()).acknowledgedIds, [],
+    'conflicting review drill retry with different user answer must not be acknowledged');
+
+  const conflictingCalcRes = await request({
+    version: 1,
+    records: [{
+      ...calculationRecord,
+      calculations: [{ ...calculationRecord.calculations[0], inputs: { steadyConc: 20 } }],
+    }],
+  }, 'alice');
+  assert.equal(conflictingCalcRes.status, 200, await conflictingCalcRes.clone().text());
+  assert.deepEqual((await conflictingCalcRes.json()).acknowledgedIds, [],
+    'conflicting calculation drill retry with altered inputs must not be acknowledged');
+
+  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy raw-ID migration, due-drill scheduling, legacy review fallback, correction-tolerant retries, and conflict rejection passed.');
 } finally { await worker.dispose(); }

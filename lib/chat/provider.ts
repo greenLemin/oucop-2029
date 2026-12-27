@@ -5,6 +5,13 @@ import {
   remainingSubrequests,
   trackedFetch,
 } from "@/lib/subrequest-budget";
+import {
+  MAX_RETRIES,
+  RETRY_MAX_MS,
+  jitteredBackoffMs,
+  readUtf8Lines,
+  waitForRetry,
+} from "../ai-transport";
 export type MediaKind = "image" | "video";
 export type MediaData = {
   mime: string;
@@ -107,10 +114,6 @@ export class ProviderError extends Error {
   }
 }
 
-const retryBaseMs = 250;
-const retryMaxMs = 2_000;
-const maxRetries = 3;
-
 // POST /chat/completions is not idempotent. A 5xx or a network failure after
 // the request was dispatched may already have generated (and billed) a
 // completion, so only 429s (rejected before dispatch) and transport failures
@@ -170,7 +173,7 @@ function retryAfterMs(response: Response) {
   if (!header) return undefined;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(retryMaxMs, Math.round(seconds * 1000));
+    return Math.min(RETRY_MAX_MS, Math.round(seconds * 1000));
   }
   return undefined;
 }
@@ -178,24 +181,7 @@ function retryAfterMs(response: Response) {
 function retryDelayMs(attempt: number, response?: Response) {
   const hinted = response ? retryAfterMs(response) : undefined;
   if (hinted !== undefined) return hinted;
-  const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
-  return Math.floor(ceiling * (0.5 + Math.random() * 0.5));
-}
-
-function waitForRetry(ms: number, signal: AbortSignal) {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  return jitteredBackoffMs(attempt);
 }
 
 async function fetchWithRetry(
@@ -212,7 +198,7 @@ async function fetchWithRetry(
       response = await trackedFetch(url, { ...buildInit(), signal });
     } catch (cause) {
       if (
-        attempt < maxRetries &&
+        attempt < MAX_RETRIES &&
         isRetryableTransportError(cause, signal) &&
         remainingSubrequests(reserve) > 0
       ) {
@@ -226,7 +212,7 @@ async function fetchWithRetry(
       return response as Response & { body: NonNullable<Response["body"]> };
     }
     if (
-      attempt < maxRetries &&
+      attempt < MAX_RETRIES &&
       isRetryableStatus(response.status) &&
       !signal.aborted &&
       remainingSubrequests(reserve) > 0
@@ -407,52 +393,25 @@ export async function* ssePackets(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
 ) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const stop = () => {
-    void reader.cancel(signal?.reason).catch(() => {});
-  };
-  signal?.addEventListener("abort", stop, { once: true });
-  let buffer = "";
   let data: string[] = [];
   let size = 0;
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const result = await reader.read();
-      signal?.throwIfAborted();
-      buffer += result.done
-        ? decoder.decode()
-        : decoder.decode(result.value, { stream: true });
-      let end: number;
-      while ((end = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, end).replace(/\r$/, "");
-        buffer = buffer.slice(end + 1);
-        if (!line && data.length) {
-          yield data.join("\n");
-          data = [];
-          size = 0;
-        } else if (line.startsWith("data:")) {
-          size += line.length;
-          if (size > 1_000_000)
-            throw new ProviderError("oversized_stream_event");
-          data.push(line.slice(5).replace(/^ /, ""));
-        }
-      }
-      if (buffer.length > 1_000_000)
+  for await (const line of readUtf8Lines(body, {
+    signal,
+    maxBufferChars: 1_000_000,
+    onMaxBufferChars: () => new ProviderError("oversized_stream_event"),
+  })) {
+    if (!line && data.length) {
+      yield data.join("\n");
+      data = [];
+      size = 0;
+    } else if (line.startsWith("data:")) {
+      size += line.length;
+      if (size > 1_000_000)
         throw new ProviderError("oversized_stream_event");
-      if (result.done) {
-        if (buffer.startsWith("data:"))
-          data.push(buffer.slice(5).replace(/^ /, ""));
-        if (data.length) yield data.join("\n");
-        break;
-      }
+      data.push(line.slice(5).replace(/^ /, ""));
     }
-  } finally {
-    signal?.removeEventListener("abort", stop);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
+  if (data.length) yield data.join("\n");
 }
 
 export type StreamCallbacks = {

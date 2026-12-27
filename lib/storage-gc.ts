@@ -27,10 +27,19 @@ export const STEP_SUBREQUEST_CAPS = {
   chatR2: 9,
 } as const;
 
+export const FINALS_R2_PREFIX = "finals/";
+export const GUEST_STEPS_R2_PREFIX = "guest-ai-steps/";
+
 export const CHAT_ATTACHMENT_R2_PREFIXES = [
   "guest-chat/",
   "private-chat/",
   "tutor-chat/",
+] as const;
+
+export const ALL_R2_GC_PREFIXES = [
+  FINALS_R2_PREFIX,
+  GUEST_STEPS_R2_PREFIX,
+  ...CHAT_ATTACHMENT_R2_PREFIXES,
 ] as const;
 
 export type StorageGcMode = "hourly" | "daily" | "full";
@@ -126,9 +135,29 @@ export type CatalogDocumentLoader = (
   courseIds: string[],
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
 
+export interface SweepExpiredAiAdmissionsParams {
+  now: number;
+  batchSize: number;
+  dryRun: boolean;
+  callsCutoffDay: string;
+}
+
+export interface SweepExpiredAiAdmissionsRpcResult {
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+  hasMore?: boolean;
+}
+
+export type SweepExpiredAiAdmissionsRpc = (
+  params: SweepExpiredAiAdmissionsParams,
+) => Promise<SweepExpiredAiAdmissionsRpcResult>;
+
 export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedStatement> {
   db: StorageGcDb<S>;
   bucket: StorageGcBucket;
+  sweepExpiredAiAdmissions: SweepExpiredAiAdmissionsRpc;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
 }
 
@@ -146,6 +175,8 @@ export interface StorageGcOptions {
 export interface StorageGcCounts {
   finalsAiAdmissions: number;
   finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
   finalsGuestStepsRows: number;
   finalsGuestStepsObjects: number;
   chatUploadSessionsAborted: number;
@@ -471,77 +502,91 @@ async function deleteR2KeysInChunks(
   return { deletedKeys, failedKeys, deletedCount: deletedKeys.size, errors };
 }
 
-export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>(
-  db: StorageGcDb<S>,
+const AI_CALLS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const aiCallsDayFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago",
+  dateStyle: "short",
+});
+
+export function aiCallsCutoffDay(now: number): string {
+  return aiCallsDayFormat.format(new Date(now - AI_CALLS_RETENTION_MS));
+}
+
+export async function sweepExpiredAiAdmissions(
+  sweepRpc: SweepExpiredAiAdmissionsRpc,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-): Promise<{ finalsAiAdmissions: number; finalsAiActive: number }> {
-  const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+): Promise<{
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+}> {
+  const callsCutoffDay = aiCallsCutoffDay(now);
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { finalsAiAdmissions: 0, finalsAiActive: 0 };
-    const [admissions, active] = await db.batch<{ count: number | string }>([
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_admissions WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_active WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-    ]);
+    if (!budget.tryConsume(1)) {
+      return {
+        finalsAiAdmissions: 0,
+        finalsAiActive: 0,
+        finalsAiRateCounters: 0,
+        finalsAiCalls: 0,
+      };
+    }
+    const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+    const result = await sweepRpc({
+      now,
+      batchSize: maxRows,
+      dryRun: true,
+      callsCutoffDay,
+    });
     return {
-      finalsAiAdmissions: Number(admissions?.results[0]?.count ?? 0),
-      finalsAiActive: Number(active?.results[0]?.count ?? 0),
+      finalsAiAdmissions: Number(result.finalsAiAdmissions ?? 0),
+      finalsAiActive: Number(result.finalsAiActive ?? 0),
+      finalsAiRateCounters: Number(result.finalsAiRateCounters ?? 0),
+      finalsAiCalls: Number(result.finalsAiCalls ?? 0),
     };
   }
 
   let finalsAiAdmissions = 0;
   let finalsAiActive = 0;
-  let moreAdmissions = true;
-  let moreActive = true;
+  let finalsAiRateCounters = 0;
+  let finalsAiCalls = 0;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreAdmissions || moreActive); batchIndex++) {
+  for (let batchIndex = 0; batchIndex < limits.maxDbBatches; batchIndex++) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const statements: S[] = [];
-    const order: Array<"admissions" | "active"> = [];
-    if (moreAdmissions) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_admissions WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_admissions WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("admissions");
-    }
-    if (moreActive) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_active WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_active WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("active");
-    }
-    const results = await db.batch(statements);
-    for (let i = 0; i < order.length; i++) {
-      const changes = Number(results[i]?.meta.changes ?? 0);
-      if (order[i] === "admissions") {
-        finalsAiAdmissions += changes;
-        if (changes < limits.dbBatchSize) moreAdmissions = false;
-      } else {
-        finalsAiActive += changes;
-        if (changes < limits.dbBatchSize) moreActive = false;
-      }
-    }
+    const result = await sweepRpc({
+      now,
+      batchSize: limits.dbBatchSize,
+      dryRun: false,
+      callsCutoffDay,
+    });
+    const admissions = Number(result.finalsAiAdmissions ?? 0);
+    const active = Number(result.finalsAiActive ?? 0);
+    const rateCounters = Number(result.finalsAiRateCounters ?? 0);
+    const calls = Number(result.finalsAiCalls ?? 0);
+    finalsAiAdmissions += admissions;
+    finalsAiActive += active;
+    finalsAiRateCounters += rateCounters;
+    finalsAiCalls += calls;
+
+    const hasMore =
+      typeof result.hasMore === "boolean"
+        ? result.hasMore
+        : admissions >= limits.dbBatchSize ||
+          active >= limits.dbBatchSize ||
+          rateCounters >= limits.dbBatchSize ||
+          calls >= limits.dbBatchSize;
+    if (!hasMore) break;
   }
 
-  return { finalsAiAdmissions, finalsAiActive };
+  return {
+    finalsAiAdmissions,
+    finalsAiActive,
+    finalsAiRateCounters,
+    finalsAiCalls,
+  };
 }
 
 type ExpiredGuestStepRow = {
@@ -778,34 +823,61 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       .all<AbandonedUploadSessionRow>();
     abandonedCount = candidates.length;
     if (candidates.length && budget.tryConsume(1)) {
-      const candidateById = new Map(candidates.map((row) => [row.attachment_id, row]));
-      const ids = candidates.map((row) => row.attachment_id);
       const token = crypto.randomUUID();
-      const locked = await db
-        .prepare(
-          `UPDATE chat_upload_sessions
-           SET state = 'deleting', lease_token = ?, lease_at = ?
-           WHERE attachment_id IN (${ids.map(() => "?").join(", ")})
-             AND (
-               (state = 'open' AND created_at < ?)
-               OR (state IN ('part', 'completing', 'deleting') AND (lease_at IS NULL OR lease_at < ?) AND created_at < ?)
-             )
-           RETURNING attachment_id`,
-        )
-        .bind(token, now, ...ids, cutoff, cutoff, cutoff)
-        .all<{ attachment_id: string }>();
-      const lockedRows = locked.results
-        .map((row) => candidateById.get(row.attachment_id))
-        .filter((row): row is AbandonedUploadSessionRow => Boolean(row));
+      const claimedTokens = candidates.map((row) => {
+        const objectKey = abortObjectKey(row);
+        return !row.object_key && objectKey
+          ? encodeUploadLeaseToken(token, objectKey)
+          : token;
+      });
+      const claimStatements = candidates.map((row, index) =>
+        db
+          .prepare(
+            `UPDATE chat_upload_sessions
+             SET state = 'deleting', lease_token = ?, lease_at = ?
+             WHERE attachment_id = ?
+               AND (
+                 (state = 'open' AND created_at < ?)
+                 OR (state IN ('part', 'completing', 'deleting') AND (lease_at IS NULL OR lease_at < ?) AND created_at < ?)
+               )
+             RETURNING attachment_id`,
+          )
+          .bind(
+            claimedTokens[index],
+            now,
+            row.attachment_id,
+            cutoff,
+            cutoff,
+            cutoff,
+          ),
+      );
+      const lockedResults = await db.batch<{ attachment_id: string }>(claimStatements);
+      const lockedRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
+      for (let index = 0; index < candidates.length; index++) {
+        const row = candidates[index];
+        const result = lockedResults[index];
+        if (!row || !result?.results?.length) continue;
+        lockedRows.push({ row, leaseToken: claimedTokens[index] ?? token });
+      }
 
-      const readyRows: AbandonedUploadSessionRow[] = [];
-      const failedRows: AbandonedUploadSessionRow[] = [];
+      const readyRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
+      const failedRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
       const objectKeysToDelete: string[] = [];
-      for (const row of lockedRows) {
+      for (const entry of lockedRows) {
+        const { row } = entry;
         const objectKey = abortObjectKey(row);
         if (objectKey && row.upload_id) {
           if (!budget.tryConsume(1)) {
-            failedRows.push(row);
+            failedRows.push(entry);
             continue;
           }
           try {
@@ -817,11 +889,11 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
               attachmentId: row.attachment_id,
               name: error instanceof Error ? error.name : "Unknown",
             });
-            failedRows.push(row);
+            failedRows.push(entry);
             continue;
           }
         }
-        readyRows.push(row);
+        readyRows.push(entry);
         if (row.object_key && row.attachment_status === "uploading") {
           objectKeysToDelete.push(row.object_key);
         }
@@ -849,88 +921,75 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       }
 
       const successfulRows = readyRows.filter(
-        (row) =>
+        ({ row }) =>
           !(row.object_key && row.attachment_status === "uploading") ||
           (row.object_key !== null && deletedObjectKeys.has(row.object_key)),
       );
-      for (const row of readyRows) {
-        if (!successfulRows.includes(row)) failedRows.push(row);
+      for (const entry of readyRows) {
+        if (!successfulRows.includes(entry)) failedRows.push(entry);
       }
 
-      if ((successfulRows.length || failedRows.length) && budget.tryConsume(1)) {
-        const statements: S[] = [];
-        const resultsOrder: Array<{
-          kind: "parts" | "session" | "attachment" | "restore" | "dependent";
-          row: AbandonedUploadSessionRow;
-        }> = [];
-        for (const row of successfulRows) {
-          statements.push(
-            db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "parts", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?")
-              .bind(row.attachment_id, token),
-          );
-          resultsOrder.push({ kind: "session", row });
-          statements.push(
-            db
-              .prepare(
-                "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?",
-              )
-              .bind(row.attachment_id, cutoff),
-          );
-          resultsOrder.push({ kind: "attachment", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
-              .bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "dependent", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
-              .bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "dependent", row });
+      const statements: S[] = [];
+      const resultsOrder: Array<{
+        kind: "parts" | "session" | "attachment" | "restore" | "dependent";
+        row: AbandonedUploadSessionRow;
+      }> = [];
+      for (const { row, leaseToken } of successfulRows) {
+        statements.push(
+          db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "parts", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?")
+            .bind(row.attachment_id, leaseToken),
+        );
+        resultsOrder.push({ kind: "session", row });
+        statements.push(
+          db
+            .prepare(
+              "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?",
+            )
+            .bind(row.attachment_id, cutoff),
+        );
+        resultsOrder.push({ kind: "attachment", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+            .bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "dependent", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
+            .bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "dependent", row });
+      }
+      for (const { row, leaseToken } of failedRows) {
+        const objectKey = abortObjectKey(row);
+        if (!row.object_key && objectKey) {
+          // Claimed deleting row already stores encodeUploadLeaseToken(token, objectKey) and lease_at = now.
+          continue;
         }
-        for (const row of failedRows) {
-          const objectKey = abortObjectKey(row);
-          if (!row.object_key && objectKey) {
-            statements.push(
-              db
-                .prepare(
-                  "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND lease_token = ?",
-                )
-                .bind(
-                  encodeUploadLeaseToken(token, objectKey),
-                  now,
-                  row.attachment_id,
-                  token,
-                ),
-            );
-          } else {
-            statements.push(
-              db
-                .prepare(
-                  "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
-                )
-                .bind(row.attachment_id, token),
-            );
-          }
-          resultsOrder.push({ kind: "restore", row });
-        }
-        if (statements.length) {
-          const results = await db.batch(statements);
-          for (let index = 0; index < results.length; index++) {
-            const order = resultsOrder[index];
-            if (!order) continue;
-            const changes = Number(results[index]?.meta.changes ?? 0);
-            if (order.kind === "parts") partsDeleted += changes;
-            else if (order.kind === "session") sessionsDeleted += changes;
-            else if (order.kind === "attachment") attachmentsDeleted += changes;
-          }
+        statements.push(
+          db
+            .prepare(
+              "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
+            )
+            .bind(row.attachment_id, leaseToken),
+        );
+        resultsOrder.push({ kind: "restore", row });
+      }
+      if (statements.length && budget.tryConsume(1)) {
+        const results = await db.batch(statements);
+        for (let index = 0; index < results.length; index++) {
+          const order = resultsOrder[index];
+          if (!order) continue;
+          const changes = Number(results[index]?.meta.changes ?? 0);
+          if (order.kind === "parts") partsDeleted += changes;
+          else if (order.kind === "session") sessionsDeleted += changes;
+          else if (order.kind === "attachment") attachmentsDeleted += changes;
         }
       }
     }
@@ -1131,19 +1190,216 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
   return { snapshotsDeleted, proposalsDeleted };
 }
 
-export interface ReconcileFinalsOptions {
+export interface StorageGcCursorRow {
+  prefix: string;
+  cursor: string | null;
+  updated_at: number;
+  last_completed_at: number | null;
+  pages_scanned: number;
+}
+
+export interface StorageGcCursorUpdate {
+  prefix: string;
+  cursor: string | null;
+  completed: boolean;
+  pagesDelta: number;
+  reset?: boolean;
+}
+
+export interface R2CursorContext {
+  cursors: ReadonlyMap<string, StorageGcCursorRow>;
+  pendingUpdates: Map<string, StorageGcCursorUpdate>;
+}
+
+export function isInvalidCursorError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return (
+      typeof error === "string" &&
+      /cursor|invalidargument|continuation.?token|expired.?token/i.test(error)
+    );
+  }
+  const record = error as { name?: unknown; message?: unknown; code?: unknown };
+  const text = [record.name, record.code, record.message]
+    .filter((part): part is string => typeof part === "string" && part.length > 0)
+    .join(" ");
+  return /cursor|invalidargument|continuation.?token|expired.?token/i.test(text);
+}
+
+export async function loadStorageGcCursors<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  prefixes: readonly string[],
+  budget: StorageGcBudget,
+  logger?: StorageGcLogger,
+): Promise<Map<string, StorageGcCursorRow>> {
+  const map = new Map<string, StorageGcCursorRow>();
+  if (!prefixes.length || budget.remaining <= 0 || !budget.tryConsume(1)) {
+    return map;
+  }
+  try {
+    const placeholders = prefixes.map(() => "?").join(", ");
+    const { results } = await db
+      .prepare(
+        `SELECT prefix, cursor, updated_at, last_completed_at, pages_scanned FROM storage_gc_cursors WHERE prefix IN (${placeholders})`,
+      )
+      .bind(...prefixes)
+      .all<{
+        prefix: string;
+        cursor: string | null;
+        updated_at: number | string;
+        last_completed_at: number | string | null;
+        pages_scanned: number | string;
+      }>();
+    for (const row of results) {
+      if (typeof row.prefix !== "string" || !row.prefix) continue;
+      map.set(row.prefix, {
+        prefix: row.prefix,
+        cursor: typeof row.cursor === "string" && row.cursor.length > 0 ? row.cursor : null,
+        updated_at: Number(row.updated_at ?? 0),
+        last_completed_at:
+          row.last_completed_at == null ? null : Number(row.last_completed_at),
+        pages_scanned: Number(row.pages_scanned ?? 0),
+      });
+    }
+  } catch (error) {
+    logger?.warn("storage_gc_cursor_load_failed", {
+      prefixes: [...prefixes],
+      name: error instanceof Error ? error.name : "Unknown",
+    });
+  }
+  return map;
+}
+
+export async function persistStorageGcCursors<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  updates: ReadonlyMap<string, StorageGcCursorUpdate>,
+  now: number,
+  dryRun: boolean,
+  budget: StorageGcBudget,
+  logger?: StorageGcLogger,
+): Promise<boolean> {
+  if (dryRun || updates.size === 0) return true;
+  if (budget.remaining <= 0 || !budget.tryConsume(1)) return false;
+  const statements: S[] = [];
+  for (const update of updates.values()) {
+    if (update.completed) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned)
+             VALUES (?, NULL, ?, ?, ?)
+             ON CONFLICT (prefix) DO UPDATE SET
+               cursor = NULL,
+               updated_at = EXCLUDED.updated_at,
+               last_completed_at = EXCLUDED.last_completed_at,
+               pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned`,
+          )
+          .bind(update.prefix, now, now, update.pagesDelta),
+      );
+    } else if (update.cursor !== null) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned)
+             VALUES (?, ?, ?, NULL, ?)
+             ON CONFLICT (prefix) DO UPDATE SET
+               cursor = EXCLUDED.cursor,
+               updated_at = EXCLUDED.updated_at,
+               pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned`,
+          )
+          .bind(update.prefix, update.cursor, now, update.pagesDelta),
+      );
+    } else if (update.reset) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned)
+             VALUES (?, NULL, ?, NULL, 0)
+             ON CONFLICT (prefix) DO UPDATE SET
+               cursor = NULL,
+               updated_at = EXCLUDED.updated_at`,
+          )
+          .bind(update.prefix, now),
+      );
+    }
+  }
+  if (!statements.length) return true;
+  try {
+    await db.batch(statements);
+    return true;
+  } catch (error) {
+    logger?.warn("storage_gc_cursor_save_failed", {
+      prefixes: [...updates.keys()],
+      name: error instanceof Error ? error.name : "Unknown",
+    });
+    return false;
+  }
+}
+
+export function orderedChatPrefixes(
+  cursors: ReadonlyMap<string, StorageGcCursorRow>,
+  now: number,
+): string[] {
+  const count = CHAT_ATTACHMENT_R2_PREFIXES.length;
+  const dayOffset = Math.floor(Math.max(0, now) / 86_400_000) % count;
+  const rotated = CHAT_ATTACHMENT_R2_PREFIXES.map(
+    (_, idx) => CHAT_ATTACHMENT_R2_PREFIXES[(idx + dayOffset) % count],
+  );
+  return rotated
+    .map((prefix, rotatedIndex) => ({
+      prefix,
+      updatedAt: cursors.get(prefix)?.updated_at ?? 0,
+      rotatedIndex,
+    }))
+    .sort((a, b) => a.updatedAt - b.updatedAt || a.rotatedIndex - b.rotatedIndex)
+    .map((entry) => entry.prefix);
+}
+
+async function listR2PageWithCursorRecovery(
+  bucket: StorageGcBucket,
+  listOptions: Omit<StorageGcR2ListOptions, "cursor">,
+  prefix: string,
+  cursor: string | undefined,
+  didResetCursor: boolean,
+  budget: StorageGcBudget,
+  logger?: StorageGcLogger,
+): Promise<{ listed: R2Objects | null; cursorReset: boolean }> {
+  if (budget.remaining <= 0 || !budget.tryConsume(1)) {
+    return { listed: null, cursorReset: false };
+  }
+  try {
+    const listed = await bucket.list({
+      ...listOptions,
+      ...(cursor ? { cursor } : {}),
+    });
+    return { listed, cursorReset: false };
+  } catch (error) {
+    if (cursor && !didResetCursor && isInvalidCursorError(error)) {
+      logger?.warn("storage_gc_r2_cursor_reset", {
+        prefix,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+      return { listed: null, cursorReset: true };
+    }
+    throw error;
+  }
+}
+
+export interface ReconcileFinalsOptions<S extends StudyPreparedStatement = StudyPreparedStatement> {
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
   catalog?: ActiveFinalsCatalogSource;
+  db?: StorageGcDb<S>;
+  now?: number;
+  cursorContext?: R2CursorContext;
 }
 
-export async function reconcileFinalsR2(
+export async function reconcileFinalsR2<S extends StudyPreparedStatement = StudyPreparedStatement>(
   bucket: StorageGcBucket,
   dryRun: boolean,
   limits: StorageGcLimits,
   logger: StorageGcLogger,
-  options?: ReconcileFinalsOptions,
+  options?: ReconcileFinalsOptions<S>,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
 ): Promise<{ deleted: number; skippedReason?: string; errors?: number }> {
   let allowlist: Set<string>;
@@ -1196,61 +1452,137 @@ export async function reconcileFinalsR2(
     return { deleted: 0, skippedReason: "empty_allowlist" };
   }
 
+  const standaloneDb = !options?.cursorContext ? options?.db : undefined;
+  const cursors = options?.cursorContext
+    ? options.cursorContext.cursors
+    : standaloneDb
+      ? await loadStorageGcCursors(standaloneDb, [FINALS_R2_PREFIX], budget, logger)
+      : new Map<string, StorageGcCursorRow>();
+  const pendingUpdates =
+    options?.cursorContext?.pendingUpdates ?? new Map<string, StorageGcCursorUpdate>();
+  const workBudget =
+    standaloneDb && !dryRun && budget.remaining >= 2
+      ? budget.fork(budget.remaining - 1)
+      : budget;
+
   let deleted = 0;
   let errors = 0;
-  let cursor: string | undefined;
+  let cursor = cursors.get(FINALS_R2_PREFIX)?.cursor ?? undefined;
+  let didResetCursor = false;
+  let pagesScanned = 0;
 
-  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
-    if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const listed = await bucket.list({
-      prefix: "finals/",
-      limit: limits.r2ListPageSize,
-      ...(cursor ? { cursor } : {}),
-    });
+  try {
+    for (
+      let pageIndex = 0;
+      pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+    ) {
+      const { listed, cursorReset } = await listR2PageWithCursorRecovery(
+        bucket,
+        {
+          prefix: FINALS_R2_PREFIX,
+          limit: limits.r2ListPageSize,
+        },
+        FINALS_R2_PREFIX,
+        cursor,
+        didResetCursor,
+        workBudget,
+        logger,
+      );
+      if (cursorReset) {
+        didResetCursor = true;
+        cursor = undefined;
+        pendingUpdates.set(FINALS_R2_PREFIX, {
+          prefix: FINALS_R2_PREFIX,
+          cursor: null,
+          completed: false,
+          pagesDelta: pagesScanned,
+          reset: true,
+        });
+        continue;
+      }
+      if (!listed) break;
+      pageIndex += 1;
 
-    const staleKeys: string[] = [];
-    for (const object of listed.objects) {
-      if (deleted + staleKeys.length >= limits.maxR2Deletes) break;
-      if (!object.key.startsWith("finals/")) continue;
-      // Corpus snapshots are content-addressed and may be written just before
-      // replace_corpus commits the new courses.revision. Never delete any
-      // corpus-*.json without a provably stale/retired artifact rule.
-      if (isCorpusSnapshotKey(object.key)) continue;
-      if (snapshots.has(object.key) || allowlist.has(object.key)) continue;
-      let protectedCourse = false;
-      for (const prefix of protectedPrefixes) {
-        if (object.key.startsWith(prefix)) {
-          protectedCourse = true;
+      const staleKeys: string[] = [];
+      let hitDeleteCap = false;
+      for (const object of listed.objects) {
+        if (!object.key.startsWith(FINALS_R2_PREFIX)) continue;
+        // Corpus snapshots are content-addressed and may be written just before
+        // replace_corpus commits the new courses.revision. Never delete any
+        // corpus-*.json without a provably stale/retired artifact rule.
+        if (isCorpusSnapshotKey(object.key)) continue;
+        if (snapshots.has(object.key) || allowlist.has(object.key)) continue;
+        let protectedCourse = false;
+        for (const prefix of protectedPrefixes) {
+          if (object.key.startsWith(prefix)) {
+            protectedCourse = true;
+            break;
+          }
+        }
+        if (protectedCourse) continue;
+        if (deleted + staleKeys.length >= limits.maxR2Deletes) {
+          hitDeleteCap = true;
           break;
         }
+        staleKeys.push(object.key);
       }
-      if (protectedCourse) continue;
-      staleKeys.push(object.key);
-    }
 
-    if (staleKeys.length) {
-      if (dryRun) {
-        deleted += staleKeys.length;
-      } else {
-        const outcome = await deleteR2KeysInChunks(
-          bucket,
-          staleKeys,
-          limits.r2DeleteChunkSize,
-          budget,
-          (chunk, error) => {
-            logger.warn("storage_gc_finals_r2_delete_failed", {
-              keys: chunk,
-              name: error instanceof Error ? error.name : "Unknown",
-            });
-          },
-        );
-        deleted += outcome.deletedCount;
-        errors += outcome.errors;
+      let deleteComplete = true;
+      if (staleKeys.length) {
+        if (dryRun) {
+          deleted += staleKeys.length;
+        } else {
+          const outcome = await deleteR2KeysInChunks(
+            bucket,
+            staleKeys,
+            limits.r2DeleteChunkSize,
+            workBudget,
+            (chunk, error) => {
+              logger.warn("storage_gc_finals_r2_delete_failed", {
+                keys: chunk,
+                name: error instanceof Error ? error.name : "Unknown",
+              });
+            },
+          );
+          deleted += outcome.deletedCount;
+          errors += outcome.errors;
+          if (outcome.deletedCount < staleKeys.length || outcome.errors > 0) {
+            deleteComplete = false;
+          }
+        }
       }
-    }
 
-    if (!listed.truncated || !listed.cursor) break;
-    cursor = listed.cursor;
+      if (hitDeleteCap || !deleteComplete) break;
+
+      pagesScanned += 1;
+      if (!listed.truncated || !listed.cursor) {
+        pendingUpdates.set(FINALS_R2_PREFIX, {
+          prefix: FINALS_R2_PREFIX,
+          cursor: null,
+          completed: true,
+          pagesDelta: pagesScanned,
+        });
+        break;
+      }
+      cursor = listed.cursor;
+      pendingUpdates.set(FINALS_R2_PREFIX, {
+        prefix: FINALS_R2_PREFIX,
+        cursor,
+        completed: false,
+        pagesDelta: pagesScanned,
+      });
+    }
+  } finally {
+    if (standaloneDb && !dryRun && pendingUpdates.size > 0) {
+      await persistStorageGcCursors(
+        standaloneDb,
+        pendingUpdates,
+        options?.now ?? Date.now(),
+        dryRun,
+        budget,
+        logger,
+      );
+    }
   }
 
   return { deleted, ...(errors ? { errors } : {}) };
@@ -1264,88 +1596,158 @@ export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
   logger?: StorageGcLogger,
+  cursorContext?: R2CursorContext,
 ): Promise<{ deleted: number; errors?: number }> {
+  const cursors = cursorContext
+    ? cursorContext.cursors
+    : await loadStorageGcCursors(db, [GUEST_STEPS_R2_PREFIX], budget, logger);
+  const pendingUpdates =
+    cursorContext?.pendingUpdates ?? new Map<string, StorageGcCursorUpdate>();
+  const workBudget =
+    !cursorContext && !dryRun && budget.remaining >= 2
+      ? budget.fork(budget.remaining - 1)
+      : budget;
+
   let deleted = 0;
   let errors = 0;
-  let cursor: string | undefined;
+  let cursor = cursors.get(GUEST_STEPS_R2_PREFIX)?.cursor ?? undefined;
+  let didResetCursor = false;
+  let pagesScanned = 0;
   const queryChunkSize = Math.max(
     1,
     Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
   );
 
-  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
-    if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const listed = await bucket.list({
-      prefix: "guest-ai-steps/",
-      limit: limits.r2ListPageSize,
-      include: ["customMetadata"],
-      ...(cursor ? { cursor } : {}),
-    });
+  try {
+    for (
+      let pageIndex = 0;
+      pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+    ) {
+      const { listed, cursorReset } = await listR2PageWithCursorRecovery(
+        bucket,
+        {
+          prefix: GUEST_STEPS_R2_PREFIX,
+          limit: limits.r2ListPageSize,
+          include: ["customMetadata"],
+        },
+        GUEST_STEPS_R2_PREFIX,
+        cursor,
+        didResetCursor,
+        workBudget,
+        logger,
+      );
+      if (cursorReset) {
+        didResetCursor = true;
+        cursor = undefined;
+        pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
+          prefix: GUEST_STEPS_R2_PREFIX,
+          cursor: null,
+          completed: false,
+          pagesDelta: pagesScanned,
+          reset: true,
+        });
+        continue;
+      }
+      if (!listed) break;
+      pageIndex += 1;
 
-    const expiredCandidates: string[] = [];
-    for (const object of listed.objects) {
-      if (!object.key.startsWith("guest-ai-steps/")) continue;
-      const rawExpiresAt = object.customMetadata?.expiresAt;
-      if (!rawExpiresAt) continue;
-      const expiresAt = Number(rawExpiresAt);
-      if (!Number.isFinite(expiresAt) || expiresAt > now) continue;
-      expiredCandidates.push(object.key);
-    }
+      const expiredCandidates: string[] = [];
+      for (const object of listed.objects) {
+        if (!object.key.startsWith(GUEST_STEPS_R2_PREFIX)) continue;
+        const rawExpiresAt = object.customMetadata?.expiresAt;
+        if (!rawExpiresAt) continue;
+        const expiresAt = Number(rawExpiresAt);
+        if (!Number.isFinite(expiresAt) || expiresAt > now) continue;
+        expiredCandidates.push(object.key);
+      }
 
-    const activeReferenced = new Set<string>();
-    const checkedKeys = new Set<string>();
-    for (let i = 0; i < expiredCandidates.length; i += queryChunkSize) {
-      const slice = expiredCandidates.slice(i, i + queryChunkSize);
-      if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-      try {
-        const placeholders = slice.map(() => "?").join(", ");
-        const { results } = await db
-          .prepare(
-            `SELECT result_key FROM finals_guest_steps WHERE result_key IN (${placeholders}) AND expires_at > ?`,
-          )
-          .bind(...slice, now)
-          .all<{ result_key: string | null }>();
-        for (const row of results) {
-          if (row.result_key) activeReferenced.add(row.result_key);
+      const activeReferenced = new Set<string>();
+      const checkedKeys = new Set<string>();
+      let activeCheckComplete = true;
+      for (let i = 0; i < expiredCandidates.length; i += queryChunkSize) {
+        const slice = expiredCandidates.slice(i, i + queryChunkSize);
+        if (workBudget.remaining <= 0 || !workBudget.tryConsume(1)) {
+          activeCheckComplete = false;
+          break;
         }
-        for (const key of slice) checkedKeys.add(key);
-      } catch (error) {
-        errors += 1;
-        logger?.warn("storage_gc_guest_steps_r2_active_check_failed", {
-          name: error instanceof Error ? error.name : "Unknown",
+        try {
+          const placeholders = slice.map(() => "?").join(", ");
+          const { results } = await db
+            .prepare(
+              `SELECT result_key FROM finals_guest_steps WHERE result_key IN (${placeholders}) AND expires_at > ?`,
+            )
+            .bind(...slice, now)
+            .all<{ result_key: string | null }>();
+          for (const row of results) {
+            if (row.result_key) activeReferenced.add(row.result_key);
+          }
+          for (const key of slice) checkedKeys.add(key);
+        } catch (error) {
+          errors += 1;
+          activeCheckComplete = false;
+          logger?.warn("storage_gc_guest_steps_r2_active_check_failed", {
+            name: error instanceof Error ? error.name : "Unknown",
+          });
+          break;
+        }
+      }
+
+      const remainingDeletes = limits.maxR2Deletes - deleted;
+      const allOrphanKeys = expiredCandidates.filter(
+        (key) => checkedKeys.has(key) && !activeReferenced.has(key),
+      );
+      const hitDeleteCap = allOrphanKeys.length > remainingDeletes;
+      const orphanKeys = allOrphanKeys.slice(0, remainingDeletes);
+
+      let deleteComplete = true;
+      if (orphanKeys.length) {
+        if (dryRun) {
+          deleted += orphanKeys.length;
+        } else {
+          const outcome = await deleteR2KeysInChunks(
+            bucket,
+            orphanKeys,
+            limits.r2DeleteChunkSize,
+            workBudget,
+            (chunk, error) => {
+              logger?.warn("storage_gc_guest_steps_r2_delete_failed", {
+                keys: chunk,
+                name: error instanceof Error ? error.name : "Unknown",
+              });
+            },
+          );
+          deleted += outcome.deletedCount;
+          errors += outcome.errors;
+          if (outcome.deletedCount < orphanKeys.length || outcome.errors > 0) {
+            deleteComplete = false;
+          }
+        }
+      }
+
+      if (!activeCheckComplete || hitDeleteCap || !deleteComplete) break;
+
+      pagesScanned += 1;
+      if (!listed.truncated || !listed.cursor) {
+        pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
+          prefix: GUEST_STEPS_R2_PREFIX,
+          cursor: null,
+          completed: true,
+          pagesDelta: pagesScanned,
         });
         break;
       }
+      cursor = listed.cursor;
+      pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
+        prefix: GUEST_STEPS_R2_PREFIX,
+        cursor,
+        completed: false,
+        pagesDelta: pagesScanned,
+      });
     }
-
-    const remainingBudget = limits.maxR2Deletes - deleted;
-    const orphanKeys = expiredCandidates
-      .filter((key) => checkedKeys.has(key) && !activeReferenced.has(key))
-      .slice(0, remainingBudget);
-
-    if (orphanKeys.length) {
-      if (dryRun) {
-        deleted += orphanKeys.length;
-      } else {
-        const outcome = await deleteR2KeysInChunks(
-          bucket,
-          orphanKeys,
-          limits.r2DeleteChunkSize,
-          budget,
-          (chunk, error) => {
-            logger?.warn("storage_gc_guest_steps_r2_delete_failed", {
-              keys: chunk,
-              name: error instanceof Error ? error.name : "Unknown",
-            });
-          },
-        );
-        deleted += outcome.deletedCount;
-        errors += outcome.errors;
-      }
+  } finally {
+    if (!cursorContext && !dryRun && pendingUpdates.size > 0) {
+      await persistStorageGcCursors(db, pendingUpdates, now, dryRun, budget, logger);
     }
-
-    if (!listed.truncated || !listed.cursor) break;
-    cursor = listed.cursor;
   }
 
   return { deleted, ...(errors ? { errors } : {}) };
@@ -1360,7 +1762,18 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
   logger?: StorageGcLogger,
   graceMs = CHAT_UPLOAD_LEASE_MS,
+  cursorContext?: R2CursorContext,
 ): Promise<{ deleted: number; errors?: number }> {
+  const cursors = cursorContext
+    ? cursorContext.cursors
+    : await loadStorageGcCursors(db, CHAT_ATTACHMENT_R2_PREFIXES, budget, logger);
+  const pendingUpdates =
+    cursorContext?.pendingUpdates ?? new Map<string, StorageGcCursorUpdate>();
+  const workBudget =
+    !cursorContext && !dryRun && budget.remaining >= 2
+      ? budget.fork(budget.remaining - 1)
+      : budget;
+
   let deleted = 0;
   let errors = 0;
   const cutoff = now - graceMs;
@@ -1368,103 +1781,159 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
     1,
     Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
   );
+  const prefixes = orderedChatPrefixes(cursors, now);
 
-  for (let prefixIndex = 0; prefixIndex < CHAT_ATTACHMENT_R2_PREFIXES.length; prefixIndex++) {
-    const prefix = CHAT_ATTACHMENT_R2_PREFIXES[prefixIndex];
-    if (budget.remaining <= 0 || deleted >= limits.maxR2Deletes) break;
-    const remainingPrefixes = CHAT_ATTACHMENT_R2_PREFIXES.length - prefixIndex;
-    const prefixBudget =
-      remainingPrefixes > 1 && budget.remaining >= remainingPrefixes
-        ? budget.fork(Math.ceil(budget.remaining / remainingPrefixes))
-        : budget;
-    let cursor: string | undefined;
+  try {
+    for (let prefixIndex = 0; prefixIndex < prefixes.length; prefixIndex++) {
+      const prefix = prefixes[prefixIndex];
+      if (workBudget.remaining <= 0 || deleted >= limits.maxR2Deletes) break;
+      const remainingPrefixes = prefixes.length - prefixIndex;
+      const prefixBudget =
+        remainingPrefixes > 1 && workBudget.remaining >= remainingPrefixes
+          ? workBudget.fork(Math.ceil(workBudget.remaining / remainingPrefixes))
+          : workBudget;
+      let cursor = cursors.get(prefix)?.cursor ?? undefined;
+      let didResetCursor = false;
+      let pagesScanned = 0;
 
-    for (
-      let pageIndex = 0;
-      pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
-      pageIndex++
-    ) {
-      if (prefixBudget.remaining <= 0 || !prefixBudget.tryConsume(1)) break;
-      const listed = await bucket.list({
-        prefix,
-        limit: limits.r2ListPageSize,
-        ...(cursor ? { cursor } : {}),
-      });
-
-      const candidates: string[] = [];
-      for (const object of listed.objects) {
-        if (!object.key.startsWith(prefix)) continue;
-        if (!(object.uploaded instanceof Date)) continue;
-        const uploadedMs = object.uploaded.getTime();
-        if (!Number.isFinite(uploadedMs) || uploadedMs >= cutoff) continue;
-        candidates.push(object.key);
-      }
-
-      const activeReferenced = new Set<string>();
-      const checkedKeys = new Set<string>();
-      for (let i = 0; i < candidates.length; i += queryChunkSize) {
-        const slice = candidates.slice(i, i + queryChunkSize);
-        if (prefixBudget.remaining <= 0 || !prefixBudget.tryConsume(1)) break;
-        try {
-          const placeholders = slice.map(() => "?").join(", ");
-          const [attachments, shards] = await db.batch<{ object_key: string | null }>([
-            db
-              .prepare(
-                `SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`,
-              )
-              .bind(...slice),
-            db
-              .prepare(
-                `SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`,
-              )
-              .bind(...slice),
-          ]);
-          for (const row of attachments?.results ?? []) {
-            if (row.object_key) activeReferenced.add(row.object_key);
-          }
-          for (const row of shards?.results ?? []) {
-            if (row.object_key) activeReferenced.add(row.object_key);
-          }
-          for (const key of slice) checkedKeys.add(key);
-        } catch (error) {
-          errors += 1;
-          logger?.warn("storage_gc_chat_attachments_r2_active_check_failed", {
+      for (
+        let pageIndex = 0;
+        pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+      ) {
+        const { listed, cursorReset } = await listR2PageWithCursorRecovery(
+          bucket,
+          {
             prefix,
-            name: error instanceof Error ? error.name : "Unknown",
+            limit: limits.r2ListPageSize,
+          },
+          prefix,
+          cursor,
+          didResetCursor,
+          prefixBudget,
+          logger,
+        );
+        if (cursorReset) {
+          didResetCursor = true;
+          cursor = undefined;
+          pendingUpdates.set(prefix, {
+            prefix,
+            cursor: null,
+            completed: false,
+            pagesDelta: pagesScanned,
+            reset: true,
+          });
+          continue;
+        }
+        if (!listed) break;
+        pageIndex += 1;
+
+        const candidates: string[] = [];
+        for (const object of listed.objects) {
+          if (!object.key.startsWith(prefix)) continue;
+          if (!(object.uploaded instanceof Date)) continue;
+          const uploadedMs = object.uploaded.getTime();
+          if (!Number.isFinite(uploadedMs) || uploadedMs >= cutoff) continue;
+          candidates.push(object.key);
+        }
+
+        const activeReferenced = new Set<string>();
+        const checkedKeys = new Set<string>();
+        let activeCheckComplete = true;
+        for (let i = 0; i < candidates.length; i += queryChunkSize) {
+          const slice = candidates.slice(i, i + queryChunkSize);
+          if (prefixBudget.remaining <= 0 || !prefixBudget.tryConsume(1)) {
+            activeCheckComplete = false;
+            break;
+          }
+          try {
+            const placeholders = slice.map(() => "?").join(", ");
+            const [attachments, shards] = await db.batch<{ object_key: string | null }>([
+              db
+                .prepare(
+                  `SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`,
+                )
+                .bind(...slice),
+              db
+                .prepare(
+                  `SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`,
+                )
+                .bind(...slice),
+            ]);
+            for (const row of attachments?.results ?? []) {
+              if (row.object_key) activeReferenced.add(row.object_key);
+            }
+            for (const row of shards?.results ?? []) {
+              if (row.object_key) activeReferenced.add(row.object_key);
+            }
+            for (const key of slice) checkedKeys.add(key);
+          } catch (error) {
+            errors += 1;
+            activeCheckComplete = false;
+            logger?.warn("storage_gc_chat_attachments_r2_active_check_failed", {
+              prefix,
+              name: error instanceof Error ? error.name : "Unknown",
+            });
+            break;
+          }
+        }
+
+        const remainingDeletes = limits.maxR2Deletes - deleted;
+        const allOrphanKeys = candidates.filter(
+          (key) => checkedKeys.has(key) && !activeReferenced.has(key),
+        );
+        const hitDeleteCap = allOrphanKeys.length > remainingDeletes;
+        const orphanKeys = allOrphanKeys.slice(0, remainingDeletes);
+
+        let deleteComplete = true;
+        if (orphanKeys.length) {
+          if (dryRun) {
+            deleted += orphanKeys.length;
+          } else {
+            const outcome = await deleteR2KeysInChunks(
+              bucket,
+              orphanKeys,
+              limits.r2DeleteChunkSize,
+              prefixBudget,
+              (chunk, error) => {
+                logger?.warn("storage_gc_chat_attachments_r2_delete_failed", {
+                  prefix,
+                  keys: chunk,
+                  name: error instanceof Error ? error.name : "Unknown",
+                });
+              },
+            );
+            deleted += outcome.deletedCount;
+            errors += outcome.errors;
+            if (outcome.deletedCount < orphanKeys.length || outcome.errors > 0) {
+              deleteComplete = false;
+            }
+          }
+        }
+
+        if (!activeCheckComplete || hitDeleteCap || !deleteComplete) break;
+
+        pagesScanned += 1;
+        if (!listed.truncated || !listed.cursor) {
+          pendingUpdates.set(prefix, {
+            prefix,
+            cursor: null,
+            completed: true,
+            pagesDelta: pagesScanned,
           });
           break;
         }
+        cursor = listed.cursor;
+        pendingUpdates.set(prefix, {
+          prefix,
+          cursor,
+          completed: false,
+          pagesDelta: pagesScanned,
+        });
       }
-
-      const remainingDeletes = limits.maxR2Deletes - deleted;
-      const orphanKeys = candidates
-        .filter((key) => checkedKeys.has(key) && !activeReferenced.has(key))
-        .slice(0, remainingDeletes);
-
-      if (orphanKeys.length) {
-        if (dryRun) {
-          deleted += orphanKeys.length;
-        } else {
-          const outcome = await deleteR2KeysInChunks(
-            bucket,
-            orphanKeys,
-            limits.r2DeleteChunkSize,
-            prefixBudget,
-            (chunk, error) => {
-              logger?.warn("storage_gc_chat_attachments_r2_delete_failed", {
-                prefix,
-                keys: chunk,
-                name: error instanceof Error ? error.name : "Unknown",
-              });
-            },
-          );
-          deleted += outcome.deletedCount;
-          errors += outcome.errors;
-        }
-      }
-
-      if (!listed.truncated || !listed.cursor) break;
-      cursor = listed.cursor;
+    }
+  } finally {
+    if (!cursorContext && !dryRun && pendingUpdates.size > 0) {
+      await persistStorageGcCursors(db, pendingUpdates, now, dryRun, budget, logger);
     }
   }
 
@@ -1486,6 +1955,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   const counts: StorageGcCounts = {
     finalsAiAdmissions: 0,
     finalsAiActive: 0,
+    finalsAiRateCounters: 0,
+    finalsAiCalls: 0,
     finalsGuestStepsRows: 0,
     finalsGuestStepsObjects: 0,
     chatUploadSessionsAborted: 0,
@@ -1507,7 +1978,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   if (runHourly) {
     try {
       const aiResult = await sweepExpiredAiAdmissions(
-        deps.db,
+        deps.sweepExpiredAiAdmissions,
         startedAt,
         dryRun,
         limits,
@@ -1515,6 +1986,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       );
       counts.finalsAiAdmissions = aiResult.finalsAiAdmissions;
       counts.finalsAiActive = aiResult.finalsAiActive;
+      counts.finalsAiRateCounters = aiResult.finalsAiRateCounters;
+      counts.finalsAiCalls = aiResult.finalsAiCalls;
     } catch (error) {
       errors += 1;
       logger.error("storage_gc_step_error", {
@@ -1587,70 +2060,127 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   }
 
   if (runDaily) {
+    const loadedCursors = await loadStorageGcCursors(
+      deps.db,
+      ALL_R2_GC_PREFIXES,
+      rootBudget,
+      logger,
+    );
+    const cursorContext: R2CursorContext = {
+      cursors: loadedCursors,
+      pendingUpdates: new Map<string, StorageGcCursorUpdate>(),
+    };
+    const writeReserve = !dryRun && rootBudget.remaining >= 2 ? 1 : 0;
+    const availableForDaily = () => Math.max(0, rootBudget.remaining - writeReserve);
+
     try {
-      const finalsResult = await reconcileFinalsR2(
-        deps.bucket,
-        dryRun,
-        limits,
-        logger,
-        {
-          finalsAllowlist: options.finalsAllowlist,
-          finalsSnapshots: options.finalsSnapshots,
-          loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
-        },
-        rootBudget.fork(STEP_SUBREQUEST_CAPS.finalsR2),
-      );
-      counts.finalsR2ObjectsDeleted = finalsResult.deleted;
-      if (finalsResult.skippedReason) {
-        skipped.finalsR2 = finalsResult.skippedReason;
+      const finalsAvail = availableForDaily();
+      const finalsCap =
+        mode === "daily"
+          ? finalsAvail > 0
+            ? Math.min(
+                finalsAvail,
+                Math.max(STEP_SUBREQUEST_CAPS.finalsR2, Math.floor(finalsAvail * 0.25)),
+              )
+            : 0
+          : Math.min(finalsAvail, STEP_SUBREQUEST_CAPS.finalsR2);
+      try {
+        const finalsResult = await reconcileFinalsR2(
+          deps.bucket,
+          dryRun,
+          limits,
+          logger,
+          {
+            finalsAllowlist: options.finalsAllowlist,
+            finalsSnapshots: options.finalsSnapshots,
+            loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
+            db: deps.db,
+            now: startedAt,
+            cursorContext,
+          },
+          rootBudget.fork(finalsCap),
+        );
+        counts.finalsR2ObjectsDeleted = finalsResult.deleted;
+        if (finalsResult.skippedReason) {
+          skipped.finalsR2 = finalsResult.skippedReason;
+        }
+        errors += finalsResult.errors ?? 0;
+      } catch (error) {
+        errors += 1;
+        logger.error("storage_gc_step_error", {
+          step: "finals_r2",
+          name: error instanceof Error ? error.name : "Unknown",
+        });
       }
-      errors += finalsResult.errors ?? 0;
-    } catch (error) {
-      errors += 1;
-      logger.error("storage_gc_step_error", {
-        step: "finals_r2",
-        name: error instanceof Error ? error.name : "Unknown",
-      });
-    }
 
-    try {
-      const guestR2Result = await reconcileGuestStepsR2(
-        deps.db,
-        deps.bucket,
-        startedAt,
-        dryRun,
-        limits,
-        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestR2),
-        logger,
-      );
-      counts.guestStepR2OrphansDeleted = guestR2Result.deleted;
-      errors += guestR2Result.errors ?? 0;
-    } catch (error) {
-      errors += 1;
-      logger.error("storage_gc_step_error", {
-        step: "guest_steps_r2",
-        name: error instanceof Error ? error.name : "Unknown",
-      });
-    }
+      const guestAvail = availableForDaily();
+      const guestCap =
+        mode === "daily"
+          ? guestAvail > 0
+            ? Math.min(
+                guestAvail,
+                Math.max(STEP_SUBREQUEST_CAPS.guestR2, Math.floor(guestAvail * 0.35)),
+              )
+            : 0
+          : Math.min(guestAvail, STEP_SUBREQUEST_CAPS.guestR2);
+      try {
+        const guestR2Result = await reconcileGuestStepsR2(
+          deps.db,
+          deps.bucket,
+          startedAt,
+          dryRun,
+          limits,
+          rootBudget.fork(guestCap),
+          logger,
+          cursorContext,
+        );
+        counts.guestStepR2OrphansDeleted = guestR2Result.deleted;
+        errors += guestR2Result.errors ?? 0;
+      } catch (error) {
+        errors += 1;
+        logger.error("storage_gc_step_error", {
+          step: "guest_steps_r2",
+          name: error instanceof Error ? error.name : "Unknown",
+        });
+      }
 
-    try {
-      const chatR2Result = await reconcileChatAttachmentsR2(
-        deps.db,
-        deps.bucket,
-        startedAt,
-        dryRun,
-        limits,
-        rootBudget.fork(STEP_SUBREQUEST_CAPS.chatR2),
-        logger,
-      );
-      counts.chatAttachmentR2OrphansDeleted = chatR2Result.deleted;
-      errors += chatR2Result.errors ?? 0;
-    } catch (error) {
-      errors += 1;
-      logger.error("storage_gc_step_error", {
-        step: "chat_attachments_r2",
-        name: error instanceof Error ? error.name : "Unknown",
-      });
+      const chatAvail = availableForDaily();
+      const chatCap =
+        mode === "daily"
+          ? chatAvail
+          : Math.min(chatAvail, STEP_SUBREQUEST_CAPS.chatR2);
+      try {
+        const chatR2Result = await reconcileChatAttachmentsR2(
+          deps.db,
+          deps.bucket,
+          startedAt,
+          dryRun,
+          limits,
+          rootBudget.fork(chatCap),
+          logger,
+          CHAT_UPLOAD_LEASE_MS,
+          cursorContext,
+        );
+        counts.chatAttachmentR2OrphansDeleted = chatR2Result.deleted;
+        errors += chatR2Result.errors ?? 0;
+      } catch (error) {
+        errors += 1;
+        logger.error("storage_gc_step_error", {
+          step: "chat_attachments_r2",
+          name: error instanceof Error ? error.name : "Unknown",
+        });
+      }
+    } finally {
+      if (!dryRun && cursorContext.pendingUpdates.size > 0) {
+        await persistStorageGcCursors(
+          deps.db,
+          cursorContext.pendingUpdates,
+          startedAt,
+          dryRun,
+          rootBudget,
+          logger,
+        );
+      }
     }
   }
 
