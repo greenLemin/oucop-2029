@@ -772,6 +772,22 @@ export function listReviewStateStatement(
   `).bind(...params);
 }
 
+export type DrillReviewStateRow = {
+  question_id: string;
+  missed: 0 | 1;
+  flagged: 0 | 1;
+  explicit_flag: 0 | 1;
+  last_submission_at: number | null;
+};
+
+export function listAllReviewStateStatement(scope: Scope) {
+  return db().prepare(`
+    SELECT question_id, missed, flagged, explicit_flag, last_submission_at
+    FROM finals_review_state
+    WHERE user_id=? AND course=?
+  `).bind(scope.user, scope.course);
+}
+
 export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {
   const statement = db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
