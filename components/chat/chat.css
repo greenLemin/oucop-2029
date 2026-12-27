@@ -1674,23 +1674,23 @@
 }
 
 .chat-error-retry {
-  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border: 1px solid var(--control-line);
   background: var(--surface);
-  color: var(--danger);
+  color: var(--ink);
 }
 
 .chat-error-retry:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  background: var(--surface-subtle);
 }
 
 .chat-error-dismiss {
   border: 1px solid transparent;
   background: transparent;
-  color: var(--danger);
+  color: var(--ink);
 }
 
 .chat-error-dismiss:hover {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .chat-live-status {
