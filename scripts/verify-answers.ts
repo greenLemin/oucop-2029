@@ -226,7 +226,12 @@ assert.ok(fieldCorrect(textField("IBW (kg)"), "I.B.W. (kg)"));
 
 // Scientific notation: preserve negative exponent signs
 assert.ok(fieldCorrect(textField("1e-5"), "1e-5"));
+assert.ok(fieldCorrect(textField("1e-5"), "1e- 5"));
+assert.ok(fieldCorrect(textField("1e-5"), "1e-⁵"));
 assert.ok(!fieldCorrect(textField("1e-5"), "1e5"), 'Expected "1e5" not to match "1e-5"');
+assert.ok(!fieldCorrect(textField("10e-5"), "10e5"), 'Expected "10e5" not to match "10e-5"');
+assert.ok(fieldCorrect(textField("10e-5"), "10e-5"));
+assert.ok(fieldCorrect(textField("foo1e-5"), "foo1e5"), 'Expected identifier-prefixed "foo1e-5" not to be treated as sci notation');
 assert.ok(fieldCorrect(textField("1.5e-3"), "1.5e-3"));
 assert.ok(!fieldCorrect(textField("1.5e-3"), "1.5e3"), 'Expected "1.5e3" not to match "1.5e-3"');
 assert.ok(fieldCorrect(textField("2.5E-04"), "2.5e-04"));
@@ -238,34 +243,108 @@ assert.ok(!fieldCorrect(textField(".5e-3"), ".5e3"), 'Expected ".5e3" not to mat
 // Numeric ranges and dosages: preserve hyphens between numbers
 assert.ok(fieldCorrect(textField("5-10 mg"), "5 - 10 mg"));
 assert.ok(fieldCorrect(textField("5-10 mg"), "5–10 mg"));
+assert.ok(fieldCorrect(textField("5-10 mg"), "5-¹⁰ mg"));
 assert.ok(!fieldCorrect(textField("5-10 mg"), "510 mg"), 'Expected "510 mg" not to match "5-10 mg"');
 assert.ok(!fieldCorrect(textField("1-2 tablets"), "12 tablets"), 'Expected "12 tablets" not to match "1-2 tablets"');
+assert.ok(fieldCorrect(textField("0.5 - 1"), "0.5-1"));
+assert.ok(!fieldCorrect(textField("0.5 - 1"), "0.51"), 'Expected "0.51" not to match "0.5 - 1"');
 assert.ok(fieldCorrect(textField("pH 7.35-7.45"), "pH 7.35–7.45"));
+assert.ok(fieldCorrect(textField("pH 7.35- 7.45"), "pH 7.35-7.45"));
+assert.ok(!fieldCorrect(textField("pH 7.35- 7.45"), "pH 7.357.45"), 'Expected "pH 7.357.45" not to match "pH 7.35- 7.45"');
 assert.ok(!fieldCorrect(textField("pH 7.35-7.45"), "pH 7.357.45"), 'Expected "pH 7.357.45" not to match "pH 7.35-7.45"');
 
-// Exponents: match origin/main equivalence for caret/Unicode/numeric forms without collapsing to unsigned digits
+// Exponents: caret/Unicode forms ("L^-1", "L⁻¹", "L⁻1", "x-²", "x^-²", "10^-³", "10-³") preserve
+// "-" via pre-NFKC "^-" insertion without collapsing to unsigned digits. Plain ASCII "L-1" still
+// normalizes to "l1" so hyphenated labels like "H-1", "D-2", and "IL-6" match unhyphenated forms.
 assert.ok(fieldCorrect(textField("10^-3"), "10⁻³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10^-³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10-³"));
 assert.ok(fieldCorrect(textField("10^-3"), "10-3"));
 assert.ok(!fieldCorrect(textField("10^-3"), "103"), 'Expected "103" not to match "10^-3"');
 assert.ok(!fieldCorrect(textField("10-3"), "103"), 'Expected "103" not to match "10-3"');
+assert.ok(!fieldCorrect(textField("10-³"), "103"), 'Expected "103" not to match "10-³"');
 assert.ok(!fieldCorrect(textField("10⁻³"), "103"), 'Expected "103" not to match "10⁻³"');
 assert.ok(fieldCorrect(textField("L^-1"), "L⁻¹"));
+assert.ok(fieldCorrect(textField("L^-1"), "L^-¹"));
+assert.ok(fieldCorrect(textField("L^-1"), "L⁻1"));
+assert.ok(fieldCorrect(textField("L⁻¹"), "L⁻1"));
 assert.ok(!fieldCorrect(textField("L^-1"), "L1"), 'Expected "L1" not to match "L^-1"');
 assert.ok(!fieldCorrect(textField("L⁻¹"), "L1"), 'Expected "L1" not to match "L⁻¹"');
+assert.ok(!fieldCorrect(textField("L⁻1"), "L1"), 'Expected "L1" not to match "L⁻1"');
+assert.ok(fieldCorrect(textField("L-1"), "L1"));
+assert.ok(fieldCorrect(textField("H-1"), "H1"));
+assert.ok(fieldCorrect(textField("D-2"), "D2"));
+assert.ok(fieldCorrect(textField("x-²"), "x^-²"));
+assert.ok(fieldCorrect(textField("x-²"), "x⁻²"));
+assert.ok(!fieldCorrect(textField("x-²"), "x2"), 'Expected "x2" not to match "x-²"');
+assert.ok(!fieldCorrect(textField("x^-²"), "x2"), 'Expected "x2" not to match "x^-²"');
+assert.ok(fieldCorrect(textField("5-²"), "5-2"));
+assert.ok(!fieldCorrect(textField("5-²"), "52"), 'Expected "52" not to match "5-²"');
 
-// Signed percentages and double negatives
+// Trailing word hyphens strip cleanly; trailing anion signs ("Cl⁻", "SO₄²⁻") share NFKC "-" folding.
+assert.ok(fieldCorrect(textField("first-pass-"), "first-pass"));
+assert.ok(fieldCorrect(textField("Cl⁻"), "Cl-"));
+assert.ok(fieldCorrect(textField("Cl⁻"), "Cl"));
+assert.ok(fieldCorrect(textField("SO₄²⁻"), "SO42"));
+
+// Signed percentages, superscript unary minus, spaced unary minus, and double negatives
 assert.ok(fieldCorrect(textField("change-5%"), "change -5%"));
 assert.ok(fieldCorrect(textField("change-5%"), "change - 5%"));
+assert.ok(fieldCorrect(textField("change-5%"), "change -⁵%"));
 assert.ok(!fieldCorrect(textField("change-5%"), "change5%"), 'Expected "change5%" not to match "change-5%"');
+assert.ok(!fieldCorrect(textField("change-5%"), "change 5%"), 'Expected "change 5%" not to match "change-5%"');
 assert.ok(!fieldCorrect(textField("change-5.2%"), "change5.2%"), 'Expected "change5.2%" not to match "change-5.2%"');
 assert.ok(!fieldCorrect(textField("change-.5%"), "change.5%"), 'Expected "change.5%" not to match "change-.5%"');
+assert.ok(fieldCorrect(textField("change-1e-5%"), "change -1e-5%"));
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change 1e-5%"), 'Expected "change 1e-5%" not to match "change-1e-5%"');
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change-1e5%"), 'Expected "change-1e5%" not to match "change-1e-5%"');
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e-5%"');
+
+assert.ok(fieldCorrect(textField("-⁵"), "-5"));
+assert.ok(!fieldCorrect(textField("-⁵"), "5"), 'Expected "5" not to match "-⁵"');
+assert.ok(fieldCorrect(textField("--⁵"), "--5"));
+assert.ok(!fieldCorrect(textField("--⁵"), "-5"), 'Expected "-5" not to match "--⁵"');
+assert.ok(fieldCorrect(textField("-⁻⁵"), "--5"));
+assert.ok(!fieldCorrect(textField("-⁻⁵"), "-5"), 'Expected "-5" not to match "-⁻⁵"');
+
+assert.ok(fieldCorrect(textField("- 5"), "-5"));
+assert.ok(!fieldCorrect(textField("- 5"), "5"), 'Expected "5" not to match "- 5"');
+assert.ok(fieldCorrect(textField("- - 5"), "--5"));
+assert.ok(!fieldCorrect(textField("- - 5"), "-5"), 'Expected "-5" not to match "- - 5"');
+assert.ok(fieldCorrect(textField("- .5"), "-.5"));
+assert.ok(!fieldCorrect(textField("- .5"), ".5"), 'Expected ".5" not to match "- .5"');
+assert.ok(!fieldCorrect(textField("- .5"), "-5"), 'Expected "-5" not to match "- .5"');
+assert.ok(fieldCorrect(textField("-- .5"), "--.5"));
+assert.ok(!fieldCorrect(textField("-- .5"), "-.5"), 'Expected "-.5" not to match "-- .5"');
+assert.ok(fieldCorrect(textField("change - 5"), "change -5"));
+assert.ok(!fieldCorrect(textField("change - 5"), "change 5"), 'Expected "change 5" not to match "change - 5"');
+assert.ok(fieldCorrect(textField("x = - 5"), "x = -5"));
+assert.ok(!fieldCorrect(textField("x = - 5"), "x = 5"), 'Expected "x = 5" not to match "x = - 5"');
+assert.ok(fieldCorrect(textField("(- 5)"), "(-5)"));
+assert.ok(!fieldCorrect(textField("(- 5)"), "(5)"), 'Expected "(5)" not to match "(- 5)"');
+assert.ok(fieldCorrect(textField("temp: - 5 C"), "temp: -5 C"));
+assert.ok(!fieldCorrect(textField("temp: - 5 C"), "temp: 5 C"), 'Expected "temp: 5 C" not to match "temp: - 5 C"');
 assert.ok(fieldCorrect(textField("--5"), "- -5"));
 assert.ok(!fieldCorrect(textField("--5"), "-5"), 'Expected "-5" not to match "--5"');
 assert.ok(!fieldCorrect(textField("- -5"), "-5"), 'Expected "-5" not to match "- -5"');
+assert.ok(fieldCorrect(textField("x - - 5"), "x--5"));
+assert.ok(!fieldCorrect(textField("x - - 5"), "x - 5"), 'Expected "x - 5" not to match "x - - 5"');
 assert.ok(!fieldCorrect(textField("x - -5"), "x-5"), 'Expected "x-5" not to match "x - -5"');
+assert.ok(fieldCorrect(textField("x--5"), "x- -5"));
+assert.ok(!fieldCorrect(textField("x--5"), "x-5"), 'Expected "x-5" not to match "x--5"');
+assert.ok(!fieldCorrect(textField("x- -5"), "x5"), 'Expected "x5" not to match "x- -5"');
+assert.ok(fieldCorrect(textField("change--5"), "change- -5"));
+assert.ok(!fieldCorrect(textField("change--5"), "change-5"), 'Expected "change-5" not to match "change--5"');
+assert.ok(!fieldCorrect(textField("change--5"), "change5"), 'Expected "change5" not to match "change--5"');
 assert.ok(!fieldCorrect(textField("1--2"), "1-2"), 'Expected "1-2" not to match "1--2"');
 
-// Period preservation edge cases
+// Dotted abbreviations & period preservation edge cases
+assert.ok(fieldCorrect(textField("e.g."), "eg"));
+assert.ok(fieldCorrect(textField("e.g."), "e. g."));
+assert.ok(fieldCorrect(textField("U.S.P."), "USP"));
+assert.ok(fieldCorrect(textField("U.S.P."), "u. s. p."));
+assert.ok(fieldCorrect(textField("m.p."), "mp"));
+assert.ok(fieldCorrect(textField("m.p."), "m. p."));
 assert.ok(!fieldCorrect(textField("v.5"), "v5"), 'Expected "v5" not to match "v.5"');
 assert.ok(!fieldCorrect(textField("p.05"), "p05"), 'Expected "p05" not to match "p.05"');
 assert.ok(!fieldCorrect(textField("1..5"), "1.5"), 'Expected "1.5" not to match "1..5"');

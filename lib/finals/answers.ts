@@ -410,7 +410,7 @@ function isFollowedByNumber(text: string, index: number) {
 }
 
 function shouldKeepHyphenRun(text: string, start: number, end: number) {
-  // Preserve signs before percentages even when attached to a word (e.g. "change-5%").
+  // Preserve signs before percentages even when attached to a word (e.g. "change-5%", "change-1e-5%").
   let after = end;
   while (after < text.length && /\s/.test(text[after])) after += 1;
   if (isFollowedByNumber(text, after)) {
@@ -420,6 +420,14 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
     if (!hasLeadingDot && pctCursor < text.length && text[pctCursor] === "." && pctCursor + 1 < text.length && isAsciiDigit(text[pctCursor + 1])) {
       pctCursor += 1;
       while (pctCursor < text.length && isAsciiDigit(text[pctCursor])) pctCursor += 1;
+    }
+    if (text[pctCursor] === "e") {
+      let expCursor = pctCursor + 1;
+      if (expCursor < text.length && (text[expCursor] === "+" || text[expCursor] === "-")) expCursor += 1;
+      if (expCursor < text.length && isAsciiDigit(text[expCursor])) {
+        while (expCursor < text.length && isAsciiDigit(text[expCursor])) expCursor += 1;
+        pctCursor = expCursor;
+      }
     }
     while (pctCursor < text.length && /\s/.test(text[pctCursor])) pctCursor += 1;
     if (text[pctCursor] === "%") return true;
@@ -431,10 +439,10 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
   const afterDigit = before >= 0 && (isAsciiDigit(text[before]) || (text[before] === "." && before > 0 && isAsciiDigit(text[before - 1])));
   if (afterDigit && isFollowedByNumber(text, after)) return true;
 
-  // Preserve unary minus chains (e.g. "-5", "--5", "- -5", "change -5%", "10^-3", "L^-1")
-  // and negative exponents in scientific notation (e.g. "1e-5", "1.5e-3", "2.5E-04").
-  if (!isFollowedByNumber(text, end)) return false;
-  if (start === 0 || !/[\p{L}\p{N}]/u.test(text[start - 1])) return true;
+  // Preserve unary minus chains (e.g. "- 5", "-- .5", "x = - 5", "x--5", "x- -5", "10^-3", "L^-1")
+  // and negative exponents in scientific notation (e.g. "1e-5", "1e- 5", "10e-5", "1.5e-3", "2.5E-04").
+  if (!isFollowedByNumber(text, after)) return false;
+  if (end - start > 1 || start === 0 || !/[\p{L}\p{N}]/u.test(text[start - 1])) return true;
   if (start < 2 || text[start - 1] !== "e") return false;
   let sciCursor = start - 2;
   let hasDigits = false;
@@ -453,7 +461,16 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
 }
 
 function comparableText(value: string) {
-  const text = normalized(replaceSuperscripts(value)).replace(/[.!?]+$/g, "");
+  // Insert "^" before superscript-minus exponents (e.g. "L⁻¹", "L⁻1", "10⁻³", "x-²", "1e-⁵")
+  // before NFKC folds superscripts to plain digits/hyphens, avoiding full replaceSuperscripts()
+  // which would inject "^" between "-" and digits in "1e-⁵", "5-¹⁰ mg", "-⁵", etc.
+  // Plain ASCII labels ("H-1", "D-2", "IL-6", "L-1"), ion charges ("Na⁺-K⁺"), and trailing
+  // word hyphens ("first-pass-") stay untouched. Trade-off: trailing anion signs ("Cl⁻",
+  // "SO₄²⁻") fold to "-" under NFKC and are stripped like trailing word hyphens (so "Cl⁻"
+  // still matches "Cl-", though both collide with "Cl").
+  const text = normalized(
+    value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d])|[-−](?=[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
+  ).replace(/[.!?]+$/g, "");
   return text
     .replace(/-(?:\s*-)*/g, (match, offset: number) => (shouldKeepHyphenRun(text, offset, offset + match.length) ? match : ""))
     .replace(/(?<!\.)\.(?![\d.])/gu, "")
