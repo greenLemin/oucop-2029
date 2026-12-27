@@ -74,7 +74,7 @@ await pg.exec(summaryJsonMigration);
 await pg.exec(scopedBatchMigration);
 await pg.exec(dedupJsonMigration);
 
-// Wire global fetch so @supabase/supabase-js + trackedFetch hit PGlite's real public.study_batch
+// Wire global fetch so @supabase/postgrest-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -135,7 +135,7 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { launcherReadiness, launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
+      export { launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts } from "./lib/finals/attempts";
       export { syncReviewHistory } from "./lib/finals/review-state";
       export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
@@ -197,7 +197,6 @@ const bundlePath = path.join(tempDir, "bundle.mjs");
 await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type BundleApi = {
-  launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
   launcherSummary: (user: string) => Promise<{
     resume: { course: string; attempt: { id: string } } | null;
     recent: { id: string; course: string; title: string } | null;
@@ -280,7 +279,6 @@ type BundleApi = {
     attempts: { id: string; score: number | null; submittedAt: number | null }[];
     more: boolean;
   }>;
-  finalizeExpired: (scope: { user: string; course: string; data: CourseData }) => Promise<void>;
   syncReviewHistory: (
     scope: { user: string; course: string },
     loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
@@ -948,7 +946,7 @@ try {
   }
 
   // =========================================================================
-  // 10. finalizeExpired with 10 expired custom-exam attempts (<= 4 subrequests)
+  // 10. listAttempts finalizing 10 expired custom-exam attempts (<= 4 subrequests)
   // =========================================================================
   const expBatchUser = "user-expired-batch";
   const expBatchIds: string[] = [];
@@ -975,12 +973,16 @@ try {
     });
   }
   const expBatchRun = await measure(() =>
-    api.finalizeExpired({ user: expBatchUser, course, data: fullCourseData }),
+    api.listAttempts({ user: expBatchUser, course, data: fullCourseData }),
   );
   assert.ok(
     expBatchRun.subrequests <= 4,
-    `Expected finalizeExpired (10 expired custom exams) <= 4 subrequests, got ${expBatchRun.subrequests}`,
+    `Expected listAttempts finalizing 10 expired custom exams <= 4 subrequests, got ${expBatchRun.subrequests}`,
   );
+  assert.equal(expBatchRun.result.attempts.length, 10, "listAttempts must return all 10 finalized custom-exam attempts");
+  for (const attempt of expBatchRun.result.attempts) {
+    assert.ok(attempt.submittedAt !== null, `Finalized attempt ${attempt.id} should have submittedAt populated`);
+  }
   const expRowsAfter = await pg.query<{ id: string; submitted_at: string | null; review_synced: number }>(
     "SELECT id, submitted_at, review_synced FROM study.finals_attempts WHERE user_id=$1",
     [expBatchUser],
@@ -1339,7 +1341,7 @@ try {
   );
 
   // =========================================================================
-  // 10. launcherReadiness: steady-state zero-pending executes zero replay writes
+  // 10. launcherSummary: steady-state zero-pending executes zero replay writes
   // =========================================================================
   const steadyLauncherUser = "user-launcher-steady";
   const steadyLauncherAttemptId = crypto.randomUUID();
@@ -1371,18 +1373,18 @@ try {
     submittedAt: null,
     reviewSynced: 0,
   });
-  const steadyLauncherRun = await measure(() => api.launcherReadiness(steadyLauncherUser));
-  assert.deepEqual(steadyLauncherRun.result[course], { due: 1, latestPercent: 50 });
-  assert.equal(steadyLauncherRun.studyBatches.length, 1, "Steady-state launcherReadiness should use 1 study_batch RPC");
-  assert.equal(steadyLauncherRun.postgrestReads.length, 0, "Steady-state launcherReadiness must not hydrate course banks");
+  const steadyLauncherRun = await measure(() => api.launcherSummary(steadyLauncherUser));
+  assert.deepEqual(steadyLauncherRun.result.readiness[course], { due: 1, latestPercent: 50 });
+  assert.equal(steadyLauncherRun.studyBatches.length, 1, "Steady-state launcherSummary should use 1 study_batch RPC");
+  assert.equal(steadyLauncherRun.postgrestReads.length, 0, "Steady-state launcherSummary must not hydrate course banks");
   assert.equal(
     steadyLauncherRun.allQueries.some((q) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(q)),
     false,
-    "Steady-state launcherReadiness must execute zero replay writes",
+    "Steady-state launcherSummary must execute zero replay writes",
   );
 
   // =========================================================================
-  // 11. launcherReadiness: guest-import parity for premade, drill, and AI exams
+  // 11. launcherSummary: guest-import parity for premade, drill, and AI exams
   // =========================================================================
   const pkCourse = "pharmacokinetics";
   const pkCourseData = JSON.parse(
@@ -1390,7 +1392,7 @@ try {
   ) as CourseData;
   const pkV6 = pkCourseData.exams.V6.filter((q) => q.answer && !q.fields?.length);
 
-  // 11a. Premade exam guest import -> launcherReadiness parity
+  // 11a. Premade exam guest import -> launcherSummary parity
   {
     const premadeUser = "user-launcher-premade";
     const premadeQuestions = fullCourseData.exams.V1;
@@ -1446,11 +1448,11 @@ try {
     });
     assert.deepEqual(imported.acknowledgedIds, [guestId]);
 
-    const readiness = await api.launcherReadiness(premadeUser);
+    const { readiness } = await api.launcherSummary(premadeUser);
     assert.deepEqual(
       readiness[course],
       expectedGuest,
-      "Premade guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "Premade guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
     const syncedCheck = await pg.query<{ review_synced: string | number }>(
       "SELECT review_synced FROM study.finals_attempts WHERE user_id=$1 AND course=$2",
@@ -1459,7 +1461,7 @@ try {
     assert.equal(Number(syncedCheck.rows[0]?.review_synced), 1, "Premade attempt must be marked review_synced=1 after replay");
   }
 
-  // 11b. Quick drill guest import -> launcherReadiness parity
+  // 11b. Quick drill guest import -> launcherSummary parity
   {
     const drillUser = "user-launcher-drill";
     const drillQuestions = [pkV6[0], pkV6[1], pkV6[2]];
@@ -1512,15 +1514,15 @@ try {
     });
     assert.deepEqual(imported.acknowledgedIds, [guestId]);
 
-    const readiness = await api.launcherReadiness(drillUser);
+    const { readiness } = await api.launcherSummary(drillUser);
     assert.deepEqual(
       readiness[pkCourse],
       expectedGuest,
-      "Quick drill guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "Quick drill guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
   }
 
-  // 11c. AI exam guest import -> launcherReadiness parity
+  // 11c. AI exam guest import -> launcherSummary parity
   {
     const aiUser = "user-launcher-ai";
     authState.userId = aiUser;
@@ -1596,16 +1598,16 @@ try {
     assert.equal(res.status, 201, `Expected 201 from import-exam, got ${res.status}: ${await res.clone().text()}`);
     authState.userId = "bench-user";
 
-    const readiness = await api.launcherReadiness(aiUser);
+    const { readiness } = await api.launcherSummary(aiUser);
     assert.deepEqual(
       readiness[pkCourse],
       expectedGuest,
-      "AI exam guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "AI exam guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
   }
 
   // =========================================================================
-  // 12. launcherReadiness: legacy review_synced=0 + pending review_synced=2 reconciliation
+  // 12. launcherSummary: legacy review_synced=0 + pending review_synced=2 reconciliation
   // =========================================================================
   {
     const crossDeviceUser = "user-launcher-cross-device";
@@ -1627,7 +1629,7 @@ try {
       reviewSynced: 2,
       snapshot: true,
     });
-    const readiness = await api.launcherReadiness(crossDeviceUser);
+    const { readiness } = await api.launcherSummary(crossDeviceUser);
     assert.deepEqual(readiness[course], { due: 2, latestPercent: 0 });
   }
 
@@ -1656,7 +1658,7 @@ try {
   }
 
   // =========================================================================
-  // 13. launcherReadiness: transient replay failure in one course preserves unaffected courses & latest scores
+  // 13. launcherSummary: transient replay failure in one course preserves unaffected courses & latest scores
   // =========================================================================
   {
     const faultUser = "user-launcher-fault";
@@ -1689,19 +1691,19 @@ try {
     studyBatchFault = (statements) =>
       statements.some((s) => s.query.includes("review_synced=2") && s.args.includes(pkCourse));
     try {
-      const readiness = await api.launcherReadiness(faultUser);
+      const { readiness } = await api.launcherSummary(faultUser);
       assert.deepEqual(readiness[course], { due: 1, latestPercent: 50 }, "Unaffected course must still reconcile due count");
       assert.deepEqual(readiness[pkCourse], { due: 0, latestPercent: 50 }, "Failed course must still return its latest score");
     } finally {
       studyBatchFault = null;
     }
     // Subsequent load recovers cleanly once the transient error clears
-    const recovered = await api.launcherReadiness(faultUser);
-    assert.deepEqual(recovered[pkCourse], { due: 1, latestPercent: 50 }, "Failed course must recover on next launcherReadiness");
+    const { readiness: recovered } = await api.launcherSummary(faultUser);
+    assert.deepEqual(recovered[pkCourse], { due: 1, latestPercent: 50 }, "Failed course must recover on next launcherSummary");
   }
 
   // =========================================================================
-  // 14. launcherReadiness: backlog > historyPageSize (16) replays 1 bounded page per load
+  // 14. launcherSummary: backlog > historyPageSize (16) replays 1 bounded page per load
   // =========================================================================
   {
     const backlogUser = "user-launcher-backlog";
@@ -1717,11 +1719,11 @@ try {
         snapshot: true,
       });
     }
-    const firstPass = await api.launcherReadiness(backlogUser);
+    const { readiness: firstPass } = await api.launcherSummary(backlogUser);
     assert.deepEqual(
       firstPass[course],
       { due: 16, latestPercent: 0 },
-      "First launcherReadiness pass must replay exactly one historyPageSize (16) page",
+      "First launcherSummary pass must replay exactly one historyPageSize (16) page",
     );
     const remainingAfterFirst = await pg.query<{ pending: string | number }>(
       "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
@@ -1729,8 +1731,8 @@ try {
     );
     assert.equal(Number(remainingAfterFirst.rows[0]?.pending), 4, "4 attempts must remain pending after first bounded page");
 
-    const secondPass = await api.launcherReadiness(backlogUser);
-    assert.deepEqual(secondPass[course], { due: 20, latestPercent: 0 }, "Second launcherReadiness pass must finish remaining 4 attempts");
+    const { readiness: secondPass } = await api.launcherSummary(backlogUser);
+    assert.deepEqual(secondPass[course], { due: 20, latestPercent: 0 }, "Second launcherSummary pass must finish remaining 4 attempts");
     const remainingAfterSecond = await pg.query<{ pending: string | number }>(
       "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
       [backlogUser, course],
@@ -1746,7 +1748,7 @@ try {
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
   console.log(`  listAttempts (23+1):   ${listRun.subrequests} RPCs (baseline: 52, target: <= 10)`);
-  console.log(`  finalizeExpired (10):  ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
+  console.log(`  listAttempts (10 exp): ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
   console.log(`  syncReview (128 qs):   ${reviewLookupQueries.length} lookup RPC (baseline: 3 sequential, target: 1)`);
   console.log("200-attempt / 200-review-entry scale benchmark (pharmacy-practice-iii, 700-question bank):");
   console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);

@@ -507,11 +507,6 @@ function latestSubmittedStatement(scope: Scope) {
     ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course);
 }
 
-export async function latestOpen(scope: Scope) {
-  const row = await latestOpenStatement(scope).first<AttemptRow>();
-  return row ? summary(row, scope.course, scope.data) : null;
-}
-
 export const LATEST_COURSE_PRACTICE_VERSIONS_SQL = `SELECT id, version, submitted_at AS submittedAt FROM (
       SELECT id, version, submitted_at, ROW_NUMBER() OVER (
         PARTITION BY version ORDER BY (submitted_at IS NULL) DESC, submitted_at DESC, updated_at DESC, id DESC
@@ -854,36 +849,6 @@ export async function launcherSummary(user: string) {
   }
 }
 
-export async function latestLauncherResult(user: string) {
-  const ids = activeCourses.map(({ id }) => id);
-  if (!ids.length) return null;
-  return latestLauncherResultStatement(user, ids).first<{ id: string; course: string; title: string }>();
-}
-
-export async function latestLauncherPractice(user: string) {
-  const ids = activeCourses.map(({ id }) => id);
-  if (!ids.length) return null;
-  const row = await latestLauncherPracticeStatement(user, ids).first<AttemptRow & { course: string }>();
-  return formatLauncherPractice(row);
-}
-
-export async function launcherReadiness(user: string): Promise<Record<string, CourseReadiness>> {
-  const ids = activeCourses.map(({ id }) => id);
-  if (!ids.length) return {};
-  const now = Date.now();
-  const [dueRes, latestRes, pendingRes] = await db().batch([
-    launcherDueReviewStatement(user, ids, now),
-    launcherLatestScoresStatement(user, ids),
-    launcherPendingCoursesStatement(user, ids),
-  ]);
-  let dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
-  const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
-  const pendingCourseIds = (pendingRes.results as unknown as { course: string }[]).map(({ course }) => course);
-  const refreshedDue = await reconcileLauncherPendingReadiness(user, ids, pendingCourseIds);
-  if (refreshedDue) dueRows = refreshedDue;
-  return formatLauncherReadiness(dueRows, latestRows);
-}
-
 function expiredAttemptsStatement(scope: Scope, now = Date.now()) {
   return db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=?
     AND submitted_at IS NULL AND deadline IS NOT NULL AND deadline<=?`)
@@ -985,11 +950,6 @@ async function finalizeExpiredRows(scope: Scope, rows: AttemptRow[], ctx?: Quest
     }
     pending = nextPending;
   }
-}
-
-export async function finalizeExpired(scope: Scope) {
-  const rows = await expiredAttemptsStatement(scope).all<AttemptRow>();
-  await finalizeExpiredRows(scope, rows.results);
 }
 
 type AttemptLike = Pick<AttemptRow, "id" | "version" | "custom_exam_id" | "state">;

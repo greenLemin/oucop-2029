@@ -5,12 +5,13 @@ import biotechnology from "../../data/pharmaceutical-biotechnology.json";
 import healthModule from "../../data/pharmaceutical-care-i-health-module.json";
 import publicHealth from "../../data/public-health-policy.json";
 import drugAction from "../../data/principles-of-drug-action-ii.json";
-import { fieldCorrect, gradeAnswer } from "./answers";
+import { fieldCorrect } from "./answers";
 import { choices } from "./types";
 import { featuredVersions } from "./premade";
 import { finalObjectives } from "./final-scope";
 export { versionTitle } from "./premade";
-import type { AttemptState, CourseData, Objective, Question, QuestionReview, QuestionView } from "./types";
+export { publicQuestion, reviewQuestion, objectiveScores } from "./question-review";
+import type { CourseData, Question } from "./types";
 
 import { courses } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
@@ -753,59 +754,6 @@ export function resolveQuestions(data: CourseData, ids: string[]) {
     const question = bank.get(id);
     if (!question) throw new Error("A saved question is unavailable.");
     return question;
-  });
-}
-
-export function publicQuestion({ id, number, stem, options, fields, figures, provenance }: Question): QuestionView {
-  return {
-    id, number, stem, options,
-    ...(provenance ? { provenance } : {}),
-    ...(figures?.length ? { figures: figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}),
-    ...(fields?.length ? { fields: fields.map(({ id: field, label, unit, decimals }) => ({ id: field, label, unit, decimals })) } : {}),
-  };
-}
-
-export function reviewQuestion(question: Question, state: AttemptState): QuestionReview {
-  const response = state.answers[question.id] ?? null;
-  const fieldResults = question.fields?.map(({ id, label, unit, decimals, expected, ...rest }) => {
-    const value = response && typeof response === "object" ? response[id] ?? "" : "";
-    return { id, label, unit, decimals, expected, response: value, correct: fieldCorrect({ id, label, unit, decimals, expected, ...rest }, value) };
-  });
-  return {
-    id: question.id,
-    ...(question.answer ? { answer: question.answer } : {}),
-    ...(question.answerText ? { answerText: question.answerText } : {}),
-    ...(fieldResults ? { fieldResults } : {}),
-    response,
-    correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, response ?? undefined),
-    rationale: question.rationale,
-    objectiveIds: question.objectiveIds,
-    sources: question.sources,
-    ...(question.provenance ? { provenance: question.provenance } : {}),
-  };
-}
-export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
-  const counts = new Map<string, { total: number; correct: number }>();
-  for (const item of reviews) {
-    const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;
-    const isCorrect = item.correct ? 1 : 0;
-    for (const objectiveId of objectiveIds) {
-      const entry = counts.get(objectiveId);
-      if (entry) {
-        entry.total += 1;
-        entry.correct += isCorrect;
-      } else {
-        counts.set(objectiveId, { total: 1, correct: isCorrect });
-      }
-    }
-  }
-  return objectives.flatMap((objective) => {
-    const entry = counts.get(objective.id);
-    return entry ? [{
-      ...objective,
-      total: entry.total,
-      correct: entry.correct,
-    }] : [];
   });
 }
 

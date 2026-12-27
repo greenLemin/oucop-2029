@@ -34,6 +34,7 @@ import {
   resolveFollowUpAction,
 } from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
@@ -2328,7 +2329,11 @@ export function ChatDesk({
 
         {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
         {studyContext && (
-          <div className="chat-study-context">
+          <ScrollRegion
+            className="chat-study-context"
+            role="region"
+            aria-label="Study context"
+          >
             <details>
               <summary>{studyContext.label}</summary>
               <div>{studyContext.context}</div>
@@ -2337,8 +2342,8 @@ export function ChatDesk({
               onClick={() => {
                 markDraftEdited();
                 setStudyContext(undefined);
-              }}><X size={16} /></button>
-          </div>
+              }}><X size={16} aria-hidden="true" /></button>
+          </ScrollRegion>
         )}
         {showStudySyncBanner && (
           <div
