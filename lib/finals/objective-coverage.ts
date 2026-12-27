@@ -26,24 +26,43 @@ function compareNewestSubmitted(
  * keeps only the latest complete answer per unique question ID, and
  * deduplicates repeated objective IDs on a single question.
  */
-export function computeObjectiveCoverage(
+export type ObjectiveCoverageOptions<
+  T extends ObjectiveCoverageAttempt = ObjectiveCoverageAttempt,
+> = {
+  correctFor?: (
+    attempt: T,
+    index: number,
+    question: Question,
+    answer: Answer | undefined,
+  ) => boolean;
+};
+
+export function computeObjectiveCoverage<
+  T extends ObjectiveCoverageAttempt = ObjectiveCoverageAttempt,
+>(
   objectives: readonly Objective[],
-  attempts: readonly ObjectiveCoverageAttempt[],
+  attempts: readonly T[],
+  options?: ObjectiveCoverageOptions<T>,
 ): ObjectiveCoverageSummary[] {
   const submitted = attempts
-    .filter((attempt): attempt is ObjectiveCoverageAttempt & { submittedAt: number } => attempt.submittedAt !== null)
+    .filter((attempt): attempt is T & { submittedAt: number } => attempt.submittedAt !== null)
     .sort(compareNewestSubmitted);
 
   const seenQuestions = new Set<string>();
   const counts = new Map<string, { answered: number; correct: number }>();
 
   for (const attempt of submitted) {
-    for (const question of attempt.questions) {
+    for (let index = 0; index < attempt.questions.length; index += 1) {
+      const question = attempt.questions[index]!;
       if (seenQuestions.has(question.id)) continue;
       const answer = attempt.answers[question.id];
       if (!answerComplete(question, answer)) continue;
       seenQuestions.add(question.id);
-      const isCorrect = gradeAnswer(question, answer) ? 1 : 0;
+      const isCorrect = (
+        options?.correctFor
+          ? options.correctFor(attempt, index, question, answer)
+          : gradeAnswer(question, answer)
+      ) ? 1 : 0;
       const objectiveIds = question.objectiveIds.length > 1 ? new Set(question.objectiveIds) : question.objectiveIds;
       for (const objectiveId of objectiveIds) {
         const entry = counts.get(objectiveId);

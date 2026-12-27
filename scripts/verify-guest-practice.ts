@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { courses, drillPool, findCourse, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
+import { registerHooks } from "node:module";
+import * as realAnswers from "../lib/finals/answers";
+import { courses, drillPool, findCourse, objectiveScores, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
 import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
@@ -25,6 +27,7 @@ import {
   guestQuestionReportSource,
   guestReadinessProjection,
   listGuestStudyEntries,
+  listGuestTutorAttemptContexts,
   putGuestAI,
   reconcileGuestPreset,
   renameGuestAI,
@@ -39,7 +42,7 @@ import {
   verifyGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
-import type { Answer, Question } from "../lib/finals/types";
+import type { Answer, Objective, Question } from "../lib/finals/types";
 import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
@@ -2245,7 +2248,363 @@ function pause() {
   }
 }
 
-// 12. Guest AI attempt summary guestAIId, lifecycle state derivation, and local rename.
+// 12. Equivalence regression tests & 50x50x40 before-and-after microbenchmark for guestDashboard, toAttempt, computeGuestReviewItems, and tutorContexts.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  const emptyBanks = {
+    revisions: {} as Record<string, string>,
+    load: async () => { throw new Error("unexpected bank load"); },
+  };
+  const seedAttemptRows = async (rows: GuestRecord[]) => {
+    await new Promise<void>((resolve, reject) => {
+      const openReq = fake.indexedDB.open("p2-finals-guest-v1", 6);
+      openReq.onupgradeneeded = () => {
+        const db = openReq.result;
+        if (!db.objectStoreNames.contains("attempts")) {
+          const store = db.createObjectStore("attempts", { keyPath: "id" });
+          store.createIndex("course", "course");
+          store.createIndex("updatedAt", "updatedAt");
+          store.createIndex("guestAIId", "guestAIId");
+        }
+        if (!db.objectStoreNames.contains("guest-readiness")) {
+          db.createObjectStore("guest-readiness", { keyPath: "id" }).createIndex("course", "course");
+        }
+        if (!db.objectStoreNames.contains("guest-readiness-meta")) {
+          db.createObjectStore("guest-readiness-meta", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("guest-review-flags")) {
+          db.createObjectStore("guest-review-flags", { keyPath: "key" }).createIndex("course", "course");
+        }
+      };
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction();
+        const store = tx.objectStore("attempts");
+        for (const row of rows) store.put(row as unknown as Record<string, unknown>);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.arm();
+      };
+      openReq.onerror = () => reject(openReq.error);
+    });
+  };
+
+  try {
+    // 12a. Equivalence across submitted exams, study-mode checked questions, multi-field calculation questions,
+    // flagged items, duplicate objective IDs, and stale preset records.
+    const eqCourse = "guest-equivalence-course";
+    const eqObjectives: Objective[] = [
+      { id: "EQ-OBJ-1", topic: "Topic A", title: "Objective 1" },
+      { id: "EQ-OBJ-2", topic: "Topic A", title: "Objective 2" },
+      { id: "EQ-OBJ-3", topic: "Topic B", title: "Objective 3" },
+    ];
+    const eqMc1: Question = {
+      id: "eq-mc-1", number: 1, stem: "MC 1?", options: ["A", "B", "C", "D"], answer: "A",
+      rationale: "R1", objectiveIds: ["EQ-OBJ-1", "EQ-OBJ-1", "EQ-OBJ-2"], sources: [],
+    };
+    const eqMc2: Question = {
+      id: "eq-mc-2", number: 2, stem: "MC 2?", options: ["A", "B", "C", "D"], answer: "B",
+      rationale: "R2", objectiveIds: ["EQ-OBJ-2", "EQ-OBJ-UNKNOWN"], sources: [],
+    };
+    const eqCalc: Question = {
+      id: "eq-calc-1", number: 3, stem: "Multi-field calc?", options: [],
+      fields: [
+        { id: "cl", label: "Clearance", unit: "L/h", expected: "4.5", decimals: 1 },
+        { id: "vd", label: "Volume", unit: "L", expected: "30", decimals: 0 },
+      ],
+      answerText: "4.5 L/h; 30 L", rationale: "R3", objectiveIds: ["EQ-OBJ-1", "EQ-OBJ-3"], sources: [],
+    };
+    const eqNow = 1_750_000_000_000;
+    const submittedExam: GuestRecord = {
+      id: "eq-submitted", course: eqCourse, version: "V1", kind: "premade", title: "Practice Exam V1", mode: "exam",
+      createdAt: eqNow - 20_000, updatedAt: eqNow - 10_000, deadline: null, submittedAt: eqNow - 10_000,
+      answers: {
+        [eqMc1.id]: "A", // correct
+        [eqMc2.id]: "C", // missed
+        [eqCalc.id]: { cl: "4.5", vd: "25" }, // partially wrong -> overall incorrect
+      },
+      flags: [eqMc1.id], checked: [], cursor: 0,
+      questions: [eqMc1, eqMc2, eqCalc], bankRevision: "rev-eq-v1",
+    };
+    const studyDraft: GuestRecord = {
+      id: "eq-study-draft", course: eqCourse, version: null, kind: "drill", title: "Study drill", mode: "study",
+      createdAt: eqNow - 5_000, updatedAt: eqNow - 2_000, deadline: null, submittedAt: null,
+      answers: {
+        [eqMc1.id]: "A", // checked + correct
+        [eqMc2.id]: "B", // answered but UNCHECKED -> counts in summary.answered, hidden from tutorContexts & toAttempt.feedback
+        [eqCalc.id]: { cl: "4.5", vd: "30" }, // checked + correct
+      },
+      flags: [eqMc2.id], checked: [eqMc1.id, eqCalc.id], cursor: 1,
+      questions: [eqMc1, eqMc2, eqCalc],
+    };
+    const stalePreset: GuestRecord = {
+      id: "eq-stale", course: eqCourse, version: "V-STALE", kind: "premade", title: "Stale Exam", mode: "exam",
+      createdAt: eqNow - 30_000, updatedAt: eqNow - 25_000, deadline: null, submittedAt: eqNow - 25_000,
+      answers: { [eqMc1.id]: "A" }, flags: [], checked: [], cursor: 0,
+      questions: [eqMc1], bankRevision: "rev-missing",
+    };
+
+    await seedAttemptRows([submittedExam, studyDraft, stalePreset]);
+    const eqBanks = {
+      revisions: { V1: "rev-eq-v1" },
+      load: async () => { throw new Error("stale preset bank unavailable"); },
+    };
+
+    // Apply a post-submission flag override on eqCalc to exercise flag overrides too.
+    const flaggedAttempt = await updateGuestAttempt(eqCourse, submittedExam.id, { qid: eqCalc.id, flagged: true }, eqObjectives);
+    assert.ok(flaggedAttempt, "updateGuestAttempt returns Attempt for submitted exam");
+    assert.equal(flaggedAttempt.score, 1, "submitted exam score counts 1 of 3 correct");
+    assert.equal(flaggedAttempt.answered, 3, "submitted exam counts all 3 answered");
+    assert.deepEqual(
+      flaggedAttempt.feedback[eqCalc.id]?.fieldResults?.map(({ id, correct }) => ({ id, correct })),
+      [{ id: "cl", correct: true }, { id: "vd", correct: false }],
+      "toAttempt preserves multi-field fieldResults grading",
+    );
+    assert.deepEqual(
+      flaggedAttempt.objectives,
+      objectiveScores(eqObjectives, Object.values(flaggedAttempt.feedback)),
+      "toAttempt indexed objectiveScores matches catalog.ts objectiveScores and deduplicates repeated objective IDs",
+    );
+    assert.deepEqual(
+      flaggedAttempt.objectives.map(({ id, total, correct }) => ({ id, total, correct })),
+      [
+        { id: "EQ-OBJ-1", total: 2, correct: 1 },
+        { id: "EQ-OBJ-2", total: 2, correct: 1 },
+        { id: "EQ-OBJ-3", total: 1, correct: 0 },
+      ],
+      "duplicate EQ-OBJ-1 on eqMc1 is counted once in toAttempt",
+    );
+
+    const draftAttempt = await getGuestAttempt(eqCourse, studyDraft.id, eqObjectives, eqBanks);
+    assert.ok(draftAttempt, "getGuestAttempt returns study draft");
+    assert.equal(draftAttempt.score, null, "unsubmitted study draft has score: null");
+    assert.equal(draftAttempt.answered, 3, "unsubmitted study draft counts all answered questions including unchecked");
+    assert.deepEqual(Object.keys(draftAttempt.feedback).sort(), [eqCalc.id, eqMc1.id],
+      "unsubmitted study draft exposes feedback only for checked questions");
+    assert.deepEqual(draftAttempt.objectives, [], "unsubmitted study draft has empty objective scores");
+
+    const dash = await guestDashboard(eqCourse, eqObjectives, eqBanks);
+    assert.equal(dash.staleCount, 1, "stale submitted preset increments staleCount");
+    const staleSummary = dash.attempts.find(({ id }) => id === stalePreset.id);
+    assert.equal(staleSummary?.needsRefresh, true, "stale preset summary preserves needsRefresh: true");
+    const draftSummary = dash.attempts.find(({ id }) => id === studyDraft.id);
+    assert.equal(draftSummary?.score, null, "guestDashboard study draft summary preserves score: null");
+    assert.equal(draftSummary?.answered, 3, "guestDashboard study draft summary counts all answered questions");
+    const submittedSummary = dash.attempts.find(({ id }) => id === submittedExam.id);
+    assert.equal(submittedSummary?.score, 1, "guestDashboard submitted exam summary matches toAttempt score");
+
+    // Verify guestDashboard contexts match standalone listGuestTutorAttemptContexts for reconciled records.
+    const standaloneContexts = await listGuestTutorAttemptContexts(eqCourse, eqObjectives, { V1: [eqMc1, eqMc2, eqCalc] });
+    assert.deepEqual(dash.contexts, standaloneContexts, "guestDashboard contexts match standalone listGuestTutorAttemptContexts");
+    const draftContext = dash.contexts.find(({ id }) => id === studyDraft.id);
+    assert.deepEqual(
+      draftContext?.questions.map(({ id, correct }) => ({ id, correct })),
+      [{ id: eqMc1.id, correct: true }, { id: eqCalc.id, correct: true }],
+      "tutorContexts includes only checked questions on unsubmitted study-mode attempt",
+    );
+    const submittedContext = dash.contexts.find(({ id }) => id === submittedExam.id);
+    assert.ok(!submittedContext?.objectives.some(({ id }) => id === "EQ-OBJ-UNKNOWN"),
+      "tutorContexts filters out objectives not in the course objective set");
+    assert.deepEqual(
+      submittedContext?.questions.map(({ id, correct }) => ({ id, correct })),
+      [{ id: eqMc1.id, correct: true }, { id: eqMc2.id, correct: false }, { id: eqCalc.id, correct: false }],
+      "tutorContexts preserves multi-field calculation and MC correctness",
+    );
+
+    // Verify guestDashboard review items match standalone computeGuestReviewItems (including fieldResults).
+    const dashCalcReview = dash.review.find(({ question }) => question.id === eqCalc.id);
+    assert.ok(dashCalcReview?.flagged && dashCalcReview.missed, "flagged missed calculation question appears in guestDashboard review");
+    assert.deepEqual(
+      dashCalcReview?.review.fieldResults?.map(({ id, correct }) => ({ id, correct })),
+      [{ id: "cl", correct: true }, { id: "vd", correct: false }],
+      "guestDashboard review preserves multi-field fieldResults",
+    );
+    const standaloneReview = computeGuestReviewItems(
+      [submittedExam, studyDraft],
+      new Set([eqMc1.id, eqCalc.id]),
+      Date.now(),
+      new Map([[eqCalc.id, { flagged: true, flaggedAt: dashCalcReview!.dueAt ?? eqNow }]]),
+    );
+    assert.deepEqual(
+      dash.review.map(({ question, review: r, attemptId, flagged, missed }) => ({ qid: question.id, review: r, attemptId, flagged, missed })),
+      standaloneReview.map(({ question, review: r, attemptId, flagged, missed }) => ({ qid: question.id, review: r, attemptId, flagged, missed })),
+      "guestDashboard review matches standalone computeGuestReviewItems",
+    );
+
+    // 12b. Before-and-after benchmark on 50 submitted attempts x 50 questions x 40 objectives
+    // verifying wall-clock runtime and that gradeAnswer runs once per question per dashboard load.
+    const benchCourse = "guest-dashboard-bench-50x50x40";
+    const benchObjectives: Objective[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `BENCH-OBJ-${i}`, topic: `Topic ${i % 8}`, title: `Benchmark objective ${i}`,
+    }));
+    const benchQuestions: Question[] = Array.from({ length: 50 }, (_, i) => {
+      if (i % 5 === 0) {
+        return {
+          id: `bench-q-${i}`, number: i + 1, stem: `Calc question ${i}`, options: [],
+          fields: [
+            { id: "a", label: "Dose", unit: "mg", expected: String(100 + i), decimals: 0 },
+            { id: "b", label: "Rate", unit: "mg/h", expected: String(10 + (i % 7)), decimals: 1 },
+          ],
+          answerText: `${100 + i} mg; ${10 + (i % 7)} mg/h`, rationale: "Calc rationale.",
+          objectiveIds: [`BENCH-OBJ-${i % 40}`, `BENCH-OBJ-${(i + 13) % 40}`], sources: [],
+        };
+      }
+      const choicesList = ["A", "B", "C", "D"] as const;
+      return {
+        id: `bench-q-${i}`, number: i + 1, stem: `MC question ${i}`, options: ["A", "B", "C", "D"],
+        answer: choicesList[i % 4], rationale: "MC rationale.",
+        objectiveIds: [`BENCH-OBJ-${i % 40}`, `BENCH-OBJ-${(i + 11) % 40}`], sources: [],
+      };
+    });
+    const benchT0 = 1_760_000_000_000;
+    const benchDay = 86_400_000;
+    const benchAttempts: GuestRecord[] = Array.from({ length: 50 }, (_, a) => {
+      const answers: Record<string, Answer> = {};
+      for (let q = 0; q < benchQuestions.length; q++) {
+        const question = benchQuestions[q]!;
+        const shouldMiss = (a + q) % 4 === 0;
+        if (question.fields?.length) {
+          answers[question.id] = {
+            a: shouldMiss ? "9999" : question.fields[0]!.expected,
+            b: question.fields[1]!.expected,
+          };
+        } else {
+          answers[question.id] = shouldMiss ? (question.answer === "A" ? "B" : "A") : question.answer!;
+        }
+      }
+      const submittedAt = benchT0 + a * benchDay;
+      return {
+        id: `bench-att-${a}`, course: benchCourse, version: null, kind: "drill", title: "Benchmark drill", mode: "exam",
+        createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
+        answers, flags: a % 5 === 0 ? [benchQuestions[0]!.id] : [], checked: [], cursor: 0, questions: benchQuestions,
+      };
+    });
+    await seedAttemptRows(benchAttempts);
+
+    // Inline "before" reference: 3 separate grading passes (summary + reviewItems + tutorContexts with objectives.some)
+    let baselineGradeCalls = 0;
+    const baselineGradeAnswer = (q: Question, ans: Answer | undefined) => {
+      baselineGradeCalls++;
+      return realAnswers.gradeAnswer(q, ans);
+    };
+    const runBaselinePass = () => {
+      const summaries = benchAttempts.map((item) => ({
+        id: item.id,
+        score: item.questions.filter((q) => baselineGradeAnswer(q, item.answers[q.id])).length,
+        answered: item.questions.filter((q) => realAnswers.answerComplete(q, item.answers[q.id])).length,
+      }));
+      const latest = new Map<string, { q: Question; item: GuestRecord }>();
+      for (const item of benchAttempts) {
+        for (const q of item.questions) {
+          latest.set(q.id, { q, item });
+          baselineGradeAnswer(q, item.answers[q.id]);
+        }
+      }
+      for (const { q, item } of latest.values()) {
+        if (!q.fields?.length) baselineGradeAnswer(q, item.answers[q.id]);
+        else q.fields.forEach((f) => realAnswers.fieldCorrect(f, (item.answers[q.id] as Record<string, string>)?.[f.id] ?? ""));
+      }
+      const contexts = benchAttempts.map((item) => {
+        const objectiveTotals = new Map<string, { correct: number; total: number }>();
+        for (const q of item.questions) {
+          const ok = q.fields?.length
+            ? q.fields.every((f) => realAnswers.fieldCorrect(f, (item.answers[q.id] as Record<string, string>)?.[f.id] ?? ""))
+            : baselineGradeAnswer(q, item.answers[q.id]);
+          for (const oid of q.objectiveIds) {
+            const cur = objectiveTotals.get(oid) ?? { correct: 0, total: 0 };
+            cur.total++;
+            if (ok) cur.correct++;
+            objectiveTotals.set(oid, cur);
+          }
+        }
+        return {
+          id: item.id,
+          objectives: [...objectiveTotals].flatMap(([id, s]) => benchObjectives.some((o) => o.id === id) ? [{ id, ...s }] : []),
+        };
+      });
+      return { summaries, contexts };
+    };
+    // Warm up baseline
+    runBaselinePass();
+    baselineGradeCalls = 0;
+    const baselineStart = performance.now();
+    runBaselinePass();
+    const baselineElapsedMs = performance.now() - baselineStart;
+
+    // Instrumented "after" measurement using registerHooks on a query-tagged import of guest-store.ts
+    let optimizedGradeCalls = 0;
+    const globalCounters = globalThis as unknown as {
+      __verifyGuestGradeAnswers?: typeof realAnswers;
+    };
+    globalCounters.__verifyGuestGradeAnswers = {
+      ...realAnswers,
+      gradeAnswer: (question: Question, answer: Answer | undefined) => {
+        optimizedGradeCalls++;
+        return realAnswers.gradeAnswer(question, answer);
+      },
+    };
+    const gradeHook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (context.parentURL?.includes("instrument=grade-count") && specifier === "@/lib/finals/answers") {
+          return { shortCircuit: true, url: "stub:verify-guest-grade-answers" };
+        }
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === "stub:verify-guest-grade-answers") {
+          return {
+            shortCircuit: true,
+            format: "module",
+            source: `
+              const answers = globalThis.__verifyGuestGradeAnswers;
+              export const answerComplete = answers.answerComplete;
+              export const fieldCorrect = answers.fieldCorrect;
+              export const gradeAnswer = answers.gradeAnswer;
+              export const sanitizeAnswer = answers.sanitizeAnswer;
+              export const writtenValues = answers.writtenValues;
+            `,
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+    try {
+      const instrumentedStore = await import("../lib/finals/guest-store.ts?instrument=grade-count" as string) as {
+        guestDashboard: typeof guestDashboard;
+      };
+      // Warm up JIT
+      for (let i = 0; i < 2; i++) await instrumentedStore.guestDashboard(benchCourse, benchObjectives, emptyBanks);
+      optimizedGradeCalls = 0;
+      const optStart = performance.now();
+      const benchResult = await instrumentedStore.guestDashboard(benchCourse, benchObjectives, emptyBanks);
+      const optElapsedMs = performance.now() - optStart;
+
+      const totalQuestions = benchAttempts.length * benchQuestions.length;
+      assert.equal(benchResult.attempts.length, 50, "50x50x40 benchmark returns all 50 attempts");
+      assert.equal(benchResult.contexts.length, 50, "50x50x40 benchmark returns all 50 tutor contexts");
+      assert.equal(
+        optimizedGradeCalls,
+        totalQuestions,
+        `guestDashboard grades each question once per dashboard load (expected ${totalQuestions}, got ${optimizedGradeCalls})`,
+      );
+      assert.ok(
+        baselineGradeCalls > optimizedGradeCalls * 2,
+        `baseline performed >2x as many gradeAnswer calls (${baselineGradeCalls} vs ${optimizedGradeCalls})`,
+      );
+      console.log(
+        `Benchmark [50x50x40 guestDashboard]: gradeAnswer calls ${baselineGradeCalls} -> ${optimizedGradeCalls}, ` +
+        `runtime ${baselineElapsedMs.toFixed(2)}ms -> ${optElapsedMs.toFixed(2)}ms.`,
+      );
+    } finally {
+      gradeHook.deregister();
+      delete globalCounters.__verifyGuestGradeAnswers;
+    }
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 13. Guest AI attempt summary guestAIId, lifecycle state derivation, and local rename.
 {
   const now = Date.now();
   const baseSummary = (overrides: Partial<GuestAttemptSummary>): GuestAttemptSummary => ({
