@@ -393,6 +393,45 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
   }
 }
 
+export async function verifyTeachingQuotes(
+  scope: CorpusScope,
+  items: { source: Source; quote: string }[],
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  signal?.throwIfAborted();
+  if (!items.length) return [];
+  const documents = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
+  const eligible = new Array<boolean>(items.length).fill(false);
+  const uniqueKeys = new Map<string, PageKey>();
+  for (let i = 0; i < items.length; i++) {
+    const { source, quote } = items[i];
+    const document = documents.get(source.documentId);
+    if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
+        !finalTeachingPage(scope.data, source.documentId, source.page)) continue;
+    if (!normalizedQuote(quote)) continue;
+    eligible[i] = true;
+    const key = source.documentId + ":" + source.page;
+    if (!uniqueKeys.has(key)) uniqueKeys.set(key, { documentId: source.documentId, page: source.page });
+  }
+  if (!uniqueKeys.size) return eligible;
+  try {
+    const manifest = await manifestDigest(scope.data);
+    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
+    if (!revision) return items.map(() => false);
+    const rows = await fetchPagesByKeys(scope.course, [...uniqueKeys.values()], signal);
+    signal?.throwIfAborted();
+    const byKey = new Map(rows.map((row) => [row.documentId + ":" + row.page, row]));
+    return items.map(({ source, quote }, index) => {
+      if (!eligible[index] || !source.page) return false;
+      const page = byKey.get(source.documentId + ":" + source.page);
+      return Boolean(page && !["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
+    });
+  } catch {
+    signal?.throwIfAborted();
+    return items.map(() => false);
+  }
+}
+
 export async function questionTeachingPages(scope: CorpusScope, sources: Source[], query: string, signal?: AbortSignal): Promise<Evidence[]> {
   signal?.throwIfAborted();
   const eligible = sources.slice(0, 12).filter((source): source is Source & { page: number } => {

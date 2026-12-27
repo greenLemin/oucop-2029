@@ -7,6 +7,7 @@ const stepLeaseMs = 110_000;
 const stepTtlMs = 24 * 60 * 60 * 1000;
 const maxResultBytes = 1_800_000;
 const maxR2DeleteBatch = 1_000;
+const maxExpiredPruneBatch = 200;
 const defaultMaxStepsPerSession = 6;
 const defaultMaxGlobalRows = 1_000;
 const defaultMaxGlobalBytes = 256 * 1024 * 1024;
@@ -73,8 +74,11 @@ async function deleteResults(keys: string[]) {
 
 function pruneExpiredStatement(now: number) {
   return db().prepare(`DELETE FROM finals_guest_steps
-    WHERE expires_at<=? RETURNING result_key`)
-    .bind(now);
+    WHERE (session_hash, build_id, step_id) IN (
+      SELECT session_hash, build_id, step_id FROM finals_guest_steps
+      WHERE expires_at<=? ORDER BY expires_at ASC LIMIT ?
+    ) RETURNING result_key`)
+    .bind(now, maxExpiredPruneBatch);
 }
 
 function pruneBuildStatement(sessionHashes: string[], buildId: string, stepId: string, now: number) {
@@ -189,7 +193,7 @@ export async function claimGuestStep(input: {
   const maxGlobalRows = guestStepsMaxGlobalRows();
   const maxGlobalBytes = guestStepsMaxGlobalBytes();
   const [, , , expired, extraBuild, , existing, continuationMatch, extraSession] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock("quota:guest-steps"),
     migrateStepStatement(sessionHashes, continuationHashes, input.buildId, input.stepId),
     migrateContinuationStatement(sessionHashes, continuationHashes, input.buildId, input.stepId),
     pruneExpiredStatement(now),
@@ -284,7 +288,7 @@ export async function completeGuestStep(input: {
     customMetadata: { expiresAt: String(now + stepTtlMs) },
   });
   const [, , expired, result, current] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock("quota:guest-steps"),
     db().prepare(`UPDATE finals_guest_steps SET session_hash=?
       WHERE session_hash=? AND build_id=? AND step_id=?
         AND NOT EXISTS (
@@ -296,7 +300,7 @@ export async function completeGuestStep(input: {
         sessionHashes.previous ?? "", input.buildId, input.stepId,
         sessionHashes.primary, input.buildId, input.stepId,
       ),
-    db().prepare(`DELETE FROM finals_guest_steps WHERE expires_at<=? RETURNING result_key`).bind(now),
+    pruneExpiredStatement(now),
     db().prepare(`UPDATE finals_guest_steps
       SET result_key=?,result_bytes=?,lease_token=NULL,lease_until=0,updated_at=?
       WHERE session_hash IN (${sessionIn}) AND build_id=? AND step_id=? AND lease_token=? AND result_key IS NULL
