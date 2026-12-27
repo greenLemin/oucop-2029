@@ -37,6 +37,7 @@ type LoggedBatch = {
   kind: "study_batch" | "postgrest";
   url: string;
   queries: string[];
+  responseBytes: number;
 };
 
 const rpcLog: LoggedBatch[] = [];
@@ -74,7 +75,7 @@ await pg.exec(summaryJsonMigration);
 await pg.exec(scopedBatchMigration);
 await pg.exec(dedupJsonMigration);
 
-// Wire global fetch so @supabase/supabase-js + trackedFetch hit PGlite's real public.study_batch
+// Wire global fetch so @supabase/postgrest-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -83,11 +84,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       statements: { query: string; args: unknown[] }[];
       lock_keys?: string[];
     };
-    rpcLog.push({
+    const logEntry: LoggedBatch = {
       kind: "study_batch",
       url,
       queries: body.statements.map((s) => s.query),
-    });
+      responseBytes: 0,
+    };
+    rpcLog.push(logEntry);
     if (studyBatchFault?.(body.statements)) {
       return new Response(JSON.stringify({ message: "Simulated transient study_batch error" }), {
         status: 500,
@@ -98,13 +101,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       "select public.study_batch($1::jsonb, $2::text[]) as out",
       [JSON.stringify(body.statements), body.lock_keys ?? null],
     );
-    return new Response(JSON.stringify(res.rows[0]?.out ?? []), {
+    const serialized = JSON.stringify(res.rows[0]?.out ?? []);
+    logEntry.responseBytes = Buffer.byteLength(serialized, "utf8");
+    return new Response(serialized, {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   }
   if (url.startsWith("https://fixture.supabase.co/rest/v1/practice_questions")) {
-    rpcLog.push({ kind: "postgrest", url, queries: ["SELECT practice_questions"] });
+    rpcLog.push({ kind: "postgrest", url, queries: ["SELECT practice_questions"], responseBytes: 0 });
     const parsedUrl = new URL(url);
     const versionParam = parsedUrl.searchParams.get("version");
     const targetVersion = versionParam?.startsWith("eq.") ? versionParam.slice(3) : undefined;
@@ -119,7 +124,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     });
   }
   if (url.startsWith("https://fixture.supabase.co/rest/v1/drills")) {
-    rpcLog.push({ kind: "postgrest", url, queries: ["SELECT drills"] });
+    rpcLog.push({ kind: "postgrest", url, queries: ["SELECT drills"], responseBytes: 0 });
     const rows = (fullCourseData.drills ?? []).map((payload) => ({ payload }));
     return new Response(JSON.stringify(rows), {
       status: 200,
@@ -135,7 +140,7 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { launcherReadiness, launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
+      export { launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts } from "./lib/finals/attempts";
       export { syncReviewHistory } from "./lib/finals/review-state";
       export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
@@ -197,7 +202,6 @@ const bundlePath = path.join(tempDir, "bundle.mjs");
 await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type BundleApi = {
-  launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
   launcherSummary: (user: string) => Promise<{
     resume: { course: string; attempt: { id: string } } | null;
     recent: { id: string; course: string; title: string } | null;
@@ -281,7 +285,6 @@ type BundleApi = {
     attempts: { id: string; score: number | null; submittedAt: number | null }[];
     more: boolean;
   }>;
-  finalizeExpired: (scope: { user: string; course: string; data: CourseData }) => Promise<void>;
   syncReviewHistory: (
     scope: { user: string; course: string },
     loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
@@ -306,10 +309,12 @@ async function measure<T>(fn: () => Promise<T>) {
     subrequests = api.subrequestCount();
     return out;
   });
+  const studyBatches = rpcLog.filter((entry) => entry.kind === "study_batch");
   return {
     result,
     subrequests,
-    studyBatches: rpcLog.filter((entry) => entry.kind === "study_batch"),
+    studyBatches,
+    studyBatchResponseBytes: studyBatches.reduce((sum, entry) => sum + entry.responseBytes, 0),
     postgrestReads: rpcLog.filter((entry) => entry.kind === "postgrest"),
     allQueries: rpcLog.flatMap((entry) => entry.queries),
   };
@@ -967,7 +972,7 @@ try {
   }
 
   // =========================================================================
-  // 10. finalizeExpired with 10 expired custom-exam attempts (<= 4 subrequests)
+  // 10. listAttempts finalizing 10 expired custom-exam attempts (<= 4 subrequests)
   // =========================================================================
   const expBatchUser = "user-expired-batch";
   const expBatchIds: string[] = [];
@@ -994,12 +999,16 @@ try {
     });
   }
   const expBatchRun = await measure(() =>
-    api.finalizeExpired({ user: expBatchUser, course, data: fullCourseData }),
+    api.listAttempts({ user: expBatchUser, course, data: fullCourseData }),
   );
   assert.ok(
     expBatchRun.subrequests <= 4,
-    `Expected finalizeExpired (10 expired custom exams) <= 4 subrequests, got ${expBatchRun.subrequests}`,
+    `Expected listAttempts finalizing 10 expired custom exams <= 4 subrequests, got ${expBatchRun.subrequests}`,
   );
+  assert.equal(expBatchRun.result.attempts.length, 10, "listAttempts must return all 10 finalized custom-exam attempts");
+  for (const attempt of expBatchRun.result.attempts) {
+    assert.ok(attempt.submittedAt !== null, `Finalized attempt ${attempt.id} should have submittedAt populated`);
+  }
   const expRowsAfter = await pg.query<{ id: string; submitted_at: string | null; review_synced: number }>(
     "SELECT id, submitted_at, review_synced FROM study.finals_attempts WHERE user_id=$1",
     [expBatchUser],
@@ -1358,7 +1367,7 @@ try {
   );
 
   // =========================================================================
-  // 10. launcherReadiness: steady-state zero-pending executes zero replay writes
+  // 10. launcherSummary: steady-state zero-pending executes zero replay writes
   // =========================================================================
   const steadyLauncherUser = "user-launcher-steady";
   const steadyLauncherAttemptId = crypto.randomUUID();
@@ -1390,18 +1399,18 @@ try {
     submittedAt: null,
     reviewSynced: 0,
   });
-  const steadyLauncherRun = await measure(() => api.launcherReadiness(steadyLauncherUser));
-  assert.deepEqual(steadyLauncherRun.result[course], { due: 1, latestPercent: 50 });
-  assert.equal(steadyLauncherRun.studyBatches.length, 1, "Steady-state launcherReadiness should use 1 study_batch RPC");
-  assert.equal(steadyLauncherRun.postgrestReads.length, 0, "Steady-state launcherReadiness must not hydrate course banks");
+  const steadyLauncherRun = await measure(() => api.launcherSummary(steadyLauncherUser));
+  assert.deepEqual(steadyLauncherRun.result.readiness[course], { due: 1, latestPercent: 50 });
+  assert.equal(steadyLauncherRun.studyBatches.length, 1, "Steady-state launcherSummary should use 1 study_batch RPC");
+  assert.equal(steadyLauncherRun.postgrestReads.length, 0, "Steady-state launcherSummary must not hydrate course banks");
   assert.equal(
     steadyLauncherRun.allQueries.some((q) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(q)),
     false,
-    "Steady-state launcherReadiness must execute zero replay writes",
+    "Steady-state launcherSummary must execute zero replay writes",
   );
 
   // =========================================================================
-  // 11. launcherReadiness: guest-import parity for premade, drill, and AI exams
+  // 11. launcherSummary: guest-import parity for premade, drill, and AI exams
   // =========================================================================
   const pkCourse = "pharmacokinetics";
   const pkCourseData = JSON.parse(
@@ -1409,7 +1418,7 @@ try {
   ) as CourseData;
   const pkV6 = pkCourseData.exams.V6.filter((q) => q.answer && !q.fields?.length);
 
-  // 11a. Premade exam guest import -> launcherReadiness parity
+  // 11a. Premade exam guest import -> launcherSummary parity
   {
     const premadeUser = "user-launcher-premade";
     const premadeQuestions = fullCourseData.exams.V1;
@@ -1465,11 +1474,11 @@ try {
     });
     assert.deepEqual(imported.acknowledgedIds, [guestId]);
 
-    const readiness = await api.launcherReadiness(premadeUser);
+    const { readiness } = await api.launcherSummary(premadeUser);
     assert.deepEqual(
       readiness[course],
       expectedGuest,
-      "Premade guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "Premade guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
     const syncedCheck = await pg.query<{ review_synced: string | number }>(
       "SELECT review_synced FROM study.finals_attempts WHERE user_id=$1 AND course=$2",
@@ -1478,7 +1487,7 @@ try {
     assert.equal(Number(syncedCheck.rows[0]?.review_synced), 1, "Premade attempt must be marked review_synced=1 after replay");
   }
 
-  // 11b. Quick drill guest import -> launcherReadiness parity
+  // 11b. Quick drill guest import -> launcherSummary parity
   {
     const drillUser = "user-launcher-drill";
     const drillQuestions = [pkV6[0], pkV6[1], pkV6[2]];
@@ -1531,15 +1540,15 @@ try {
     });
     assert.deepEqual(imported.acknowledgedIds, [guestId]);
 
-    const readiness = await api.launcherReadiness(drillUser);
+    const { readiness } = await api.launcherSummary(drillUser);
     assert.deepEqual(
       readiness[pkCourse],
       expectedGuest,
-      "Quick drill guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "Quick drill guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
   }
 
-  // 11c. AI exam guest import -> launcherReadiness parity
+  // 11c. AI exam guest import -> launcherSummary parity
   {
     const aiUser = "user-launcher-ai";
     authState.userId = aiUser;
@@ -1615,16 +1624,16 @@ try {
     assert.equal(res.status, 201, `Expected 201 from import-exam, got ${res.status}: ${await res.clone().text()}`);
     authState.userId = "bench-user";
 
-    const readiness = await api.launcherReadiness(aiUser);
+    const { readiness } = await api.launcherSummary(aiUser);
     assert.deepEqual(
       readiness[pkCourse],
       expectedGuest,
-      "AI exam guest import launcherReadiness must match guestCourseReadiness on first refresh",
+      "AI exam guest import launcherSummary readiness must match guestCourseReadiness on first refresh",
     );
   }
 
   // =========================================================================
-  // 12. launcherReadiness: legacy review_synced=0 + pending review_synced=2 reconciliation
+  // 12. launcherSummary: legacy review_synced=0 + pending review_synced=2 reconciliation
   // =========================================================================
   {
     const crossDeviceUser = "user-launcher-cross-device";
@@ -1646,7 +1655,7 @@ try {
       reviewSynced: 2,
       snapshot: true,
     });
-    const readiness = await api.launcherReadiness(crossDeviceUser);
+    const { readiness } = await api.launcherSummary(crossDeviceUser);
     assert.deepEqual(readiness[course], { due: 2, latestPercent: 0 });
   }
 
@@ -1675,7 +1684,7 @@ try {
   }
 
   // =========================================================================
-  // 13. launcherReadiness: transient replay failure in one course preserves unaffected courses & latest scores
+  // 13. launcherSummary: transient replay failure in one course preserves unaffected courses & latest scores
   // =========================================================================
   {
     const faultUser = "user-launcher-fault";
@@ -1708,19 +1717,19 @@ try {
     studyBatchFault = (statements) =>
       statements.some((s) => s.query.includes("review_synced=2") && s.args.includes(pkCourse));
     try {
-      const readiness = await api.launcherReadiness(faultUser);
+      const { readiness } = await api.launcherSummary(faultUser);
       assert.deepEqual(readiness[course], { due: 1, latestPercent: 50 }, "Unaffected course must still reconcile due count");
       assert.deepEqual(readiness[pkCourse], { due: 0, latestPercent: 50 }, "Failed course must still return its latest score");
     } finally {
       studyBatchFault = null;
     }
     // Subsequent load recovers cleanly once the transient error clears
-    const recovered = await api.launcherReadiness(faultUser);
-    assert.deepEqual(recovered[pkCourse], { due: 1, latestPercent: 50 }, "Failed course must recover on next launcherReadiness");
+    const { readiness: recovered } = await api.launcherSummary(faultUser);
+    assert.deepEqual(recovered[pkCourse], { due: 1, latestPercent: 50 }, "Failed course must recover on next launcherSummary");
   }
 
   // =========================================================================
-  // 14. launcherReadiness: backlog > historyPageSize (16) replays 1 bounded page per load
+  // 14. launcherSummary: backlog > historyPageSize (16) replays 1 bounded page per load
   // =========================================================================
   {
     const backlogUser = "user-launcher-backlog";
@@ -1736,11 +1745,11 @@ try {
         snapshot: true,
       });
     }
-    const firstPass = await api.launcherReadiness(backlogUser);
+    const { readiness: firstPass } = await api.launcherSummary(backlogUser);
     assert.deepEqual(
       firstPass[course],
       { due: 16, latestPercent: 0 },
-      "First launcherReadiness pass must replay exactly one historyPageSize (16) page",
+      "First launcherSummary pass must replay exactly one historyPageSize (16) page",
     );
     const remainingAfterFirst = await pg.query<{ pending: string | number }>(
       "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
@@ -1748,14 +1757,257 @@ try {
     );
     assert.equal(Number(remainingAfterFirst.rows[0]?.pending), 4, "4 attempts must remain pending after first bounded page");
 
-    const secondPass = await api.launcherReadiness(backlogUser);
-    assert.deepEqual(secondPass[course], { due: 20, latestPercent: 0 }, "Second launcherReadiness pass must finish remaining 4 attempts");
+    const { readiness: secondPass } = await api.launcherSummary(backlogUser);
+    assert.deepEqual(secondPass[course], { due: 20, latestPercent: 0 }, "Second launcherSummary pass must finish remaining 4 attempts");
     const remainingAfterSecond = await pg.query<{ pending: string | number }>(
       "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
       [backlogUser, course],
     );
     assert.equal(Number(remainingAfterSecond.rows[0]?.pending), 0, "Zero attempts should remain pending after second pass");
   }
+  // =========================================================================
+  // 15. Opt-in submitted history & SQL review filter / LIMIT payload verification (200 attempts)
+  // =========================================================================
+  let reviewQueue200Bytes = 0;
+  let dueDrill200Bytes = 0;
+  let maxReviewDrill200Bytes = 0;
+  let idempotentRetry200Bytes = 0;
+  let expiredRefresh200Bytes = 0;
+  {
+    const payloadUser = "user-drill-payload-200";
+    const payloadScope = { user: payloadUser, course, data: fullCourseData };
+    const bankQuestions = api.questionBank(fullCourseData).filter((q) => Boolean(q.answer));
+    assert.ok(bankQuestions.length >= 210, "Expected at least 210 MCQ bank questions in pharmacy-practice-iii");
+    const snapshotSize = 9;
+    const seededAttempts: Array<{ id: string; submittedAt: number; primaryQuestion: Question }> = [];
+    for (let i = 0; i < 200; i++) {
+      const aid = crypto.randomUUID();
+      const submittedAt = now - (210 - i) * 60_000;
+      const primary = bankQuestions[i];
+      const fillerStart = (i * 3) % Math.max(1, allV1.length - snapshotSize);
+      const questions = [
+        primary,
+        ...allV1.slice(fillerStart, fillerStart + snapshotSize - 1).filter((q) => q.id !== primary.id),
+      ];
+      const answers: Record<string, string> = {};
+      for (const q of questions) answers[q.id] = q.answer ?? "A";
+      // Make review-queue candidates missed when appropriate
+      const isMissed = i >= 170 && i < 190; // 20 missed
+      if (isMissed) answers[primary.id] = wrongChoice(primary);
+      await seedAttempt({
+        id: aid,
+        user: payloadUser,
+        questions,
+        answers,
+        flags: i >= 175 && i < 195 ? [primary.id] : [],
+        submittedAt,
+        reviewSynced: 1,
+        snapshot: true,
+      });
+      seededAttempts.push({ id: aid, submittedAt, primaryQuestion: primary });
+    }
+
+    // Seed 30 review-state entries (indices 170..199) covering >15 items per filter,
+    // plus 2 non-matching entries (indices 168..169) that must be excluded.
+    const dueSeeded: Array<{ qid: string; dueAt: number }> = [];
+    for (let i = 168; i < 200; i++) {
+      const { id: aid, submittedAt, primaryQuestion } = seededAttempts[i];
+      const missed = i >= 170 && i < 190 ? 1 : 0; // 20 missed
+      const flagged = i >= 175 && i < 195 ? 1 : 0; // 20 flagged
+      const isDueItem = i >= 178 && i < 198; // 20 due
+      const isUnsureItem = i >= 180 && i < 200; // 20 unsure
+      const dueAt = isDueItem ? now - (200 - i) * 1000 : now + 5 * day;
+      if (isDueItem) dueSeeded.push({ qid: primaryQuestion.id, dueAt });
+      await seedReviewState({
+        user: payloadUser,
+        questionId: primaryQuestion.id,
+        attemptId: aid,
+        missed,
+        flagged,
+        dueAt,
+        lastSubmissionAt: submittedAt,
+      });
+      if (isUnsureItem) {
+        await pg.query(
+          `INSERT INTO study.finals_study_items (user_id, course, id, payload, updated_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [payloadUser, course, `confidence:${primaryQuestion.id}`, JSON.stringify({ confidence: 1 }), now],
+        );
+      }
+    }
+
+    const isSubmittedLimit200 = (q: string) =>
+      q.includes("FROM finals_attempts") && q.includes("LIMIT 200");
+
+    // 15a. reviewQueue MUST still execute submittedAttemptsStatement (LIMIT 200) and return full summary
+    const rqPayload = await measure(() => api.reviewQueue(payloadScope));
+    reviewQueue200Bytes = rqPayload.studyBatchResponseBytes;
+    assert.ok(
+      rqPayload.allQueries.some(isSubmittedLimit200),
+      "reviewQueue must still execute submittedAttemptsStatement (LIMIT 200)",
+    );
+    assert.equal(rqPayload.result.items.length, 30, "reviewQueue returns all 30 active review items");
+    assert.equal(rqPayload.result.dueCount, 20, "reviewQueue dueCount matches 20 due items");
+    assert.equal(rqPayload.result.hasSubmissions, true);
+    assert.ok(rqPayload.result.objectives.length > 0, "reviewQueue populates objective mastery");
+    assert.ok(rqPayload.result.coverage.length > 0, "reviewQueue populates course coverage");
+
+    // 15b. Due drill start: zero LIMIT 200, < 300 KiB, exact due_at ordering
+    const dueDrillId = crypto.randomUUID();
+    const dueRun = await measure(() =>
+      api.startAttempt(payloadScope, { id: dueDrillId, mode: "study", focus: "due" }),
+    );
+    dueDrill200Bytes = dueRun.studyBatchResponseBytes;
+    assert.equal(
+      dueRun.allQueries.filter(isSubmittedLimit200).length,
+      0,
+      "Due drill start must never execute submittedAttemptsStatement (LIMIT 200)",
+    );
+    assert.ok(
+      dueRun.studyBatchResponseBytes < 300 * 1024,
+      `Due drill study_batch payload must be < 300 KiB, got ${(dueRun.studyBatchResponseBytes / 1024).toFixed(1)} KiB`,
+    );
+    const expectedDueIds = dueSeeded
+      .sort((a, b) => a.dueAt - b.dueAt || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0))
+      .slice(0, 5)
+      .map((item) => item.qid);
+    assert.deepEqual(
+      dueRun.result.questions.map((q) => q.id),
+      expectedDueIds,
+      "Due drill must select exact top 5 due questions in due_at order",
+    );
+
+    // 15c. Review drill start across all 5 filters: zero LIMIT 200, SQL filter + LIMIT ?, < 300 KiB, exact baseline JS parity
+    const filterExpectations: Array<{
+      filter: "all" | "missed" | "flagged" | "due" | "unsure";
+      sqlPredicate: RegExp;
+      jsPredicate: (item: typeof rqPayload.result.items[number]) => boolean;
+    }> = [
+      {
+        filter: "all",
+        sqlPredicate: /r\.missed=1 OR r\.flagged=1 OR \(r\.due_at IS NOT NULL AND r\.due_at<=\(\$1->>\d+\)::bigint\) OR s\.id IS NOT NULL/,
+        jsPredicate: () => true,
+      },
+      {
+        filter: "missed",
+        sqlPredicate: /AND r\.missed=1\b/,
+        jsPredicate: (item) => item.missed,
+      },
+      {
+        filter: "flagged",
+        sqlPredicate: /AND r\.flagged=1\b/,
+        jsPredicate: (item) => item.flagged,
+      },
+      {
+        filter: "due",
+        sqlPredicate: /AND \(r\.due_at IS NOT NULL AND r\.due_at<=\(\$1->>\d+\)::bigint\)/,
+        jsPredicate: (item) => item.dueAt !== undefined && item.dueAt <= now,
+      },
+      {
+        filter: "unsure",
+        sqlPredicate: /AND s\.id IS NOT NULL\b/,
+        jsPredicate: (item) => Boolean(item.unsure),
+      },
+    ];
+
+    let retryTargetId = "";
+    for (const { filter, sqlPredicate, jsPredicate } of filterExpectations) {
+      const drillId = crypto.randomUUID();
+      if (!retryTargetId) retryTargetId = drillId;
+      const run = await measure(() =>
+        api.startAttempt(payloadScope, { id: drillId, mode: "study", focus: "review", reviewFilter: filter }),
+      );
+      maxReviewDrill200Bytes = Math.max(maxReviewDrill200Bytes, run.studyBatchResponseBytes);
+      assert.equal(
+        run.allQueries.filter(isSubmittedLimit200).length,
+        0,
+        `Review drill (${filter}) must never execute submittedAttemptsStatement (LIMIT 200)`,
+      );
+      const listQuery = run.allQueries.find(
+        (q) => q.includes("FROM finals_review_state r") && q.includes("LEFT JOIN finals_study_items s"),
+      );
+      assert.ok(listQuery, `Review drill (${filter}) must query finals_review_state`);
+      assert.match(
+        listQuery,
+        sqlPredicate,
+        `Review drill (${filter}) SQL must contain filter predicate ${sqlPredicate}`,
+      );
+      assert.match(
+        listQuery,
+        /ORDER BY r\.last_submission_at DESC, r\.last_submission_id DESC, r\.question_id LIMIT \(\$1->>\d+\)::bigint/,
+        `Review drill (${filter}) SQL must preserve ORDER BY and append parameterized LIMIT`,
+      );
+      assert.ok(
+        run.studyBatchResponseBytes < 300 * 1024,
+        `Review drill (${filter}) study_batch payload must be < 300 KiB, got ${(run.studyBatchResponseBytes / 1024).toFixed(1)} KiB`,
+      );
+      const expectedIds = rqPayload.result.items
+        .filter(jsPredicate)
+        .slice(0, 15)
+        .map((item) => item.id);
+      assert.equal(expectedIds.length, 15, `Fixture must have at least 15 matching items for filter=${filter}`);
+      assert.deepEqual(
+        run.result.questions.map((q) => q.id),
+        expectedIds,
+        `Review drill (${filter}) must match baseline JS-filtered & sliced question IDs in exact order`,
+      );
+    }
+
+    // 15d. Idempotent retry with existingAttemptId: zero LIMIT 200, 1 RPC, < 300 KiB
+    const retryRun = await measure(() =>
+      api.startAttempt(payloadScope, { id: retryTargetId, mode: "study", focus: "review", reviewFilter: "all" }),
+    );
+    idempotentRetry200Bytes = retryRun.studyBatchResponseBytes;
+    assert.equal(
+      retryRun.allQueries.filter(isSubmittedLimit200).length,
+      0,
+      "Idempotent startAttempt retry must never execute submittedAttemptsStatement (LIMIT 200)",
+    );
+    assert.equal(retryRun.subrequests, 1, "Idempotent startAttempt retry completes in 1 RPC");
+    assert.ok(
+      retryRun.studyBatchResponseBytes < 300 * 1024,
+      `Idempotent retry study_batch payload must be < 300 KiB, got ${(retryRun.studyBatchResponseBytes / 1024).toFixed(1)} KiB`,
+    );
+
+    // 15e. Expired-attempt refresh path: zero LIMIT 200 in both initial and refresh batches, < 300 KiB
+    const expiredId = crypto.randomUUID();
+    const expiredQ = bankQuestions[205];
+    await seedAttempt({
+      id: expiredId,
+      user: payloadUser,
+      questions: [expiredQ],
+      answers: { [expiredQ.id]: wrongChoice(expiredQ) },
+      submittedAt: null,
+      deadline: now - 10_000,
+      reviewSynced: 0,
+      snapshot: true,
+    });
+    const expDrillId = crypto.randomUUID();
+    const expDrillRun = await measure(() =>
+      api.startAttempt(payloadScope, { id: expDrillId, mode: "study", focus: "review", reviewFilter: "missed" }),
+    );
+    expiredRefresh200Bytes = expDrillRun.studyBatchResponseBytes;
+    assert.equal(
+      expDrillRun.allQueries.filter(isSubmittedLimit200).length,
+      0,
+      "Expired-attempt refresh path in startAttempt must never execute submittedAttemptsStatement (LIMIT 200)",
+    );
+    assert.ok(
+      expDrillRun.studyBatchResponseBytes < 300 * 1024,
+      `Expired-refresh drill study_batch payload must be < 300 KiB, got ${(expDrillRun.studyBatchResponseBytes / 1024).toFixed(1)} KiB`,
+    );
+    assert.equal(
+      expDrillRun.result.questions[0]?.id,
+      expiredQ.id,
+      "Freshly finalized expired attempt's missed question appears first in missed review drill",
+    );
+    const finalizedRow = await pg.query<{ submitted_at: string | null }>(
+      "SELECT submitted_at FROM study.finals_attempts WHERE id=$1",
+      [expiredId],
+    );
+    assert.ok(finalizedRow.rows[0]?.submitted_at !== null, "Expired attempt was finalized");
+  }
+
   // Print benchmark summary
   console.log("Review batching & coverage benchmark (steady-state PostgREST RPCs via subrequestCount()):");
   console.log(`  reviewQueue:           ${rq.subrequests} RPCs (baseline: 10–13+, target: <= 3)`);
@@ -1765,13 +2017,19 @@ try {
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
   console.log(`  listAttempts (23+1):   ${listRun.subrequests} RPCs (baseline: 52, target: <= 10)`);
-  console.log(`  finalizeExpired (10):  ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
+  console.log(`  listAttempts (10 exp): ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
   console.log(`  syncReview (128 qs):   ${reviewLookupQueries.length} lookup RPC (baseline: 3 sequential, target: 1)`);
   console.log("200-attempt / 200-review-entry scale benchmark (pharmacy-practice-iii, 700-question bank):");
   console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);
   console.log(`  end-to-end PGlite reviewQueue:       ${rqElapsedMs.toFixed(2)}ms (${rqScale.subrequests} RPCs)`);
   console.log(`  end-to-end PGlite objectiveCoverage: ${covElapsedMs.toFixed(2)}ms (${covScale.subrequests} RPCs)`);
   console.log(`  end-to-end PGlite quizProgress:      ${qpElapsedMs.toFixed(2)}ms (${qpScale.subrequests} RPCs)`);
+  console.log("200-attempt drill-start study_batch payload bytes (pharmacy-practice-iii):");
+  console.log(`  reviewQueue (opt-in LIMIT 200):      ${(reviewQueue200Bytes / 1024).toFixed(1)} KiB`);
+  console.log(`  startAttempt (due, 5 qs):            ${(dueDrill200Bytes / 1024).toFixed(1)} KiB (target: < 300 KiB)`);
+  console.log(`  startAttempt (review max, 15 qs):    ${(maxReviewDrill200Bytes / 1024).toFixed(1)} KiB (target: < 300 KiB)`);
+  console.log(`  startAttempt (idempotent retry):     ${(idempotentRetry200Bytes / 1024).toFixed(1)} KiB (target: < 300 KiB)`);
+  console.log(`  startAttempt (expired refresh):      ${(expiredRefresh200Bytes / 1024).toFixed(1)} KiB (target: < 300 KiB)`);
   console.log("All review batching and coverage verification checks passed.");
 } finally {
   globalThis.fetch = originalFetch;

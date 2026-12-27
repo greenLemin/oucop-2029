@@ -5,13 +5,28 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 
 const root = process.cwd();
 const read = (relPath: string) =>
   fs.readFileSync(path.join(root, relPath), "utf8");
 
 const styleStubHook = module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/navigation") {
+      return { url: "stub:next/navigation", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
   load(url, context, nextLoad) {
+    if (url === "stub:next/navigation") {
+      return {
+        format: "module",
+        source:
+          "export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} });",
+        shortCircuit: true,
+      };
+    }
     if (url.endsWith(".css")) {
       return {
         format: "module",
@@ -30,16 +45,48 @@ const importFromRoot = (relPath: string) =>
 let ObjectivesMatrix: typeof import("../components/finals/ObjectivesMatrix").ObjectivesMatrix;
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePicker;
+let Materials: typeof import("../components/finals/Materials").Materials;
+let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
+let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
+let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
+let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
+let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
+let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
 
 try {
-  const [objectivesMod, studyDeskMod, premadeMod] = await Promise.all([
+  const [
+    objectivesMod,
+    studyDeskMod,
+    premadeMod,
+    materialsMod,
+    examBuilderMod,
+    statusAnnouncerMod,
+    scrollRegionMod,
+    nativeModalMod,
+    citationDrawerMod,
+    chatMarkdownMod,
+  ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
     importFromRoot("components/finals/PremadePicker.tsx"),
+    importFromRoot("components/finals/Materials.tsx"),
+    importFromRoot("components/finals/ExamBuilderControls.tsx"),
+    importFromRoot("components/ui/status-announcer.tsx"),
+    importFromRoot("components/ui/scroll-region.tsx"),
+    importFromRoot("components/ui/native-modal-dialog.tsx"),
+    importFromRoot("components/finals/CitationDrawer.tsx"),
+    importFromRoot("components/chat/ChatMarkdown.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
   PremadePicker = premadeMod.PremadePicker;
+  Materials = materialsMod.Materials;
+  ExamBuilderControls = examBuilderMod.ExamBuilderControls;
+  formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
+  ScrollRegion = scrollRegionMod.ScrollRegion;
+  NativeModalDialog = nativeModalMod.NativeModalDialog;
+  CitationDrawer = citationDrawerMod.default;
+  ChatMarkdown = chatMarkdownMod.ChatMarkdown;
 } finally {
   styleStubHook.deregister();
 }
@@ -295,4 +342,933 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-console.log("All finals disclosure ARIA and exam card label checks passed.");
+// 5. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const myNoteFieldMatches = Array.from(
+  studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+);
+assert.ok(
+  myNoteFieldMatches.length >= 2,
+  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+);
+for (const [, textareaAttrs] of myNoteFieldMatches) {
+  assert.doesNotMatch(
+    textareaAttrs,
+    /\baria-label\s*=/,
+    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+  );
+}
+assert.doesNotMatch(
+  studyDeskSource,
+  /aria-label=["']Edit mistake note["']/,
+  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
+);
+
+const examSource = read("components/finals/Exam.tsx");
+const shortcutToggleMatch =
+  /<button\b[^>]*className=\{styles\.shortcutToggle\}[\s\S]*?<\/button>/.exec(examSource);
+assert.ok(shortcutToggleMatch, "Exam.tsx must render .shortcutToggle button");
+const shortcutToggleMarkup = shortcutToggleMatch[0];
+assert.match(
+  shortcutToggleMarkup,
+  /aria-pressed=\{shortcutsEnabled\}/,
+  "Exam.tsx .shortcutToggle must preserve aria-pressed={shortcutsEnabled}",
+);
+assert.match(
+  shortcutToggleMarkup,
+  /\btitle=\{/,
+  "Exam.tsx .shortcutToggle must preserve its descriptive title attribute",
+);
+assert.match(
+  shortcutToggleMarkup,
+  />Shortcuts</,
+  'Exam.tsx .shortcutToggle must render visible "Shortcuts" label',
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /\baria-hidden\b/,
+  "Exam.tsx .shortcutToggle must omit aria-hidden state text children",
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /shortcutsEnabled\s*\?\s*["']On["']\s*:\s*["']Off["']/,
+  'Exam.tsx .shortcutToggle must not render duplicate "On"/"Off" text',
+);
+assert.match(
+  examSource,
+  /className=\{styles\.shortcutHint\}[\s\S]*?formatExamShortcutHint\(/,
+  "Exam.tsx must keep the adjacent .shortcutHint guidance intact",
+);
+
+const examCssSource = read("components/finals/Exam.module.css");
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  "Exam.module.css .shortcutToggle must retain min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+  'Exam.module.css .shortcutToggle[aria-pressed="true"] must apply pressed accent background token',
+);
+
+// 5. ScrollRegion primitive and retrofitted scrollable containers (WCAG 2.1.1 / 2.4.7 / 4.1.2)
+{
+  const divRegionHtml = renderToStaticMarkup(
+    React.createElement(
+      ScrollRegion,
+      { role: "region", "aria-label": "Sample pane", className: "sample-pane" },
+      "Scrollable content",
+    ),
+  );
+  const divOpenTag = divRegionHtml.slice(0, divRegionHtml.indexOf(">") + 1);
+  assert.ok(divOpenTag.startsWith("<div "), "ScrollRegion defaults to <div>");
+  assert.equal(getAttr(divOpenTag, "tabindex"), "0", "ScrollRegion div must enforce tabIndex=0");
+  assert.equal(getAttr(divOpenTag, "role"), "region");
+  assert.equal(getAttr(divOpenTag, "aria-label"), "Sample pane");
+  assert.ok(
+    divOpenTag.includes("data-scroll-region"),
+    "ScrollRegion div must expose data-scroll-region attribute",
+  );
+
+  const preRegionHtml = renderToStaticMarkup(
+    React.createElement(
+      ScrollRegion,
+      { as: "pre", role: "group", "aria-label": "Sample code" },
+      "const x = 1;",
+    ),
+  );
+  const preOpenTag = preRegionHtml.slice(0, preRegionHtml.indexOf(">") + 1);
+  assert.ok(preOpenTag.startsWith("<pre "), "ScrollRegion as=\"pre\" must render <pre>");
+  assert.equal(getAttr(preOpenTag, "tabindex"), "0", "ScrollRegion pre must enforce tabIndex=0");
+  assert.equal(getAttr(preOpenTag, "role"), "group");
+  assert.equal(getAttr(preOpenTag, "aria-label"), "Sample code");
+  assert.ok(
+    preOpenTag.includes("data-scroll-region"),
+    "ScrollRegion pre must expose data-scroll-region attribute",
+  );
+
+  // NativeModalDialog (app and chat variants)
+  for (const [variant, bodyClass] of [
+    ["app", "app-dialog-body"],
+    ["chat", "chat-dialog-body"],
+  ] as const) {
+    const Modal = NativeModalDialog as React.ComponentType<
+      Omit<React.ComponentProps<typeof NativeModalDialog>, "children">
+    >;
+    const dialogHtml = renderToStaticMarkup(
+      React.createElement(
+        Modal,
+        {
+          open: true,
+          title: "Earlier conversation summary",
+          variant,
+          onClose: () => {},
+        },
+        React.createElement("p", null, "Long summary text"),
+      ),
+    );
+    const titleMatch = /<h2\b[^>]*id="([^"]+)"[^>]*>/.exec(dialogHtml);
+    assert.ok(titleMatch, `NativeModalDialog (${variant}) must render <h2 id="...">`);
+    const titleId = titleMatch[1];
+    const bodyMatch = new RegExp(`<div\\b[^>]*class="${bodyClass}"[^>]*>`).exec(dialogHtml);
+    assert.ok(bodyMatch, `NativeModalDialog (${variant}) must render .${bodyClass}`);
+    const bodyTag = bodyMatch[0];
+    assert.equal(getAttr(bodyTag, "tabindex"), "0", `.${bodyClass} must have tabindex="0"`);
+    assert.equal(getAttr(bodyTag, "role"), "region", `.${bodyClass} must have role="region"`);
+    assert.equal(
+      getAttr(bodyTag, "aria-labelledby"),
+      titleId,
+      `.${bodyClass} must be labelled by modal heading id`,
+    );
+    assert.ok(
+      bodyTag.includes("data-scroll-region"),
+      `.${bodyClass} must carry data-scroll-region`,
+    );
+  }
+
+  // CitationDrawer .stage
+  const drawerHtml = renderToStaticMarkup(
+    React.createElement(CitationDrawer, {
+      activeCitation: {
+        course: "pharmacokinetics",
+        documentId: "pk-lecture-1",
+        page: 1,
+        label: "Lecture 1 · p. 1",
+      },
+      currentPage: 1,
+      openNonce: 1,
+      isDesktop: false,
+      drawerWidthPct: 45,
+      onPageChange: () => {},
+      onDrawerWidthChange: () => {},
+      onClose: () => {},
+    }),
+  );
+  const stageMatch = /<div\b[^>]*class="stage"[^>]*>/.exec(drawerHtml);
+  assert.ok(stageMatch, "CitationDrawer must render .stage container");
+  const stageTag = stageMatch[0];
+  assert.equal(getAttr(stageTag, "tabindex"), "0", "CitationDrawer .stage must have tabindex=\"0\"");
+  assert.equal(getAttr(stageTag, "role"), "region", "CitationDrawer .stage must have role=\"region\"");
+  assert.equal(
+    getAttr(stageTag, "aria-label"),
+    "Document viewer",
+    "CitationDrawer .stage must have aria-label=\"Document viewer\"",
+  );
+  assert.ok(
+    stageTag.includes("data-scroll-region"),
+    "CitationDrawer .stage must carry data-scroll-region",
+  );
+
+  // ChatMarkdown: fenced code block (<pre>) and markdown table wrapper
+  const markdownHtml = renderToStaticMarkup(
+    React.createElement(ChatMarkdown, {
+      text: [
+        "```ts",
+        "const clearance = dose / auc;",
+        "```",
+        "",
+        "| Parameter | Formula | Units |",
+        "| --- | --- | --- |",
+        "| Clearance | Dose / AUC | L/h |",
+      ].join("\n"),
+      highlight: false,
+      className: "chat-markdown",
+    }),
+  );
+  const codePreMatch = /<div class="chat-code">[\s\S]*?(<pre\b[^>]*>)/.exec(markdownHtml);
+  assert.ok(codePreMatch, "ChatMarkdown must render <pre> inside .chat-code");
+  const codePreTag = codePreMatch[1];
+  assert.equal(getAttr(codePreTag, "tabindex"), "0", "ChatMarkdown <pre> must have tabindex=\"0\"");
+  assert.equal(getAttr(codePreTag, "role"), "group", "ChatMarkdown <pre> must have role=\"group\"");
+  assert.ok(getAttr(codePreTag, "aria-label"), "ChatMarkdown <pre> must have an accessible label");
+  assert.ok(
+    codePreTag.includes("data-scroll-region"),
+    "ChatMarkdown <pre> must carry data-scroll-region",
+  );
+
+  const tableWrapMatch = /(<div\b[^>]*class="chat-markdown-table"[^>]*>)\s*<table>/.exec(markdownHtml);
+  assert.ok(tableWrapMatch, "ChatMarkdown must wrap <table> in .chat-markdown-table ScrollRegion");
+  const tableWrapTag = tableWrapMatch[1];
+  assert.equal(getAttr(tableWrapTag, "tabindex"), "0", "ChatMarkdown table wrapper must have tabindex=\"0\"");
+  assert.equal(getAttr(tableWrapTag, "role"), "group", "ChatMarkdown table wrapper must have role=\"group\"");
+  assert.ok(getAttr(tableWrapTag, "aria-label"), "ChatMarkdown table wrapper must have an accessible label");
+  assert.ok(
+    tableWrapTag.includes("data-scroll-region"),
+    "ChatMarkdown table wrapper must carry data-scroll-region",
+  );
+
+  // CSS & source invariants for inset focus-visible, table semantics, ChatMessageList, and ChatDesk
+  const globalsCss = read("app/globals.css");
+  assert.match(
+    globalsCss,
+    /\[data-scroll-region\]:focus-visible\s*\{[^}]*outline-offset:\s*-2px;/,
+    "app/globals.css must apply inset focus-visible outline-offset: -2px to [data-scroll-region]",
+  );
+
+  const chatCss = read("components/chat/chat.css");
+  assert.match(
+    chatCss,
+    /\.chat-markdown-table\s*\{[^}]*overflow-x:\s*auto;/,
+    "components/chat/chat.css must set overflow-x: auto on .chat-markdown-table",
+  );
+  const tableRuleMatch = /\.chat-markdown table\s*\{([^}]*)\}/.exec(chatCss);
+  assert.ok(tableRuleMatch, "components/chat/chat.css must define .chat-markdown table rule");
+  assert.doesNotMatch(
+    tableRuleMatch[1],
+    /\bdisplay\s*:\s*block\b/,
+    ".chat-markdown table must not set display: block (preserves Safari VoiceOver table semantics)",
+  );
+
+  const chatMessageListSource = read("components/chat/ChatMessageList.tsx");
+  assert.match(
+    chatMessageListSource,
+    /<ScrollRegion[\s\S]*?className="chat-thinking-trace"[\s\S]*?role="group"[\s\S]*?aria-label="[^"]+"/,
+    "ChatMessageList must render .chat-thinking-trace with ScrollRegion role=\"group\" and aria-label",
+  );
+  assert.match(
+    chatMessageListSource,
+    /<ScrollRegion[\s\S]*?className="chat-scroll-region"[\s\S]*?role="region"[\s\S]*?aria-label="[^"]+"/,
+    "ChatMessageList must render .chat-scroll-region with ScrollRegion role=\"region\" and aria-label",
+  );
+
+  const chatDeskSource = read("components/chat/ChatDesk.tsx");
+  assert.match(
+    chatDeskSource,
+    /<ScrollRegion[\s\S]*?className="chat-study-context"[\s\S]*?role="region"[\s\S]*?aria-label="[^"]+"/,
+    "ChatDesk must render .chat-study-context with ScrollRegion role=\"region\" and aria-label",
+  );
+}
+
+// 5. Chat lucide-react decorative icon guardrail (WCAG 1.1.1 / F38)
+type IconViolation = {
+  file: string;
+  line: number;
+  icon: string;
+};
+
+function getJsxAttribute(
+  attributes: ts.JsxAttributes,
+  name: string,
+): ts.JsxAttribute | undefined {
+  for (const prop of attributes.properties) {
+    if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === name) {
+      return prop;
+    }
+  }
+  return undefined;
+}
+
+function getStaticStringValue(attr: ts.JsxAttribute): string | undefined {
+  if (!attr.initializer) return undefined;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text;
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text;
+    }
+  }
+  return undefined;
+}
+
+function isAriaHiddenTrue(attributes: ts.JsxAttributes): boolean {
+  const attr = getJsxAttribute(attributes, "aria-hidden");
+  if (!attr) return false;
+  if (!attr.initializer) return true;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text === "true";
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text === "true";
+    }
+  }
+  return false;
+}
+
+function hasNonEmptyAccessibleLabel(attributes: ts.JsxAttributes): boolean {
+  for (const name of ["aria-label", "aria-labelledby"] as const) {
+    const attr = getJsxAttribute(attributes, name);
+    if (!attr || !attr.initializer) continue;
+    if (ts.isStringLiteral(attr.initializer)) {
+      if (attr.initializer.text.trim().length > 0) return true;
+      continue;
+    }
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      const expr = attr.initializer.expression;
+      if (
+        expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+        expr.kind === ts.SyntaxKind.NullKeyword ||
+        expr.kind === ts.SyntaxKind.FalseKeyword
+      ) {
+        continue;
+      }
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        if (expr.text.trim().length > 0) return true;
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInformativeIconLabel(attributes: ts.JsxAttributes): boolean {
+  const roleAttr = getJsxAttribute(attributes, "role");
+  if (!roleAttr || getStaticStringValue(roleAttr) !== "img") {
+    return false;
+  }
+  return hasNonEmptyAccessibleLabel(attributes);
+}
+
+function findUnhiddenLucideIconsInSource(
+  relPath: string,
+  sourceText: string,
+): IconViolation[] {
+  const scriptKind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.TSX;
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+
+  const namedIcons = new Set<string>();
+  const namespaceImports = new Set<string>();
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(stmt) ||
+      !ts.isStringLiteral(stmt.moduleSpecifier) ||
+      stmt.moduleSpecifier.text !== "lucide-react"
+    ) {
+      continue;
+    }
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
+    if (ts.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        if (!spec.isTypeOnly) {
+          namedIcons.add(spec.name.text);
+        }
+      }
+    } else if (ts.isNamespaceImport(clause.namedBindings)) {
+      namespaceImports.add(clause.namedBindings.name.text);
+    }
+  }
+
+  if (namedIcons.size === 0 && namespaceImports.size === 0) {
+    return [];
+  }
+
+  const violations: IconViolation[] = [];
+
+  function matchIconName(tagName: ts.JsxTagNameExpression): string | undefined {
+    if (ts.isIdentifier(tagName) && namedIcons.has(tagName.text)) {
+      return tagName.text;
+    }
+    if (
+      ts.isPropertyAccessExpression(tagName) &&
+      ts.isIdentifier(tagName.expression) &&
+      namespaceImports.has(tagName.expression.text)
+    ) {
+      return tagName.getText(sourceFile);
+    }
+    return undefined;
+  }
+
+  function checkElement(
+    element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+    hiddenByAncestor: boolean,
+  ): void {
+    const iconName = matchIconName(element.tagName);
+    if (!iconName) return;
+    if (
+      hiddenByAncestor ||
+      isAriaHiddenTrue(element.attributes) ||
+      hasInformativeIconLabel(element.attributes)
+    ) {
+      return;
+    }
+    const { line } = sourceFile.getLineAndCharacterOfPosition(
+      element.getStart(sourceFile),
+    );
+    violations.push({
+      file: relPath,
+      line: line + 1,
+      icon: iconName,
+    });
+  }
+
+  function visit(node: ts.Node, hiddenByAncestor: boolean): void {
+    if (ts.isJsxSelfClosingElement(node)) {
+      checkElement(node, hiddenByAncestor);
+      ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+      return;
+    }
+    if (ts.isJsxElement(node)) {
+      checkElement(node.openingElement, hiddenByAncestor);
+      const nextHidden =
+        hiddenByAncestor || isAriaHiddenTrue(node.openingElement.attributes);
+      ts.forEachChild(node.openingElement, (child) =>
+        visit(child, hiddenByAncestor),
+      );
+      for (const child of node.children) {
+        visit(child, nextHidden);
+      }
+      return;
+    }
+    ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+  }
+
+  visit(sourceFile, false);
+  return violations;
+}
+
+function collectJsxFiles(relDir: string): string[] {
+  const absDir = path.join(root, relDir);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectJsxFiles(childRel));
+    } else if (entry.name.endsWith(".tsx") || entry.name.endsWith(".jsx")) {
+      files.push(childRel);
+    }
+  }
+  return files.sort();
+}
+
+// Self-check the static guardrail against positive and negative fixtures
+{
+  const fixtureViolations = findUnhiddenLucideIconsInSource(
+    "components/chat/__fixture__.tsx",
+    [
+      'import { Check, Image as ImageIcon, Pin, X } from "lucide-react";',
+      "export function Fixture({ selected }: { selected: boolean }) {",
+      "  return (",
+      "    <div>",
+      '      <X size={16} aria-hidden="true" />',
+      '      <span aria-hidden="true">{selected ? <Check size={15} /> : null}</span>',
+      '      <Pin size={13} role="img" aria-label="Pinned" />',
+      "      <X size={16} />",
+      '      <ImageIcon size={14} aria-hidden="false" />',
+      "    </div>",
+      "  );",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    fixtureViolations,
+    [
+      { file: "components/chat/__fixture__.tsx", line: 8, icon: "X" },
+      { file: "components/chat/__fixture__.tsx", line: 9, icon: "ImageIcon" },
+    ],
+    "static lucide-react guardrail must allow hidden/ancestor-hidden/informative icons and flag unhidden ones",
+  );
+}
+
+const chatIconViolations = collectJsxFiles("components/chat").flatMap((relPath) =>
+  findUnhiddenLucideIconsInSource(relPath, read(relPath)),
+);
+
+assert.equal(
+  chatIconViolations.length,
+  0,
+  [
+    "Found lucide-react icons in components/chat/ without aria-hidden=\"true\", a hidden ancestor, or role=\"img\" + aria-label (WCAG 1.1.1 / F38):",
+    ...chatIconViolations.map((v) => `  - ${v.file}:${v.line} <${v.icon}>`),
+  ].join("\n"),
+);
+
+// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+const popoverConsumerFiles = [
+  "components/finals/Shell.tsx",
+  "components/finals/Materials.tsx",
+  "components/finals/Appearance.tsx",
+  "components/finals/Bookshelf.tsx",
+  "components/finals/SavedExamActions.tsx",
+  "components/chat/ComposerPlusMenu.tsx",
+  "components/chat/ModelThinkingPicker.tsx",
+  "components/chat/ChatComposer.tsx",
+];
+
+for (const relPath of popoverConsumerFiles) {
+  const source = read(relPath);
+  const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+  assert.ok(targetMatches.length > 0, `${relPath} should declare at least one popoverTarget`);
+  for (const match of targetMatches) {
+    const idExpr = match[1].trim();
+    assert.ok(
+      source.includes(`aria-controls={${idExpr}}`),
+      `${relPath} trigger with popoverTarget={${idExpr}} must expose aria-controls={${idExpr}}`,
+    );
+  }
+}
+
+// 6. Home page heading order: <h1> inside <main> before GuestMerge and Bookshelf, no duplicate <h1> in Bookshelf (WCAG 1.3.1)
+const homePageSource = read("app/page.tsx");
+const homeMainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(homePageSource);
+assert.ok(homeMainMatch, "app/page.tsx must render a <main> landmark");
+const homeMainBody = homeMainMatch[1];
+const homeH1Index = homeMainBody.indexOf('<h1 className="sr-only">Study library</h1>');
+const authOutageIndex = homeMainBody.indexOf("<AuthOutageNotice");
+const guestMergeIndex = homeMainBody.indexOf("<GuestMerge");
+const bookshelfIndex = homeMainBody.indexOf("<Bookshelf");
+assert.ok(homeH1Index >= 0, 'app/page.tsx must render <h1 className="sr-only">Study library</h1> inside <main>');
+assert.ok(
+  authOutageIndex > homeH1Index && guestMergeIndex > homeH1Index && bookshelfIndex > homeH1Index,
+  "app/page.tsx must render <h1> before AuthOutageNotice, GuestMerge, and Bookshelf",
+);
+
+const bookshelfSource = read("components/finals/Bookshelf.tsx");
+assert.doesNotMatch(
+  bookshelfSource,
+  /<h1\b/,
+  "Bookshelf.tsx must not render a duplicate <h1>",
+);
+
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+const guestMergeSource = read("components/finals/GuestMerge.tsx");
+const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
+  guestMergeSource,
+);
+assert.ok(importSectionMatch, 'GuestMerge.tsx must render <section className="import-status">');
+const importSectionOpenTag = importSectionMatch[0].slice(0, importSectionMatch[0].indexOf(">") + 1);
+assert.doesNotMatch(
+  importSectionOpenTag,
+  /\baria-live=/,
+  'GuestMerge.tsx outer <section className="import-status"> must not set aria-live',
+);
+const importSectionBody = importSectionMatch[1];
+const alertBannerMatch = /<div\b[^>]*className="import-error-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+  importSectionBody,
+);
+assert.ok(alertBannerMatch, "GuestMerge.tsx must render .import-error-banner in the error branch");
+const alertBannerOpenTag = alertBannerMatch[0].slice(0, alertBannerMatch[0].indexOf(">") + 1);
+assert.match(
+  alertBannerOpenTag,
+  /\brole="alert"/,
+  'GuestMerge.tsx .import-error-banner must retain role="alert"',
+);
+assert.doesNotMatch(
+  alertBannerMatch[1],
+  /\b(?:role="(?:status|alert)"|aria-live=)/,
+  'GuestMerge.tsx role="alert" error banner must not nest role="status", role="alert", or aria-live',
+);
+assert.match(
+  alertBannerMatch[1],
+  /<p className="import-partial-status">\{status\}<\/p>/,
+  "GuestMerge.tsx partial status paragraph inside role=\"alert\" must omit role=\"status\"",
+);
+assert.match(
+  importSectionBody,
+  /:\s*status\s*\?\s*<p role="status">\{status\}<\/p>\s*:\s*<p role="status">/,
+  'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
+);
+
+// 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
+const guestAiExamsSource = read("components/finals/GuestAIExams.tsx");
+assert.match(
+  guestAiExamsSource,
+  /<h2 id="guest-ai-list-title">Saved AI exams &amp; drafts<\/h2>/,
+  'GuestAIExams.tsx must render <h2 id="guest-ai-list-title">Saved AI exams &amp; drafts</h2>',
+);
+assert.doesNotMatch(
+  guestAiExamsSource,
+  /<h3\b[^>]*id="guest-ai-list-title"/,
+  'GuestAIExams.tsx must not use <h3> for id="guest-ai-list-title"',
+);
+
+// 9. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
+const focusPillExamSource = read("components/finals/Exam.tsx");
+const focusModePillMatch = /<span\b[^>]*className="meta-pill focus-mode-pill"[^>]*>([\s\S]*?)<\/span>\s*\n\s*<\/>/.exec(
+  focusPillExamSource,
+);
+assert.ok(focusModePillMatch, 'Exam.tsx must render <span className="meta-pill focus-mode-pill"> in focus header');
+const focusModePillOpenTag = focusModePillMatch[0].slice(0, focusModePillMatch[0].indexOf(">") + 1);
+assert.doesNotMatch(
+  focusModePillOpenTag,
+  /\baria-label=/,
+  'Exam.tsx generic <span className="meta-pill focus-mode-pill"> must not use prohibited aria-label',
+);
+assert.match(
+  focusModePillMatch[1],
+  /<span className="sr-only">\{FEEDBACK_FIELD_LABEL\}:\s*<\/span>\s*\{feedbackModeLabel\(attempt\.mode\)\}/,
+  "Exam.tsx focus-mode pill must expose FEEDBACK_FIELD_LABEL in an .sr-only span before feedbackModeLabel(attempt.mode)",
+);
+
+// 10. WCAG 2.2 SC 2.5.8 target sizing (44px / 2.75rem) on chat disclosures and /signin guest link
+const chatCss = read("components/chat/chat.css");
+
+const quizRationaleSummaryMatch =
+  /\.chat-quiz-rationale\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  quizRationaleSummaryMatch,
+  "components/chat/chat.css must define a .chat-quiz-rationale summary rule",
+);
+const quizRationaleSummaryRule = quizRationaleSummaryMatch[1];
+assert.match(
+  quizRationaleSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-quiz-rationale summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /display:\s*flex\b/,
+  ".chat-quiz-rationale summary must use block-level display: flex",
+);
+assert.doesNotMatch(
+  quizRationaleSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-quiz-rationale summary must not use inline-flex",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-quiz-rationale summary must align items center",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-quiz-rationale summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-quiz-rationale summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-quiz-rationale open details must rotate the disclosure chevron",
+);
+
+const archiveTurnSummaryMatch =
+  /\.chat-archive-turn\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  archiveTurnSummaryMatch,
+  "components/chat/chat.css must define a .chat-archive-turn summary rule",
+);
+const archiveTurnSummaryRule = archiveTurnSummaryMatch[1];
+assert.match(
+  archiveTurnSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-archive-turn summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-archive-turn summary must use display: inline-flex",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-archive-turn summary must align items center",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-archive-turn summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\s*\{[^}]*(?:margin|padding)/,
+  ".chat-archive-turn details must add vertical spacing between consecutive citations",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-archive-turn summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-archive-turn open details must rotate the disclosure chevron",
+);
+
+const workerSource = read("worker/index.ts");
+const loginFormMatch = /function loginForm\([\s\S]*?\n\}/.exec(workerSource);
+assert.ok(loginFormMatch, "worker/index.ts must define loginForm");
+const loginFormBody = loginFormMatch[0];
+const loginAnchorMatch = /\ba\{([^}]*)\}/.exec(loginFormBody);
+assert.ok(loginAnchorMatch, "loginForm inline style must define an anchor rule");
+const loginAnchorRule = loginAnchorMatch[1];
+assert.match(
+  loginAnchorRule,
+  /color:\s*#782c37\b/i,
+  "loginForm anchor must keep #782c37 link color",
+);
+assert.match(
+  loginAnchorRule,
+  /display:\s*inline-flex\b/,
+  "loginForm anchor must use display: inline-flex",
+);
+assert.match(
+  loginAnchorRule,
+  /align-items:\s*center\b/,
+  "loginForm anchor must align items center",
+);
+assert.match(
+  loginAnchorRule,
+  /min-height:\s*2\.75rem\b/,
+  "loginForm anchor must enforce min-height: 2.75rem (44px)",
+);
+assert.ok(
+  loginFormBody.includes('<a href="/">Continue as guest</a>'),
+  "loginForm must preserve Continue as guest anchor markup",
+);
+assert.ok(
+  loginFormBody.includes(
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  ),
+  "loginForm must preserve Content-Security-Policy header",
+);
+
+console.log(
+  "All finals disclosure ARIA, popover trigger, heading order, live region, exam badge, and 44px target size checks passed.",
+);
+
+// 10. WCAG 4.1.3: pre-mounted polite status live regions in Materials, ExamBuilderControls, and StudyDesk
+const politeStatusSpanRe = /<span\b[^>]*role="status"[^>]*>([\s\S]*?)<\/span>/g;
+function extractStatusRegions(html: string) {
+  return Array.from(html.matchAll(politeStatusSpanRe), (match) => {
+    const tag = match[0].slice(0, match[0].indexOf(">") + 1);
+    return {
+      tag,
+      role: getAttr(tag, "role"),
+      ariaLive: getAttr(tag, "aria-live"),
+      ariaAtomic: getAttr(tag, "aria-atomic"),
+      className: getAttr(tag, "class"),
+      text: match[1].trim(),
+    };
+  });
+}
+
+// 10a. formatFilterStatusMessage produces polite singular, plural, and empty status messages
+assert.equal(
+  formatFilterStatusMessage({ count: 1, singular: "PDF", plural: "PDFs" }),
+  "Showing 1 PDF.",
+);
+assert.equal(
+  formatFilterStatusMessage({ count: 4, singular: "PDF", plural: "PDFs" }),
+  "Showing 4 PDFs.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 0,
+    singular: "PDF",
+    plural: "PDFs",
+    emptyMessage: "No matching PDFs.",
+  }),
+  "No matching PDFs.",
+);
+
+// 10b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
+const materialsHtml = renderToStaticMarkup(
+  React.createElement(Materials, {
+    course: "pharmacokinetics",
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+      {
+        id: "doc-2",
+        title: "Renal Clearance Handout",
+        group: "Handouts",
+        kind: "handout",
+        pages: 8,
+      },
+    ],
+  }),
+);
+const materialsStatusRegions = extractStatusRegions(materialsHtml);
+assert.equal(
+  materialsStatusRegions.length,
+  2,
+  "Materials must pre-mount both PDF FilterStatusRegion and course text StatusAnnouncer on initial render",
+);
+for (const region of materialsStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "Materials live regions must be empty on initial mount");
+}
+const materialsSource = read("components/finals/Materials.tsx");
+assert.doesNotMatch(
+  materialsSource,
+  /<p\s+className="sr-only"\s+role="status">/,
+  "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
+);
+
+// 10c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
+const examBuilderHtml = renderToStaticMarkup(
+  React.createElement(ExamBuilderControls, {
+    course: "pharmacokinetics",
+    objectives: [
+      { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+      { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+    ],
+    documents: [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Lectures",
+        kind: "slide",
+        pages: 24,
+      },
+    ],
+    scope: "all",
+    ids: [],
+    documentIds: [],
+    total: 15,
+    calculations: 3,
+    difficulty: "mixed",
+    limit: 50,
+    showCalculations: true,
+    onScopeChange: () => {},
+    onToggleId: () => {},
+    onToggleDocument: () => {},
+    onClearFilters: () => {},
+    onTotalChange: () => {},
+    onCalculationsChange: () => {},
+    onDifficultyChange: () => {},
+  }),
+);
+const examBuilderStatusRegions = extractStatusRegions(examBuilderHtml);
+assert.equal(
+  examBuilderStatusRegions.length,
+  2,
+  "ExamBuilderControls must pre-mount both focus and teaching material FilterStatusRegion nodes",
+);
+for (const region of examBuilderStatusRegions) {
+  assert.equal(region.ariaLive, "polite");
+  assert.equal(region.ariaAtomic, "true");
+  assert.equal(region.className, "sr-only");
+  assert.equal(region.text, "", "ExamBuilderControls live regions must be empty on initial mount");
+}
+
+// 10d. StudyDesk pre-mounts an empty FilterStatusRegion in the Mistake notes section
+const studyDeskWithNotesHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    study: {
+      items: [
+        {
+          id: "mistake:q-1",
+          kind: "note",
+          title: "Vancomycin trough timing",
+          body: "Draw 30 minutes before fourth dose.",
+          category: "Calculation",
+          updatedAt: 1760000000000,
+        },
+        {
+          id: "mistake:q-2",
+          kind: "note",
+          title: "Loading dose formula",
+          body: "Depends on volume of distribution.",
+          category: "Knowledge gap",
+          updatedAt: 1760000001000,
+        },
+      ],
+      itemsById: new Map(),
+      ready: true,
+      status: "",
+      save: () => true,
+      remove: () => {},
+      retry: () => {},
+    },
+  }),
+);
+const mistakeSectionStart = studyDeskWithNotesHtml.indexOf('data-study-desk-section="mistake-notes"');
+assert.ok(mistakeSectionStart > 0, "StudyDesk renders Mistake notes section");
+const mistakeSectionHtml = studyDeskWithNotesHtml.slice(mistakeSectionStart);
+const mistakeStatusRegions = extractStatusRegions(mistakeSectionHtml);
+assert.equal(
+  mistakeStatusRegions.length,
+  1,
+  "StudyDesk Mistake notes section must pre-mount one FilterStatusRegion",
+);
+assert.equal(mistakeStatusRegions[0].ariaLive, "polite");
+assert.equal(mistakeStatusRegions[0].ariaAtomic, "true");
+assert.equal(mistakeStatusRegions[0].className, "sr-only");
+assert.equal(
+  mistakeStatusRegions[0].text,
+  "",
+  "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
+);
+
+console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
+

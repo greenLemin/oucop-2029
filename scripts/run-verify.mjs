@@ -320,6 +320,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-rpc-coalescing.ts"],
   },
   {
+    name: "verify:exam-write-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-write-batching.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -386,10 +392,28 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-clarity-desk.ts"],
   },
   {
+    name: "verify:today-study",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-today-study.ts"],
+  },
+  {
     name: "verify:mistake-notes",
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-mistake-notes.ts"],
+  },
+  {
+    name: "verify:study-export-clip",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-export-clip.ts"],
+  },
+  {
+    name: "verify:study-plan",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-plan.ts"],
   },
   {
     name: "verify:guest-ai-observer",
@@ -414,6 +438,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals-a11y.ts"],
+  },
+  {
+    name: "verify:lab-drawer-highlighter",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lab-drawer-highlighter.ts"],
   },
   {
     name: "verify:custom-exams-summary",
