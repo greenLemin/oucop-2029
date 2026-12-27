@@ -2628,6 +2628,10 @@ export function ChatDesk({
           markDraftEdited();
           toggle(id, sourceIds, setSourceIds);
         }}
+        onSetSourceIds={(nextIds) => {
+          markDraftEdited();
+          setSourceIds(nextIds);
+        }}
         onToggleEvidenceOnly={() => {
           markDraftEdited();
           setEvidenceOnly((e) => !e);
