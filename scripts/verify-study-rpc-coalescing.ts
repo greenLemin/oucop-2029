@@ -27,6 +27,7 @@ const migrations = [
   "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
   "supabase/migrations/202612180022_study_indexes.sql",
   "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
+  "supabase/migrations/202612180027_finals_question_reports_note.sql",
 ];
 
 await pg.exec(`
@@ -89,8 +90,8 @@ const runtimeEnv: Record<string, string> = {
 const bundled = await build({
   stdin: {
     contents: `
-      export { latestCoursePractice, launcherReadiness } from "./lib/finals/attempts";
-      export { loadReviewGuardSignature } from "./lib/finals/review-state";
+      export { latestCoursePractice, launcherSummary } from "./lib/finals/attempts";
+      export { syncReviewHistory } from "./lib/finals/review-state";
       export { createSaved, renameSaved, finishSaved, claimSaved } from "./lib/finals/custom-store";
       export {
         decideQuestionReport,
@@ -135,13 +136,15 @@ type BundleApi = {
     expired: { id: string } | null;
     versions: { id: string; version: string; submittedAt: number | null }[];
   }>;
-  launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
-  loadReviewGuardSignature: (database: unknown, scope: { user: string; course: string }) => Promise<{
-    attemptCount: number;
-    attemptMaxRevision: number;
-    correctionCount: number;
-    correctionMaxSeq: number;
+  launcherSummary: (user: string) => Promise<{
+    resume: { course: string; attempt: { id: string } } | null;
+    recent: { id: string; course: string; title: string } | null;
+    readiness: Record<string, { due: number; latestPercent: number | null }>;
   }>;
+  syncReviewHistory: (
+    scope: { user: string; course: string },
+    loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
+  ) => Promise<{ more: boolean; deferred: boolean; deferredReason?: "budget" | "conflict"; progress: boolean }>;
   createSaved: (scope: { user: string; course: string }, id: string, title: string, state: BuildState) => Promise<SavedRow>;
   renameSaved: (scope: { user: string; course: string }, id: string, title: string) => Promise<SavedRow>;
   finishSaved: (
@@ -239,7 +242,7 @@ try {
   );
   assert.equal(stillOpenExpired.rows[0].count, "0", "all 3 expired attempts must be finalized");
 
-  // 2. launcherReadiness -> 1 study_batch RPC
+  // 2. launcherSummary -> 1 study_batch RPC
   await pg.query(
     `INSERT INTO study.finals_review_state
       (user_id, course, question_id, attempt_id, flagged, explicit_flag, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
@@ -247,15 +250,36 @@ try {
      ON CONFLICT (user_id, course, question_id) DO UPDATE SET due_at=EXCLUDED.due_at`,
     [user, course, sampleQuestions[0].id, now - 10_000],
   );
-  const readiness = await measure(() => api.launcherReadiness(user));
-  assert.equal(readiness.studyBatches.length, 1, "launcherReadiness must execute 1 study_batch RPC");
-  assert.ok((readiness.result[course]?.due ?? 0) >= 1, "launcherReadiness must report due count");
-  assert.ok(typeof readiness.result[course]?.latestPercent === "number", "launcherReadiness must report latestPercent");
+  const summary = await measure(() => api.launcherSummary(user));
+  assert.equal(summary.studyBatches.length, 1, "launcherSummary must execute 1 study_batch RPC");
+  assert.ok((summary.result.readiness[course]?.due ?? 0) >= 1, "launcherSummary must report due count");
+  assert.ok(typeof summary.result.readiness[course]?.latestPercent === "number", "launcherSummary must report latestPercent");
+  assert.equal(summary.result.resume?.attempt.id, "att-open-1", "launcherSummary must report open resume attempt");
+  assert.ok(summary.result.recent !== null, "launcherSummary must report recent submitted attempt");
 
-  // 3. loadReviewGuardSignature -> 1 study_batch RPC
-  const guard = await measure(() => api.loadReviewGuardSignature(api.db(), { user, course }));
-  assert.equal(guard.studyBatches.length, 1, "loadReviewGuardSignature must execute 1 study_batch RPC");
-  assert.ok(guard.result.attemptCount >= 4, "guard must count submitted attempts");
+  // 3. syncReviewHistory rebuild -> loadReviewRebuildState coalesces review guard + snapshot into 1 study_batch RPC
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, state, review_synced)
+     VALUES ($1,$2,$3,$4,'Older Pending Exam','exam',$5,$5,NULL,$5,0,$6,2)`,
+    ["att-pending-old", user, course, versionKey, now - 40_000, makeState(sampleQuestions)],
+  );
+  const syncRebuild = await measure(() =>
+    api.syncReviewHistory({ user, course }, async () => sampleQuestions),
+  );
+  assert.equal(syncRebuild.result.deferred, false, "syncReviewHistory rebuild must complete without deferring");
+  assert.equal(syncRebuild.result.progress, true, "syncReviewHistory rebuild must report progress");
+  const rebuildStateBatch = syncRebuild.studyBatches.find(
+    (batch) =>
+      batch.queries.length === 3 &&
+      batch.queries.some((q) => q.includes("attempt_count")) &&
+      batch.queries.some((q) => q.includes("correction_count")) &&
+      batch.queries.some((q) => q.includes("FROM finals_review_state")),
+  );
+  assert.ok(
+    rebuildStateBatch,
+    "loadReviewRebuildState must coalesce attempt guard, correction guard, and review-state snapshot into 1 study_batch RPC",
+  );
 
   // 4. createSaved, renameSaved, finishSaved -> each 1 study_batch RPC
   const buildState: BuildState = {
@@ -471,4 +495,5 @@ try {
   await pg.close();
   await rm(tempDir, { recursive: true, force: true });
 }
+
 

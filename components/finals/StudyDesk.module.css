@@ -592,6 +592,46 @@
   white-space: pre-wrap;
 }
 
+.exportBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding-top: .65rem;
+  margin-bottom: .35rem;
+}
+
+.disclosureBody .exportBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: .4rem .8rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.disclosureBody .exportBtn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.disclosureBody .exportBtn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.disclosureBody .exportBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
 .mistakeEmpty {
   color: var(--muted);
   font-size: .9rem;
