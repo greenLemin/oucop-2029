@@ -5,6 +5,7 @@ import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
 import {
   FilterStatusRegion,
+  StatusAnnouncer,
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import {
@@ -512,6 +513,7 @@ export function SourcesDialog({
   sourceIds,
   evidenceOnly,
   onToggleSource,
+  onSetSourceIds,
   onToggleEvidenceOnly,
   onClear,
 }: {
@@ -525,10 +527,12 @@ export function SourcesDialog({
   sourceIds: string[];
   evidenceOnly: boolean;
   onToggleSource: (id: string) => void;
+  onSetSourceIds?: (ids: string[]) => void;
   onToggleEvidenceOnly: () => void;
   onClear: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [bulkStatus, setBulkStatus] = useState("");
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<string, CourseSource[]>();
@@ -545,9 +549,15 @@ export function SourcesDialog({
     }
     return Array.from(map.entries());
   }, [sources, query]);
-  const matchCount = useMemo(
-    () => grouped.reduce((sum, [, items]) => sum + items.length, 0),
+  const visibleIds = useMemo(
+    () => grouped.flatMap(([, items]) => items.map((item) => item.id)),
     [grouped],
+  );
+  const matchCount = visibleIds.length;
+  const selectedSet = useMemo(() => new Set(sourceIds), [sourceIds]);
+  const visibleSelectedCount = useMemo(
+    () => visibleIds.reduce((sum, id) => sum + (selectedSet.has(id) ? 1 : 0), 0),
+    [visibleIds, selectedSet],
   );
   const filterStatus = useFilterStatusAnnouncement({
     count: matchCount,
@@ -558,12 +568,65 @@ export function SourcesDialog({
     enabled: open,
   });
 
+  const handleClose = () => {
+    setBulkStatus("");
+    onClose();
+  };
+
+  const applySelection = (nextIds: string[], announcement: string) => {
+    applySourceSelectionUpdate({
+      currentIds: sourceIds,
+      nextIds,
+      onSetSourceIds,
+      onToggleSource,
+    });
+    setBulkStatus(announcement);
+  };
+
+  const handleSelectVisible = () => {
+    const nextIds = mergeSourceIds(sourceIds, visibleIds);
+    applySelection(
+      nextIds,
+      `Selected all ${matchCount} visible ${matchCount === 1 ? "source" : "sources"}.`,
+    );
+  };
+
+  const handleClearVisible = () => {
+    const nextIds = removeSourceIds(sourceIds, visibleIds);
+    applySelection(
+      nextIds,
+      `Cleared ${visibleSelectedCount} visible ${visibleSelectedCount === 1 ? "source" : "sources"}.`,
+    );
+  };
+
+  const handleSelectCourse = (course: string, items: CourseSource[]) => {
+    const nextIds = mergeSourceIds(
+      sourceIds,
+      items.map((item) => item.id),
+    );
+    applySelection(
+      nextIds,
+      `Selected all ${items.length} ${items.length === 1 ? "source" : "sources"} in ${course}.`,
+    );
+  };
+
+  const handleClearCourse = (course: string, items: CourseSource[], selectedCount: number) => {
+    const nextIds = removeSourceIds(
+      sourceIds,
+      items.map((item) => item.id),
+    );
+    applySelection(
+      nextIds,
+      `Cleared ${selectedCount} ${selectedCount === 1 ? "source" : "sources"} in ${course}.`,
+    );
+  };
+
   return (
     <NativeModalDialog
       variant="chat"
       open={open}
       title="Focus on specific sources"
-      onClose={onClose}
+      onClose={handleClose}
       wide
     >
       <div className="chat-dialog-stack">
@@ -597,6 +660,37 @@ export function SourcesDialog({
         </div>
 
         <FilterStatusRegion message={filterStatus} />
+        <StatusAnnouncer srOnly message={open ? bulkStatus : ""} />
+
+        {status === "ready" && matchCount > 0 && (
+          <div
+            className="chat-source-bulk-bar"
+            role="toolbar"
+            aria-label="Bulk source selection"
+          >
+            <span className="chat-source-bulk-count">
+              {visibleSelectedCount} of {matchCount} visible selected
+            </span>
+            <div className="chat-source-bulk-actions">
+              <button
+                type="button"
+                className="chat-source-bulk-btn"
+                disabled={visibleSelectedCount === matchCount}
+                onClick={handleSelectVisible}
+              >
+                Select visible
+              </button>
+              <button
+                type="button"
+                className="chat-source-bulk-btn"
+                disabled={visibleSelectedCount === 0}
+                onClick={handleClearVisible}
+              >
+                Clear visible
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="chat-source-groups">
           {status === "loading" ? (
@@ -650,21 +744,53 @@ export function SourcesDialog({
               )}
             </div>
           ) : (
-            grouped.map(([course, items]) => (
-              <div className="chat-source-group" key={course}>
-                <h3>{course}</h3>
-                {items.map((item) => (
-                  <label className="chat-source-item" key={item.id}>
-                    <input
-                      type="checkbox"
-                      checked={sourceIds.includes(item.id)}
-                      onChange={() => onToggleSource(item.id)}
-                    />
-                    <span>{item.label}</span>
-                  </label>
-                ))}
-              </div>
-            ))
+            grouped.map(([course, items]) => {
+              const groupSelectedCount = items.reduce(
+                (count, item) => count + (selectedSet.has(item.id) ? 1 : 0),
+                0,
+              );
+              const allGroupSelected = groupSelectedCount === items.length;
+              const noneGroupSelected = groupSelectedCount === 0;
+              return (
+                <div className="chat-source-group" key={course}>
+                  <div className="chat-source-group-head">
+                    <h3>{course}</h3>
+                    <div className="chat-source-bulk-actions">
+                      <button
+                        type="button"
+                        className="chat-source-bulk-btn"
+                        aria-label={`Select all sources in ${course}`}
+                        disabled={allGroupSelected}
+                        onClick={() => handleSelectCourse(course, items)}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-source-bulk-btn"
+                        aria-label={`Clear sources in ${course}`}
+                        disabled={noneGroupSelected}
+                        onClick={() =>
+                          handleClearCourse(course, items, groupSelectedCount)
+                        }
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  {items.map((item) => (
+                    <label className="chat-source-item" key={item.id}>
+                      <input
+                        type="checkbox"
+                        checked={selectedSet.has(item.id)}
+                        onChange={() => onToggleSource(item.id)}
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              );
+            })
           )}
         </div>
 
@@ -673,18 +799,78 @@ export function SourcesDialog({
             <button
               type="button"
               className="chat-btn-secondary"
-              onClick={onClear}
+              onClick={() => {
+                setBulkStatus("");
+                onClear();
+              }}
             >
               {courseTitle ? "Reset to this course" : "Reset to all courses"}
             </button>
           )}
-          <button type="button" className="chat-btn-primary" onClick={onClose}>
+          <button type="button" className="chat-btn-primary" onClick={handleClose}>
             Done
           </button>
         </div>
       </div>
     </NativeModalDialog>
   );
+}
+
+export function mergeSourceIds(currentIds: string[], addIds: string[]): string[] {
+  const seen = new Set<string>();
+  const next: string[] = [];
+  for (const id of currentIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+    }
+  }
+  for (const id of addIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+    }
+  }
+  return next;
+}
+
+export function removeSourceIds(currentIds: string[], removeIds: string[]): string[] {
+  const toRemove = new Set(removeIds);
+  const seen = new Set<string>();
+  const next: string[] = [];
+  for (const id of currentIds) {
+    if (!toRemove.has(id) && !seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+    }
+  }
+  return next;
+}
+
+export function applySourceSelectionUpdate({
+  currentIds,
+  nextIds,
+  onSetSourceIds,
+  onToggleSource,
+}: {
+  currentIds: string[];
+  nextIds: string[];
+  onSetSourceIds?: (ids: string[]) => void;
+  onToggleSource: (id: string) => void;
+}) {
+  const dedupedNext = Array.from(new Set(nextIds));
+  if (onSetSourceIds) {
+    onSetSourceIds(dedupedNext);
+    return;
+  }
+  const currentSet = new Set(currentIds);
+  const nextSet = new Set(dedupedNext);
+  for (const id of dedupedNext) {
+    if (!currentSet.has(id)) onToggleSource(id);
+  }
+  for (const id of currentSet) {
+    if (!nextSet.has(id)) onToggleSource(id);
+  }
 }
 
 export function FilesDialog({

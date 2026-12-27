@@ -1466,6 +1466,51 @@ for (const [idx, err] of missingErrors.entries()) {
       "successful abort in cleanupRejectedCompletion deletes upload session immediately",
     );
     assert.equal(warnings.length, 0);
+
+    // 11e. cleanupRejectedCompletion deletes upload session immediately when R2 abort returns NoSuchUpload
+    warnings.length = 0;
+    resetBucketState();
+    const rejectedMissingId = "att-rejected-abort-nosuchupload";
+    const rejectedMissingKey = `guest-chat/g/${rejectedMissingId}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'over3.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(rejectedMissingId, guestThread, guestOwner, rejectedMissingKey, rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+      )
+      .run(rejectedMissingId, "up-rejected-abort-nosuchupload", rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_parts (attachment_id, part_number, etag) VALUES (?, 1, 'etag-1')",
+      )
+      .run(rejectedMissingId);
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(
+        new Error("The specified multipart upload does not exist."),
+        { name: "NoSuchUpload" },
+      ),
+    };
+
+    await expectStatus(
+      () => completeMultipart(guestThread, guestOwner, rejectedMissingId, "guest"),
+      429,
+    );
+    assert.equal(attachmentExists(rejectedMissingId), false);
+    assert.deepEqual(bucketState.aborted, [
+      { key: rejectedMissingKey, uploadId: "up-rejected-abort-nosuchupload" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(rejectedMissingId)?.n,
+      0,
+      "NoSuchUpload abort in cleanupRejectedCompletion deletes upload session immediately without reopening",
+    );
+    assert.equal(warnings.length, 0);
   } finally {
     console.warn = origWarn;
   }

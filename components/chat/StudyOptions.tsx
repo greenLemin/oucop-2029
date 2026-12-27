@@ -27,7 +27,7 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
     <label className={styles.ocrLabel} title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
   </div>
 }
-export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
+export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"> & {href:string; review:string};
 
 function FlashcardItem({
   title,
