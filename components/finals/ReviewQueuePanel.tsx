@@ -229,10 +229,8 @@ export function ReviewQueuePanel({
                         ? items.filter((item) => item.missed).length
                         : value === "flagged"
                           ? items.filter((item) => item.flagged).length
-                          : reviewClock === 0
-                            ? dueCount
-                            : items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
-                                .length;
+                          : items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
+                              .length;
                   return (
                     <button
                       type="button"
