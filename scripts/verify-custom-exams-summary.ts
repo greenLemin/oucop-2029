@@ -249,6 +249,12 @@ try {
   );
   assert.equal(nullCheck.rows[0].count, "0", "Migration must backfill summary_json for all existing rows");
 
+  const dedupMigration = readFileSync(
+    new URL("../supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql", import.meta.url),
+    "utf8",
+  );
+  await pg.exec(dedupMigration);
+
   // 1. Verify listSaved projection SQL and byte-identical CustomSummary across all states.
   capturedBatches.length = 0;
   const listed = await listSaved(scope, 0);
@@ -455,3 +461,4 @@ try {
   globalThis.fetch = originalFetch;
   await pg.close();
 }
+
