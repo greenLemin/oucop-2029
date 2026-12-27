@@ -100,6 +100,7 @@ const bundled = await build({
                   spec.range = [from, to];
                   return builder;
                 },
+                abortSignal() { return builder; },
                 async maybeSingle() {
                   const result = resolve();
                   return { data: result.data?.[0] ?? null, error: null };
@@ -156,7 +157,15 @@ const bundled = await build({
             export function database() {
               return {
                 from(table) { return query(table); },
-                rpc(name, args) { return fixture().rpc(name, args); },
+                rpc(name, args) {
+                  const builder = {
+                    abortSignal() { return builder; },
+                    then(resolve, reject) {
+                      return Promise.resolve(fixture().rpc(name, args)).then(resolve, reject);
+                    },
+                  };
+                  return builder;
+                },
               };
             }
           `,
@@ -544,7 +553,7 @@ try {
     new URL("../lib/chat/store.ts", import.meta.url),
     "utf8",
   );
-  assert.match(retrievalSource, /search @@ websearch_to_tsquery\('english'[\s\S]*search @@ websearch_to_tsquery\('simple'/, "batched retrieval must use dual FTS");
+  assert.match(retrievalSource, /search @@ \(websearch_to_tsquery\('english',\s*\?\)\s*\|\|\s*websearch_to_tsquery\('simple',\s*\?\)\)/, "batched retrieval must use dual FTS");
   assert.match(corpusSource, /selectedSearchPurposes\(selectedDocs/, "purpose filtering must stay wired to selected docs");
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/, "search RPC must pass purpose allowlist");
   assert.doesNotMatch(corpusSource, /\bgetIndex\b|\breadCorpus\b|\bfetchCorpusFromDatabase\b|\bmaxCacheBytes\b/, "hot paths must not retain in-Worker corpus cache or full-table pagination");

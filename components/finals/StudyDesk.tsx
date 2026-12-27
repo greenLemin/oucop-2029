@@ -18,7 +18,7 @@ import {
   sanitizeStudySources,
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
-import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { daysUntilExam, nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -133,6 +133,14 @@ export function MistakeNoteButton({
   );
 }
 
+export function mergeScratchpadIntoNote(existingBody: string, scratchpadText: string): string {
+  const trimmedScratchpad = scratchpadText.trim();
+  if (!trimmedScratchpad) return existingBody;
+  if (!existingBody.trim()) return trimmedScratchpad;
+  if (existingBody.includes(trimmedScratchpad)) return existingBody;
+  return `${existingBody.trimEnd()}\n\n${trimmedScratchpad}`;
+}
+
 export function MistakeNoteDrawer({
   questionId,
   stem,
@@ -142,6 +150,7 @@ export function MistakeNoteDrawer({
   objectiveIds,
   sourceHref,
   sourceLabel,
+  scratchpadText,
 }: {
   attemptId?: string;
   questionId: string;
@@ -152,6 +161,7 @@ export function MistakeNoteDrawer({
   objectiveIds?: string[];
   sourceHref?: string;
   sourceLabel?: string;
+  scratchpadText?: string;
 }) {
   const { openCitation } = useCitationDrawer();
   const inputPrefix = useId();
@@ -281,6 +291,25 @@ export function MistakeNoteDrawer({
     pendingRef.current = { timer, item: nextItem, legacyIds };
   };
 
+  const trimmedScratchpad = scratchpadText?.trim() ?? '';
+
+  const handleCopyScratchpad = () => {
+    if (!trimmedScratchpad) return;
+    const pending = pendingRef.current;
+    const existing = pending?.item.body ?? localBody ?? note?.body ?? '';
+    const nextBody = mergeScratchpadIntoNote(existing, trimmedScratchpad);
+    if (nextBody === existing) return;
+    setLocalBody(nextBody);
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingRef.current = null;
+    const nextItem = buildNextItem(nextBody, localCategory ?? note?.category);
+    if (persist(nextItem, legacyIds)) {
+      setLocalBody(null);
+    } else {
+      pendingRef.current = { timer: null, item: nextItem, legacyIds };
+    }
+  };
+
   const categoryId = `${inputPrefix}-category`;
   const noteInputId = `${inputPrefix}-body`;
   const currentCategory = localCategory ?? note?.category ?? '';
@@ -288,6 +317,7 @@ export function MistakeNoteDrawer({
     Boolean(currentCategory) &&
     !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(currentCategory);
   const currentBody = localBody ?? note?.body ?? '';
+  const scratchpadAlreadyCopied = Boolean(trimmedScratchpad && currentBody.includes(trimmedScratchpad));
   const parsedSource = parseCoursePdfHref(sourceHref);
   const formattedSourceLabel = sourceHref
     ? formatCitationLabel(sourceLabel || 'Source', parsedSource?.page)
@@ -359,6 +389,18 @@ export function MistakeNoteDrawer({
           </div>
         )}
       </div>
+      {trimmedScratchpad && (
+        <div className={styles.noteScratchpadRow}>
+          <button
+            type="button"
+            className={styles.noteScratchpadAction}
+            disabled={!study.ready || scratchpadAlreadyCopied}
+            onClick={handleCopyScratchpad}
+          >
+            {scratchpadAlreadyCopied ? 'Scratchpad copied to note' : 'Copy scratchpad to note'}
+          </button>
+        </div>
+      )}
       {!study.ready && (
         <div className={styles.noteLoading}>
           <span>{study.status}</span>
@@ -539,10 +581,7 @@ export default function StudyDesk({
     });
   };
   const deleteItemType = deleteTarget?.kind === 'guide' ? 'study guide' : 'quiz';
-  const examDays =
-    plan?.examDate && clock
-      ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
-      : null;
+  const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = (id: string) => {
     setPrintId(id);
     window.setTimeout(() => {

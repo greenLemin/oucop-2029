@@ -318,7 +318,32 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-// 5. WCAG 4.1.3: pre-mounted polite status live regions in Materials, ExamBuilderControls, and StudyDesk
+// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+const popoverConsumerFiles = [
+  "components/finals/Shell.tsx",
+  "components/finals/Materials.tsx",
+  "components/finals/Appearance.tsx",
+  "components/finals/Bookshelf.tsx",
+  "components/finals/SavedExamActions.tsx",
+  "components/chat/ComposerPlusMenu.tsx",
+  "components/chat/ModelThinkingPicker.tsx",
+  "components/chat/ChatComposer.tsx",
+];
+
+for (const relPath of popoverConsumerFiles) {
+  const source = read(relPath);
+  const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+  assert.ok(targetMatches.length > 0, `${relPath} should declare at least one popoverTarget`);
+  for (const match of targetMatches) {
+    const idExpr = match[1].trim();
+    assert.ok(
+      source.includes(`aria-controls={${idExpr}}`),
+      `${relPath} trigger with popoverTarget={${idExpr}} must expose aria-controls={${idExpr}}`,
+    );
+  }
+}
+
+// 6. WCAG 4.1.3: pre-mounted polite status live regions in Materials, ExamBuilderControls, and StudyDesk
 const politeStatusSpanRe = /<span\b[^>]*role="status"[^>]*>([\s\S]*?)<\/span>/g;
 function extractStatusRegions(html: string) {
   return Array.from(html.matchAll(politeStatusSpanRe), (match) => {
@@ -334,7 +359,7 @@ function extractStatusRegions(html: string) {
   });
 }
 
-// 5a. formatFilterStatusMessage produces polite singular, plural, and empty status messages
+// 6a. formatFilterStatusMessage produces polite singular, plural, and empty status messages
 assert.equal(
   formatFilterStatusMessage({ count: 1, singular: "PDF", plural: "PDFs" }),
   "Showing 1 PDF.",
@@ -353,7 +378,7 @@ assert.equal(
   "No matching PDFs.",
 );
 
-// 5b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
+// 6b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
 const materialsHtml = renderToStaticMarkup(
   React.createElement(Materials, {
     course: "pharmacokinetics",
@@ -394,7 +419,7 @@ assert.doesNotMatch(
   "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
 );
 
-// 5c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
+// 6c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
 const examBuilderHtml = renderToStaticMarkup(
   React.createElement(ExamBuilderControls, {
     course: "pharmacokinetics",
@@ -441,7 +466,7 @@ for (const region of examBuilderStatusRegions) {
   assert.equal(region.text, "", "ExamBuilderControls live regions must be empty on initial mount");
 }
 
-// 5d. StudyDesk pre-mounts an empty FilterStatusRegion in the Mistake notes section
+// 6d. StudyDesk pre-mounts an empty FilterStatusRegion in the Mistake notes section
 const studyDeskWithNotesHtml = renderToStaticMarkup(
   React.createElement(StudyDesk, {
     course: "pharmacokinetics",
@@ -493,4 +518,4 @@ assert.equal(
   "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
 );
 
-console.log("All finals disclosure ARIA, live region, and exam card label checks passed.");
+console.log("All finals disclosure ARIA, popover aria-controls, live region, and exam card label checks passed.");
