@@ -849,6 +849,8 @@ try {
         const name = url.pathname.slice("/rest/v1/rpc/".length);
         if (name === "admit_ai_call") return Response.json({ admitted: true });
         if (name === "release_ai_call") return Response.json(null);
+        if (name === "admit_rate_scopes") return Response.json({ admitted: true });
+        if (name === "refund_rate_scopes") return Response.json(null);
         if (name === "hybrid_search") return Response.json([]);
         if (name === "workspace_hybrid_search") {
           const args = bodyText ? (JSON.parse(bodyText) as { course_ids?: string[] }) : {};
