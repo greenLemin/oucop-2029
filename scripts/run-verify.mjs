@@ -343,6 +343,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-auth-outage.ts"],
   },
   {
+    name: "verify:supabase-timeouts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-supabase-timeouts.ts"],
+  },
+  {
     name: "verify:narrow-corpus-retrieval",
     phase: "Phase 1 (offline)",
     bin: "tsx",
