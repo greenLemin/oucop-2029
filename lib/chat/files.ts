@@ -60,11 +60,16 @@ type StaleUpload = {
 const UPLOAD_PURGE_RESERVE = 6;
 const UPLOAD_PURGE_ROW_BUDGET = 8;
 
-async function deleteR2ObjectKeysBatched(keys: string[]) {
-  const unique = [...new Set(keys.filter(Boolean))];
-  for (let i = 0; i < unique.length; i += 1000) {
-    const chunk = unique.slice(i, i + 1000);
-    await bucket().delete(chunk).catch(() => {});
+async function deleteAttachmentR2Keys(
+  objectKey: string,
+  shardKeys: readonly string[],
+) {
+  const r2Keys = [...new Set([objectKey, ...shardKeys].filter(Boolean))];
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    await bucket()
+      .delete(chunk.length === 1 ? chunk[0] : chunk)
+      .catch(() => {});
   }
 }
 
@@ -110,6 +115,10 @@ export async function purgeExpiredUploads(
           .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
           .bind(row.id)
           .all<{ object_key: string }>();
+        await deleteAttachmentR2Keys(
+          row.object_key,
+          shards.results.map((shard) => shard.object_key),
+        );
         await db().batch([
           db()
             .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -117,10 +126,6 @@ export async function purgeExpiredUploads(
           db()
             .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
             .bind(row.id),
-        ]);
-        await deleteR2ObjectKeysBatched([
-          row.object_key,
-          ...shards.results.map((shard) => shard.object_key),
         ]);
         removed++;
         continue;
@@ -150,6 +155,10 @@ export async function purgeExpiredUploads(
         .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
         .bind(row.id)
         .all<{ object_key: string }>();
+      await deleteAttachmentR2Keys(
+        row.object_key,
+        shards.results.map((shard) => shard.object_key),
+      );
       await db().batch([
         db()
           .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -171,10 +180,6 @@ export async function purgeExpiredUploads(
             "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
           )
           .bind(row.id, claimedToken),
-      ]);
-      await deleteR2ObjectKeysBatched([
-        row.object_key,
-        ...shards.results.map((shard) => shard.object_key),
       ]);
       removed++;
     } catch {
@@ -226,7 +231,6 @@ export async function reserveAttachmentSlot({
 }) {
   await beforeWrite?.();
   const policy = quotaPolicyForTier(tier);
-  if (policy) await purgeExpiredUploads(policy.tier).catch(() => {});
   const id = crypto.randomUUID(),
     prefix = policy ? policy.r2Prefix : "private-chat",
     key = `${prefix}/${crypto.randomUUID()}/${id}`;
