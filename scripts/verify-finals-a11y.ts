@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -295,4 +296,250 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-console.log("All finals disclosure ARIA and exam card label checks passed.");
+// 5. Chat lucide-react decorative icon guardrail (WCAG 1.1.1 / F38)
+type IconViolation = {
+  file: string;
+  line: number;
+  icon: string;
+};
+
+function getJsxAttribute(
+  attributes: ts.JsxAttributes,
+  name: string,
+): ts.JsxAttribute | undefined {
+  for (const prop of attributes.properties) {
+    if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === name) {
+      return prop;
+    }
+  }
+  return undefined;
+}
+
+function getStaticStringValue(attr: ts.JsxAttribute): string | undefined {
+  if (!attr.initializer) return undefined;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text;
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text;
+    }
+  }
+  return undefined;
+}
+
+function isAriaHiddenTrue(attributes: ts.JsxAttributes): boolean {
+  const attr = getJsxAttribute(attributes, "aria-hidden");
+  if (!attr) return false;
+  if (!attr.initializer) return true;
+  if (ts.isStringLiteral(attr.initializer)) {
+    return attr.initializer.text === "true";
+  }
+  if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+    const expr = attr.initializer.expression;
+    if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return expr.text === "true";
+    }
+  }
+  return false;
+}
+
+function hasNonEmptyAccessibleLabel(attributes: ts.JsxAttributes): boolean {
+  for (const name of ["aria-label", "aria-labelledby"] as const) {
+    const attr = getJsxAttribute(attributes, name);
+    if (!attr || !attr.initializer) continue;
+    if (ts.isStringLiteral(attr.initializer)) {
+      if (attr.initializer.text.trim().length > 0) return true;
+      continue;
+    }
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      const expr = attr.initializer.expression;
+      if (
+        expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+        expr.kind === ts.SyntaxKind.NullKeyword ||
+        expr.kind === ts.SyntaxKind.FalseKeyword
+      ) {
+        continue;
+      }
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        if (expr.text.trim().length > 0) return true;
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInformativeIconLabel(attributes: ts.JsxAttributes): boolean {
+  const roleAttr = getJsxAttribute(attributes, "role");
+  if (!roleAttr || getStaticStringValue(roleAttr) !== "img") {
+    return false;
+  }
+  return hasNonEmptyAccessibleLabel(attributes);
+}
+
+function findUnhiddenLucideIconsInSource(
+  relPath: string,
+  sourceText: string,
+): IconViolation[] {
+  const scriptKind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.TSX;
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+
+  const namedIcons = new Set<string>();
+  const namespaceImports = new Set<string>();
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(stmt) ||
+      !ts.isStringLiteral(stmt.moduleSpecifier) ||
+      stmt.moduleSpecifier.text !== "lucide-react"
+    ) {
+      continue;
+    }
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
+    if (ts.isNamedImports(clause.namedBindings)) {
+      for (const spec of clause.namedBindings.elements) {
+        if (!spec.isTypeOnly) {
+          namedIcons.add(spec.name.text);
+        }
+      }
+    } else if (ts.isNamespaceImport(clause.namedBindings)) {
+      namespaceImports.add(clause.namedBindings.name.text);
+    }
+  }
+
+  if (namedIcons.size === 0 && namespaceImports.size === 0) {
+    return [];
+  }
+
+  const violations: IconViolation[] = [];
+
+  function matchIconName(tagName: ts.JsxTagNameExpression): string | undefined {
+    if (ts.isIdentifier(tagName) && namedIcons.has(tagName.text)) {
+      return tagName.text;
+    }
+    if (
+      ts.isPropertyAccessExpression(tagName) &&
+      ts.isIdentifier(tagName.expression) &&
+      namespaceImports.has(tagName.expression.text)
+    ) {
+      return tagName.getText(sourceFile);
+    }
+    return undefined;
+  }
+
+  function checkElement(
+    element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+    hiddenByAncestor: boolean,
+  ): void {
+    const iconName = matchIconName(element.tagName);
+    if (!iconName) return;
+    if (
+      hiddenByAncestor ||
+      isAriaHiddenTrue(element.attributes) ||
+      hasInformativeIconLabel(element.attributes)
+    ) {
+      return;
+    }
+    const { line } = sourceFile.getLineAndCharacterOfPosition(
+      element.getStart(sourceFile),
+    );
+    violations.push({
+      file: relPath,
+      line: line + 1,
+      icon: iconName,
+    });
+  }
+
+  function visit(node: ts.Node, hiddenByAncestor: boolean): void {
+    if (ts.isJsxSelfClosingElement(node)) {
+      checkElement(node, hiddenByAncestor);
+      ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+      return;
+    }
+    if (ts.isJsxElement(node)) {
+      checkElement(node.openingElement, hiddenByAncestor);
+      const nextHidden =
+        hiddenByAncestor || isAriaHiddenTrue(node.openingElement.attributes);
+      ts.forEachChild(node.openingElement, (child) =>
+        visit(child, hiddenByAncestor),
+      );
+      for (const child of node.children) {
+        visit(child, nextHidden);
+      }
+      return;
+    }
+    ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+  }
+
+  visit(sourceFile, false);
+  return violations;
+}
+
+function collectJsxFiles(relDir: string): string[] {
+  const absDir = path.join(root, relDir);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectJsxFiles(childRel));
+    } else if (entry.name.endsWith(".tsx") || entry.name.endsWith(".jsx")) {
+      files.push(childRel);
+    }
+  }
+  return files.sort();
+}
+
+// Self-check the static guardrail against positive and negative fixtures
+{
+  const fixtureViolations = findUnhiddenLucideIconsInSource(
+    "components/chat/__fixture__.tsx",
+    [
+      'import { Check, Image as ImageIcon, Pin, X } from "lucide-react";',
+      "export function Fixture({ selected }: { selected: boolean }) {",
+      "  return (",
+      "    <div>",
+      '      <X size={16} aria-hidden="true" />',
+      '      <span aria-hidden="true">{selected ? <Check size={15} /> : null}</span>',
+      '      <Pin size={13} role="img" aria-label="Pinned" />',
+      "      <X size={16} />",
+      '      <ImageIcon size={14} aria-hidden="false" />',
+      "    </div>",
+      "  );",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    fixtureViolations,
+    [
+      { file: "components/chat/__fixture__.tsx", line: 8, icon: "X" },
+      { file: "components/chat/__fixture__.tsx", line: 9, icon: "ImageIcon" },
+    ],
+    "static lucide-react guardrail must allow hidden/ancestor-hidden/informative icons and flag unhidden ones",
+  );
+}
+
+const chatIconViolations = collectJsxFiles("components/chat").flatMap((relPath) =>
+  findUnhiddenLucideIconsInSource(relPath, read(relPath)),
+);
+
+assert.equal(
+  chatIconViolations.length,
+  0,
+  [
+    "Found lucide-react icons in components/chat/ without aria-hidden=\"true\", a hidden ancestor, or role=\"img\" + aria-label (WCAG 1.1.1 / F38):",
+    ...chatIconViolations.map((v) => `  - ${v.file}:${v.line} <${v.icon}>`),
+  ].join("\n"),
+);
+
+console.log("All finals disclosure ARIA, exam card label, and chat decorative icon checks passed.");
