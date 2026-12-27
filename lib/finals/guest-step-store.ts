@@ -189,6 +189,42 @@ export async function claimGuestStep(input: {
   const continuationHash = continuationHashes.primary;
   const sessionIn = placeholders(sessionHashes.all.length);
   const continuationIn = placeholders(continuationHashes.all.length);
+
+  // Fast path: serve active running leases and cached results without acquiring the
+  // global advisory lock or running quota scans. Rows hashed under a previous signing
+  // key fall through once so the batch migrates them to the primary hash.
+  const precheck = await db().prepare(`SELECT session_hash,operation,continuation_hash,lease_token,lease_until,result_key,expires_at
+    FROM finals_guest_steps WHERE session_hash IN (${sessionIn}) AND build_id=? AND step_id=?
+    ORDER BY CASE WHEN session_hash=? THEN 0 ELSE 1 END LIMIT 1`)
+    .bind(...sessionHashes.all, input.buildId, input.stepId, sessionHash)
+    .first<{
+      session_hash: string;
+      operation: string;
+      continuation_hash: string;
+      lease_token: string | null;
+      lease_until: number;
+      result_key: string | null;
+      expires_at: number;
+    }>();
+  if (precheck && precheck.expires_at > now) {
+    const continuationMatches = precheck.continuation_hash === continuationHash ||
+      (continuationHashes.previous !== null && precheck.continuation_hash === continuationHashes.previous);
+    const needsMigration = precheck.session_hash !== sessionHash || precheck.continuation_hash !== continuationHash;
+    if (precheck.operation === input.operation && continuationMatches && !needsMigration) {
+      if (precheck.result_key) {
+        const object = await bucket().get(precheck.result_key);
+        return object ? { kind: "cached", body: await object.text() } : { kind: "conflict" };
+      }
+      if (precheck.lease_token && precheck.lease_until > now) {
+        return {
+          kind: "running",
+          retryAfterMs: Math.max(250, precheck.lease_until - now),
+          leaseOwner: leaseOwnerFromToken(precheck.lease_token, input.clientTabId),
+        };
+      }
+    }
+  }
+
   const maxPerSession = guestStepsMaxPerSession();
   const maxGlobalRows = guestStepsMaxGlobalRows();
   const maxGlobalBytes = guestStepsMaxGlobalBytes();

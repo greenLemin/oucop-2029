@@ -21,6 +21,7 @@ import {
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
+  upsertThread,
 } from "../components/chat/reconciliation";
 import {
   shouldCaptureCitationEscape,
@@ -338,6 +339,56 @@ assert.deepEqual(patchThreadAfterDirect(thread, "new-assistant"), {
   ...thread,
   headId: "new-assistant",
 });
+
+// 2b. Sidebar thread upsert preserves pinned order and avoids duplicates.
+const pinnedThread = {
+  id: "thread-pinned",
+  title: "Pinned chat",
+  updatedAt: "2",
+  pinned: 1,
+};
+const existingRecent = {
+  id: "thread-recent",
+  title: "Older chat",
+  updatedAt: "1",
+};
+const createdThread = {
+  id: "thread-new",
+  title: "New chat",
+  updatedAt: "3",
+};
+assert.deepEqual(upsertThread([], createdThread), [createdThread]);
+assert.deepEqual(
+  upsertThread([existingRecent], createdThread).map((t) => t.id),
+  ["thread-new", "thread-recent"],
+  "new unpinned thread is prepended when no threads are pinned",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new", "thread-recent"],
+  "new unpinned thread is inserted after pinned threads",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new"],
+  "new unpinned thread is appended when all existing threads are pinned",
+);
+const updatedRecent = upsertThread(
+  [pinnedThread, existingRecent],
+  { id: "thread-recent", title: "Renamed chat", updatedAt: "4" },
+);
+assert.equal(updatedRecent.length, 2, "upserting an existing thread does not duplicate it");
+assert.equal(updatedRecent[1].title, "Renamed chat");
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], {
+    id: "thread-pinned-2",
+    title: "Newest pinned",
+    updatedAt: "5",
+    pinned: 1,
+  }).map((t) => t.id),
+  ["thread-pinned-2", "thread-pinned", "thread-recent"],
+  "pinned thread upsert stays at the top",
+);
 
 // 3. Edit/regenerate branches become switchable immediately after open refreshes them.
 const regeneratedBranches: BranchRef[] = [
@@ -1254,7 +1305,52 @@ assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame
 assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
 assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
 assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.match(
+  stopBody,
+  /\.finally\(\(\) => \{\s*if \(mountedRef\.current\) void refresh\(\);\s*\}\)/,
+  "stop() refreshes sidebar history after DELETE settles when mounted",
+);
+assert.match(
+  stopBody,
+  /else if \(threadId && mountedRef\.current\) \{\s*void refresh\(\);\s*\}/,
+  "stop() refreshes sidebar history directly when runId is absent",
+);
 assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+// 9b. executeSend inserts newly created threads into sidebar state when search is empty.
+const createThreadStart = desk.indexOf('api<CreateThreadResponse>("/threads"');
+const createThreadEnd = desk.indexOf("const threadId = pending.threadId;", createThreadStart);
+assert.ok(createThreadStart > 0 && createThreadEnd > createThreadStart);
+const createThreadBody = desk.slice(createThreadStart, createThreadEnd);
+assert.match(
+  createThreadBody,
+  /if \(!searchRef\.current\.trim\(\)\) \{\s*setThreads\(\(prev\) => upsertThread\(prev, created\)\);\s*\}/,
+  "executeSend upserts newly created thread into sidebar state when search filter is empty",
+);
+
+// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
+const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
+assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
+const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
+assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
+assert.match(cancelEditBody, /markDraftEdited\(\);/);
+assert.match(cancelEditBody, /setEditing\(null\);/);
+assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
+assert.match(cancelEditBody, /setText\(""\);/);
+for (const forbidden of [
+  "clearDraftFor",
+  "setFiles",
+  "setSelectedAttachments",
+  "setSkillIds",
+  "setSourceIds",
+  "setEvidenceOnly",
+]) {
+  assert.ok(
+    !cancelEditBody.includes(forbidden),
+    `onCancelEdit must not call ${forbidden}`,
+  );
+}
 
 const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
 const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
