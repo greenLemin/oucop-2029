@@ -1968,6 +1968,10 @@ function QuestionStem({
   const activePopover = popover?.questionId === questionId ? popover : null;
 
   useEffect(() => {
+    setPopover(null);
+  }, [questionId]);
+
+  useEffect(() => {
     if (!activePopover) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
@@ -1987,7 +1991,8 @@ function QuestionStem({
     };
   }, [activePopover]);
 
-  const updateSelectionPopover = useCallback(() => {
+  const updateSelectionPopover = useCallback((event?: { target: EventTarget | null }) => {
+    if (event?.target instanceof Element && event.target.closest("[data-highlight-popover]")) return;
     const container = stemRef.current;
     if (!container || typeof window === "undefined") return;
     const selection = window.getSelection();
@@ -2120,12 +2125,14 @@ function QuestionStem({
       {activePopover && (
         <div
           className={styles.highlightPopover}
-          role="toolbar"
+          role="group"
           aria-label="Text highlight actions"
           data-highlight-popover="true"
           data-placement={activePopover.placement}
           style={{ left: `${activePopover.left}px`, top: `${activePopover.top}px` }}
           onMouseDown={(event) => event.preventDefault()}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
         >
           <button
             type="button"
