@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { STAGE_VERIFY_CHECKS } from "./run-verify.mjs";
+import { readdirSync, readFileSync } from "node:fs";
+import { ALL_VERIFY_CHECKS, STAGE_VERIFY_CHECKS } from "./run-verify.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -8,6 +8,64 @@ const workflow = readFileSync(
   new URL("../.github/workflows/ci.yml", import.meta.url),
   "utf8",
 );
+const scriptsDirUrl = new URL(".", import.meta.url);
+
+// Explicit manifest of scripts/verify-*.{ts,mjs} files intentionally excluded
+// from ALL_VERIFY_CHECKS (offline CI gate). Every non-offline script on disk
+// must be categorized here; adding an unregistered script or leaving a stale or
+// duplicate entry fails verify:ci-parity.
+const NON_OFFLINE_VERIFY_SCRIPTS = {
+  // Local Cloudflare Worker integration suites (*-worker.mjs)
+  "verify-ai-admission-worker.mjs": "local-worker",
+  "verify-ai-migrations-worker.mjs": "local-worker",
+  "verify-embedding-worker.mjs": "local-worker",
+  "verify-finals-builder-worker.mjs": "local-worker",
+  "verify-finals-launch-worker.mjs": "local-worker",
+  "verify-finals-model-worker.mjs": "local-worker",
+  "verify-finals-review-worker.mjs": "local-worker",
+  "verify-finals-worker.mjs": "local-worker",
+  "verify-four-course-worker.mjs": "local-worker",
+  "verify-grading-repairs-worker.mjs": "local-worker",
+  "verify-guest-ai-worker.mjs": "local-worker",
+  "verify-guest-drill-import-worker.mjs": "local-worker",
+  "verify-guest-import-worker.mjs": "local-worker",
+  "verify-guest-question-reports-worker.mjs": "local-worker",
+  "verify-health-worker.mjs": "local-worker",
+  "verify-pk-worker.mjs": "local-worker",
+  "verify-private-chat-worker.mjs": "local-worker",
+  "verify-public-health-worker.mjs": "local-worker",
+  "verify-question-reports-worker.mjs": "local-worker",
+  "verify-review-replay-worker.mjs": "local-worker",
+  "verify-study-flow-worker.mjs": "local-worker",
+  "verify-timed-worker.mjs": "local-worker",
+  "verify-v95-rollback-worker.mjs": "local-worker",
+
+  // Live or secret-dependent probes
+  "verify-chat-models.ts": "live-probe",
+  "verify-classmate-ready.mjs": "live-probe",
+  "verify-finals-rag-imported.mjs": "live-probe",
+  "verify-live-banks.mjs": "live-probe",
+  "verify-private-chat-files.mjs": "live-probe",
+  "verify-workspace-retrieval.mjs": "live-probe",
+
+  // Node module loader hook helpers imported by offline suites
+  "verify-guest-import-hooks.mjs": "loader-hook",
+  "verify-quote-quality-hooks.mjs": "loader-hook",
+
+  // CI parity guard itself (invoked directly by CI checks job)
+  "verify-ci-parity.mjs": "ci-parity-guard",
+
+  // Migration linter self-tests (invoked by .github/workflows/supabase-migrations-ci.yml)
+  "verify-migrations.test.mjs": "secondary-workflow",
+};
+
+const VALID_EXCLUSION_CATEGORIES = new Set([
+  "local-worker",
+  "live-probe",
+  "loader-hook",
+  "ci-parity-guard",
+  "secondary-workflow",
+]);
 
 function normalizeCommand(command) {
   return command.trim().replace(/^npx\s+/, "").replace(/\s+/g, " ");
@@ -88,14 +146,99 @@ if (expected.length === 0) {
   throw new Error("package.json verify:ai-exam script is missing or empty");
 }
 
+// Filesystem manifest check: every scripts/verify-*.{ts,mjs} file on disk must
+// be either registered in ALL_VERIFY_CHECKS or categorized in NON_OFFLINE_VERIFY_SCRIPTS.
+const verifyFilePattern = /^verify-.*\.(?:ts|mjs)$/;
+const verifyArgPattern = /^(?:\.\/)?scripts\/(verify-.*\.(?:ts|mjs))$/;
+
+const diskVerifyScripts = new Set(
+  readdirSync(scriptsDirUrl, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && verifyFilePattern.test(entry.name))
+    .map((entry) => entry.name)
+    .sort(),
+);
+
+const registeredVerifyScripts = new Set();
+for (const check of ALL_VERIFY_CHECKS) {
+  for (const arg of check.args) {
+    const match = verifyArgPattern.exec(arg);
+    if (match) {
+      registeredVerifyScripts.add(match[1]);
+    }
+  }
+}
+
+const excludedEntries = Object.entries(NON_OFFLINE_VERIFY_SCRIPTS);
+const excludedVerifyScripts = new Set(Object.keys(NON_OFFLINE_VERIFY_SCRIPTS));
+
+const unregisteredScripts = [...diskVerifyScripts]
+  .filter((name) => !registeredVerifyScripts.has(name) && !excludedVerifyScripts.has(name))
+  .sort();
+const staleExclusions = [...excludedVerifyScripts]
+  .filter((name) => !diskVerifyScripts.has(name))
+  .sort();
+const duplicateExclusions = [...excludedVerifyScripts]
+  .filter((name) => registeredVerifyScripts.has(name))
+  .sort();
+const invalidCategories = excludedEntries
+  .filter(([, category]) => !VALID_EXCLUSION_CATEGORIES.has(category))
+  .map(([name, category]) => `${name} (${category})`)
+  .sort();
+
+let failed = false;
+
 if (missing.length > 0) {
+  failed = true;
   console.error("CI is missing commands from verify:ai-exam:");
   for (const command of missing) {
     console.error(`  - ${command}`);
   }
+}
+
+if (unregisteredScripts.length > 0) {
+  failed = true;
+  console.error(
+    "Unregistered verification scripts found in scripts/ (register in ALL_VERIFY_CHECKS in scripts/run-verify.mjs or categorize in NON_OFFLINE_VERIFY_SCRIPTS in scripts/verify-ci-parity.mjs):",
+  );
+  for (const name of unregisteredScripts) {
+    console.error(`  - scripts/${name}`);
+  }
+}
+
+if (staleExclusions.length > 0) {
+  failed = true;
+  console.error(
+    "Stale entries in NON_OFFLINE_VERIFY_SCRIPTS (file no longer exists in scripts/):",
+  );
+  for (const name of staleExclusions) {
+    console.error(`  - scripts/${name}`);
+  }
+}
+
+if (duplicateExclusions.length > 0) {
+  failed = true;
+  console.error(
+    "Duplicate entries in NON_OFFLINE_VERIFY_SCRIPTS (already registered in ALL_VERIFY_CHECKS):",
+  );
+  for (const name of duplicateExclusions) {
+    console.error(`  - scripts/${name}`);
+  }
+}
+
+if (invalidCategories.length > 0) {
+  failed = true;
+  console.error(
+    `Invalid exclusion categories in NON_OFFLINE_VERIFY_SCRIPTS (expected one of: ${[...VALID_EXCLUSION_CATEGORIES].join(", ")}):`,
+  );
+  for (const entry of invalidCategories) {
+    console.error(`  - ${entry}`);
+  }
+}
+
+if (failed) {
   process.exit(1);
 }
 
 console.log(
-  `CI parity OK: ${new Set(expected).size} verify:ai-exam commands covered.`,
+  `CI parity OK: ${new Set(expected).size} verify:ai-exam commands covered; ${diskVerifyScripts.size} scripts/verify-*.{ts,mjs} files accounted for (${registeredVerifyScripts.size} registered in ALL_VERIFY_CHECKS, ${excludedVerifyScripts.size} excluded in manifest).`,
 );
