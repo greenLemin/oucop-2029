@@ -45,6 +45,7 @@ export default async function Launcher() {
         owner={Boolean(owner && config.FINALS_MAINTENANCE === "true")}
       />
       <main className="frame launcher" id="main-content">
+        <h1 className="sr-only">Study library</h1>
         {authUnavailable && <AuthOutageNotice />}
         {user && <GuestMerge />}
         <Bookshelf
