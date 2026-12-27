@@ -47,6 +47,7 @@ export function ComposerPlusMenu({
         type="button"
         className="chat-plus-btn"
         popoverTarget={id}
+        aria-controls={id}
         aria-label="Attach files, skills, or sources"
         aria-expanded={open}
         disabled={disabled}

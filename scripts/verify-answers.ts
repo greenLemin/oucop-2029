@@ -576,7 +576,75 @@ for (const variant of [
 assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 u/kg/day"), "Expected u/kg/day to remain distinct from units/kg/day");
 assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 units/kg*day"), "Expected inverted day factor to fail for units/kg/day");
 
-// 15. Trailing periods on units
+// 15. BigInt decimal comparison regressions: half-ULP boundaries across decimals, exactPrecision equivalents,
+// scientific notation, leading/trailing decimals, negative zero, non-finite/non-integer decimals, and DoS exponents.
+const dec1Field = numericField("mg", "12.3", 1);
+assert.ok(fieldCorrect(dec1Field, "12.25"));
+assert.ok(fieldCorrect(dec1Field, "12.35"));
+assert.ok(!fieldCorrect(dec1Field, "12.2499"));
+assert.ok(!fieldCorrect(dec1Field, "12.3501"));
+
+const dec3Field = numericField("h⁻¹", "0.125", 3);
+assert.ok(fieldCorrect(dec3Field, "0.1245"));
+assert.ok(fieldCorrect(dec3Field, "0.1255"));
+assert.ok(!fieldCorrect(dec3Field, "0.12449"));
+assert.ok(!fieldCorrect(dec3Field, "0.12551"));
+
+const negDec1Field = numericField("mg", "100", -1);
+assert.ok(fieldCorrect(negDec1Field, "95"));
+assert.ok(fieldCorrect(negDec1Field, "105"));
+assert.ok(!fieldCorrect(negDec1Field, "94.99"));
+assert.ok(!fieldCorrect(negDec1Field, "105.01"));
+
+const negDec2Field = numericField("mg", "1000", -2);
+assert.ok(fieldCorrect(negDec2Field, "950"));
+assert.ok(fieldCorrect(negDec2Field, "1050"));
+assert.ok(!fieldCorrect(negDec2Field, "949.99"));
+assert.ok(!fieldCorrect(negDec2Field, "1050.01"));
+
+// exactPrecision equivalent representations
+for (const variant of ["126", "126.0", "1.26e2", "1.26E+2", "+126.00", "00126.000", "126.", "12600e-2"]) {
+  assert.ok(fieldCorrect(exactField, variant), `Expected exactPrecision variant "${variant}" to match 126`);
+}
+const zeroExactField = numericField("", "0", 0, { exactPrecision: true });
+for (const variant of ["0", "-0", "+0", "0.0", "-0.00", ".0", "0.", "0e5", "-0e-3"]) {
+  assert.ok(fieldCorrect(zeroExactField, variant), `Expected exactPrecision zero variant "${variant}" to match 0`);
+}
+const halfExactField = numericField("", "0.5", 1, { exactPrecision: true });
+for (const variant of [".5", "+.5", "0.50", "5e-1", "50e-2"]) {
+  assert.ok(fieldCorrect(halfExactField, variant), `Expected exactPrecision variant "${variant}" to match 0.5`);
+}
+const negHalfExactField = numericField("", "-0.5", 1, { exactPrecision: true });
+assert.ok(fieldCorrect(negHalfExactField, "-.5"));
+assert.ok(fieldCorrect(negHalfExactField, "-5e-1"));
+assert.ok(!fieldCorrect(negHalfExactField, ".5"));
+
+// Scientific notation equivalence and leading/trailing decimals
+for (const variant of ["2.07e0", "207e-2", "0.0207e2", "207E-2", "0.0207E+2", "+2.07", "2.065e0", "2.075e0"]) {
+  assert.ok(fieldCorrect(clearanceField, variant), `Expected scientific variant "${variant}" to pass for 2.07`);
+}
+assert.ok(fieldCorrect(numericField("", "0.0015", 4), "1.5E-3"));
+assert.ok(fieldCorrect(numericField("", "100", 0), "1e+2"));
+assert.ok(fieldCorrect(numericField("", "0.5", 1), ".5"));
+assert.ok(fieldCorrect(numericField("", "5", 0), "5."));
+
+// Non-integer and non-finite decimals rejected safely
+for (const badDecimals of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, -0.5]) {
+  assert.ok(!fieldCorrect(numericField("mg", "10", badDecimals), "10"), `Expected decimals=${badDecimals} to return false`);
+}
+
+// Adversarial / extreme exponent DoS inputs return false quickly without throwing
+const dosStart = performance.now();
+for (const extreme of ["1e100000000", "1e-100000000", "1e999999999", "1e-999999999", "1e999999999999999999999", "0e100000000"]) {
+  assert.doesNotThrow(() => {
+    assert.ok(!fieldCorrect(clearanceField, extreme), `Expected extreme exponent "${extreme}" to return false`);
+    assert.ok(!fieldCorrect(exactField, extreme), `Expected extreme exponent "${extreme}" to return false for exactPrecision`);
+    assert.ok(!fieldCorrect(zeroExactField, extreme), `Expected extreme exponent "${extreme}" to return false for zero exactPrecision`);
+  });
+}
+assert.ok(performance.now() - dosStart < 100, "Expected extreme exponent rejection to run in O(n) (< 100ms)");
+
+// 16. Trailing periods on units
 assert.equal(canonicalizeUnit("mg."), "mg");
 assert.equal(canonicalizeUnit("mg/L."), "mg/l");
 assert.equal(canonicalizeUnit("mg IV q12h."), "mg iv q12h");
@@ -591,7 +659,7 @@ assert.ok(fieldCorrect(numericField("hr^-1", "0.125", 3), "0.125 hr^-1."));
 assert.ok(!fieldCorrect(numericField("mg", "100", 0), "100 ."));
 assert.ok(!fieldCorrect(numericField("mg", "100", 0), "100 mg^1.5"));
 
-// 16. Clinical unit synonyms: mOsmol, percent/pct, mg MME/day
+// 17. Clinical unit synonyms: mOsmol, percent/pct, mg MME/day
 assert.equal(canonicalizeUnit("mOsmol/L"), "mosm/l");
 assert.equal(canonicalizeUnit("mOsmols/L"), "mosm/l");
 assert.equal(canonicalizeUnit("Osmol/L"), "osm/l");
@@ -624,7 +692,7 @@ assert.ok(!fieldCorrect(mmeDayField, "90 mg/day"));
 assert.ok(!fieldCorrect(mmeDayField, "90 mg MME"));
 assert.ok(!fieldCorrect(numericField("mg MME", "128", 0), "128 mg"));
 
-// 17. Exact 1:1 PK concentration equivalence (mcg/mL <-> mg/L) without cross-scale conversion
+// 18. Exact 1:1 PK concentration equivalence (mcg/mL <-> mg/L) without cross-scale conversion
 for (const unit of ["mcg/mL", "ug/mL", "µg/mL", "μg/mL", "mcg per mL", "mcg*mL^-1", "mcg·mL⁻¹", "mcg/mL."]) {
   assert.equal(canonicalizeUnit(unit), "mg/l", `Expected "${unit}" to canonicalize to mg/l`);
 }
@@ -639,7 +707,7 @@ assert.ok(!fieldCorrect(numericField("g", "1", 0), "1000 mg"));
 assert.ok(!fieldCorrect(numericField("h", "1", 0), "60 min"));
 assert.ok(!fieldCorrect(numericField("mcg", "50", 0), "0.05 mg"));
 
-// 18. Dosing interval normalization (q<N>h)
+// 19. Dosing interval normalization (q<N>h)
 for (const variant of ["mg IV q12h", "mg IV q12hr", "mg IV q12hrs", "mg IV q12 h", "mg IV q12 hr", "mg IV q12 hours", "mg IV q12hr."]) {
   assert.equal(canonicalizeUnit(variant), "mg iv q12h", `Expected "${variant}" to canonicalize to mg iv q12h`);
   assert.ok(fieldCorrect(numericField("mg IV q12h", "1000", 0), `1000 ${variant}`), `Expected "${variant}" to pass for mg IV q12h`);
@@ -651,7 +719,7 @@ assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q24hr
 assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q12 min"));
 assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg*IV*q12h"));
 
-// 19. Fold and ratio suffixes
+// 20. Fold and ratio suffixes
 const foldField = numericField("fold", "3.2", 1);
 for (const variant of ["3.2", "3.2 fold", "3.2fold", "3.2-fold", "3.2 -fold", "3.2–fold", "3.2x", "3.2 x", "3.2×", "3.2x.", "3.2-fold."]) {
   assert.ok(fieldCorrect(foldField, variant), `Expected fold variant "${variant}" to pass for fold`);
@@ -666,7 +734,7 @@ for (const variant of ["566.7", "566.7 ratio", "566.7:1", "566.7 : 1", "566.7:1.
 assert.ok(!fieldCorrect(ratioField, "566.7:2"));
 assert.ok(!fieldCorrect(numericField("mg/L", "566.7", 1), "566.7:1"));
 
-// 20. Comma-formatted numbers with trailing decimal points and scientific notation
+// 21. Comma-formatted numbers with trailing decimal points and scientific notation
 const commaExactField = numericField("mcg", "2400", 0, {
   exactPrecision: true,
   accepted: ["2400", "2,400", "2400 mcg", "2,400 mcg", "2400mcg", "2,400mcg"],
@@ -678,7 +746,7 @@ assert.ok(!fieldCorrect(commaExactField, "2,40"));
 assert.ok(!fieldCorrect(commaExactField, "2,400e"));
 assert.ok(!fieldCorrect(commaExactField, "2,400,00"));
 
-// 21. Numeric alias matching: trailing punctuation on text aliases and tolerance/unit canonicalization on numeric+unit aliases
+// 22. Numeric alias matching: trailing punctuation on text aliases and tolerance/unit canonicalization on numeric+unit aliases
 const intervalAliasField = numericField("hr", "24", 0, {
   accepted: ["q24h", "q24", "daily", "once daily"],
 });

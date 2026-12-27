@@ -115,10 +115,8 @@ const bundled = await build({
   stdin: {
     contents: `
       export {
-        launcherReadiness,
-        latestLauncherPractice,
+        launcherSummary,
         latestCoursePractice,
-        latestOpen,
         listAttempts,
       } from "./lib/finals/attempts";
       export { db } from "./lib/finals/db";
@@ -160,19 +158,21 @@ await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type Scope = { user: string; course: string; data: CourseData };
 type BundleApi = {
-  launcherReadiness: (user: string) => Promise<Record<string, CourseReadiness>>;
-  latestLauncherPractice: (user: string) => Promise<{
-    course: string;
-    courseTitle: string;
-    attempt: AttemptSummary;
-    serverTime: number;
-  } | null>;
+  launcherSummary: (user: string) => Promise<{
+    resume: {
+      course: string;
+      courseTitle: string;
+      attempt: AttemptSummary;
+      serverTime: number;
+    } | null;
+    recent: { id: string; course: string; title: string } | null;
+    readiness: Record<string, CourseReadiness>;
+  }>;
   latestCoursePractice: (scope: Scope) => Promise<{
     open: AttemptSummary | null;
     expired: AttemptSummary | null;
     versions: VersionActivity[];
   }>;
-  latestOpen: (scope: Scope) => Promise<AttemptSummary | null>;
   listAttempts: (scope: Scope, offset?: number) => Promise<{
     attempts: AttemptSummary[];
     more: boolean;
@@ -270,7 +270,7 @@ try {
     );
   }
 
-  // Seed 1 open drill attempt with embedded snapshot (for latestOpen & latestLauncherPractice).
+  // Seed 1 open drill attempt with embedded snapshot (for latestCoursePractice & launcherSummary).
   const openState = makeDrillState(sampleQuestions, 4);
   await pg.query(
     `INSERT INTO study.finals_attempts
@@ -288,7 +288,7 @@ try {
     ],
   );
 
-  // Seed a due review item for launcherReadiness.
+  // Seed a due review item for launcherSummary readiness.
   await pg.query(
     `INSERT INTO study.finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, streak, due_from_flag)
@@ -388,38 +388,38 @@ try {
   });
 
   // --- Patched measurements ---
-  const patchedReadiness = await measure(() => api.launcherReadiness(userId));
-  const patchedLauncherPractice = await measure(() => api.latestLauncherPractice(userId));
-  const patchedLatestOpen = await measure(() => api.latestOpen(scope));
+  const patchedLauncherSummary = await measure(() => api.launcherSummary(userId));
   const patchedCoursePractice = await measure(() => api.latestCoursePractice(scope));
   const patchedListAttempts = await measure(() => api.listAttempts(scope, 1));
 
   // 1. Verify exact functional parity.
-  assert.deepEqual(patchedReadiness.result, baselineReadiness.result, "launcherReadiness output mismatch");
-  assert.ok(patchedLauncherPractice.result, "latestLauncherPractice should return open attempt");
-  assert.equal(patchedLauncherPractice.result.course, course);
-  assert.equal(patchedLauncherPractice.result.attempt.id, "drill-open-latest");
-  assert.equal(patchedLauncherPractice.result.attempt.total, 10);
-  assert.equal(patchedLauncherPractice.result.attempt.answered, 4);
-
-  assert.ok(patchedLatestOpen.result, "latestOpen should return open attempt");
-  assert.deepEqual(patchedLatestOpen.result, patchedLauncherPractice.result.attempt);
+  assert.deepEqual(patchedLauncherSummary.result.readiness, baselineReadiness.result, "launcherSummary readiness output mismatch");
+  assert.ok(patchedLauncherSummary.result.resume, "launcherSummary should return open resume attempt");
+  assert.equal(patchedLauncherSummary.result.resume.course, course);
+  assert.equal(patchedLauncherSummary.result.resume.attempt.id, "drill-open-latest");
+  assert.equal(patchedLauncherSummary.result.resume.attempt.total, 10);
+  assert.equal(patchedLauncherSummary.result.resume.attempt.answered, 4);
+  assert.ok(patchedLauncherSummary.result.recent, "launcherSummary should return latest submitted recent attempt");
+  assert.equal(patchedLauncherSummary.result.recent.course, course);
 
   assert.equal(patchedCoursePractice.result.expired, null, "non-expired latestSubmitted must yield expired=null");
-  assert.deepEqual(patchedCoursePractice.result.open, patchedLatestOpen.result);
+  assert.ok(patchedCoursePractice.result.open, "latestCoursePractice should return open attempt");
+  assert.deepEqual(patchedCoursePractice.result.open, patchedLauncherSummary.result.resume.attempt);
 
   assert.equal(patchedListAttempts.result.attempts.length, 30);
   assert.equal(patchedListAttempts.result.more, true);
   assert.deepEqual(patchedListAttempts.result, baselineListAttempts.result, "listAttempts output mismatch");
 
-  // 2. Verify launcherReadiness never selects state and never calls JSON.parse.
-  assert.equal(patchedReadiness.parses, 0, "launcherReadiness must not call JSON.parse");
-  for (const batch of patchedReadiness.batches) {
-    for (const stmt of batch.results) {
+  // 2. Verify launcherSummary readiness statements never select state and only resume calls JSON.parse once.
+  assert.equal(patchedLauncherSummary.parses, 1, "launcherSummary must call JSON.parse only once (for resume, never for readiness)");
+  for (const batch of patchedLauncherSummary.batches) {
+    batch.results.forEach((stmt, idx) => {
+      const query = batch.queries[idx] ?? "";
+      if (query.includes("submitted_at IS NULL")) return;
       for (const row of stmt.results) {
-        assert.equal(Object.hasOwn(row, "state"), false, "launcherReadiness must not select state");
+        assert.equal(Object.hasOwn(row, "state"), false, "launcherSummary non-resume queries must not select state");
       }
-    }
+    });
   }
 
   // 3. Verify latestCoursePractice transfers zero state bytes for non-expired latestSubmitted.
@@ -440,8 +440,7 @@ try {
   );
 
   // 4. Verify stripped JSON projection excludes snapshot/flags/checked/gradingRevisions.
-  assertNoStrippedKeys(patchedLatestOpen.batches, "latestOpen");
-  assertNoStrippedKeys(patchedLauncherPractice.batches, "latestLauncherPractice");
+  assertNoStrippedKeys(patchedLauncherSummary.batches, "launcherSummary");
   assertNoStrippedKeys(patchedCoursePractice.batches, "latestCoursePractice");
   assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts");
 
@@ -452,10 +451,13 @@ try {
     `listAttempts must parse at most once per row (got ${patchedListAttempts.parses})`,
   );
 
-  // 6. Verify >= 70% PostgREST payload byte reduction across all four queries.
+  // 6. Verify >= 70% PostgREST payload byte reduction across all queries.
   const comparisons = [
-    { name: "launcherReadiness", baseline: baselineReadiness.totalBytes, patched: patchedReadiness.totalBytes },
-    { name: "latestLauncherPractice", baseline: baselineLauncherPractice.totalBytes, patched: patchedLauncherPractice.totalBytes },
+    {
+      name: "launcherSummary",
+      baseline: baselineReadiness.totalBytes + baselineLauncherPractice.totalBytes,
+      patched: patchedLauncherSummary.totalBytes,
+    },
     { name: "latestCoursePractice", baseline: baselineCoursePractice.totalBytes, patched: patchedCoursePractice.totalBytes },
     { name: "listAttempts", baseline: baselineListAttempts.totalBytes, patched: patchedListAttempts.totalBytes },
   ];
@@ -578,7 +580,7 @@ try {
   assert.equal(legacySummary.total, 3);
   assert.equal(legacySummary.answered, 1, "legacy attempt without requiredFields must fall back to loadResolveQuestions");
 
-  // 10. Edge case: launcherReadiness handles non-array questionIds gracefully.
+  // 10. Edge case: launcherSummary readiness handles non-array questionIds gracefully.
   await pg.query(
     `INSERT INTO study.finals_attempts
       (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
@@ -593,8 +595,8 @@ try {
       JSON.stringify({ questionIds: null, answers: {} }),
     ],
   );
-  const malformedReadiness = await api.launcherReadiness("malformed-user");
-  assert.deepEqual(malformedReadiness, {}, "non-array questionIds must project total=0 and skip course");
+  const malformedSummary = await api.launcherSummary("malformed-user");
+  assert.deepEqual(malformedSummary.readiness, {}, "non-array questionIds must project total=0 and skip course");
 
   // 10b. Edge case: corrupt legacy JSON state must not fail the readiness batch.
   await pg.query(
@@ -611,9 +613,9 @@ try {
       "{not-valid-json",
     ],
   );
-  const malformedJsonReadiness = await api.launcherReadiness("malformed-json-user");
+  const malformedJsonSummary = await api.launcherSummary("malformed-json-user");
   assert.deepEqual(
-    malformedJsonReadiness,
+    malformedJsonSummary.readiness,
     {},
     "invalid JSON state must project total=0 instead of failing the readiness batch",
   );

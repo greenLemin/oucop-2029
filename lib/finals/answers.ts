@@ -1,8 +1,7 @@
-import Decimal from "decimal.js";
+import { decimalExactEqual, decimalRoundEqual } from "./decimal-compare";
 import { choices } from "./types";
 import type { Answer, Question, WrittenField } from "./types";
 
-const numberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const commaNumberPattern = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?(?:[eE][+-]?\d+)?$/;
 const leadingNumberPattern = /^([+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*(.*))?$/;
 
@@ -442,12 +441,7 @@ function normalizeNumeric(value: string, unit: string) {
 }
 
 function roundEqual(a: string, b: string, decimals: number) {
-  if (!numberPattern.test(a) || !numberPattern.test(b)) return false;
-  const left = new Decimal(a);
-  const right = new Decimal(b);
-  if (!left.isFinite() || !right.isFinite()) return false;
-  const halfStep = new Decimal(10).pow(-decimals).div(2);
-  return left.minus(right).abs().lte(halfStep);
+  return decimalRoundEqual(a, b, decimals);
 }
 
 const isAsciiDigit = (ch: string) => ch >= "0" && ch <= "9";
@@ -537,9 +531,7 @@ function stripTrailingPunctuation(value: string): string {
 
 function numericEqual(submitted: string, target: string, decimals: number, exactPrecision?: boolean): boolean {
   if (exactPrecision) {
-    if (!numberPattern.test(submitted) || !numberPattern.test(target)) return false;
-    const value = new Decimal(submitted);
-    return value.isFinite() && value.equals(target);
+    return decimalExactEqual(submitted, target);
   }
   return roundEqual(submitted, target, decimals);
 }
