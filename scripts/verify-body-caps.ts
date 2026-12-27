@@ -399,7 +399,7 @@ async function runUnitTests() {
 
   // Zod schema validation: typed output on valid input, 400 on invalid input, rethrow FinalsError
   {
-    const schema = z.object({ course: z.string().min(1), count: z.number().int().positive() }).strict();
+    const schema = z.strictObject({ course: z.string().min(1), count: z.number().int().positive() });
     const validReq = new Request("http://localhost/test", {
       method: "POST",
       headers: { "Content-Type": "APPLICATION/JSON" },
