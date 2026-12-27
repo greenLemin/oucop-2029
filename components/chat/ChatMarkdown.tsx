@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -26,6 +27,7 @@ import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
+import { splitStreamingMarkdownBlocks } from "./markdown-blocks";
 import {
   shouldCaptureCitationEscape,
   shouldKeepCitationPopoverOpenOnBlur,
@@ -449,10 +451,36 @@ export type ChatMarkdownProps = {
   citations?: Message["citations"];
   inline?: boolean;
   highlight?: boolean;
+  streaming?: boolean;
   className?: string;
 };
 
+type MarkdownBlockProps = {
+  content: string;
+  remarkPlugins: NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
+  rehypePlugins: NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
+  components: Components;
+};
+
 const DISALLOWED_MARKDOWN_ELEMENTS = ["img"];
+
+export const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+  content,
+  remarkPlugins,
+  rehypePlugins,
+  components,
+}: MarkdownBlockProps) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
+      components={components}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
 
 const QUIZ_REMARK_PLUGINS = [remarkMath];
 const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
@@ -478,6 +506,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   citations,
   inline = false,
   highlight = false,
+  streaming = false,
   className,
 }: ChatMarkdownProps) {
   const remarkPlugins = useMemo(
@@ -554,7 +583,33 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     return mapped;
   }, [citations, inline]);
 
-  const rendered = (
+  const streamedBlocks = useMemo(
+    () => (streaming && !inline ? splitStreamingMarkdownBlocks(text) : null),
+    [streaming, inline, text],
+  );
+
+  const rendered = streamedBlocks ? (
+    <>
+      {streamedBlocks.completed.map((block, index) => (
+        <MemoizedMarkdownBlock
+          key={index}
+          content={block}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          components={components}
+        />
+      ))}
+      {streamedBlocks.tail ? (
+        <MemoizedMarkdownBlock
+          key="tail"
+          content={streamedBlocks.tail}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={REHYPE_PLUGINS_PLAIN}
+          components={components}
+        />
+      ) : null}
+    </>
+  ) : (
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -85,6 +86,20 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     });
     return () => controller.abort();
   }, [course, reviewRetry]);
+
+  useEffect(() => {
+    const onGuestMerge = (event: Event) => {
+      if (!shouldRefreshForGuestMerge(event, course, ["attempts"])) return;
+      setHistoryError("");
+      setPagingError(null);
+      setReviewError("");
+      setReviewLoading(true);
+      setHistoryRetry((count) => count + 1);
+      setReviewRetry((count) => count + 1);
+    };
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    return () => window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+  }, [course]);
 
   useEffect(() => {
     if (!review?.importingHistory || reviewLoading || reviewError) return;

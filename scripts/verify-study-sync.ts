@@ -378,6 +378,7 @@ for (const fixture of fixtures) {
       assert.equal(posted.length, 1, `${fixture.label} (guestTs=${guestTs}): uploads account-local pending item`);
       assert.deepEqual(posted[0].items, [localPendingItem], `${fixture.label}: uploaded item is localPending`);
       assert.equal(result.imported, 0, `${fixture.label}: guest item not counted as imported`);
+      assert.deepEqual(result.courses, [], `${fixture.label}: no courses reported when nothing imported`);
       assert.equal(result.conflicts, 1, `${fixture.label}: reports 1 conflict`);
       assert.equal(result.rejected, 1, `${fixture.label}: reports 1 rejected guest item`);
       assert.ok(result.errors.includes(GUEST_CONFLICT_ERROR), `${fixture.label}: includes guest conflict error`);
@@ -464,6 +465,7 @@ for (const fixture of fixtures) {
       assert.equal(posted.length, 1, `${fixture.label} guest-wins: uploads guest item`);
       assert.deepEqual(posted[0].items, [guestItem], `${fixture.label} guest-wins: uploaded item is guest`);
       assert.equal(result.imported, 1, `${fixture.label} guest-wins: increments imported`);
+      assert.deepEqual(result.courses, [course], `${fixture.label} guest-wins: reports imported course`);
       assert.equal(result.conflicts, 0, `${fixture.label} guest-wins: zero conflicts`);
       assert.equal(result.rejected, 0, `${fixture.label} guest-wins: zero rejected`);
       assert.deepEqual(result.errors, [], `${fixture.label} guest-wins: zero errors`);

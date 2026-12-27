@@ -86,6 +86,7 @@ export function ReviewQueuePanel({
       filter === "all" ||
       (filter === "missed" && item.missed) ||
       (filter === "flagged" && item.flagged) ||
+      (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock) ||
       (filter === "unsure" && Boolean(item.unsure)),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
@@ -173,6 +174,7 @@ export function ReviewQueuePanel({
                 ["all", "All"],
                 ["missed", "Missed"],
                 ["flagged", "Flagged"],
+                ["due", "Due"],
                 ["unsure", "Unsure"],
               ] as const
             ).map(([value, label]) => (
@@ -220,19 +222,21 @@ export function ReviewQueuePanel({
                     ["all", "All"],
                     ["missed", "Missed"],
                     ["flagged", "Flagged"],
+                    ["due", "Due"],
                     ["unsure", "Unsure"],
                   ] as const
                 ).map(([value, label]) => {
                   const count =
                     value === "all"
                       ? items.length
-                      : items.filter((item) =>
-                          value === "missed"
-                            ? item.missed
-                            : value === "flagged"
-                              ? item.flagged
-                              : Boolean(item.unsure),
-                        ).length;
+                      : value === "missed"
+                        ? items.filter((item) => item.missed).length
+                        : value === "flagged"
+                          ? items.filter((item) => item.flagged).length
+                          : value === "due"
+                            ? items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
+                                .length
+                            : items.filter((item) => Boolean(item.unsure)).length;
                   return (
                     <button
                       type="button"

@@ -42,7 +42,7 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; course: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
@@ -1513,7 +1513,7 @@ function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
     });
-    return [{ id: record.id, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
 function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {

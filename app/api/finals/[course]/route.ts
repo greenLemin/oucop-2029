@@ -20,7 +20,7 @@ const revision = z.number().int().nonnegative();
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), id: uuid, mode: z.enum(["exam", "study"]), version: version.optional(),
     focus: topic.optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
-    reviewFilter: z.enum(["all", "missed", "flagged", "unsure"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
+    reviewFilter: z.enum(["all", "missed", "flagged", "due", "unsure"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
   z.object({ action: z.literal("save"), id: uuid, revision, finalSync: z.boolean().optional(), qid: qid.optional(), answer: z.union([z.enum(choices), z.record(z.string().min(1).max(40), z.string().max(140))]).optional(),
     flagged: z.boolean().optional(), check: z.boolean().optional(), cursor: z.number().int().min(0).max(999).optional() }),
   z.object({ action: z.literal("submit"), id: uuid, revision }),

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import styles from "./ReviewNavigation.module.css";
 
 export type ReviewSection = "queue" | "desk" | "history" | "objectives";
-export type ReviewFilter = "all" | "missed" | "flagged" | "unsure";
+export type ReviewFilter = "all" | "missed" | "flagged" | "due" | "unsure";
 export type StudyDeskIntent = "plan";
 export function useReviewNavigation() {
   const [section, setSection] = useState<ReviewSection>("queue");
@@ -15,7 +15,7 @@ export function useReviewNavigation() {
       const params = new URLSearchParams(location.search);
       const s = params.get("section"), f = params.get("filter"), d = params.get("desk");
       setSection(s === "desk" || s === "history" || s === "objectives" ? s : "queue");
-      setFilter(f === "missed" || f === "flagged" || f === "unsure" ? f : "all");
+      setFilter(f === "missed" || f === "flagged" || f === "due" || f === "unsure" ? f : "all");
       setDeskIntent(s === "desk" && d === "plan" ? "plan" : undefined);
     };
     restore(); window.addEventListener("popstate", restore);
