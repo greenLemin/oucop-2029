@@ -150,6 +150,8 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [pagingError, setPagingError] = useState<{ course: string; message: string } | null>(null);
+  const pagingControllerRef = useRef<AbortController | null>(null);
   const [reviewClock, setReviewClock] = useState(0);
   const study = useStudy(course);
   const start = useStart(course);
@@ -161,10 +163,23 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void getData<AttemptsData>(course, { view: "attempts" }, controller.signal).then(setHistory).catch((cause) => {
-      if (!controller.signal.aborted) setHistoryError(messageFrom(cause));
+    void getData<AttemptsData>(course, { view: "attempts" }, controller.signal).then((data) => {
+      if (!controller.signal.aborted) {
+        setHistory(data);
+        setHistoryError("");
+        setPagingError(null);
+      }
+    }).catch((cause) => {
+      if (!controller.signal.aborted) {
+        setPagingError(null);
+        setHistoryError(messageFrom(cause));
+      }
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      pagingControllerRef.current?.abort();
+      pagingControllerRef.current = null;
+    };
   }, [course, historyRetry]);
   useEffect(() => {
     const controller = new AbortController();
@@ -229,13 +244,34 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
 
   async function moreHistory() {
     if (paging) return;
+    const controller = new AbortController();
+    pagingControllerRef.current?.abort();
+    pagingControllerRef.current = controller;
     setPaging(true);
+    setPagingError(null);
     try {
-      const next = await getData<AttemptsData>(course, { view: "attempts", offset: String(history?.attempts.length ?? 0) });
-      setHistory((current) => ({ ...next, attempts: [...(current?.attempts ?? []), ...next.attempts] }));
-    } catch (cause) { setHistoryError(messageFrom(cause)); }
-    finally { setPaging(false); }
+      const next = await getData<AttemptsData>(
+        course,
+        { view: "attempts", offset: String(history?.attempts.length ?? 0) },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setHistory((current) => {
+        const existing = current?.attempts ?? [];
+        const seen = new Set(existing.map((entry) => entry.id));
+        return {
+          ...next,
+          attempts: [...existing, ...next.attempts.filter((entry) => !seen.has(entry.id))],
+        };
+      });
+    } catch (cause) {
+      if (!controller.signal.aborted) setPagingError({ course, message: messageFrom(cause) });
+    } finally {
+      if (pagingControllerRef.current === controller) pagingControllerRef.current = null;
+      if (!pagingControllerRef.current) setPaging(false);
+    }
   }
+  const activePagingError = pagingError?.course === course ? pagingError.message : "";
 
   const coverage = useMemo(() => {
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
@@ -313,7 +349,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         />
       )}
 
-      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id, { review: Boolean(entry.submittedAt) }) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : "")}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setPagingError(null); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} pagingError={activePagingError} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id, { review: Boolean(entry.submittedAt) }) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : "")}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
     </div>
   </div>;
 }
