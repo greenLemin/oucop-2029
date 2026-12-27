@@ -111,6 +111,14 @@ export function GuestPractice({
   const [section, setSection] = useState<Section>(() =>
     initialSection === "review" ? "review" : resolvePracticeTool(initialSection, capabilities),
   );
+  const [aiActivated, setAiActivated] = useState(() =>
+    initialSection !== "review" && resolvePracticeTool(initialSection, capabilities) === "ai",
+  );
+  const [prevCourse, setPrevCourse] = useState(course);
+  if (prevCourse !== course) {
+    setPrevCourse(course);
+    setAiActivated(section === "ai");
+  }
   const [selectedId, setSelectedId] = useState(initialAttempt ?? "");
   const [selectedQuestion, setSelectedQuestion] = useState(initialQuestion ?? "");
   const [unfinished, setUnfinished] = useState<GuestAttemptSummary>();
@@ -179,6 +187,7 @@ export function GuestPractice({
     const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
     setSelectedQuestion("");
     setSelectedId("");
+    if (resolved === "ai") setAiActivated(true);
     setSection(resolved);
     updateLocation(resolved);
   }, [hasDrills, hasPremade, updateLocation]);
@@ -188,11 +197,11 @@ export function GuestPractice({
       const params = new URLSearchParams(window.location.search);
       setSelectedId(params.get("attempt") ?? "");
       setSelectedQuestion(params.get("question") ?? "");
-      setSection(
-        params.get("view") === "review"
-          ? "review"
-          : resolvePracticeTool(params.get("tool"), { hasPremade, hasDrills }),
-      );
+      const nextSection: Section = params.get("view") === "review"
+        ? "review"
+        : resolvePracticeTool(params.get("tool"), { hasPremade, hasDrills });
+      if (nextSection === "ai") setAiActivated(true);
+      setSection(nextSection);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
@@ -559,8 +568,9 @@ export function GuestPractice({
         </div>}
       </section>}
 
-    {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
+    {section !== "review" && aiActivated && <div className="ai-workspace" hidden={section !== "ai"}>
       <GuestAIExams
+        key={course}
         documents={documents}
         coverage={objectiveCoverage}
         course={course}

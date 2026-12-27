@@ -26,7 +26,8 @@ const migrations = [
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
   "supabase/migrations/202612180022_study_indexes.sql",
-  "supabase/migrations/202612180023_finals_question_reports_note.sql",
+  "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
+  "supabase/migrations/202612180026_finals_question_reports_note.sql",
 ];
 
 await pg.exec(`
@@ -471,3 +472,4 @@ try {
   await pg.close();
   await rm(tempDir, { recursive: true, force: true });
 }
+
