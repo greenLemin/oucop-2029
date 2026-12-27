@@ -72,6 +72,16 @@ npx wrangler deploy --dry-run
 
 `npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
 
+## Dependency Audit (`.github/workflows/dependency-audit.yml`)
+
+Run the high-severity dependency audit locally whenever updating `package.json` or `package-lock.json`:
+
+```sh
+npm run verify:audit
+```
+
+`npm run verify:audit` executes `npm audit --audit-level=high` (covering all dependencies, including `devDependencies` bundled into the Worker). `.github/workflows/dependency-audit.yml` runs the same command on pull requests touching `package.json` or `package-lock.json`, pushes to `main`, and a weekly schedule using the Node version from `.nvmrc`.
+
 ## Supabase Migration Verification & Rules
 
 - **Static migration validation (no Docker required):**
@@ -118,7 +128,7 @@ GitHub repository ruleset `29886711` ("Copilot review for default branch") enfor
 1. `Static & domain checks` (`.github/workflows/ci.yml`, job `checks`)
 2. `Build & Worker checks` (`.github/workflows/ci.yml`, job `build`)
 3. `Lint and replay migrations (PostgreSQL 17 + pgvector)` (`.github/workflows/supabase-migrations-ci.yml`, job `verify-migrations`)
-4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm audit --audit-level=critical` when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
+4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm run verify:audit` (`npm audit --audit-level=high`) when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
 
 ### Keeping Ruleset `29886711` Synchronized
 

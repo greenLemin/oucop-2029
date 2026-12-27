@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
@@ -57,13 +57,11 @@ jobs:
 
       - name: Set up Node.js
         if: steps.manifests.outputs.should_audit == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
 
       - name: Audit dependencies
         if: steps.manifests.outputs.should_audit == 'true'
         # Audits all dependencies including devDependencies bundled into the Worker.
-        # Tighten to --audit-level=high once the semver-major zod v3 -> v4 upgrade
-        # (GHSA-mrhx-c7xc-m3w5) is merged.
-        run: npm audit --audit-level=critical
+        run: npm run verify:audit
