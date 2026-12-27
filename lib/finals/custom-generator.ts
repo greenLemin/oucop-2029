@@ -181,7 +181,7 @@ async function runBuilderCall(
     };
     let value: unknown;
     try {
-      value = parseOuJson(result.text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim());
+      value = parseOuJson(result.text);
     } catch (cause) {
       if (cause instanceof OuError) {
         const failure = new OuError(cause.kind, result.status, result.requestId,

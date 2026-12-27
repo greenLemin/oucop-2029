@@ -17,7 +17,7 @@ import {
 import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { DEFAULT_MIN_QUOTE_LENGTH, quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Question, Source } from "./types";
 
@@ -408,6 +408,7 @@ export async function verifyTeachingQuotes(
   scope: CorpusScope,
   items: { source: Source; quote: string }[],
   signal?: AbortSignal,
+  minQuoteLength = DEFAULT_MIN_QUOTE_LENGTH,
 ): Promise<boolean[]> {
   signal?.throwIfAborted();
   if (!items.length) return [];
@@ -419,7 +420,7 @@ export async function verifyTeachingQuotes(
     const document = documents.get(source.documentId);
     if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
         !finalTeachingPage(scope.data, source.documentId, source.page)) continue;
-    if (!normalizedQuote(quote)) continue;
+    if (!validNormalizedQuote(quote, minQuoteLength)) continue;
     eligible[i] = true;
     const key = source.documentId + ":" + source.page;
     if (!uniqueKeys.has(key)) uniqueKeys.set(key, { documentId: source.documentId, page: source.page });

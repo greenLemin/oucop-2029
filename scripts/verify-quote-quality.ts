@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { excerpt, overlappingPassages } from "../lib/finals/evidence";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "../lib/finals/source-quote";
+import { normalizedQuote, quoteMatchesSource, quoteQualityIssue, validNormalizedQuote } from "../lib/finals/source-quote";
 
 register("./verify-quote-quality-hooks.mjs", import.meta.url);
 
@@ -10,12 +10,16 @@ const mockGlobal = globalThis as Record<string, unknown> & {
   __mockCorrections?: { course: string; id: string; question_id: string; revision: string }[];
   __mockAdmission?: { admitted: boolean; scope?: string; kind?: string };
   __mockDocuments?: { id: string; sha256: string; pages: number }[];
+  __mockKeyPages?: { documentId: string; page: number; purpose: string; text: string }[];
+  __mockPageReads?: number;
   __mockManifest?: string;
   __mockRevision?: string;
 };
 mockGlobal.__mockCorrections = [];
 
-const { validateTutorCitations } = await import("../lib/finals/tutor-output");
+const { OuError, parseOuJson } = await import("../lib/finals/ou-provider");
+const { manifestDigest, verifyTeachingQuotes } = await import("../lib/finals/corpus");
+const { parseTutorReply, validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { isFinalsError } = await import("../lib/finals/db");
 const { jsonOutput } = await import("../lib/chat/context");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
@@ -499,5 +503,133 @@ assert.equal(normalizedQuote("Patient’s “first-line” — 500–1000mg"), "
 // Distinct semantic symbols are NOT folded
 assert.equal(quoteMatchesSource("Administer 10 µL of solution.", "Administer 10 mL of solution."), false);
 assert.equal(quoteMatchesSource("Maintain pH ≤ 7.4 during infusion.", "Maintain pH < 7.4 during infusion."), false);
+
+// parseOuJson: <think> blocks, code fences, and bracketed preambles
+assert.deepEqual(
+  parseOuJson('<think>Consider [S1] and {B}</think>{"verdict":"supported"}'),
+  { verdict: "supported" },
+);
+assert.deepEqual(
+  parseOuJson('<think>Reasoning with [S1]</think>\n```json\n{"verdict":"supported"}\n```'),
+  { verdict: "supported" },
+);
+assert.deepEqual(
+  parseOuJson('Based on [S1] and {B}: {"verdict":"supported"}'),
+  { verdict: "supported" },
+);
+assert.deepEqual(
+  parseOuJson('Note { unclosed preamble before {"verdict":"supported","note":"escaped \\"quote\\" and } brace"}'),
+  { verdict: "supported", note: 'escaped "quote" and } brace' },
+);
+assert.deepEqual(
+  parseOuJson('See [S1] and {B} for items: [{"id":"S1"}]'),
+  [{ id: "S1" }],
+);
+assert.throws(
+  () => parseOuJson("<think>Unclosed reasoning with [S1] and {B} but no valid json"),
+  (error: unknown) => error instanceof OuError && error.kind === "invalid_output",
+);
+assert.throws(
+  () => parseOuJson("Based on [S1] and {B} without any JSON object"),
+  (error: unknown) => error instanceof OuError && error.kind === "invalid_output",
+);
+assert.throws(
+  () => parseOuJson("plain text without delimiters"),
+  (error: unknown) => error instanceof OuError && error.kind === "invalid_output",
+);
+
+// parseTutorReply relies on centralized <think> stripping in parseOuJson
+const tutorReplyWithThink = parseTutorReply(
+  '<think>Check [S1] and {B}</think>{"status":"grounded","blocks":[{"text":"Use a 1-hour infusion [S1].","citations":[{"id":"S1","quote":"10 μL Give as a 1-hour infusion of 1⁄2-strength"}]}]}',
+  [...tutorEvidence.values()],
+  "ask",
+);
+assert.equal(tutorReplyWithThink.status, "grounded");
+
+// Shared validNormalizedQuote guard (raw quality -> normalize -> min length -> normalized quality)
+const spacePadded24 = "a                      b";
+const spacePaddedThreeWords24 = "a          b           c";
+const pipePadded25 = "a | | | | | | | | | | | b";
+assert.equal(spacePadded24.length, 24);
+assert.equal(spacePaddedThreeWords24.length, 24);
+assert.equal(pipePadded25.length, 25);
+assert.equal(validNormalizedQuote(spacePadded24), null);
+assert.equal(validNormalizedQuote(spacePadded24, 24), null);
+assert.equal(validNormalizedQuote(spacePaddedThreeWords24), null);
+assert.equal(validNormalizedQuote(spacePaddedThreeWords24, 24), null);
+assert.equal(validNormalizedQuote(pipePadded25), null);
+assert.equal(validNormalizedQuote(pipePadded25, 24), null);
+assert.equal(validNormalizedQuote("Vancomycin | Inhibits cell wall synthesis", 24), null);
+assert.equal(validNormalizedQuote("reversed acute kidney１９８６-transplant rejection", 24), null);
+assert.equal(validNormalizedQuote("Give 10 mg IV"), null); // 13 chars < 15
+assert.equal(validNormalizedQuote("Give 10 mg IV q8h"), "Give 10 mg IV q8h"); // 17 chars >= 15
+assert.equal(validNormalizedQuote("Give 10 mg IV q8h", 24), null); // 17 chars < 24
+assert.equal(
+  validNormalizedQuote("Vancomycin inhibits bacterial cell wall synthesis", 24),
+  "Vancomycin inhibits bacterial cell wall synthesis",
+);
+
+// verifyTeachingQuotes rejects padded/malformed/short quotes before DB page reads
+const teachingCourseData: Parameters<typeof manifestDigest>[0] = {
+  documents: [{
+    id: "lec-1",
+    title: "Lecture 1",
+    group: "core",
+    kind: "slide",
+    file: "lec-1.pdf",
+    bytes: 1024,
+    relativePath: "lec-1.pdf",
+    sha256: "abc",
+    pages: 1,
+  }],
+  pages: [],
+  objectives: [],
+  exams: {},
+};
+const teachingScope = { course: "test-course", data: teachingCourseData, customOnly: true };
+const teachingSource = { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" };
+mockGlobal.__mockManifest = await manifestDigest(teachingCourseData);
+mockGlobal.__mockRevision = "r1";
+mockGlobal.__mockKeyPages = [{
+  documentId: "lec-1",
+  page: 1,
+  purpose: "teaching",
+  text: "a b c Give 10 mg IV q8h. Vancomycin inhibits bacterial cell wall synthesis.",
+}];
+
+mockGlobal.__mockPageReads = 0;
+const batchRejected = await verifyTeachingQuotes(teachingScope, [
+  { source: teachingSource, quote: spacePadded24 },
+  { source: teachingSource, quote: spacePaddedThreeWords24 },
+  { source: teachingSource, quote: pipePadded25 },
+  { source: teachingSource, quote: "Vancomycin | inhibits bacterial cell wall synthesis" },
+  { source: teachingSource, quote: "Give 10 mg IV" },
+  { source: teachingSource, quote: "   " },
+]);
+assert.deepEqual(batchRejected, [false, false, false, false, false, false]);
+assert.equal(mockGlobal.__mockPageReads, 0, "verifyTeachingQuotes must reject invalid quotes before querying pages");
+
+assert.deepEqual(
+  await verifyTeachingQuotes(teachingScope, [
+    { source: teachingSource, quote: "Give 10 mg IV q8h" },
+    { source: teachingSource, quote: "Vancomycin inhibits bacterial cell wall synthesis" },
+  ]),
+  [true, true],
+);
+assert.equal(mockGlobal.__mockPageReads, 1);
+
+assert.deepEqual(
+  await verifyTeachingQuotes(teachingScope, [{ source: teachingSource, quote: "Give 10 mg IV q8h" }], undefined, 24),
+  [false],
+);
+assert.equal(mockGlobal.__mockPageReads, 1, "verifyTeachingQuotes must enforce custom minQuoteLength before querying pages");
+
+const batchMixed = await verifyTeachingQuotes(teachingScope, [
+  { source: teachingSource, quote: spacePadded24 },
+  { source: teachingSource, quote: "Vancomycin inhibits bacterial cell wall synthesis" },
+  { source: teachingSource, quote: pipePadded25 },
+]);
+assert.deepEqual(batchMixed, [false, true, false]);
+assert.equal(mockGlobal.__mockPageReads, 2);
 
 console.log("Quote quality checks passed.");

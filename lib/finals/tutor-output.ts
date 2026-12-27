@@ -79,7 +79,7 @@ export function validateTutorCitations(
 }
 
 export function parseTutorReply(raw: string, evidence: Evidence[], mode: TutorMode, exactLookup = false): TutorReply {
-  const decoded = response.safeParse(parseOuJson(raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()));
+  const decoded = response.safeParse(parseOuJson(raw));
   if (!decoded.success) throw new OuError("invalid_output", undefined, undefined, "reply_shape");
   const value = decoded.data;
   if (value.status === "unsupported") {

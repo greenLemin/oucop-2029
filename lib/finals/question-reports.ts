@@ -9,7 +9,7 @@ import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
 import { loadQuestionCorrections, originalRevision } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
-import { quoteMatchesSource } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
@@ -239,7 +239,7 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category, requ
         !value.rationale || value.rationale.length < 12 || value.existingRationaleSupported === undefined || !value.citations?.length) return null;
     const proofs: Proof[] = [];
     for (const citation of value.citations) {
-      if (citation.quote.length < 24) return null;
+      if (!validNormalizedQuote(citation.quote, 24)) return null;
       const match = evidence.find(({ id }) => id === citation.id);
       if (!match || !quoteMatchesSource(match.text, citation.quote)) return null;
       proofs.push({ source: match.source, quote: citation.quote });

@@ -532,7 +532,7 @@ assert.equal(
       (signal) =>
         corpus.verifyTeachingQuotes(
           scope,
-          [{ source: { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" }, quote: "Renal clearance" }],
+          [{ source: { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" }, quote: "Renal clearance of vancomycin" }],
           signal,
         ),
     );
