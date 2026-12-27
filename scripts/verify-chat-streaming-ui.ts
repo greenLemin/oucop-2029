@@ -82,11 +82,15 @@ import {
   sanitizeThreadId,
 } from "../lib/chat/thread-return";
 import {
+  beginEditDraft,
+  cancelEditDraft,
   hasDraftContent,
   persistThreadDrafts,
   restoreThreadDrafts,
+  toStoredDraft,
   type ThreadDraft,
 } from "../components/chat/drafts";
+import { createThreadSkillSync } from "../components/chat/thread-skills";
 import { remarkCitationLinks } from "../components/chat/citations";
 import {
   decideOlderMessagesPage,
@@ -1727,16 +1731,18 @@ assert.match(
   "executeSend upserts newly created thread into sidebar state when search filter is empty",
 );
 
-// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+// 9c. onCancelEdit restores stashed draft and preserves active filters, skills, and attachments.
 const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
 const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
 assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
 const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
 assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
 assert.match(cancelEditBody, /markDraftEdited\(\);/);
-assert.match(cancelEditBody, /setEditing\(null\);/);
-assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
-assert.match(cancelEditBody, /setText\(""\);/);
+assert.match(cancelEditBody, /cancelEditDraft\(editStash\)/);
+assert.match(cancelEditBody, /setEditing\(restored\.editing\);/);
+assert.match(cancelEditBody, /setEditStash\(restored\.editStash\);/);
+assert.match(cancelEditBody, /setStudyContext\(restored\.studyContext\);/);
+assert.match(cancelEditBody, /setText\(restored\.text\);/);
 for (const forbidden of [
   "clearDraftFor",
   "setFiles",
@@ -2532,6 +2538,288 @@ async function verifyLazyMarkdownRetryRecovery() {
 }
 
 await verifyLazyMarkdownRetryRecovery();
+
+// 13. Edit-mode draft stashing, reload serialization, and "new" threadSkillIds draft persistence.
+{
+  const originalContext = {
+    label: "PK Question 4",
+    context: "Loading dose calculation for vancomycin",
+  };
+  const msgA = {
+    id: "msg-a",
+    text: "Earlier message A",
+    studyContext: { label: "Earlier context A", context: "Context A" },
+  };
+  const msgB = {
+    id: "msg-b",
+    text: "Earlier message B",
+    studyContext: undefined,
+  };
+
+  // Starting edit stashes unsent text and studyContext.
+  const editA = beginEditDraft(
+    {
+      editing: null,
+      editStash: undefined,
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    msgA,
+  );
+  assert.equal(editA.editing, "msg-a");
+  assert.equal(editA.text, "Earlier message A");
+  assert.deepEqual(editA.studyContext, msgA.studyContext);
+  assert.deepEqual(editA.editStash, {
+    text: "My unsent follow-up question",
+    studyContext: originalContext,
+  });
+
+  // Switching to edit a second message while already editing preserves the original stash.
+  const editB = beginEditDraft(editA, msgB);
+  assert.equal(editB.editing, "msg-b");
+  assert.equal(editB.text, "Earlier message B");
+  assert.equal(editB.studyContext, undefined);
+  assert.deepEqual(
+    editB.editStash,
+    {
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    "switching edit target preserves original stashed draft",
+  );
+
+  // Canceling edit restores original text and studyContext and clears editing/stash.
+  const restored = cancelEditDraft(editB.editStash);
+  assert.equal(restored.editing, null);
+  assert.equal(restored.editStash, undefined);
+  assert.equal(restored.text, "My unsent follow-up question");
+  assert.deepEqual(restored.studyContext, originalContext);
+
+  // Serializing during active edit stores the stashed unsent draft, not the edited message text.
+  const activeEditDraft: ThreadDraft = {
+    text: editB.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: editB.studyContext,
+    editing: editB.editing,
+    editStash: editB.editStash,
+    skillIds: ["skill-msg"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  const storedDuringEdit = toStoredDraft(activeEditDraft);
+  assert.equal(
+    storedDuringEdit.text,
+    "My unsent follow-up question",
+    "toStoredDraft serializes stashed text during active edit",
+  );
+  assert.deepEqual(
+    storedDuringEdit.studyContext,
+    originalContext,
+    "toStoredDraft serializes stashed studyContext during active edit",
+  );
+
+  const editStorageMap = new Map<string, string>();
+  const editStorage = {
+    getItem: (k: string) => editStorageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      editStorageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      editStorageMap.delete(k);
+    },
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.edit-test",
+    new Map([["thread-1", activeEditDraft]]),
+  );
+  const afterReload = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.edit-test"),
+  );
+  assert.equal(
+    afterReload.get("thread-1")?.text,
+    "My unsent follow-up question",
+    "reload during edit recovers stashed unsent draft text",
+  );
+  assert.deepEqual(
+    afterReload.get("thread-1")?.studyContext,
+    originalContext,
+    "reload during edit recovers stashed studyContext",
+  );
+  assert.equal(afterReload.get("thread-1")?.editing, null);
+
+  // Editing with an empty prior draft must not leak the edited message into sessionStorage.
+  const emptyEdit = beginEditDraft(
+    { editing: null, editStash: undefined, text: "", studyContext: undefined },
+    msgA,
+  );
+  const emptyEditDraft: ThreadDraft = {
+    text: emptyEdit.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: emptyEdit.studyContext,
+    editing: emptyEdit.editing,
+    editStash: emptyEdit.editStash,
+    skillIds: [],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.empty-edit",
+    new Map([["thread-1", emptyEditDraft]]),
+  );
+  assert.equal(
+    editStorage.getItem("p2.chat.drafts.empty-edit"),
+    null,
+    "editing with an empty unsent draft does not persist edited message text",
+  );
+
+  // Unsent "new" chat threadSkillIds survives persistence and reload even with empty text.
+  const newChatSkillsDraft: ThreadDraft = {
+    text: "",
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: undefined,
+    editing: null,
+    skillIds: [],
+    threadSkillIds: ["skill-chat-1", "skill-chat-2"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  assert.equal(
+    hasDraftContent(newChatSkillsDraft),
+    true,
+    "threadSkillIds counts as draft content for unsent new chats",
+  );
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.new-skills",
+    new Map([["new", newChatSkillsDraft]]),
+  );
+  const restoredNew = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.new-skills"),
+  );
+  assert.deepEqual(
+    restoredNew.get("new")?.threadSkillIds,
+    ["skill-chat-1", "skill-chat-2"],
+    "new chat threadSkillIds survives sessionStorage round-trip",
+  );
+}
+
+// 14. Serialized thread-skill PATCH sync handles rapid clicks, rollback, and retry.
+{
+  const sync = createThreadSkillSync();
+  const threadId = "thread-sync-1";
+  sync.syncConfirmed(threadId, ["skill-0"]);
+
+  const sentPayloads: string[][] = [];
+  const resolvers: Array<{
+    resolve: (thread: { id: string; title: string; updatedAt: string; threadSkillIds: string[] }) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const successes: Array<{ ids: string[]; isLatest: boolean }> = [];
+  const rollbacks: Array<{ confirmed: string[]; retryIds: string[]; message: string }> = [];
+
+  const callbacks = {
+    patch: (_id: string, ids: string[]) => {
+      sentPayloads.push([...ids]);
+      return new Promise<{ id: string; title: string; updatedAt: string; threadSkillIds: string[] }>(
+        (resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        },
+      );
+    },
+    onSuccess: (
+      _id: string,
+      t: { threadSkillIds?: string[] },
+      isLatest: boolean,
+    ) => {
+      successes.push({ ids: t.threadSkillIds ?? [], isLatest });
+    },
+    onRollback: (
+      _id: string,
+      confirmed: string[],
+      error: unknown,
+      retryIds: string[],
+    ) => {
+      rollbacks.push({
+        confirmed,
+        retryIds,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    },
+  };
+
+  // Three rapid toggles while PATCH #1 is in flight coalesce into PATCH #1 followed by final state PATCH #2.
+  const p1 = sync.update(threadId, ["skill-0", "skill-1"], callbacks);
+  const p2 = sync.update(threadId, ["skill-0", "skill-1", "skill-2"], callbacks);
+  const p3 = sync.update(threadId, ["skill-0", "skill-2"], callbacks);
+  assert.equal(sentPayloads.length, 1, "only one PATCH is in flight at a time");
+  assert.deepEqual(sentPayloads[0], ["skill-0", "skill-1"]);
+  assert.equal(sync.hasPending(threadId), true);
+
+  resolvers[0].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "1",
+    threadSkillIds: ["skill-0", "skill-1"],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(sentPayloads.length, 2, "queued latest toggle runs after first PATCH settles");
+  assert.deepEqual(
+    sentPayloads[1],
+    ["skill-0", "skill-2"],
+    "intermediate rapid toggle is coalesced into latest desired list",
+  );
+  assert.equal(successes[0]?.isLatest, false, "superseded response is marked non-latest");
+
+  // Simulate failure on the latest PATCH -> rolls back to last server-confirmed list (["skill-0", "skill-1"]).
+  resolvers[1].reject(new Error("Server busy"));
+  await Promise.all([p1, p2, p3]);
+  assert.equal(sync.hasPending(threadId), false);
+  assert.equal(rollbacks.length, 1);
+  assert.deepEqual(rollbacks[0].confirmed, ["skill-0", "skill-1"]);
+  assert.deepEqual(rollbacks[0].retryIds, ["skill-0", "skill-2"]);
+  assert.equal(rollbacks[0].message, "Server busy");
+
+  // Retry succeeds and updates confirmed list.
+  const retryPromise = sync.update(threadId, rollbacks[0].retryIds, callbacks);
+  assert.equal(sentPayloads.length, 3);
+  resolvers[2].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "2",
+    threadSkillIds: ["skill-0", "skill-2"],
+  });
+  await retryPromise;
+  assert.deepEqual(sync.getConfirmed(threadId), ["skill-0", "skill-2"]);
+  assert.equal(successes[1]?.isLatest, true);
+}
+
+// 15. ChatDesk source wiring checks for edit stash and threadSkillIds PATCH persistence.
+assert.match(desk, /beginEditDraft\(/, "ChatDesk onEdit uses beginEditDraft");
+assert.match(
+  desk,
+  /if \(pending\.editing\) \{\s*setEditStash\(undefined\);\s*\}/,
+  "ChatDesk clears editStash once an edit run starts",
+);
+assert.match(
+  desk,
+  /jsonReq\(\{ threadSkillIds: skillIdsToSave \}\)[\s\S]*method: "PATCH"/,
+  "ChatDesk persists threadSkillIds via PATCH /threads/:id",
+);
+assert.match(
+  desk,
+  /tag: "thread-skills"/,
+  "ChatDesk reports thread-skill PATCH failures with retry tag",
+);
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, and markdown error boundary assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, and markdown error boundary assertions passed.",
 );

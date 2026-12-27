@@ -300,17 +300,34 @@ async function reconcileRun(owner: string, thread: string) {
 export async function updateThread(
   owner: string,
   id: string,
-  patch: { title?: string; headId?: string; pinned?:boolean },
+  patch: {
+    title?: string;
+    headId?: string;
+    pinned?: boolean;
+    threadSkillIds?: string[];
+  },
 ) {
   await getThread(owner, id);
   if (patch.headId && !(await getTurn(id, patch.headId)))
     throw new FinalsError("Branch not found.", 404);
+  const serializedThreadSkillIds =
+    patch.threadSkillIds === undefined
+      ? null
+      : JSON.stringify([...new Set(patch.threadSkillIds)]);
   await db()
     .prepare(
       `UPDATE chat_threads SET pinned=COALESCE(?,pinned),title=COALESCE(?,title),head_id=COALESCE(?,head_id),
-    revision=revision+1,updated_at=? WHERE id=? AND owner_id=?`,
+    thread_skill_ids=COALESCE(?,thread_skill_ids),revision=revision+1,updated_at=? WHERE id=? AND owner_id=?`,
     )
-    .bind(patch.pinned===undefined?null:Number(patch.pinned),patch.title ?? null, patch.headId ?? null, Date.now(), id, owner)
+    .bind(
+      patch.pinned === undefined ? null : Number(patch.pinned),
+      patch.title ?? null,
+      patch.headId ?? null,
+      serializedThreadSkillIds,
+      Date.now(),
+      id,
+      owner,
+    )
     .run();
   return getThread(owner, id);
 }
