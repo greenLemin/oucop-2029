@@ -201,6 +201,28 @@ CREATE TABLE chat_capabilities (
   payload TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE finals_guest_steps (
+  session_hash TEXT NOT NULL,
+  build_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  result_key TEXT,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (session_hash, build_id, step_id)
+);
+CREATE TABLE finals_question_reports (
+  id TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE finals_report_snapshots (
+  report_id TEXT PRIMARY KEY NOT NULL,
+  item TEXT NOT NULL
+);
+CREATE TABLE finals_report_proposals (
+  report_id TEXT PRIMARY KEY NOT NULL,
+  proposal TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE INDEX chat_threads_quota_scope ON chat_threads (quota_tier, quota_account);
 CREATE INDEX chat_threads_quota_tier_updated ON chat_threads (quota_tier, updated_at);
 CREATE INDEX chat_skills_quota_scope ON chat_skills (quota_tier, quota_account);
@@ -212,6 +234,7 @@ CREATE INDEX chat_quizzes_owner ON chat_quizzes (owner_id);
 `;
 
 const studyBatchLog = [];
+let outboundRpcCount = 0;
 const importTutorThreadsLog = [];
 // Pin the mock rate-limit window for the lifetime of this ~10s test run so
 // bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
@@ -407,6 +430,7 @@ function admitAiCall(params) {
 }
 
 const server = createServer(async (req, res) => {
+  outboundRpcCount += 1;
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/auth/v1/user") {
     const auth = req.headers.authorization || "";
@@ -654,6 +678,20 @@ const server = createServer(async (req, res) => {
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end("null");
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/sweep_expired_ai_admissions" && req.method === "POST") {
+    for await (const chunk of req) void chunk;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        finals_ai_admissions: 0,
+        finals_ai_active: 0,
+        finals_ai_rate_counters: 0,
+        finals_ai_calls: 0,
+        has_more: false,
+      }),
+    );
     return;
   }
   if (url.pathname === "/rest/v1/rpc/import_tutor_threads" && req.method === "POST") {
@@ -907,6 +945,11 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 }));
 
 const base = "http://localhost/api/finals/pharmacokinetics/tutor-chat";
+const runHourlyGc = async (worker = mf) => {
+  const fetcher = await worker.getWorker();
+  const res = await fetcher.scheduled({ cron: "0 * * * *" });
+  assert.equal(res.outcome, "ok", "hourly scheduled GC handler must succeed");
+};
 const jsonHeaders = (ip, cookie = "") => ({
   "Content-Type": "application/json",
   Origin: "http://localhost",
@@ -1186,20 +1229,91 @@ try {
   assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
   console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
 
-  // 6. Expired guest thread cleanup (> 7 days old)
+  // 6. Expired guest threads (>7d) are excluded from quota immediately, live writes stay < 10 subrequests, and hourly cron purges them
   const expiredTs = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  const staleUploadTs = Date.now() - 2 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fileThreadId);
-  const triggerCleanup = await mf.dispatchFetch(`${base}/threads`, {
+
+  // Guest at GUEST_MAX_THREADS (3) whose threads are all expired can create a new thread immediately without waiting for cron
+  const expiredOwnerRow = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id = ?").get(threadIds[0]);
+  sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE owner_id = ?").run(expiredTs, expiredOwnerRow.owner_id);
+
+  // Seed additional expired guest threads (5+ total) and stale uploads (5+ total)
+  const seedExpiredThread = sqlite.prepare(
+    "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+  );
+  const seedStaleAttachment = sqlite.prepare(
+    "INSERT INTO chat_attachments(id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploading',NULL,?)",
+  );
+  const seededExpiredIds = [];
+  const seededStaleAttIds = [];
+  for (let i = 0; i < 6; i++) {
+    const tid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    const owner = `tutor:pharmacokinetics:guest:seed-exp-${i}`;
+    seededExpiredIds.push(tid);
+    seededStaleAttIds.push(aid);
+    seedExpiredThread.run(tid, owner, `seeded-expired-${i}`, expiredTs, expiredTs);
+    seedStaleAttachment.run(aid, tid, owner, `seeded-stale-${i}.txt`, "text/plain", 1024, `guest-chat/seed-${i}/${aid}`, staleUploadTs);
+  }
+
+  const rpcBeforeThread = outboundRpcCount;
+  const freshThreadWhenExpired = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
-    headers: jsonHeaders("198.51.100.18"),
-    body: JSON.stringify({ title: "trigger-cleanup" }),
+    headers: jsonHeaders("198.51.100.18", guestCookie),
+    body: JSON.stringify({ title: "new-after-ttl-expiry" }),
   });
-  assert.equal(triggerCleanup.status, 201);
+  const threadSubrequests = outboundRpcCount - rpcBeforeThread;
+  assert.equal(freshThreadWhenExpired.status, 201, "guest at max threads with expired threads must create new thread without waiting for cron");
+  assert.ok(threadSubrequests < 10, `POST /threads with 5+ expired threads/uploads must stay < 10 subrequests, used ${threadSubrequests}`);
+  const freshGuestThreadId = (await freshThreadWhenExpired.json()).thread.id;
+
+  const rpcBeforeDirectUpload = outboundRpcCount;
+  const directUploadRes = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}/attachments?name=notes.txt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "text/plain",
+      "Content-Length": "5",
+      Origin: "http://localhost",
+      Cookie: guestCookie,
+      "CF-Connecting-IP": "198.51.100.18",
+    },
+    body: "hello",
+  });
+  const directUploadSubrequests = outboundRpcCount - rpcBeforeDirectUpload;
+  assert.equal(directUploadRes.status, 201, "direct guest attachment upload must succeed with expired threads/uploads present");
+  assert.ok(directUploadSubrequests < 10, `POST /attachments with 5+ expired threads/uploads must stay < 10 subrequests, used ${directUploadSubrequests}`);
+
+  const rpcBeforeMpStart = outboundRpcCount;
+  const mpStartRes = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.18", guestCookie),
+    body: JSON.stringify({ name: "slides.pdf", mimeType: "application/pdf", size: 1024 }),
+  });
+  const mpStartSubrequests = outboundRpcCount - rpcBeforeMpStart;
+  assert.equal(mpStartRes.status, 200, "multipart start must succeed with expired threads/uploads present");
+  assert.ok(mpStartSubrequests < 10, `POST /attachments/multipart with 5+ expired threads/uploads must stay < 10 subrequests, used ${mpStartSubrequests}`);
+
+  // Expired thread is NOT purged synchronously on live writes
+  assert.ok(
+    sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId),
+    "live writes must not synchronously purge expired guest threads",
+  );
+
+  // Hourly cron sweeps expired guest threads and their attachments
+  await runHourlyGc();
+  await runHourlyGc();
   const expiredRow = sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId);
-  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
+  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged by hourly GC");
   const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
-  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
-  console.log("PASS 6: expired guest threads and attachments purged cleanly");
+  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged by hourly GC");
+  // Clean up fresh guest thread attachments so subsequent global byte quota checks start from known state
+  const delFresh = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: guestCookie, "CF-Connecting-IP": "198.51.100.18" },
+  });
+  assert.equal(delFresh.status, 204);
+  console.log("PASS 6: expired guest threads excluded from quota, live writes stay <10 subrequests, and hourly GC purges them cleanly");
 
   // 7. Signed-in student tutor chat uses tutor-chat/ prefix & higher limits; admin private chat keeps private-chat/ prefix
   let studentThreadId = "";
@@ -1474,21 +1588,24 @@ try {
   assert.equal(staleThreadRes.status, 201);
   const staleCookie = staleThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
   const staleThreadId = (await staleThreadRes.json()).thread.id;
+  const staleUploadRpcBefore = outboundRpcCount;
   const staleUpload = await mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
     method: "POST",
     headers: jsonHeaders(staleIp, staleCookie),
     body: JSON.stringify({ name: "fresh.pdf", mimeType: "application/pdf", size: 5 * 1024 * 1024 }),
   });
+  const staleUploadSubrequests = outboundRpcCount - staleUploadRpcBefore;
   assert.equal(staleUpload.status, 200, "stale reservations must not lock out global guest byte quota");
+  assert.ok(staleUploadSubrequests < 10, `POST /attachments/multipart with stale uploads must stay < 10 subrequests, used ${staleUploadSubrequests}`);
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
-    0,
-    "expired direct/old upload reservation should be purged",
+    1,
+    "live upload write must not synchronously purge stale reservations",
   );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
     1,
-    "cleanup is bounded to 5 rows; quota must still ignore the remaining expired reservation",
+    "quota must ignore remaining expired reservation without inline purge",
   );
   const concurrentUploads = await Promise.all(
     Array.from({ length: 4 }, (_, i) =>
@@ -1501,12 +1618,25 @@ try {
   );
   const uploadStatuses = concurrentUploads.map((r) => r.status).sort();
   assert.deepEqual(uploadStatuses, [200, 200, 429, 429], "concurrent guest file byte quota must hold at 15 MiB");
+  // Hourly scheduled GC reclaims the stale upload reservations while preserving the 3 active reservations
+  await runHourlyGc();
+  await runHourlyGc();
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
+    0,
+    "hourly GC must reclaim expired direct upload reservation",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
+    0,
+    "hourly GC must reclaim expired huge upload reservation",
+  );
   const activeGuestFiles = sqlite
     .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%' AND status='uploading'")
     .get();
   assert.equal(Number(activeGuestFiles.c), 3);
   assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
-  console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
+  console.log("PASS 11: stale upload reservations are ignored on live writes, reclaimed by hourly GC, and concurrent byte quota stays atomic");
 
   // 11b. Expired guest multipart sessions cannot resume, upload parts, or complete, and completion re-checks quotas atomically
   const r2Bucket = await mf.getR2Bucket("COURSE_PDFS");
@@ -1868,12 +1998,7 @@ try {
   const skillExpired = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_skills SET updated_at=? WHERE owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)").run(skillExpired, skillThreadId);
   sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(Date.now(), skillThreadId);
-  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
-    method: "POST",
-    headers: jsonHeaders("198.51.100.25"),
-    body: JSON.stringify({ title: "skill-purge-trigger" }),
-  });
-  assert.equal(purgeTrigger.status, 201);
+  await runHourlyGc();
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(referencedSkill).c,
     1,
@@ -1882,9 +2007,9 @@ try {
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(unreferencedSkill).c,
     0,
-    "unreferenced expired guest skill should be purged",
+    "unreferenced expired guest skill should be purged by hourly GC",
   );
-  console.log("PASS 12: expired guest skill purge preserves active thread references");
+  console.log("PASS 12: hourly GC guest skill purge preserves active thread references");
 
   // 13. Per-owner and global extracted chunk text caps
   const chunkLogStart = studyBatchLog.length;
@@ -2465,7 +2590,7 @@ try {
     });
     assert.equal(s2GlobalBlocked.status, 429, "tutor-account global thread cap must reject 7th thread");
 
-    // Verify old (>7d) tutor-account thread is NOT deleted when guest TTL purge runs
+    // Verify old (>7d) tutor-account thread is NOT deleted when hourly guest TTL GC runs
     const oldAccountTs = Date.now() - 10 * 24 * 60 * 60 * 1000;
     sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(oldAccountTs, createdStudentThreads[0].id);
     const guestTrigger = await tutorWorker.dispatchFetch(`${base}/threads`, {
@@ -2474,6 +2599,7 @@ try {
       body: JSON.stringify({ title: "guest-purge-check" }),
     });
     assert.equal(guestTrigger.status, 201);
+    await runHourlyGc(tutorWorker);
     assert.ok(
       sqlite.prepare("SELECT id FROM chat_threads WHERE id=?").get(createdStudentThreads[0].id),
       "7-day guest TTL must NOT delete signed-in tutor-account threads",
@@ -2617,12 +2743,13 @@ try {
         body: JSON.stringify({ name: "s2-after-stale.pdf", mimeType: "application/pdf", size: 1500 * 1024 }),
       },
     );
-    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be reclaimed");
+    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be excluded from quota");
+    await runHourlyGc(tutorWorker);
     const staleRemaining = sqlite
       .prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE user_id LIKE 'tutor:%:account:student-1' AND status='uploading'")
       .get().c;
-    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged automatically");
-    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and stale reservation purge");
+    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged by hourly GC");
+    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and hourly GC stale reservation purge");
 
     // PASS 20b: tutor-account multipart sessions reject aged resumes/parts/completions with 410,
     // keep completed retries idempotent, and re-check tier quotas atomically on completion.
