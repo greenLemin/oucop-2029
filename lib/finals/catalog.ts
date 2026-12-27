@@ -5,12 +5,13 @@ import biotechnology from "../../data/pharmaceutical-biotechnology.json";
 import healthModule from "../../data/pharmaceutical-care-i-health-module.json";
 import publicHealth from "../../data/public-health-policy.json";
 import drugAction from "../../data/principles-of-drug-action-ii.json";
-import { fieldCorrect, gradeAnswer } from "./answers";
+import { fieldCorrect } from "./answers";
 import { choices } from "./types";
 import { featuredVersions } from "./premade";
 import { finalObjectives } from "./final-scope";
 export { versionTitle } from "./premade";
-import type { AttemptState, CourseData, Objective, Question, QuestionReview, QuestionView } from "./types";
+export { publicQuestion, reviewQuestion, objectiveScores } from "./question-review";
+import type { CourseData, Question } from "./types";
 
 import { courses } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
@@ -373,9 +374,10 @@ export async function loadDrillQuestions(
   data: CourseData,
   objective: string,
   count = 10,
-  progress?: ReadonlyMap<string, boolean>,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+  options?: DrillSelectionOptions,
 ): Promise<Question[]> {
-  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress);
+  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress, options);
 }
 
 function activeObjectiveIdList(data?: CourseData): string[] | null {
@@ -603,7 +605,7 @@ async function fetchIsSharedQuestionFromSupabase(
   return drillResult.data.some((row) => matchesDrillScope(row, activeSet));
 }
 
-/** Targeted single-question lookup matching isSharedQuestion(drillPool(data), allQuestions(data), qid). */
+/** Targeted single-question lookup checking exam questions and active in-scope drills via bankHasSharedQuestion and matchesDrillScope. */
 export async function isCourseSharedQuestion(
   course: string,
   questionId: string,
@@ -755,71 +757,99 @@ export function resolveQuestions(data: CourseData, ids: string[]) {
   });
 }
 
-export function publicQuestion({ id, number, stem, options, fields, figures, provenance }: Question): QuestionView {
-  return {
-    id, number, stem, options,
-    ...(provenance ? { provenance } : {}),
-    ...(figures?.length ? { figures: figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}),
-    ...(fields?.length ? { fields: fields.map(({ id: field, label, unit, decimals }) => ({ id: field, label, unit, decimals })) } : {}),
-  };
+import {
+  matchesDrillPool,
+  normalizeDrillProgressEntry,
+  type DrillPoolItem,
+  type DrillQuestionProgress,
+  type DrillSelectionOptions,
+} from "./drill-pool";
+
+export type { DrillPool, DrillPoolItem, DrillQuestionProgress, DrillSelectionOptions } from "./drill-pool";
+export { matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
+
+function drillProgressRank(state: DrillQuestionProgress | undefined): number {
+  if (!state || !state.answered) return 0;
+  return state.missed ? 1 : 2;
 }
 
-export function reviewQuestion(question: Question, state: AttemptState): QuestionReview {
-  const response = state.answers[question.id] ?? null;
-  const fieldResults = question.fields?.map(({ id, label, unit, decimals, expected, ...rest }) => {
-    const value = response && typeof response === "object" ? response[id] ?? "" : "";
-    return { id, label, unit, decimals, expected, response: value, correct: fieldCorrect({ id, label, unit, decimals, expected, ...rest }, value) };
-  });
-  return {
-    id: question.id,
-    ...(question.answer ? { answer: question.answer } : {}),
-    ...(question.answerText ? { answerText: question.answerText } : {}),
-    ...(fieldResults ? { fieldResults } : {}),
-    response,
-    correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, response ?? undefined),
-    rationale: question.rationale,
-    objectiveIds: question.objectiveIds,
-    sources: question.sources,
-    ...(question.provenance ? { provenance: question.provenance } : {}),
-  };
-}
-export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
-  const counts = new Map<string, { total: number; correct: number }>();
-  for (const item of reviews) {
-    const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;
-    const isCorrect = item.correct ? 1 : 0;
-    for (const objectiveId of objectiveIds) {
-      const entry = counts.get(objectiveId);
-      if (entry) {
-        entry.total += 1;
-        entry.correct += isCorrect;
-      } else {
-        counts.set(objectiveId, { total: 1, correct: isCorrect });
-      }
-    }
-  }
-  return objectives.flatMap((objective) => {
-    const entry = counts.get(objective.id);
-    return entry ? [{
-      ...objective,
-      total: entry.total,
-      correct: entry.correct,
-    }] : [];
-  });
-}
-
-export function drillQuestions(data: CourseData, objective: string, count = 10, progress?: ReadonlyMap<string, boolean>) {
-  const objectives = new Set(data.objectives.filter((item) => item.id === objective || item.topic === objective).map((item) => item.id));
-  const bank = drillPool(data).filter((question) => objective === "mixed" || question.objectiveIds.some((id) => objectives.has(id)));
-  const byStem = new Map<string, { question: Question; rank: number }>();
-  for (const question of bank) {
+export function deduplicateDrillQuestions(
+  questions: Question[],
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+): Array<{ question: Question; state: DrillQuestionProgress | undefined; rank: number }> {
+  const byStem = new Map<
+    string,
+    { question: Question; state: DrillQuestionProgress | undefined; rank: number }
+  >();
+  for (const question of questions) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
-    const missed = progress?.get(question.id);
-    const rank = missed === undefined ? 0 : missed ? 1 : 2;
+    const entry = normalizeDrillProgressEntry(progress?.get(question.id));
+    const rank = drillProgressRank(entry);
     const existing = byStem.get(key);
-    if (!existing || rank >= existing.rank) byStem.set(key, { question, rank });
+    if (!existing) {
+      byStem.set(key, { question, state: entry, rank });
+      continue;
+    }
+    const mergedState: DrillQuestionProgress | undefined =
+      existing.state || entry
+        ? {
+            answered: Boolean(existing.state?.answered || entry?.answered),
+            missed: Boolean(existing.state?.missed || entry?.missed),
+            flagged: Boolean(existing.state?.flagged || entry?.flagged),
+          }
+        : undefined;
+    const preferredQuestion = rank >= existing.rank ? question : existing.question;
+    byStem.set(key, {
+      question: preferredQuestion,
+      state: mergedState,
+      rank: Math.max(existing.rank, rank),
+    });
   }
-  const sample = [...byStem.values()].map((item) => ({ ...item, tie: Math.random() }));
+  return [...byStem.values()];
+}
+
+export function drillPoolItems(
+  data: CourseData,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+): DrillPoolItem[] {
+  return deduplicateDrillQuestions(drillPool(data), progress).map(({ question, state }) => ({
+    objectiveIds: question.objectiveIds,
+    answered: Boolean(state?.answered),
+    missed: Boolean(state?.missed),
+    flagged: Boolean(state?.flagged),
+  }));
+}
+
+export function drillQuestions(
+  data: CourseData,
+  objective: string,
+  count = 10,
+  progress?: ReadonlyMap<string, boolean | DrillQuestionProgress>,
+  options?: DrillSelectionOptions,
+) {
+  const pool = options?.pool ?? "all";
+  const selectedTopics = options?.topics?.length ? options.topics : undefined;
+  let objectives: Set<string> | null = null;
+  if (selectedTopics) {
+    const topicSet = new Set(selectedTopics);
+    objectives = new Set(
+      data.objectives
+        .filter((item) => topicSet.has(item.id) || topicSet.has(item.topic))
+        .map((item) => item.id),
+    );
+  } else if (objective !== "mixed") {
+    objectives = new Set(
+      data.objectives
+        .filter((item) => item.id === objective || item.topic === objective)
+        .map((item) => item.id),
+    );
+  }
+  const deduplicated = deduplicateDrillQuestions(drillPool(data), progress).filter(
+    ({ question, state }) =>
+      (!objectives || question.objectiveIds.some((id) => objectives.has(id))) &&
+      matchesDrillPool(pool, state),
+  );
+  const sample = deduplicated.map((item) => ({ ...item, tie: Math.random() }));
   return sample.sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, count).map(({ question }) => question);
 }
 

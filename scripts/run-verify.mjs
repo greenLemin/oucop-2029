@@ -62,6 +62,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-citation-drawer.ts"],
   },
   {
+    name: "verify:citation-sanitization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-citation-sanitization.ts"],
+  },
+  {
     name: "verify:final-sync",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -200,6 +206,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-memoization.ts"],
   },
   {
+    name: "verify:exam-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -216,6 +228,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-ai-admission-sql.mjs"],
+  },
+  {
+    name: "verify:chat-quota-scope",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-chat-quota-scope.ts"],
   },
   {
     name: "verify:course-indexes",
@@ -314,6 +332,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-rpc-coalescing.ts"],
   },
   {
+    name: "verify:exam-write-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-write-batching.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -362,6 +386,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-migrations.mjs"],
   },
   {
+    name: "verify:schema-parity:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-schema-parity.test.mjs"],
+  },
+  {
     name: "verify:chat-thread-detail",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -380,10 +410,28 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-clarity-desk.ts"],
   },
   {
+    name: "verify:today-study",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-today-study.ts"],
+  },
+  {
     name: "verify:mistake-notes",
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-mistake-notes.ts"],
+  },
+  {
+    name: "verify:study-export-clip",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-export-clip.ts"],
+  },
+  {
+    name: "verify:study-plan",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-plan.ts"],
   },
   {
     name: "verify:guest-ai-observer",
@@ -410,10 +458,22 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-finals-a11y.ts"],
   },
   {
+    name: "verify:lab-drawer-highlighter",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lab-drawer-highlighter.ts"],
+  },
+  {
     name: "verify:custom-exams-summary",
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
+  },
+  {
+    name: "verify:custom-exams-dedup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-dedup.ts"],
   },
   {
     name: "verify:run-verify",

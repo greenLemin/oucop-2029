@@ -1,3 +1,5 @@
+export type ResourceStatus = "loading" | "ready" | "error";
+
 export type MediaKind = "image" | "video";
 
 export type Thread = {

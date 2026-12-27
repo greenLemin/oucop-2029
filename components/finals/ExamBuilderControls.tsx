@@ -12,6 +12,10 @@ import {
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, feedbackModeLabel } from "@/lib/finals/feedback-mode";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "./citation-drawer-context";
 
 export function estimateBuildTime(total: number): string {
@@ -39,6 +43,7 @@ const TEACHING_DOCUMENT_KINDS = new Set([
 ]);
 
 const TIME_OPTIONS = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
+const QUESTION_COUNT_PRESETS = [5, 10, 20, 40] as const;
 
 export function filterTeachingDocuments(documents: DocumentSummary[]): DocumentSummary[] {
   return documents.filter(
@@ -195,6 +200,15 @@ export function ExamBuilderControls({
     }
   };
 
+  const applyTotalPreset = (nextTotal: number) => {
+    setTotalDraft(null);
+    if (nextTotal !== boundedTotal) {
+      onTotalChange(nextTotal);
+    }
+  };
+
+  const countPresets = QUESTION_COUNT_PRESETS.filter((preset) => preset <= safeLimit);
+
   const commitCalculations = () => {
     const committed = commitNumericDraft(calcDraft, boundedCalculations, 0, boundedTotal);
     setCalcDraft(null);
@@ -215,6 +229,35 @@ export function ExamBuilderControls({
     () => (scope === "objectives" ? filterObjectivesByTopic(objectives, topics, query) : []),
     [scope, objectives, topics, query],
   );
+  const matchingObjectiveCount = useMemo(
+    () => matchingObjectiveGroups.reduce((sum, group) => sum + group.items.length, 0),
+    [matchingObjectiveGroups],
+  );
+  const focusMatchCount =
+    scope === "lectures" ? matchingTopics.length : matchingObjectiveCount;
+  const trimmedFocusSearch = focusSearch.trim();
+  const focusSingular =
+    scope === "lectures" ? "lecture topic" : "learning objective";
+  const focusPlural =
+    scope === "lectures" ? "lecture topics" : "learning objectives";
+  const focusFilterStatus = useFilterStatusAnnouncement({
+    count: focusMatchCount,
+    singular: focusSingular,
+    plural: focusPlural,
+    emptyMessage: `No matching ${focusPlural}${trimmedFocusSearch ? ` for “${trimmedFocusSearch}”` : ""}.`,
+    filterKey: scope,
+    searchQuery: focusSearch,
+    enabled: scope !== "all",
+  });
+  const trimmedDocSearch = docSearch.trim();
+  const docFilterStatus = useFilterStatusAnnouncement({
+    count: filteredDocuments.length,
+    singular: "teaching material",
+    plural: "teaching materials",
+    emptyMessage: `No matching teaching materials${trimmedDocSearch ? ` for “${trimmedDocSearch}”` : ""}.`,
+    searchQuery: docSearch,
+    enabled: teachingDocuments.length > 0,
+  });
 
   const hasMatches =
     scope === "lectures" ? matchingTopics.length > 0 : matchingObjectiveGroups.length > 0;
@@ -263,6 +306,7 @@ export function ExamBuilderControls({
         </div>
 
         <p className="material-scope-summary muted">{scopeSummary}</p>
+        <FilterStatusRegion message={focusFilterStatus} />
 
         {(scope !== "all" || teachingDocuments.length > 0) && (
           <div className="material-scope-box">
@@ -361,6 +405,7 @@ export function ExamBuilderControls({
                       onChange={(event) => setDocSearch(event.target.value)}
                     />
                   </div>
+                  <FilterStatusRegion message={docFilterStatus} />
                   <div className="material-scope-doc-list">
                     {filteredDocuments.map((document) => (
                       <div key={document.id} className="material-scope-doc-row">
@@ -422,26 +467,43 @@ export function ExamBuilderControls({
 
       <div className="builder-config-section">
         <div className="form-pair ai-builder-grid">
-          <label className="field">
-            Question count
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={safeLimit}
-              step={1}
-              value={totalValue}
-              onChange={(event) => {
-                setTotalDraft({ synced: boundedTotal, value: event.target.value });
-              }}
-              onBlur={commitTotal}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                  flushSync(commitTotal);
-                }
-              }}
-            />
-          </label>
+          <div className="field builder-count-field">
+            <label className="field">
+              Question count
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={safeLimit}
+                step={1}
+                value={totalValue}
+                onChange={(event) => {
+                  setTotalDraft({ synced: boundedTotal, value: event.target.value });
+                }}
+                onBlur={commitTotal}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    flushSync(commitTotal);
+                  }
+                }}
+              />
+            </label>
+            {countPresets.length > 0 && (
+              <div className="builder-count-presets" role="group" aria-label="Question count presets">
+                {countPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="drill-count-btn"
+                    aria-pressed={previewTotal === preset}
+                    onClick={() => applyTotalPreset(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {showCalculations && (
             <label className="field">

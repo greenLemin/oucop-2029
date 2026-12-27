@@ -16,6 +16,8 @@ type Submission = {
   allowReflag?: boolean;
 };
 
+export type ReviewFilter = "all" | "missed" | "flagged" | "due" | "unsure";
+
 export type ReviewStateRow = {
   question_id: string;
   attempt_id: string;
@@ -53,6 +55,10 @@ function isDueDrillAttempt(
   state: AttemptState,
 ) {
   return (state.dueDrill === true || row.title === dueDrillTitle) && !row.version && !row.custom_exam_id;
+}
+
+function nextQuestionIntervalDays(streak: number): number {
+  return streak <= 0 ? 3 : streak === 1 ? 7 : streak === 2 ? 14 : 30;
 }
 
 function isOlderSubmission(aAt: number, aId: string, bAt: number, bId: string) {
@@ -105,7 +111,12 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
-          WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
+          WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE
+            WHEN finals_review_state.streak=0 THEN ?
+            WHEN finals_review_state.streak=1 THEN ?
+            WHEN finals_review_state.streak=2 THEN ?
+            ELSE ?
+          END
           WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0) THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
@@ -117,7 +128,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         END,
         streak=CASE
           WHEN excluded.missed=1 THEN 0
-          WHEN ${advanceCondition} THEN LEAST(finals_review_state.streak+1, 2)
+          WHEN ${advanceCondition} THEN LEAST(finals_review_state.streak+1, 4)
           ELSE finals_review_state.streak
         END,
         last_submission_at=excluded.last_submission_at,
@@ -125,7 +136,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
         < (excluded.last_submission_at, excluded.last_submission_id)
     `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, allowReflagFlag, allowReflagFlag));
+      Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, 14 * day, 30 * day, allowReflagFlag, allowReflagFlag));
 
     // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
     if (legacyFlags.length) statements.push(database.prepare(`
@@ -231,17 +242,6 @@ function parseReviewGuardSignature(
     correctionCount: Number(correctionRow?.correction_count ?? 0),
     correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
   };
-}
-
-export async function loadReviewGuardSignature(
-  database: ReturnType<typeof db>,
-  scope: Scope,
-): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await database.batch([...reviewGuardSignatureStatements(database, scope)]);
-  return parseReviewGuardSignature(
-    attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined,
-    corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined,
-  );
 }
 
 async function loadReviewRebuildState(
@@ -393,7 +393,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     missed = incomingMissed;
     let nextDueAt: number | null;
     if (incomingMissed === 1) nextDueAt = incomingDueAt;
-    else if (advance) nextDueAt = submittedAt + (oldStreak === 0 ? 3 * day : 7 * day);
+    else if (advance) nextDueAt = submittedAt + nextQuestionIntervalDays(oldStreak) * day;
     else if (oldFlagged === 0 && explicitFlag === 1) nextDueAt = oldDueAt;
     else nextDueAt = oldDueAt ?? incomingDueAt;
     let nextDueFromFlag: number;
@@ -402,7 +402,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     else nextDueFromFlag = incomingDueFromFlag;
     dueAt = nextDueAt;
     dueFromFlag = nextDueFromFlag;
-    streak = incomingMissed === 1 ? 0 : advance ? Math.min(oldStreak + 1, 2) : oldStreak;
+    streak = incomingMissed === 1 ? 0 : advance ? Math.min(oldStreak + 1, 4) : oldStreak;
     lastSubmissionAt = submittedAt;
     lastSubmissionId = eventAttemptId;
   }
@@ -710,19 +710,52 @@ export function reconcileStaleReviewStateStatement(scope: Scope) {
     UPDATE finals_review_state SET
       due_at=CASE
         WHEN due_from_flag=1 THEN NULL
-        ELSE last_submission_at + CASE WHEN streak=0 THEN ? ELSE ? END
+        ELSE last_submission_at + CASE
+          WHEN streak=0 THEN ?
+          WHEN streak=1 THEN ?
+          WHEN streak=2 THEN ?
+          ELSE ?
+        END
       END,
       due_from_flag=0,
       streak=CASE
         WHEN due_from_flag=1 THEN streak
-        ELSE LEAST(streak+1, 2)
+        ELSE LEAST(streak+1, 4)
       END
     WHERE user_id=? AND course=? AND missed=0 AND flagged=0
       AND due_at IS NOT NULL AND due_at<=last_submission_at
-  `).bind(3 * day, 7 * day, scope.user, scope.course);
+  `).bind(3 * day, 7 * day, 14 * day, 30 * day, scope.user, scope.course);
 }
 
-export function listReviewStateStatement(scope: Scope, now = Date.now()) {
+export function listReviewStateStatement(
+  scope: Scope,
+  now = Date.now(),
+  filter: ReviewFilter = "all",
+  limit?: number,
+) {
+  let filterClause: string;
+  const params: unknown[] = [scope.user, scope.course];
+  switch (filter) {
+    case "missed":
+      filterClause = "r.missed=1";
+      break;
+    case "flagged":
+      filterClause = "r.flagged=1";
+      break;
+    case "due":
+      filterClause = "(r.due_at IS NOT NULL AND r.due_at<=?)";
+      params.push(now);
+      break;
+    case "unsure":
+      filterClause = "s.id IS NOT NULL";
+      break;
+    case "all":
+    default:
+      filterClause = "(r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)";
+      params.push(now);
+      break;
+  }
+  if (limit !== undefined) params.push(limit);
   return db().prepare(`
     SELECT r.question_id, r.attempt_id, r.missed, r.flagged, r.due_at, r.streak,
       CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS unsure
@@ -734,9 +767,25 @@ export function listReviewStateStatement(scope: Scope, now = Date.now()) {
       AND CAST(s.payload::jsonb->>'confidence' AS TEXT) = '1'
       AND COALESCE(LOWER(CAST(s.payload::jsonb->>'deleted' AS TEXT)), 'false') NOT IN ('true', '1', 't')
     WHERE r.user_id=? AND r.course=?
-      AND (r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)
-    ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id
-  `).bind(scope.user, scope.course, now);
+      AND ${filterClause}
+    ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id${limit !== undefined ? " LIMIT ?" : ""}
+  `).bind(...params);
+}
+
+export type DrillReviewStateRow = {
+  question_id: string;
+  missed: 0 | 1;
+  flagged: 0 | 1;
+  explicit_flag: 0 | 1;
+  last_submission_at: number | null;
+};
+
+export function listAllReviewStateStatement(scope: Scope) {
+  return db().prepare(`
+    SELECT question_id, missed, flagged, explicit_flag, last_submission_at
+    FROM finals_review_state
+    WHERE user_id=? AND course=?
+  `).bind(scope.user, scope.course);
 }
 
 export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {

@@ -23,7 +23,6 @@ import {
   gradeQuiz,
   listSkills,
   listThreads,
-  purgeExpiredGuestChats,
   putSkill,
   threadDetail,
   updateThread,
@@ -181,10 +180,6 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   }
   if (resource === "sources" && !item && method === "GET")
     return json({ sources: courseSources(tutor?.course) });
-  const limitTutorAttachmentWrite = async () => {
-    await limitTutorWrite();
-    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
-  };
   if (resource === "skills" && !action) {
     if (!item && method === "GET")
       return json({ skills: await listSkills(owner) });
@@ -241,7 +236,12 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         if (method === "PATCH") {
           const input = await body(
             request,
-            z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
+            z.object({
+              title: title.optional(),
+              headId: id.optional(),
+              pinned: z.boolean().optional(),
+              threadSkillIds: ids.optional(),
+            }),
           );
           await limitTutorWrite();
           return json({
@@ -269,7 +269,6 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           path.slice(3),
           tier,
           limitTutorWrite,
-          limitTutorAttachmentWrite,
         );
       if (action === "runs" && !subaction) {
         if (method === "POST" && !target) {
@@ -348,7 +347,6 @@ async function attachmentAction(
   path: string[],
   tier: ChatQuotaTier = "private-chat",
   limitTutorWrite: () => Promise<void>,
-  limitTutorAttachmentWrite: () => Promise<void>,
 ) {
   const [file, action, part] = path;
   const method = request.method;
@@ -362,7 +360,7 @@ async function attachmentAction(
             thread,
             owner,
             tier,
-            limitTutorAttachmentWrite,
+            limitTutorWrite,
           ),
         },
         201,
@@ -379,7 +377,7 @@ async function attachmentAction(
         owner,
         input,
         tier,
-        limitTutorAttachmentWrite,
+        limitTutorWrite,
       ),
     );
   }

@@ -1,21 +1,24 @@
+/// <reference types="vite/client" />
 "use client";
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
+import type { DrillPool, DrillQuestionProgress } from "@/lib/finals/drill-pool";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import { guestDrillPoolItems, selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
+import { clampReviewBatchSize, DEFAULT_REVIEW_BATCH_SIZE } from "@/lib/finals/review-batch";
 import {
-  guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
+  guestDashboard, latestExpiredGuestAttempt, latestStaleExpiredGuestAttempt, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
@@ -25,7 +28,7 @@ import { Notice, PracticeChoices } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
-import { QuickDrillsPanel } from "./QuickDrillsPanel";
+import { QuickDrillsPanel, type QuickDrillLaunchConfig } from "./QuickDrillsPanel";
 import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
 
 type Section = PracticeTool | "review";
@@ -34,9 +37,9 @@ type RetryAction =
   | { kind: "dashboard" }
   | { kind: "exam" }
   | { kind: "ai"; title: string; questions: Question[]; settings: CustomSettings; guestAIId: string }
-  | { kind: "quick-drill"; topic: string }
+  | { kind: "quick-drill"; config: QuickDrillLaunchConfig }
   | { kind: "calculation-drill" }
-  | { kind: "spaced" }
+  | { kind: "spaced"; batchSize?: number }
   | { kind: "queued" }
   | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
 
@@ -100,12 +103,21 @@ export function GuestPractice({
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
-  const [focus, setFocus] = useState("mixed");
+  const [initialObjectiveId, setInitialObjectiveId] = useState<string | undefined>(undefined);
+  const [drillBankQuestions, setDrillBankQuestions] = useState<Question[] | undefined>(undefined);
+  const [drillPoolLoading, setDrillPoolLoading] = useState(false);
+  const [drillProgress, setDrillProgress] = useState<Map<string, DrillQuestionProgress>>(() => new Map());
   useEffect(() => {
     markLocalGuestDataPresent();
   }, []);
 
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const id = new URLSearchParams(window.location.search).get("objective");
+      if (id && objectives.some((o) => o.id === id)) setInitialObjectiveId(id);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, deskIntent, navigate } = useReviewNavigation();
   const [section, setSection] = useState<Section>(() =>
@@ -213,11 +225,12 @@ export function GuestPractice({
     if (selectedId) return;
     let active = true;
     const refresh = () => {
-      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, coverage, staleCount }) => {
+      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, drillProgress: nextDrillProgress, coverage, staleCount }) => {
         if (!active) return;
         setHistory(attempts);
         setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > Date.now())));
         setReviewItems(review);
+        setDrillProgress(nextDrillProgress);
         setStaleReviewCount(staleCount);
         setCoverage(coverage);
         setError((current) => current?.retry.kind === "dashboard" ? undefined : current);
@@ -266,32 +279,118 @@ export function GuestPractice({
     } finally { setBusy(false); }
   }, [busy, course, openAttempt]);
 
-  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>, retry: RetryAction) => {
+  useEffect(() => {
+    if (section !== "drills" || !hasCatalogDrills || drillBankQuestions !== undefined) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setDrillPoolLoading(true);
+      void fetch(courseApi(course) + "/guest-bank?pool=drills", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      })
+        .then(readData<{ questions: Question[] }>)
+        .then(({ questions }) => {
+          if (active) setDrillBankQuestions(questions);
+        })
+        .catch(() => {
+          // Allow launching drills even if live counts fail to preload.
+        })
+        .finally(() => {
+          if (active) setDrillPoolLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [course, drillBankQuestions, hasCatalogDrills, section]);
+
+  const drillItems = useMemo(
+    () =>
+      drillBankQuestions
+        ? guestDrillPoolItems(drillBankQuestions, reviewItems, drillProgress)
+        : undefined,
+    [drillBankQuestions, drillProgress, reviewItems],
+  );
+
+  const makeDrill = async (
+    title: string,
+    drillType: "catalog" | "calculation",
+    loadQuestions: () => Question[] | Promise<Question[]>,
+    retry: RetryAction,
+    options?: { mode?: "exam" | "study"; minutes?: number },
+  ) => {
     if (busy) return;
     setBusy(true); setError(undefined);
     try {
       const questions = await loadQuestions();
-      if (!questions.length) throw new Error("No questions are available for this topic.");
-      const item = await startGuestDrill(course, title, questions, drillType);
+      if (!questions.length) throw new Error("No questions are available for this selection.");
+      const item = await startGuestDrill(course, title, questions, drillType, options);
       setError(undefined);
       openAttempt(item.id);
     } catch (cause) {
       setError({ message: "Could not start this drill. Try again. " + messageFrom(cause), retry });
     } finally { setBusy(false); }
   };
-  const startQuickDrill = (topic: string) => {
-    const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
-    void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
-      });
-      const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
-    }, { kind: "quick-drill", topic });
+  const startQuickDrill = (configOrObjective: string | QuickDrillLaunchConfig) => {
+    const config: QuickDrillLaunchConfig =
+      typeof configOrObjective === "string"
+        ? {
+            pool: "all",
+            topics: [],
+            objectiveId: configOrObjective === "mixed" ? undefined : configOrObjective,
+            count: 10,
+            mode: "study",
+          }
+        : configOrObjective;
+    const poolLabels: Record<DrillPool, string> = {
+      all: "Quick drill",
+      unused: "Unused drill",
+      incorrect: "Incorrect drill",
+      flagged: "Flagged drill",
+    };
+    const scopeTitle = config.objectiveId
+      ? (objectives.find((o) => o.id === config.objectiveId)?.title ?? config.objectiveId)
+      : config.topics.length === 1
+        ? config.topics[0]
+        : config.topics.length > 1
+          ? `${config.topics.length} topics`
+          : "Mixed practice";
+    const title = `${poolLabels[config.pool]} · ${scopeTitle}`;
+    void makeDrill(
+      title,
+      "catalog",
+      async () => {
+        const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
+          cache: "no-store", signal: AbortSignal.timeout(15000),
+        });
+        const { questions } = await readData<{ questions: Question[] }>(response);
+        return selectGuestDrillQuestions(
+          {},
+          questions,
+          objectives,
+          config.objectiveId ?? "mixed",
+          reviewItems,
+          {
+            pool: config.pool,
+            topics: config.objectiveId ? undefined : config.topics,
+            count: config.count,
+            progress: drillProgress,
+          },
+        );
+      },
+      { kind: "quick-drill", config },
+      {
+        mode: config.mode,
+        ...(config.mode === "exam" && config.minutes ? { minutes: config.minutes } : {}),
+      },
+    );
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", async () => {
+        if (import.meta.env.SSR) return [];
         const { calculationDrill } = await import("@/lib/finals/calculation-templates");
         return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
       },
@@ -342,7 +441,6 @@ export function GuestPractice({
   const dueItems = reviewItems
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
-  const dueBatch = dueItems.slice(0, 5);
   const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, unsure, dueAt }) => ({
@@ -357,17 +455,18 @@ export function GuestPractice({
     [reviewItems],
   );
 
-  const startSpacedReview = async () => {
+  const startSpacedReview = async (batchSize: number = DEFAULT_REVIEW_BATCH_SIZE) => {
     if (busy || !dueItems.length) return;
     setBusy(true);
     setError(undefined);
     try {
-      const sources = dueBatch.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      const limit = clampReviewBatchSize(batchSize);
+      const sources = dueItems.slice(0, limit).map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
       const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
       setError(undefined);
       openAttempt(item.id);
     } catch (cause) {
-      setError({ message: messageFrom(cause), retry: { kind: "spaced" } });
+      setError({ message: messageFrom(cause), retry: { kind: "spaced", batchSize } });
     } finally {
       setBusy(false);
     }
@@ -423,9 +522,9 @@ export function GuestPractice({
     if (retry.kind === "dashboard") refreshDashboard();
     else if (retry.kind === "exam") void openExam();
     else if (retry.kind === "ai") void launchAIExam(retry.title, retry.questions, retry.settings, retry.guestAIId);
-    else if (retry.kind === "quick-drill") startQuickDrill(retry.topic);
+    else if (retry.kind === "quick-drill") startQuickDrill(retry.config);
     else if (retry.kind === "calculation-drill") startCalculationDrill();
-    else if (retry.kind === "spaced") void startSpacedReview();
+    else if (retry.kind === "spaced") void startSpacedReview(retry.batchSize);
     else if (retry.kind === "queued") void startQueuedReview();
     else {
       const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
@@ -475,17 +574,27 @@ export function GuestPractice({
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
-      reportQuestion: async ({ qid, category }) => {
+      reportQuestion: async ({ qid, category, note }) => {
         const source = await guestQuestionReportSource(course, selectedId, qid);
         if (!source) throw new Error("This saved question is no longer available in this browser.");
+        const trimmedNote = note?.trim();
         return readData<{ id: string; status: string; detail: string | null }>(await fetch(courseApi(course) + "/guest-ai", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "report-question", category, attemptId: selectedId, source }),
+          body: JSON.stringify({
+            action: "report-question",
+            category,
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+            attemptId: selectedId,
+            source,
+          }),
           cache: "no-store",
         }));
       },
     };
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
+
+  const expired = useMemo(() => latestExpiredGuestAttempt(history), [history]);
+  const staleExpired = useMemo(() => latestStaleExpiredGuestAttempt(history, reviewClock), [history, reviewClock]);
 
   if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
     formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} guestTransport={transport} />;
@@ -539,6 +648,29 @@ export function GuestPractice({
         </span>
       </Notice>
     )}
+    {section !== "review" && staleExpired && (
+      <Notice>
+        <span className="notice-layout">
+          <span>
+            Time ended for {staleExpired.title}. Finalizing your results awaits answer key verification.
+          </span>
+          <span className="notice-actions">
+            <button
+              className="inline-action"
+              type="button"
+              disabled={loadingHistory}
+              onClick={premadeUnavailable ? () => location.reload() : refreshDashboard}
+            >
+              {loadingHistory ? "Retrying…" : "Try again"}
+            </button>
+          </span>
+        </span>
+      </Notice>
+    )}
+    {section !== "review" && expired && <div className="resume">
+      <div><strong>Time ended</strong><p>{expired.title}</p></div>
+      <button className="button secondary" type="button" onClick={() => viewGuestResult(expired.id)}>View results</button>
+    </div>}
     {section !== "review" && unfinished && <div className="resume">
       <div><strong>{unfinished.title}</strong><p>{unfinished.answered} of {unfinished.total} answered</p></div>
       <button className="button secondary" type="button" onClick={() => openAttempt(unfinished.id)}>Resume</button>
@@ -597,12 +729,14 @@ export function GuestPractice({
         hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
         calculationTopics={calculationTopics}
-        focus={focus}
-        onFocusChange={setFocus}
+        drillItems={drillItems}
+        drillPoolLoading={drillPoolLoading}
+        initialObjectiveId={initialObjectiveId}
+        onClearInitialObjective={() => setInitialObjectiveId(undefined)}
         calculationFocus={calculationFocus}
         onCalculationFocusChange={setCalculationFocus}
         busy={busy}
-        onStartQuickDrill={() => startQuickDrill(focus)}
+        onStartQuickDrill={startQuickDrill}
         onStartCalculationDrill={startCalculationDrill}
       />
     )}
@@ -626,7 +760,7 @@ export function GuestPractice({
         busy={busy}
         flagDisabled={loadingHistory || Boolean(flaggingId)}
         onStartQueuedReview={() => void startQueuedReview()}
-        onStartSpacedReview={() => void startSpacedReview()}
+        onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
         onToggleFlag={(row) => {
           const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
           if (match) void toggleGuestFlag(match);
@@ -667,7 +801,18 @@ export function GuestPractice({
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
         <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} initialSection={deskIntent} />
+        <StudyDesk
+          course={course}
+          coverage={objectiveCoverage}
+          misses={reviewSignals}
+          study={study}
+          hasDrills={hasDrills}
+          customOnly={customOnly}
+          initialSection={deskIntent}
+          dueQuestionCount={dueItems.length}
+          spacedReviewBusy={busy}
+          onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
+        />
       </>)}
       <div>
         {reviewSection === "objectives" && (
@@ -702,7 +847,10 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => {
+          const needsRetry = Boolean(entry.needsRefresh && (entry.submittedAt || (entry.deadline !== null && reviewClock > 0 && entry.deadline <= reviewClock)));
+          return <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{needsRetry ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>;
+        }} />}
       </div>
     </>}
   </div>;
