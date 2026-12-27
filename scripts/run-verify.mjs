@@ -385,6 +385,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-ai-observer.ts"],
   },
   {
+    name: "verify:lazy-ai-builders",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lazy-ai-builders.ts"],
+  },
+  {
     name: "verify:finals",
     phase: "Phase 1 (offline)",
     bin: "tsx",
