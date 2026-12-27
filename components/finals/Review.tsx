@@ -101,13 +101,22 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     return () => window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
   }, [course]);
 
+  const importPollCount = useRef(0);
   useEffect(() => {
-    if (!review?.importingHistory || reviewLoading || reviewError) return;
-    const timer = window.setTimeout(() => setReviewRetry((count) => count + 1), 600);
+    if (!review?.importingHistory || reviewLoading || reviewError) {
+      if (!review?.importingHistory) importPollCount.current = 0;
+      return;
+    }
+    if (importPollCount.current >= 30) return;
+    const timer = window.setTimeout(() => {
+      importPollCount.current += 1;
+      setReviewRetry((count) => count + 1);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [review, reviewError, reviewLoading]);
 
   function refreshReview() {
+    importPollCount.current = 0;
     setReviewError("");
     setReviewLoading(true);
     setReviewRetry((count) => count + 1);

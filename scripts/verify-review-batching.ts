@@ -112,10 +112,11 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
+      export { syncReviewHistory } from "./lib/finals/review-state";
       export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
-      export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
+      export { runWithSubrequestBudget, subrequestCount, trackSubrequest, SUBREQUEST_TARGET } from "./lib/subrequest-budget";
       export { GET as finalsGET, POST as finalsPOST } from "./app/api/finals/[course]/route";
     `,
     resolveDir: root,
@@ -189,8 +190,21 @@ type BundleApi = {
   questionBankIndex: (data: CourseData) => ReadonlyMap<string, Question>;
   resolveQuestions: (data: CourseData, ids: string[]) => Question[];
   readySets: (scope: { user: string; course: string }, ids: string[]) => Promise<Map<string, Question[]>>;
+  listAttempts: (scope: { user: string; course: string; data: CourseData }, offset?: number) => Promise<{
+    attempts: { id: string; score: number | null; submittedAt: number | null }[];
+    more: boolean;
+  }>;
+  finalizeExpired: (scope: { user: string; course: string; data: CourseData }) => Promise<void>;
+  syncReviewHistory: (
+    scope: { user: string; course: string },
+    loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
+    preloaded?: { pending: unknown[]; legacy: unknown[] },
+    reserve?: number,
+  ) => Promise<{ more: boolean; deferred: boolean; deferredReason?: "budget" | "conflict"; progress: boolean }>;
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
+  trackSubrequest: (count?: number) => void;
+  SUBREQUEST_TARGET: number;
   finalsGET: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
   finalsPOST: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
 };
@@ -692,7 +706,301 @@ try {
   assert.ok(!tutorContextSrc.includes('view: "review"'), "tutorContext.ts must not request view=review");
 
   // =========================================================================
-  // 9. Scale regression & CPU benchmark: 200 submitted attempts + 200 review entries
+  // 9. listAttempts with 23 affected custom-exam attempts + 1 expired attempt (<= 10 subrequests)
+  // =========================================================================
+  const listUser = "user-list-custom";
+  const correctedQ = { ...v1[0], id: "custom-list-q0" };
+  const correctedChoice = wrongChoice(correctedQ);
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, prior, revision, proofs, created_at)
+     VALUES ($1,$2,$3,$4,'original','{}',$5,'[]',$6)`,
+    [
+      crypto.randomUUID(),
+      course,
+      listUser,
+      correctedQ.id,
+      JSON.stringify({ answer: correctedChoice, rationale: "Corrected key", sources: correctedQ.sources }),
+      now,
+    ],
+  );
+  const affectedAttemptIds: string[] = [];
+  for (let i = 0; i < 23; i++) {
+    const cid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    affectedAttemptIds.push(aid);
+    await pg.query(
+      `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+       VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+      [cid, listUser, course, `Custom List ${i}`, JSON.stringify({ questions: [correctedQ], settings: { mode: "study" } }), now - i],
+    );
+    await seedAttempt({
+      id: aid,
+      user: listUser,
+      customExamId: cid,
+      title: `Custom List ${i}`,
+      questions: [correctedQ],
+      answers: { [correctedQ.id]: correctedChoice },
+      submittedAt: now - 10_000 - i * 1000,
+      reviewSynced: 1,
+    });
+  }
+  const expiredCustomId = crypto.randomUUID();
+  const expiredListAttemptId = crypto.randomUUID();
+  await pg.query(
+    `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+     VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+    [expiredCustomId, listUser, course, "Expired Custom", JSON.stringify({ questions: [correctedQ], settings: { mode: "exam", minutes: 5 } }), now],
+  );
+  await seedAttempt({
+    id: expiredListAttemptId,
+    user: listUser,
+    customExamId: expiredCustomId,
+    title: "Expired Custom",
+    questions: [correctedQ],
+    answers: { [correctedQ.id]: correctedChoice },
+    submittedAt: null,
+    deadline: now - 10_000,
+    reviewSynced: 0,
+  });
+
+  authState.userId = listUser;
+  const listRun = await measure(async () => {
+    const res = await api.finalsGET(
+      new Request(`http://localhost/api/finals/${course}?view=attempts`),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as { attempts: { id: string; score: number | null; submittedAt: number | null }[]; more: boolean };
+  });
+  assert.ok(
+    listRun.subrequests <= 10,
+    `Expected listAttempts (23 affected custom exams + 1 expired) <= 10 subrequests, got ${listRun.subrequests}`,
+  );
+  assert.ok(listRun.subrequests < api.SUBREQUEST_TARGET, `listAttempts must stay below SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET})`);
+  assert.equal(listRun.result.attempts.length, 24);
+  for (const attempt of listRun.result.attempts) {
+    assert.equal(attempt.score, 1, `Attempt ${attempt.id} should be reconciled/finalized to score 1`);
+    assert.ok(attempt.submittedAt !== null, `Attempt ${attempt.id} should be submitted`);
+  }
+
+  // =========================================================================
+  // 10. finalizeExpired with 10 expired custom-exam attempts (<= 4 subrequests)
+  // =========================================================================
+  const expBatchUser = "user-expired-batch";
+  const expBatchIds: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const cid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    expBatchIds.push(aid);
+    const q = { ...v1[i % v1.length], id: `exp-custom-q-${i}` };
+    await pg.query(
+      `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+       VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+      [cid, expBatchUser, course, `Expired Custom ${i}`, JSON.stringify({ questions: [q], settings: { mode: "exam", minutes: 5 } }), now - i],
+    );
+    await seedAttempt({
+      id: aid,
+      user: expBatchUser,
+      customExamId: cid,
+      title: `Expired Custom ${i}`,
+      questions: [q],
+      answers: { [q.id]: wrongChoice(q) },
+      submittedAt: null,
+      deadline: now - 10_000 - i * 1000,
+      reviewSynced: 0,
+    });
+  }
+  const expBatchRun = await measure(() =>
+    api.finalizeExpired({ user: expBatchUser, course, data: fullCourseData }),
+  );
+  assert.ok(
+    expBatchRun.subrequests <= 4,
+    `Expected finalizeExpired (10 expired custom exams) <= 4 subrequests, got ${expBatchRun.subrequests}`,
+  );
+  const expRowsAfter = await pg.query<{ id: string; submitted_at: string | null; review_synced: number }>(
+    "SELECT id, submitted_at, review_synced FROM study.finals_attempts WHERE user_id=$1",
+    [expBatchUser],
+  );
+  assert.equal(expRowsAfter.rows.length, 10);
+  for (const row of expRowsAfter.rows) {
+    assert.ok(row.submitted_at !== null, `Expired attempt ${row.id} should be finalized`);
+    assert.equal(Number(row.review_synced), 1, `Expired attempt ${row.id} should have review_synced=1`);
+  }
+
+  // =========================================================================
+  // 11. syncReviewHistory reads existing review state in 1 subrequest across >100 questions
+  // =========================================================================
+  const wideSyncUser = "user-wide-sync";
+  const wideQuestionCount = 128; // 16 attempts x 8 unique questions each (> 50-question old chunk size)
+  const wideQuestionMap = new Map<string, Question>();
+  for (let a = 0; a < 16; a++) {
+    const qs: Question[] = [];
+    const ans: Record<string, string> = {};
+    for (let j = 0; j < 8; j++) {
+      const idx = a * 8 + j;
+      const q = { ...v1[idx % v1.length], id: `wide-q-${idx}` };
+      wideQuestionMap.set(q.id, q);
+      qs.push(q);
+      ans[q.id] = wrongChoice(q);
+    }
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: wideSyncUser,
+      title: `Wide Sync ${a}`,
+      questions: qs,
+      answers: ans,
+      submittedAt: now - 20 * day + a * 1000,
+      reviewSynced: 2,
+      snapshot: true,
+    });
+  }
+  assert.equal(wideQuestionMap.size, wideQuestionCount);
+  const wideSyncRun = await measure(() =>
+    api.syncReviewHistory(
+      { user: wideSyncUser, course },
+      async (row) => (JSON.parse(row.state) as { snapshot: Question[] }).snapshot,
+    ),
+  );
+  assert.equal(wideSyncRun.result.more, false, "All 16 attempts fit in one page");
+  assert.equal(wideSyncRun.result.deferred, false, "Wide sync completes without budget deferral");
+  assert.equal(wideSyncRun.result.progress, true, "Wide sync writes review state for imported attempts");
+  const reviewLookupQueries = wideSyncRun.allQueries.filter((q) =>
+    q.includes("SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state"),
+  );
+  assert.equal(
+    reviewLookupQueries.length,
+    1,
+    `syncReviewHistory must read existing review state in 1 query for 128 questions, ran ${reviewLookupQueries.length}`,
+  );
+  assert.ok(
+    reviewLookupQueries[0].includes("jsonb_array_elements_text"),
+    "syncReviewHistory review-state lookup must use jsonb_array_elements_text",
+  );
+
+  // =========================================================================
+  // 12. Subrequest budget guard stops rebuild/scan cleanly without a no-progress polling loop
+  // =========================================================================
+  const budgetUser = "user-budget-guard";
+  const rebuildQ = { ...v1[0], id: "budget-rebuild-q0" };
+  const newerSyncedId = crypto.randomUUID();
+  const olderPendingId = crypto.randomUUID();
+  // Seed 65 synced filler attempts so scanMatchingAttempts requires 2 pages (LIMIT 50)
+  for (let i = 0; i < 65; i++) {
+    const fq = { ...v1[1], id: `budget-filler-${i}` };
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: budgetUser,
+      title: `Filler ${i}`,
+      questions: [fq],
+      answers: { [fq.id]: fq.answer! },
+      submittedAt: now - 15 * day + i * 1000,
+      reviewSynced: 1,
+      snapshot: true,
+    });
+  }
+  // Newer synced attempt for rebuildQ (so review state has last_submission_at > olderPending)
+  await seedAttempt({
+    id: newerSyncedId,
+    user: budgetUser,
+    title: "Newer synced",
+    questions: [rebuildQ],
+    answers: { [rebuildQ.id]: rebuildQ.answer! },
+    submittedAt: now - 2 * day,
+    reviewSynced: 1,
+    snapshot: true,
+  });
+  await seedReviewState({
+    user: budgetUser,
+    questionId: rebuildQ.id,
+    attemptId: newerSyncedId,
+    missed: 0,
+    flagged: 0,
+    dueAt: null,
+    lastSubmissionAt: now - 2 * day,
+  });
+  // Older unsynced attempt for rebuildQ triggers rebuildAffectedReviewState -> scanMatchingAttempts
+  await seedAttempt({
+    id: olderPendingId,
+    user: budgetUser,
+    title: "Older pending",
+    questions: [rebuildQ],
+    answers: { [rebuildQ.id]: wrongChoice(rebuildQ) },
+    submittedAt: now - 20 * day,
+    reviewSynced: 2,
+    snapshot: true,
+  });
+
+  // Pre-spend budget so remainingSubrequests(reserve) hits 0 during scanMatchingAttempts
+  authState.userId = budgetUser;
+  const budgetExhaustedReview = await measure(async () => {
+    api.trackSubrequest(api.SUBREQUEST_TARGET - 9); // leaves 9 before SUBREQUEST_TARGET (48)
+    const res = await api.finalsGET(
+      new Request(`http://localhost/api/finals/${course}?view=review`),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as { importingHistory: boolean; hasSubmissions: boolean };
+  });
+  assert.equal(
+    budgetExhaustedReview.result.importingHistory,
+    false,
+    "Exhausted budget with zero progress must not return importingHistory=true",
+  );
+  assert.ok(
+    budgetExhaustedReview.subrequests <= api.SUBREQUEST_TARGET,
+    `GET ?view=review with exhausted budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetExhaustedReview.subrequests}`,
+  );
+
+  // Verify POST action=start (focus=review) refuses to create an incomplete drill when sync defers.
+  const budgetStartId = crypto.randomUUID();
+  const budgetStartRun = await measure(async () => {
+    api.trackSubrequest(api.SUBREQUEST_TARGET - 10);
+    const res = await api.finalsPOST(
+      new Request(`http://localhost/api/finals/${course}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost",
+          "Sec-Fetch-Site": "same-origin",
+        },
+        body: JSON.stringify({ action: "start", id: budgetStartId, mode: "study", focus: "review" }),
+      }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 503, "Deferred review history must return a resumable 503");
+    const body = (await res.json()) as { error?: string };
+    assert.match(body.error ?? "", /review queue|history/i, "Resumable deferral error explains the review queue is still importing");
+    return res.status;
+  });
+  assert.ok(
+    budgetStartRun.subrequests <= api.SUBREQUEST_TARGET,
+    `POST action=start with tight budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetStartRun.subrequests}`,
+  );
+  const skippedAttempt = await pg.query<{ id: string }>(
+    "SELECT id FROM study.finals_attempts WHERE id=$1",
+    [budgetStartId],
+  );
+  assert.equal(skippedAttempt.rows.length, 0, "Deferred review history must not create an incomplete review drill");
+
+  // Now run reviewQueue with full fresh budget — rebuild finishes cleanly and importingHistory becomes false
+  const budgetRecoveredReview = await measure(() =>
+    api.reviewQueue({ user: budgetUser, course, data: fullCourseData }),
+  );
+  assert.equal(budgetRecoveredReview.result.importingHistory, false, "Next load finishes remaining rebuild cleanly");
+  assert.ok(
+    budgetRecoveredReview.subrequests < api.SUBREQUEST_TARGET,
+    `Full rebuild reviewQueue must stay < SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetRecoveredReview.subrequests}`,
+  );
+  const rebuiltRow = await pg.query<{ streak: string; missed: string }>(
+    "SELECT streak, missed FROM study.finals_review_state WHERE user_id=$1 AND question_id=$2",
+    [budgetUser, rebuildQ.id],
+  );
+  assert.equal(Number(rebuiltRow.rows[0]?.missed), 0);
+  assert.equal(Number(rebuiltRow.rows[0]?.streak), 1, "Rebuilt review state reflects older miss -> newer correct");
+
+  // =========================================================================
+  // 13. Scale regression & CPU benchmark: 200 submitted attempts + 200 review entries
   // =========================================================================
   const scaleUser = "user-scale-200";
   const examVersions = Object.keys(fullCourseData.exams);
@@ -875,6 +1183,9 @@ try {
   console.log(`  objectiveCoverage:     ${cov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
+  console.log(`  listAttempts (23+1):   ${listRun.subrequests} RPCs (baseline: 52, target: <= 10)`);
+  console.log(`  finalizeExpired (10):  ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
+  console.log(`  syncReview (128 qs):   ${reviewLookupQueries.length} lookup RPC (baseline: 3 sequential, target: 1)`);
   console.log("200-attempt / 200-review-entry scale benchmark (pharmacy-practice-iii, 700-question bank):");
   console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);
   console.log(`  end-to-end PGlite reviewQueue:       ${rqElapsedMs.toFixed(2)}ms (${rqScale.subrequests} RPCs)`);
