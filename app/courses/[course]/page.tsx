@@ -246,7 +246,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const focusContext = {
     label: catalog.title,
     href: get("section") === "history" || get("section") === "queue"
-      ? path + "?view=review&section=" + get("section") + (["missed", "flagged"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
+      ? path + "?view=review&section=" + get("section") + (["missed", "flagged", "due"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
       : path + "?view=practice",
   };
 
