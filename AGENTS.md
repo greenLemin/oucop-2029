@@ -72,6 +72,16 @@ npx wrangler deploy --dry-run
 
 `npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
 
+## Dependency Audit (`.github/workflows/dependency-audit.yml`)
+
+Run the high-severity dependency audit locally whenever updating `package.json` or `package-lock.json`:
+
+```sh
+npm run verify:audit
+```
+
+`npm run verify:audit` executes `npm audit --audit-level=high` (covering all dependencies, including `devDependencies` bundled into the Worker). `.github/workflows/dependency-audit.yml` runs the same command on pull requests touching `package.json` or `package-lock.json`, pushes to `main`, and a weekly schedule using the Node version from `.nvmrc`.
+
 ## Supabase Migration Verification & Rules
 
 - **Static migration validation (no Docker required):**
