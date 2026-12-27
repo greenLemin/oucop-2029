@@ -70,15 +70,15 @@ sqlite.exec(`
     updated_at INTEGER NOT NULL,
     quota_tier TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN owner_id LIKE 'tutor:%:account:%' THEN 'tutor-account'
-        WHEN owner_id LIKE 'tutor:%:guest:%' THEN 'guest'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
         ELSE 'private-chat'
       END
     ) STORED NOT NULL,
     quota_account TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN owner_id LIKE 'tutor:%:account:%'
-          THEN substr(owner_id, instr(owner_id, ':account:') + 9)
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
         ELSE owner_id
       END
     ) STORED NOT NULL
@@ -126,15 +126,15 @@ sqlite.exec(`
     created_at INTEGER NOT NULL,
     quota_tier TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN user_id LIKE 'tutor:%:account:%' THEN 'tutor-account'
-        WHEN user_id LIKE 'tutor:%:guest:%' THEN 'guest'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
         ELSE 'private-chat'
       END
     ) STORED NOT NULL,
     quota_account TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN user_id LIKE 'tutor:%:account:%'
-          THEN substr(user_id, instr(user_id, ':account:') + 9)
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(user_id, instr(substr(user_id, 7), ':') + 15)
         ELSE user_id
       END
     ) STORED NOT NULL
