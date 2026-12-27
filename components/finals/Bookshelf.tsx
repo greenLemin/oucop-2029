@@ -69,7 +69,7 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const accessible = list ? label : `${visible}, study tools for ${book.title}`;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      title={label} aria-expanded={open}>
+      aria-controls={id} title={label} aria-expanded={open}>
       <span aria-hidden="true">{visible}</span>
       <span className="sr-only">{accessible}</span>
       <Ellipsis size={20} aria-hidden />

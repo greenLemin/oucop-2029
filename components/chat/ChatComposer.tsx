@@ -411,6 +411,7 @@ export function ChatComposer(props: Props) {
                 type="button"
                 className={"chat-context-ring " + ringTone}
                 popoverTarget={ringPopoverId}
+                aria-controls={ringPopoverId}
                 aria-expanded={ringPopoverOpen}
                 aria-label={`Memory used: ${Math.round(clampedPct)}%`}
                 title={`Memory: ${Math.round(clampedPct)}% used`}
