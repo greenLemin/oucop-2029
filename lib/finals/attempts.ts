@@ -13,7 +13,7 @@ import type { ActiveCorrection, Corrections } from "./question-grading";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listAllReviewStateStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
   reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
-import type { DrillReviewStateRow, PendingAttempt, ReviewStateRow } from "./review-state";
+import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
 import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
@@ -33,7 +33,6 @@ type AttemptRow = {
   revision: number;
   state: string;
 };
-type ReviewFilter = "all" | "missed" | "flagged" | "due" | "unsure";
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
@@ -1072,32 +1071,45 @@ class ReviewLoader {
 
 async function loadReviewContext(
   scope: Scope,
-  options: { prehydrateBank?: boolean; existingAttemptId?: string } = {},
+  options: { prehydrateBank?: boolean; existingAttemptId?: string; includeSubmittedAttempts?: boolean } = {},
 ) {
+  const includeSubmittedAttempts = options.includeSubmittedAttempts ?? false;
   const courseDataPromise = options.prehydrateBank
     ? hydrateCourseData(scope.course, scope.data)
     : undefined;
-  const statements = [
-    expiredAttemptsStatement(scope),
-    submittedAttemptsStatement(scope),
-    questionCorrectionsStatement(scope),
-    pendingReviewAttemptsStatement(scope),
-    legacyReviewAttemptsStatement(scope),
-    correctedReviewCandidatesStatement(scope),
-    ...(options.existingAttemptId ? [findAttemptStatement(scope, options.existingAttemptId)] : []),
-  ];
+  const statements = [expiredAttemptsStatement(scope)];
+  let submittedIndex = -1;
+  if (includeSubmittedAttempts) {
+    submittedIndex = statements.length;
+    statements.push(submittedAttemptsStatement(scope));
+  }
+  const correctionsIndex = statements.length;
+  statements.push(questionCorrectionsStatement(scope));
+  const pendingIndex = statements.length;
+  statements.push(pendingReviewAttemptsStatement(scope));
+  const legacyIndex = statements.length;
+  statements.push(legacyReviewAttemptsStatement(scope));
+  const correctedIndex = statements.length;
+  statements.push(correctedReviewCandidatesStatement(scope));
+  let existingIndex = -1;
+  if (options.existingAttemptId) {
+    existingIndex = statements.length;
+    statements.push(findAttemptStatement(scope, options.existingAttemptId));
+  }
   const [initialResults] = await Promise.all([
     db().batch(statements),
     courseDataPromise ?? Promise.resolve(undefined),
   ]);
   const expiredRows = initialResults[0].results as unknown as AttemptRow[];
-  let submittedRows = initialResults[1].results as unknown as AttemptRow[];
-  const corrections = correctionsMap(initialResults[2].results as unknown as ActiveCorrection[]);
-  let pending = initialResults[3].results as unknown as PendingAttempt[];
-  let legacy = initialResults[4].results as unknown as PendingAttempt[];
-  let correctedCandidates = initialResults[5].results as unknown as ReviewStateRow[];
-  const existing = options.existingAttemptId
-    ? ((initialResults[6]?.results[0] as unknown as AttemptRow | undefined) ?? null)
+  let submittedRows = submittedIndex >= 0
+    ? (initialResults[submittedIndex].results as unknown as AttemptRow[])
+    : [];
+  const corrections = correctionsMap(initialResults[correctionsIndex].results as unknown as ActiveCorrection[]);
+  let pending = initialResults[pendingIndex].results as unknown as PendingAttempt[];
+  let legacy = initialResults[legacyIndex].results as unknown as PendingAttempt[];
+  let correctedCandidates = initialResults[correctedIndex].results as unknown as ReviewStateRow[];
+  const existing = existingIndex >= 0
+    ? ((initialResults[existingIndex]?.results[0] as unknown as AttemptRow | undefined) ?? null)
     : null;
 
   const loader = new ReviewLoader(scope, corrections, courseDataPromise);
@@ -1113,19 +1125,29 @@ async function loadReviewContext(
       hydratedData: loader.hydratedData,
       customExams: loader.customExams,
     });
-    const [refreshedSubmitted, refreshedPending, refreshedLegacy, refreshedCorrected] = await db().batch([
-      submittedAttemptsStatement(scope),
-      pendingReviewAttemptsStatement(scope),
-      legacyReviewAttemptsStatement(scope),
-      correctedReviewCandidatesStatement(scope),
-    ]);
-    submittedRows = refreshedSubmitted.results as unknown as AttemptRow[];
-    pending = refreshedPending.results as unknown as PendingAttempt[];
-    legacy = refreshedLegacy.results as unknown as PendingAttempt[];
-    correctedCandidates = refreshedCorrected.results as unknown as ReviewStateRow[];
+    const refreshStatements = [];
+    let refreshSubmittedIndex = -1;
+    if (includeSubmittedAttempts) {
+      refreshSubmittedIndex = refreshStatements.length;
+      refreshStatements.push(submittedAttemptsStatement(scope));
+    }
+    const refreshPendingIndex = refreshStatements.length;
+    refreshStatements.push(pendingReviewAttemptsStatement(scope));
+    const refreshLegacyIndex = refreshStatements.length;
+    refreshStatements.push(legacyReviewAttemptsStatement(scope));
+    const refreshCorrectedIndex = refreshStatements.length;
+    refreshStatements.push(correctedReviewCandidatesStatement(scope));
+
+    const refreshResults = await db().batch(refreshStatements);
+    submittedRows = refreshSubmittedIndex >= 0
+      ? (refreshResults[refreshSubmittedIndex].results as unknown as AttemptRow[])
+      : [];
+    pending = refreshResults[refreshPendingIndex].results as unknown as PendingAttempt[];
+    legacy = refreshResults[refreshLegacyIndex].results as unknown as PendingAttempt[];
+    correctedCandidates = refreshResults[refreshCorrectedIndex].results as unknown as ReviewStateRow[];
   }
 
-  loader.registerRawAttempts(submittedRows);
+  if (submittedRows.length) loader.registerRawAttempts(submittedRows);
   return { loader, existing: null, submittedRows, pending, legacy, correctedCandidates };
 }
 
@@ -1325,7 +1347,10 @@ export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: 
 }
 
 export async function reviewQueue(scope: Scope) {
-  const { loader, submittedRows, pending, legacy, correctedCandidates } = await loadReviewContext(scope, { prehydrateBank: true });
+  const { loader, submittedRows, pending, legacy, correctedCandidates } = await loadReviewContext(scope, {
+    prehydrateBank: true,
+    includeSubmittedAttempts: true,
+  });
   await loader.hydrateAttempts(submittedRows);
   const { records, submittedAttempts, hasSubmissions } = summarizeSubmittedRecords(submittedRows, loader);
   const history = await importReviewHistory(scope, loader, { pending, legacy });
@@ -1459,6 +1484,7 @@ export async function startAttempt(scope: Scope, input: Start) {
     const { loader, existing, pending, legacy, correctedCandidates } = await loadReviewContext(scope, {
       prehydrateBank: isReview,
       existingAttemptId: input.id,
+      includeSubmittedAttempts: false,
     });
     if (existing) {
       return view(existing, scope, {
@@ -1478,19 +1504,12 @@ export async function startAttempt(scope: Scope, input: Start) {
     }
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
+    const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, 5) : listReviewStateStatement(scope, now),
+      isDue ? listDueReviewStatement(scope, now, 5) : listReviewStateStatement(scope, now, filter, 15),
     ]);
-    const entries = reviewRows.results as unknown as ReviewStateRow[];
-    const filter = input.reviewFilter ?? "all";
-    const selected = entries.filter(({ flagged, missed, unsure, due_at }) =>
-      isDue ||
-      filter === "all" ||
-      (filter === "missed" && missed) ||
-      (filter === "flagged" && flagged) ||
-      (filter === "due" && due_at !== null && due_at <= now) ||
-      (filter === "unsure" && Boolean(unsure))).slice(0, isDue ? 5 : 15);
+    const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";
