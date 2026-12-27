@@ -1,0 +1,44 @@
+name: Branch Protection Audit
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-protection-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Intentionally excluded from required_status_checks: missing admin-read
+  # secrets on forks or PRs must never block normal pull request merges.
+  audit-ruleset:
+    name: Audit branch protection ruleset
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Verify offline workflow and AGENTS.md parity
+        run: node scripts/verify-branch-protection.mjs --offline
+
+      - name: Verify live GitHub ruleset 29886711
+        env:
+          BRANCH_PROTECTION_AUDIT_TOKEN: ${{ secrets.BRANCH_PROTECTION_AUDIT_TOKEN }}
+        run: |
+          if [ -z "${BRANCH_PROTECTION_AUDIT_TOKEN:-}" ]; then
+            echo "::warning::BRANCH_PROTECTION_AUDIT_TOKEN secret is not configured; skipping live GitHub ruleset 29886711 audit. Configure a fine-grained PAT or GitHub App token with 'Repository administration: Read' permission to enable live drift detection."
+            exit 0
+          fi
+          node scripts/verify-branch-protection.mjs

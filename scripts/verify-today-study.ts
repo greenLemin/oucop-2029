@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import {
+  buildTodayStudySummary,
+  daysBetweenIsoDates,
+  formatExamCountdownBadge,
+  isValidExamDate,
+  shortCourseTitle,
+  type TodayStudyCourse,
+} from "../lib/finals/today-study";
+import { readGuestStudySummary } from "../components/finals/useStudy";
+import type { StudyItem } from "../lib/finals/study-items";
+
+const courses: TodayStudyCourse[] = [
+  { id: "pharmacy-practice-iii", title: "Pharmacy Practice III" },
+  { id: "pharmacokinetics", title: "Pharmacokinetics" },
+  { id: "pharmaceutical-biotechnology", title: "Pharmaceutical Biotechnology" },
+  { id: "pharmaceutical-care-i-health-module", title: "Pharmaceutical Care I - Health Module" },
+  { id: "principles-of-drug-action-ii", title: "Principles of Drug Action II" },
+];
+
+// 1. Date validation & calendar-day math
+assert.equal(isValidExamDate("2026-12-31"), true);
+assert.equal(isValidExamDate("2026-02-29"), false);
+assert.equal(isValidExamDate("not-a-date"), false);
+assert.equal(daysBetweenIsoDates("2026-12-31", "2026-12-27"), 4);
+assert.equal(daysBetweenIsoDates("2026-12-27", "2026-12-27"), 0);
+assert.equal(daysBetweenIsoDates("2026-12-25", "2026-12-27"), -2);
+assert.equal(formatExamCountdownBadge(4), "4d to exam");
+assert.equal(formatExamCountdownBadge(0), "Exam today");
+assert.equal(formatExamCountdownBadge(-1), null);
+assert.equal(formatExamCountdownBadge(null), null);
+assert.equal(shortCourseTitle(courses[2]!), "Biotech");
+
+// 2. Upcoming exams + due reviews + due flashcards + minutes (matches approved mockup)
+{
+  const summary = buildTodayStudySummary(
+    courses,
+    {
+      pharmacokinetics: { due: 9, latestPercent: 84 },
+      "pharmacy-practice-iii": { due: 3, latestPercent: 90 },
+    },
+    {
+      pharmacokinetics: { examDate: "2026-12-31", minutes: 20, dueCards: 5 },
+      "pharmacy-practice-iii": { examDate: "2027-01-03", minutes: 30, dueCards: 3 },
+      "pharmaceutical-biotechnology": { examDate: "2027-01-07", minutes: 15, dueCards: 0 },
+      "pharmaceutical-care-i-health-module": { examDate: "2027-01-10", minutes: 10, dueCards: 0 },
+      "principles-of-drug-action-ii": { examDate: "2027-01-14", minutes: 10, dueCards: 0 },
+    },
+    "2026-12-27",
+  );
+  assert.equal(summary.mode, "upcoming");
+  assert.equal(summary.headline, "Pharmacokinetics exam in 4 days");
+  assert.equal(summary.subtitle, "12 due reviews · 8 due cards · 20 min plan");
+  assert.equal(summary.primaryCourseId, "pharmacokinetics");
+  assert.equal(summary.primaryHref, "/courses/pharmacokinetics?view=review");
+  assert.equal(summary.primaryLabel, "Start Pharmacokinetics review");
+  assert.equal(summary.shortcuts.length, 3, "At most 3 course exam shortcuts");
+  assert.deepEqual(
+    summary.shortcuts.map((s) => s.label),
+    ["Pharmacy Practice III · 7d", "Biotech · 11d", "Pharm Care I · 14d"],
+  );
+  assert.equal(summary.examDaysByCourse.pharmacokinetics, 4);
+  assert.equal(summary.examDaysByCourse["pharmacy-practice-iii"], 7);
+}
+
+// 3. Same exam date tie-breaks by total due count; primary with 0 due opens ?view=review&section=plan
+{
+  const summary = buildTodayStudySummary(
+    courses,
+    { "pharmacy-practice-iii": { due: 2, latestPercent: null } },
+    {
+      pharmacokinetics: { examDate: "2026-12-27", minutes: 20, dueCards: 0 },
+      "pharmacy-practice-iii": { examDate: "2026-12-27", minutes: 10, dueCards: 0 },
+    },
+    "2026-12-27",
+  );
+  assert.equal(summary.primaryCourseId, "pharmacy-practice-iii");
+  assert.equal(summary.headline, "Pharmacy Practice III exam is today");
+  assert.equal(summary.shortcuts[0]?.label, "Pharmacokinetics · Today");
+  assert.equal(summary.shortcuts[0]?.href, "/courses/pharmacokinetics?view=review&section=plan");
+
+  const zeroDueUpcoming = buildTodayStudySummary(
+    courses,
+    {},
+    { pharmacokinetics: { examDate: "2026-12-28", minutes: 30, dueCards: 0 } },
+    "2026-12-27",
+  );
+  assert.equal(zeroDueUpcoming.headline, "Pharmacokinetics exam in 1 day");
+  assert.equal(zeroDueUpcoming.primaryHref, "/courses/pharmacokinetics?view=review&section=plan");
+  assert.equal(zeroDueUpcoming.primaryLabel, "Open Pharmacokinetics study plan");
+}
+
+// 4. Past exam dates show calm prompt and never negative day counts
+{
+  const past = buildTodayStudySummary(
+    courses,
+    {},
+    { pharmacokinetics: { examDate: "2026-12-20", minutes: 20, dueCards: 0 } },
+    "2026-12-27",
+  );
+  assert.equal(past.mode, "past-exam");
+  assert.equal(past.headline, "Pharmacokinetics exam date has passed");
+  assert.match(past.subtitle, /Choose a new date/i);
+  assert.equal(past.primaryHref, "/courses/pharmacokinetics?view=review&section=plan");
+  assert.equal(past.shortcuts.length, 0);
+  assert.equal(formatExamCountdownBadge(past.examDaysByCourse.pharmacokinetics), null);
+}
+
+// 5. Due items without exam dates
+{
+  const dueOnly = buildTodayStudySummary(
+    courses,
+    { "pharmacy-practice-iii": { due: 4, latestPercent: 75 } },
+    { "pharmacy-practice-iii": { examDate: null, minutes: null, dueCards: 2 } },
+    "2026-12-27",
+  );
+  assert.equal(dueOnly.mode, "due-only");
+  assert.equal(dueOnly.headline, "6 items due for review");
+  assert.equal(dueOnly.subtitle, "4 due reviews · 2 due cards");
+  assert.equal(dueOnly.primaryHref, "/courses/pharmacy-practice-iii?view=review");
+}
+
+// 6. First-time student with no exam dates or due items
+{
+  const empty = buildTodayStudySummary(courses, {}, {}, "2026-12-27");
+  assert.equal(empty.mode, "empty");
+  assert.equal(empty.primaryHref, "/courses/pharmacy-practice-iii?view=review&section=plan");
+  assert.equal(empty.primaryLabel, "Open study plan");
+}
+
+// 7. readGuestStudySummary reads guest plans & due cards in one readonly IndexedDB transaction
+{
+  assert.deepEqual(await readGuestStudySummary(["pharmacokinetics"]), {}, "Returns empty when indexedDB is undefined");
+
+  const now = 1_700_000_000_000;
+  const rows: Array<{ key: string; owner: string; course: string; item: StudyItem; pending: boolean }> = [
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "study-plan"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "study-plan", kind: "plan", title: "Study plan", body: "", examDate: "2026-12-31", minutes: 20, updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "card-due"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "card-due", kind: "card", title: "Half-life", body: "0.693/k", dueAt: now - 1000, updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "card-no-due"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "card-no-due", kind: "card", title: "Vd", body: "Dose/C0", updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "card-future"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "card-future", kind: "card", title: "Future", body: "Later", dueAt: now + 60_000, updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "card-suspended"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "card-suspended", kind: "card", title: "Suspended", body: "Skip", suspended: true, updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["guest", "pharmacokinetics", "card-deleted"]),
+      owner: "guest",
+      course: "pharmacokinetics",
+      item: { id: "card-deleted", kind: "card", title: "", body: "", deleted: true, updatedAt: now },
+      pending: true,
+    },
+    {
+      key: JSON.stringify(["user-1", "pharmacokinetics", "study-plan"]),
+      owner: "user-1",
+      course: "pharmacokinetics",
+      item: { id: "study-plan", kind: "plan", title: "Other owner", body: "", examDate: "2026-12-28", minutes: 60, updatedAt: now },
+      pending: false,
+    },
+  ];
+
+  let transactionsOpened = 0;
+  let closed = false;
+  const fakeIndexedDb = {
+    open(name: string, version: number) {
+      assert.equal(name, "finals-study-v1");
+      assert.equal(version, 1);
+      const openReq: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        openReq.result = {
+          objectStoreNames: { contains: () => true },
+          transaction(storeName: string, mode: string) {
+            assert.equal(storeName, "items");
+            assert.equal(mode, "readonly");
+            transactionsOpened++;
+            const tx: Record<string, unknown> = {
+              objectStore() {
+                return {
+                  index(indexName: string) {
+                    assert.equal(indexName, "scope");
+                    return {
+                      getAll(scopeKey: [string, string]) {
+                        const req: Record<string, unknown> = {};
+                        queueMicrotask(() => {
+                          req.result = rows.filter(
+                            (r) => r.owner === scopeKey[0] && r.course === scopeKey[1],
+                          );
+                          if (typeof req.onsuccess === "function") req.onsuccess();
+                        });
+                        return req;
+                      },
+                    };
+                  },
+                };
+              },
+            };
+            setTimeout(() => {
+              if (typeof tx.oncomplete === "function") tx.oncomplete();
+            }, 0);
+            return tx;
+          },
+          close() {
+            closed = true;
+          },
+        };
+        if (typeof openReq.onsuccess === "function") openReq.onsuccess();
+      });
+      return openReq;
+    },
+  };
+
+  Object.defineProperty(globalThis, "indexedDB", {
+    value: fakeIndexedDb,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    const guestSummary = await readGuestStudySummary(
+      ["pharmacokinetics", "pharmacy-practice-iii"],
+      now,
+    );
+    assert.equal(transactionsOpened, 1, "readGuestStudySummary must use a single readonly transaction");
+    assert.equal(closed, true, "readGuestStudySummary must close IndexedDB connection");
+    assert.deepEqual(guestSummary, {
+      pharmacokinetics: { examDate: "2026-12-31", minutes: 20, dueCards: 2 },
+    });
+  } finally {
+    delete (globalThis as { indexedDB?: unknown }).indexedDB;
+  }
+}
+
+console.log("Today's Study verification passed.");

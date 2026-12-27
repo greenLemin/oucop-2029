@@ -1,15 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { findCourseSummary } from "@/lib/finals/course-meta";
 import { messageFrom, readData } from "./client";
 import type { QuestionView, Source, WrittenFieldResult } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
-  isAbortError,
   isPendingReportStatus,
-  nextPollDelayMs,
-  shouldStopPollingOnError,
+  startQuestionReportPolling,
 } from "./question-report-polling";
 import { Notice, SourceLinks } from "./Shared";
 
@@ -42,7 +40,6 @@ export function QuestionReportAdmin() {
   const [openReport, setOpenReport] = useState<{ id: string; detail: ReportDetail }>();
   const [rollbackId, setRollbackId] = useState<string | null>(null);
   const [pollEpoch, setPollEpoch] = useState(0);
-  const pollControllerRef = useRef<AbortController | null>(null);
 
   const hasPendingReports = Boolean(
     queue?.reports.some((report) => isPendingReportStatus(report.status)),
@@ -63,113 +60,24 @@ export function QuestionReportAdmin() {
   useEffect(() => {
     if (!hasPendingReports) return;
 
-    let cancelled = false;
-    let stopped = false;
-    let attempts = 0;
-    let timer: number | null = null;
-    let visibleElapsedMs = 0;
-    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
-    let effectController: AbortController | null = null;
-
-    function currentElapsedMs() {
-      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
-    }
-
-    function clearPendingTimer() {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    }
-
-    function scheduleNext() {
-      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
-        return;
-      }
-      const delay = nextPollDelayMs(attempts, currentElapsedMs());
-      if (delay === null) {
-        stopped = true;
-        return;
-      }
-      timer = window.setTimeout(() => {
-        timer = null;
-        void runPoll();
-      }, delay);
-    }
-
-    async function runPoll() {
-      if (cancelled || stopped || document.visibilityState === "hidden") return;
-      if (pollControllerRef.current) return;
-
-      const controller = new AbortController();
-      effectController = controller;
-      pollControllerRef.current = controller;
-      attempts += 1;
-
-      try {
+    return startQuestionReportPolling({
+      poll: async (signal) => {
         const next = await readData<{ autoPublish: boolean; reports: Report[] }>(
           await fetch("/api/finals-admin?view=question-reports", {
             cache: "no-store",
-            signal: controller.signal,
+            signal,
           }),
         );
-        if (cancelled) return;
+        if (signal.aborted) return "exit";
         setQueue(next);
-        if (!next.reports.some((report) => isPendingReportStatus(report.status))) {
-          stopped = true;
-          return;
-        }
-      } catch (cause) {
-        if (cancelled || isAbortError(cause)) return;
-        if (shouldStopPollingOnError(cause)) {
-          stopped = true;
-          setError(messageFrom(cause));
-          return;
-        }
-      } finally {
-        if (pollControllerRef.current === controller) {
-          pollControllerRef.current = null;
-        }
-        if (effectController === controller) {
-          effectController = null;
-        }
-      }
-
-      scheduleNext();
-    }
-
-    function onVisibilityChange() {
-      if (cancelled || stopped) return;
-      if (document.visibilityState === "hidden") {
-        if (visibleSince !== null) {
-          visibleElapsedMs += Date.now() - visibleSince;
-          visibleSince = null;
-        }
-        clearPendingTimer();
-      } else {
-        if (visibleSince === null) {
-          visibleSince = Date.now();
-        }
-        if (!pollControllerRef.current) {
-          scheduleNext();
-        }
-      }
-    }
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    scheduleNext();
-
-    return () => {
-      cancelled = true;
-      clearPendingTimer();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (effectController) {
-        effectController.abort();
-        if (pollControllerRef.current === effectController) {
-          pollControllerRef.current = null;
-        }
-      }
-    };
+        return next.reports.some((report) => isPendingReportStatus(report.status))
+          ? "continue"
+          : "stop";
+      },
+      onFatalError: (cause) => {
+        setError(messageFrom(cause));
+      },
+    });
   }, [hasPendingReports, pollEpoch]);
 
   async function reportAction(action: string, id?: string) {

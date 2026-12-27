@@ -15,11 +15,6 @@ import {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import rehypeHighlight from "rehype-highlight";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 import { ExternalLink, FileText } from "lucide-react";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
@@ -28,6 +23,12 @@ import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import { splitStreamingMarkdownBlocks } from "./markdown-blocks";
+import {
+  hasFencedCodeBlock,
+  hasMathSyntax,
+  useHighlightPlugins,
+  useMathPlugins,
+} from "./markdown-plugins";
 import {
   shouldCaptureCitationEscape,
   shouldKeepCitationPopoverOpenOnBlur,
@@ -39,8 +40,9 @@ export type CitationItem = NonNullable<Message["citations"]>[number];
 
 const CITATION_HREF_RE = /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/;
 const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
-const REHYPE_PLUGINS_PLAIN = [rehypeKatex];
-const REHYPE_PLUGINS_HIGHLIGHT = [rehypeKatex, rehypeHighlight];
+const EMPTY_REHYPE_PLUGINS: NonNullable<
+  ComponentProps<typeof ReactMarkdown>["rehypePlugins"]
+> = [];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
@@ -482,25 +484,6 @@ export const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
   );
 });
 
-const QUIZ_REMARK_PLUGINS = [remarkMath];
-const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
-const QUIZ_COMPONENTS: Components = {
-  p: ({ children }) => <span>{children}</span>,
-};
-
-export const QuizText = memo(function QuizText({ text }: { text: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={QUIZ_REMARK_PLUGINS}
-      rehypePlugins={QUIZ_REHYPE_PLUGINS}
-      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
-      components={QUIZ_COMPONENTS}
-    >
-      {text}
-    </ReactMarkdown>
-  );
-});
-
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   citations,
@@ -509,21 +492,36 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   streaming = false,
   className,
 }: ChatMarkdownProps) {
-  const remarkPlugins = useMemo(
-    () => [
-      remarkGfm,
-      remarkMath,
-      [remarkCitationLinks, citations ?? []] as [
-        typeof remarkCitationLinks,
-        NonNullable<Message["citations"]>,
-      ],
-    ],
-    [citations],
+  const mathPlugins = useMathPlugins(hasMathSyntax(text));
+  const highlightPlugins = useHighlightPlugins(
+    highlight && hasFencedCodeBlock(text),
   );
 
-  const rehypePlugins = highlight
-    ? REHYPE_PLUGINS_HIGHLIGHT
-    : REHYPE_PLUGINS_PLAIN;
+  const remarkPlugins = useMemo(() => {
+    const plugins: NonNullable<
+      ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+    > = [remarkGfm];
+    if (mathPlugins) {
+      plugins.push(mathPlugins.remarkMath);
+    }
+    plugins.push([remarkCitationLinks, citations ?? []] as [
+      typeof remarkCitationLinks,
+      NonNullable<Message["citations"]>,
+    ]);
+    return plugins;
+  }, [citations, mathPlugins]);
+
+  const rehypePluginsPlain = useMemo(
+    () => (mathPlugins ? [mathPlugins.rehypeKatex] : EMPTY_REHYPE_PLUGINS),
+    [mathPlugins],
+  );
+
+  const rehypePlugins = useMemo(() => {
+    if (!highlightPlugins) return rehypePluginsPlain;
+    return mathPlugins
+      ? [mathPlugins.rehypeKatex, highlightPlugins.rehypeHighlight]
+      : [highlightPlugins.rehypeHighlight];
+  }, [highlightPlugins, mathPlugins, rehypePluginsPlain]);
 
   const components = useMemo<Components>(() => {
     const byId = new Map<string, CitationItem>();
@@ -604,7 +602,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           key="tail"
           content={streamedBlocks.tail}
           remarkPlugins={remarkPlugins}
-          rehypePlugins={REHYPE_PLUGINS_PLAIN}
+          rehypePlugins={rehypePluginsPlain}
           components={components}
         />
       ) : null}
