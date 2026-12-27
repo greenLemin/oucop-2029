@@ -31,16 +31,36 @@ const importFromRoot = (relPath: string) =>
 let ObjectivesMatrix: typeof import("../components/finals/ObjectivesMatrix").ObjectivesMatrix;
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePicker;
+let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
+let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
+let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
+let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
 
 try {
-  const [objectivesMod, studyDeskMod, premadeMod] = await Promise.all([
+  const [
+    objectivesMod,
+    studyDeskMod,
+    premadeMod,
+    scrollRegionMod,
+    nativeModalMod,
+    citationDrawerMod,
+    chatMarkdownMod,
+  ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
     importFromRoot("components/finals/PremadePicker.tsx"),
+    importFromRoot("components/ui/scroll-region.tsx"),
+    importFromRoot("components/ui/native-modal-dialog.tsx"),
+    importFromRoot("components/finals/CitationDrawer.tsx"),
+    importFromRoot("components/chat/ChatMarkdown.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
   PremadePicker = premadeMod.PremadePicker;
+  ScrollRegion = scrollRegionMod.ScrollRegion;
+  NativeModalDialog = nativeModalMod.NativeModalDialog;
+  CitationDrawer = citationDrawerMod.default;
+  ChatMarkdown = chatMarkdownMod.ChatMarkdown;
 } finally {
   styleStubHook.deregister();
 }
@@ -294,6 +314,265 @@ for (const [status, submittedAt] of [
   const ariaLabel = getAttr(radioMatch[0], "aria-label");
   assert.equal(ariaLabel, `Practice exam V1 ${status} · 50 questions`);
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
+}
+
+// 5. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const myNoteFieldMatches = Array.from(
+  studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+);
+assert.ok(
+  myNoteFieldMatches.length >= 2,
+  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+);
+for (const [, textareaAttrs] of myNoteFieldMatches) {
+  assert.doesNotMatch(
+    textareaAttrs,
+    /\baria-label\s*=/,
+    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+  );
+}
+assert.doesNotMatch(
+  studyDeskSource,
+  /aria-label=["']Edit mistake note["']/,
+  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
+);
+
+const examSource = read("components/finals/Exam.tsx");
+const shortcutToggleMatch =
+  /<button\b[^>]*className=\{styles\.shortcutToggle\}[\s\S]*?<\/button>/.exec(examSource);
+assert.ok(shortcutToggleMatch, "Exam.tsx must render .shortcutToggle button");
+const shortcutToggleMarkup = shortcutToggleMatch[0];
+assert.match(
+  shortcutToggleMarkup,
+  /aria-pressed=\{shortcutsEnabled\}/,
+  "Exam.tsx .shortcutToggle must preserve aria-pressed={shortcutsEnabled}",
+);
+assert.match(
+  shortcutToggleMarkup,
+  /\btitle=\{/,
+  "Exam.tsx .shortcutToggle must preserve its descriptive title attribute",
+);
+assert.match(
+  shortcutToggleMarkup,
+  />Shortcuts</,
+  'Exam.tsx .shortcutToggle must render visible "Shortcuts" label',
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /\baria-hidden\b/,
+  "Exam.tsx .shortcutToggle must omit aria-hidden state text children",
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /shortcutsEnabled\s*\?\s*["']On["']\s*:\s*["']Off["']/,
+  'Exam.tsx .shortcutToggle must not render duplicate "On"/"Off" text',
+);
+assert.match(
+  examSource,
+  /className=\{styles\.shortcutHint\}[\s\S]*?formatExamShortcutHint\(/,
+  "Exam.tsx must keep the adjacent .shortcutHint guidance intact",
+);
+
+const examCssSource = read("components/finals/Exam.module.css");
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  "Exam.module.css .shortcutToggle must retain min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+  'Exam.module.css .shortcutToggle[aria-pressed="true"] must apply pressed accent background token',
+);
+
+// 5. ScrollRegion primitive and retrofitted scrollable containers (WCAG 2.1.1 / 2.4.7 / 4.1.2)
+{
+  const divRegionHtml = renderToStaticMarkup(
+    React.createElement(
+      ScrollRegion,
+      { role: "region", "aria-label": "Sample pane", className: "sample-pane" },
+      "Scrollable content",
+    ),
+  );
+  const divOpenTag = divRegionHtml.slice(0, divRegionHtml.indexOf(">") + 1);
+  assert.ok(divOpenTag.startsWith("<div "), "ScrollRegion defaults to <div>");
+  assert.equal(getAttr(divOpenTag, "tabindex"), "0", "ScrollRegion div must enforce tabIndex=0");
+  assert.equal(getAttr(divOpenTag, "role"), "region");
+  assert.equal(getAttr(divOpenTag, "aria-label"), "Sample pane");
+  assert.ok(
+    divOpenTag.includes("data-scroll-region"),
+    "ScrollRegion div must expose data-scroll-region attribute",
+  );
+
+  const preRegionHtml = renderToStaticMarkup(
+    React.createElement(
+      ScrollRegion,
+      { as: "pre", role: "group", "aria-label": "Sample code" },
+      "const x = 1;",
+    ),
+  );
+  const preOpenTag = preRegionHtml.slice(0, preRegionHtml.indexOf(">") + 1);
+  assert.ok(preOpenTag.startsWith("<pre "), "ScrollRegion as=\"pre\" must render <pre>");
+  assert.equal(getAttr(preOpenTag, "tabindex"), "0", "ScrollRegion pre must enforce tabIndex=0");
+  assert.equal(getAttr(preOpenTag, "role"), "group");
+  assert.equal(getAttr(preOpenTag, "aria-label"), "Sample code");
+  assert.ok(
+    preOpenTag.includes("data-scroll-region"),
+    "ScrollRegion pre must expose data-scroll-region attribute",
+  );
+
+  // NativeModalDialog (app and chat variants)
+  for (const [variant, bodyClass] of [
+    ["app", "app-dialog-body"],
+    ["chat", "chat-dialog-body"],
+  ] as const) {
+    const Modal = NativeModalDialog as React.ComponentType<
+      Omit<React.ComponentProps<typeof NativeModalDialog>, "children">
+    >;
+    const dialogHtml = renderToStaticMarkup(
+      React.createElement(
+        Modal,
+        {
+          open: true,
+          title: "Earlier conversation summary",
+          variant,
+          onClose: () => {},
+        },
+        React.createElement("p", null, "Long summary text"),
+      ),
+    );
+    const titleMatch = /<h2\b[^>]*id="([^"]+)"[^>]*>/.exec(dialogHtml);
+    assert.ok(titleMatch, `NativeModalDialog (${variant}) must render <h2 id="...">`);
+    const titleId = titleMatch[1];
+    const bodyMatch = new RegExp(`<div\\b[^>]*class="${bodyClass}"[^>]*>`).exec(dialogHtml);
+    assert.ok(bodyMatch, `NativeModalDialog (${variant}) must render .${bodyClass}`);
+    const bodyTag = bodyMatch[0];
+    assert.equal(getAttr(bodyTag, "tabindex"), "0", `.${bodyClass} must have tabindex="0"`);
+    assert.equal(getAttr(bodyTag, "role"), "region", `.${bodyClass} must have role="region"`);
+    assert.equal(
+      getAttr(bodyTag, "aria-labelledby"),
+      titleId,
+      `.${bodyClass} must be labelled by modal heading id`,
+    );
+    assert.ok(
+      bodyTag.includes("data-scroll-region"),
+      `.${bodyClass} must carry data-scroll-region`,
+    );
+  }
+
+  // CitationDrawer .stage
+  const drawerHtml = renderToStaticMarkup(
+    React.createElement(CitationDrawer, {
+      activeCitation: {
+        course: "pharmacokinetics",
+        documentId: "pk-lecture-1",
+        page: 1,
+        label: "Lecture 1 · p. 1",
+      },
+      currentPage: 1,
+      openNonce: 1,
+      isDesktop: false,
+      drawerWidthPct: 45,
+      onPageChange: () => {},
+      onDrawerWidthChange: () => {},
+      onClose: () => {},
+    }),
+  );
+  const stageMatch = /<div\b[^>]*class="stage"[^>]*>/.exec(drawerHtml);
+  assert.ok(stageMatch, "CitationDrawer must render .stage container");
+  const stageTag = stageMatch[0];
+  assert.equal(getAttr(stageTag, "tabindex"), "0", "CitationDrawer .stage must have tabindex=\"0\"");
+  assert.equal(getAttr(stageTag, "role"), "region", "CitationDrawer .stage must have role=\"region\"");
+  assert.equal(
+    getAttr(stageTag, "aria-label"),
+    "Document viewer",
+    "CitationDrawer .stage must have aria-label=\"Document viewer\"",
+  );
+  assert.ok(
+    stageTag.includes("data-scroll-region"),
+    "CitationDrawer .stage must carry data-scroll-region",
+  );
+
+  // ChatMarkdown: fenced code block (<pre>) and markdown table wrapper
+  const markdownHtml = renderToStaticMarkup(
+    React.createElement(ChatMarkdown, {
+      text: [
+        "```ts",
+        "const clearance = dose / auc;",
+        "```",
+        "",
+        "| Parameter | Formula | Units |",
+        "| --- | --- | --- |",
+        "| Clearance | Dose / AUC | L/h |",
+      ].join("\n"),
+      highlight: false,
+      className: "chat-markdown",
+    }),
+  );
+  const codePreMatch = /<div class="chat-code">[\s\S]*?(<pre\b[^>]*>)/.exec(markdownHtml);
+  assert.ok(codePreMatch, "ChatMarkdown must render <pre> inside .chat-code");
+  const codePreTag = codePreMatch[1];
+  assert.equal(getAttr(codePreTag, "tabindex"), "0", "ChatMarkdown <pre> must have tabindex=\"0\"");
+  assert.equal(getAttr(codePreTag, "role"), "group", "ChatMarkdown <pre> must have role=\"group\"");
+  assert.ok(getAttr(codePreTag, "aria-label"), "ChatMarkdown <pre> must have an accessible label");
+  assert.ok(
+    codePreTag.includes("data-scroll-region"),
+    "ChatMarkdown <pre> must carry data-scroll-region",
+  );
+
+  const tableWrapMatch = /(<div\b[^>]*class="chat-markdown-table"[^>]*>)\s*<table>/.exec(markdownHtml);
+  assert.ok(tableWrapMatch, "ChatMarkdown must wrap <table> in .chat-markdown-table ScrollRegion");
+  const tableWrapTag = tableWrapMatch[1];
+  assert.equal(getAttr(tableWrapTag, "tabindex"), "0", "ChatMarkdown table wrapper must have tabindex=\"0\"");
+  assert.equal(getAttr(tableWrapTag, "role"), "group", "ChatMarkdown table wrapper must have role=\"group\"");
+  assert.ok(getAttr(tableWrapTag, "aria-label"), "ChatMarkdown table wrapper must have an accessible label");
+  assert.ok(
+    tableWrapTag.includes("data-scroll-region"),
+    "ChatMarkdown table wrapper must carry data-scroll-region",
+  );
+
+  // CSS & source invariants for inset focus-visible, table semantics, ChatMessageList, and ChatDesk
+  const globalsCss = read("app/globals.css");
+  assert.match(
+    globalsCss,
+    /\[data-scroll-region\]:focus-visible\s*\{[^}]*outline-offset:\s*-2px;/,
+    "app/globals.css must apply inset focus-visible outline-offset: -2px to [data-scroll-region]",
+  );
+
+  const chatCss = read("components/chat/chat.css");
+  assert.match(
+    chatCss,
+    /\.chat-markdown-table\s*\{[^}]*overflow-x:\s*auto;/,
+    "components/chat/chat.css must set overflow-x: auto on .chat-markdown-table",
+  );
+  const tableRuleMatch = /\.chat-markdown table\s*\{([^}]*)\}/.exec(chatCss);
+  assert.ok(tableRuleMatch, "components/chat/chat.css must define .chat-markdown table rule");
+  assert.doesNotMatch(
+    tableRuleMatch[1],
+    /\bdisplay\s*:\s*block\b/,
+    ".chat-markdown table must not set display: block (preserves Safari VoiceOver table semantics)",
+  );
+
+  const chatMessageListSource = read("components/chat/ChatMessageList.tsx");
+  assert.match(
+    chatMessageListSource,
+    /<ScrollRegion[\s\S]*?className="chat-thinking-trace"[\s\S]*?role="group"[\s\S]*?aria-label="[^"]+"/,
+    "ChatMessageList must render .chat-thinking-trace with ScrollRegion role=\"group\" and aria-label",
+  );
+  assert.match(
+    chatMessageListSource,
+    /<ScrollRegion[\s\S]*?className="chat-scroll-region"[\s\S]*?role="region"[\s\S]*?aria-label="[^"]+"/,
+    "ChatMessageList must render .chat-scroll-region with ScrollRegion role=\"region\" and aria-label",
+  );
+
+  const chatDeskSource = read("components/chat/ChatDesk.tsx");
+  assert.match(
+    chatDeskSource,
+    /<ScrollRegion[\s\S]*?className="chat-study-context"[\s\S]*?role="region"[\s\S]*?aria-label="[^"]+"/,
+    "ChatDesk must render .chat-study-context with ScrollRegion role=\"region\" and aria-label",
+  );
 }
 
 // 5. Chat lucide-react decorative icon guardrail (WCAG 1.1.1 / F38)
@@ -642,9 +921,9 @@ assert.doesNotMatch(
 );
 
 // 9. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
-const examSource = read("components/finals/Exam.tsx");
+const focusPillExamSource = read("components/finals/Exam.tsx");
 const focusModePillMatch = /<span\b[^>]*className="meta-pill focus-mode-pill"[^>]*>([\s\S]*?)<\/span>\s*\n\s*<\/>/.exec(
-  examSource,
+  focusPillExamSource,
 );
 assert.ok(focusModePillMatch, 'Exam.tsx must render <span className="meta-pill focus-mode-pill"> in focus header');
 const focusModePillOpenTag = focusModePillMatch[0].slice(0, focusModePillMatch[0].indexOf(">") + 1);

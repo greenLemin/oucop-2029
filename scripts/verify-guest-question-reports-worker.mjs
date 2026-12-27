@@ -68,6 +68,7 @@ sqlite.exec(`
     attempt_id TEXT NOT NULL,
     based_on TEXT NOT NULL,
     category TEXT NOT NULL,
+    note TEXT,
     status TEXT NOT NULL,
     lease TEXT,
     lease_until INTEGER NOT NULL DEFAULT 0,
@@ -695,6 +696,7 @@ try {
       body: JSON.stringify({
         action: "report-question",
         category: "wording",
+        note: "  Guest slide 9 note  ",
         attemptId: crypto.randomUUID(),
         source: { kind: "premade", version: "V1", qid: q1 },
       }),
@@ -703,11 +705,12 @@ try {
   assert.equal(guestSharedRes.status, 200);
   const guestSharedBody = await guestSharedRes.json();
   const guestSharedRow = sqlite
-    .prepare("SELECT id,subject,reporter_id,status,based_on FROM finals_question_reports WHERE id=?")
+    .prepare("SELECT id,subject,reporter_id,status,based_on,note FROM finals_question_reports WHERE id=?")
     .get(guestSharedBody.id);
   assert.equal(guestSharedRow.subject, "");
   assert.ok(guestSharedRow.reporter_id.startsWith("p2guest:"));
   assert.equal(guestSharedRow.status, "needs_owner");
+  assert.equal(guestSharedRow.note, "Guest slide 9 note", "Guest note must be trimmed and persisted");
 
   const promotedRes = await mf.dispatchFetch(
     "http://localhost/api/finals/pharmacokinetics",
@@ -724,6 +727,7 @@ try {
         attemptId,
         qid: q1,
         category: "rationale",
+        note: "  Signed-in slide 14 clarification  ",
       }),
     },
   );
@@ -731,11 +735,12 @@ try {
   const promotedBody = await promotedRes.json();
   assert.equal(promotedBody.id, guestSharedBody.id);
   const promotedRow = sqlite
-    .prepare("SELECT reporter_id,attempt_id,category,status FROM finals_question_reports WHERE id=?")
+    .prepare("SELECT reporter_id,attempt_id,category,status,note FROM finals_question_reports WHERE id=?")
     .get(guestSharedBody.id);
   assert.equal(promotedRow.reporter_id, signedInUser, "Guest shared report must promote to signed-in reporter");
   assert.equal(promotedRow.attempt_id, attemptId, "Promoted report must bind the signed-in attempt");
   assert.equal(promotedRow.category, "rationale", "Promoted report must use the signed-in category");
+  assert.equal(promotedRow.note, "Signed-in slide 14 clarification", "Promoted report must update note when signed-in reporter provides one");
 
   // 9. Guest shared-bank row with an existing proposal is not promoted.
   const guestProposalRes = await mf.dispatchFetch(
@@ -1041,6 +1046,82 @@ try {
     .prepare("SELECT item FROM finals_report_snapshots WHERE report_id=?")
     .get(archivedBody.id);
   assert.ok(archivedSnapshot, "Archived static question report must persist snapshot");
+
+  // 14. Guest note validation (>500 chars -> 400 without consuming quota), whitespace-only -> null,
+  // and admin inspection returns stored guest note.
+  const quotaBeforeOverlong = sqlite
+    .prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'")
+    .get().n;
+  const overlongGuestRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.61"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "rationale",
+        note: "z".repeat(501),
+        attemptId: crypto.randomUUID(),
+        source: { kind: "ai", artifact: freshArtifact().token, artifactId: crypto.randomUUID(), qid: "ai-q-overlong" },
+      }),
+    },
+  );
+  assert.equal(overlongGuestRes.status, 400, "Guest note over 500 characters must return HTTP 400");
+  assert.equal(
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
+    quotaBeforeOverlong,
+    "Rejected overlong guest note must not consume quota",
+  );
+
+  const blankNoteArt = freshArtifact();
+  const blankGuestRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.62"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "rationale",
+        note: "   \n  ",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "ai", artifact: blankNoteArt.token, artifactId: blankNoteArt.artifactId, qid: blankNoteArt.qid },
+      }),
+    },
+  );
+  assert.equal(blankGuestRes.status, 200);
+  const blankGuestBody = await blankGuestRes.json();
+  const blankGuestRow = sqlite
+    .prepare("SELECT note FROM finals_question_reports WHERE id=?")
+    .get(blankGuestBody.id);
+  assert.equal(blankGuestRow.note, null, "Whitespace-only guest note must store as null");
+
+  const notedGuestArt = freshArtifact();
+  const guestNoteText = "Check PK lecture 2 slide 11 for steady-state equation.";
+  const notedGuestRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.63"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "citation",
+        note: ` ${guestNoteText} `,
+        attemptId: crypto.randomUUID(),
+        source: { kind: "ai", artifact: notedGuestArt.token, artifactId: notedGuestArt.artifactId, qid: notedGuestArt.qid },
+      }),
+    },
+  );
+  assert.equal(notedGuestRes.status, 200);
+  const notedGuestBody = await notedGuestRes.json();
+  const notedGuestInspect = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?view=question-report&id=" + notedGuestBody.id,
+    {
+      method: "GET",
+      headers: { Cookie: "oucop_access=owner-token" },
+    },
+  );
+  assert.equal(notedGuestInspect.status, 200);
+  assert.equal((await notedGuestInspect.json()).note, guestNoteText, "Admin inspection must return guest student note");
 
   assert.ok(courseQuestionBankCalls > 0, "guest question reports exercise course_question_bank RPC");
   console.log(

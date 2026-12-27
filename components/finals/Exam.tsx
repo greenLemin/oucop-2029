@@ -219,7 +219,7 @@ export type GuestExamTransport = {
   verify?: () => Promise<Attempt>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
-  reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
+  reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
 export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, guestTransport }: {
@@ -1611,7 +1611,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               onClick={toggleShortcuts}
             >
               <span>Shortcuts</span>
-              <span aria-hidden="true">{shortcutsEnabled ? "On" : "Off"}</span>
             </button>
           </div>
           <div className="question-controls-right">
@@ -1862,7 +1861,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
         />
       </div>
       {guest && guestReport
-        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category) => guestReport({ qid, category })} />
+        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, note) => guestReport({ qid, category, ...(note ? { note } : {}) })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
     {noteOpen && (
