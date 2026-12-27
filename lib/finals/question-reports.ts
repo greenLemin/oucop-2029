@@ -2,16 +2,17 @@ import { z } from "zod";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import { activeCourses, findCourse, isCourseSharedQuestion, isInactiveCourseStub, loadDrillPool } from "./catalog";
-import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
+import { questionTeachingPages, retrieveEvidence, verifyTeachingQuotes } from "./corpus";
 import { config, db, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
 import { loadQuestionCorrections, originalRevision } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
 import { quoteMatchesSource } from "./source-quote";
-import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
+import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
+import { settleCleanup } from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
@@ -143,9 +144,15 @@ async function latestQuestionRevision(report: Pick<Report, "course" | "subject" 
   };
 }
 
-async function reviewEvidence(scope: Scope, item: Item, category: Category) {
+function reviewSignal(timeoutMs: number, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function reviewEvidence(scope: Scope, item: Item, category: Category, requestSignal?: AbortSignal) {
   const { question, feedback } = item;
-  const signal = AbortSignal.timeout(26_000);
+  const signal = reviewSignal(26_000, requestSignal);
+  signal.throwIfAborted();
   const query = [question.stem, ...question.options].join(" ").slice(0, 1400);
   const [anchors, found] = await Promise.all([
     questionTeachingPages(scope, feedback.sources, query, signal),
@@ -181,13 +188,11 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
     try {
       response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, 19_000, {
         signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
-        onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     } catch (cause) {
       if (!(cause instanceof OuError) || cause.kind !== "parameter" && cause.kind !== "bad_request" || cause.parameter !== "response_format") throw cause;
       response = await completeWithOu(request, config.OU_LITELLM_API_KEY, 16_000, {
         signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
-        onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     }
     const value = judgment.parse(parseOuJson(response.text));
@@ -198,7 +203,6 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
       if (citation.quote.length < 24) return null;
       const match = evidence.find(({ id }) => id === citation.id);
       if (!match || !quoteMatchesSource(match.text, citation.quote)) return null;
-      if (!await verifyTeachingQuote(scope, match.source, citation.quote, signal)) return null;
       proofs.push({ source: match.source, quote: citation.quote });
     }
     return { choice: value.choice, rationale: value.rationale, existingRationaleSupported: value.existingRationaleSupported, proofs };
@@ -206,6 +210,8 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
 
   const [first, second] = await Promise.all([judge(0), judge(1)]);
   if (!first || !second || first.choice !== second.choice) return null;
+  const verified = await verifyTeachingQuotes(scope, [...first.proofs, ...second.proofs], signal);
+  if (verified.some((ok) => !ok)) return null;
   const changedKey = first.choice !== feedback.answer;
   if (!changedKey && first.existingRationaleSupported !== second.existingRationaleSupported) return null;
   if (!changedKey && first.existingRationaleSupported && category !== "citation") return { correction: null, proofs: first.proofs };
@@ -215,7 +221,8 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
   return { correction: { answer: first.choice, rationale: first.rationale, sources }, proofs };
 }
 
-async function processReport(report: Report, admission?: { user?: string; clientIp?: string }) {
+async function processReport(report: Report, admission?: { user?: string; clientIp?: string }, requestSignal?: AbortSignal) {
+  requestSignal?.throwIfAborted();
   const lease = crypto.randomUUID();
   const now = Date.now();
   const claim = await db().prepare(`UPDATE finals_question_reports SET lease=?,lease_until=?,status='reviewing',updated_at=?
@@ -229,10 +236,14 @@ async function processReport(report: Report, admission?: { user?: string; client
       .bind(report.id, report.id, lease).run();
   }
 
-  async function finish(status: Status, detail: string) {
+  async function releaseLease(status: Status, detail: string) {
     await db().prepare(`UPDATE finals_question_reports SET status=?,detail=?,lease=NULL,lease_until=0,updated_at=?
       WHERE id=? AND lease=?`).bind(status, detail, Date.now(), report.id, lease).run();
     return publicReport(await findReport(report.id));
+  }
+
+  async function finish(status: Status, detail: string) {
+    return (await settleCleanup(releaseLease(status, detail))) ?? { id: report.id, status, detail };
   }
 
   try {
@@ -286,7 +297,8 @@ async function processReport(report: Report, admission?: { user?: string; client
       : loadedItem;
     if (!providerAvailable()) return finish("needs_owner", "The AI reviewer is unavailable. The owner can retry.");
     if (item.question.fields?.length || !item.feedback.answer || report.category === "wording") {
-      const signal = AbortSignal.timeout(23_000);
+      const signal = reviewSignal(23_000, requestSignal);
+      signal.throwIfAborted();
       const evidence = await retrieveEvidence(scope, item.question.stem.slice(0, 1400), item.feedback.objectiveIds[0],
         { purpose: scope.customOnly ? "course-ask" : "teaching", maxExcerptChars: 850, signal });
       if (!evidence.length) return finish("needs_owner", "The course evidence was unavailable. The owner can retry.");
@@ -298,7 +310,6 @@ async function processReport(report: Report, admission?: { user?: string; client
           passages: evidence.slice(0, 4).map(({ text }) => text) }),
       }, config.OU_LITELLM_API_KEY, 16_000, {
         signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
-        onAdmitted: () => recordCall(scope.user, "question-report"),
       });
       const { finding } = z.object({ finding: z.enum(["possible_issue", "supported", "insufficient_evidence"]) })
         .parse(parseOuJson(result.text));
@@ -309,7 +320,7 @@ async function processReport(report: Report, admission?: { user?: string; client
       };
       return finish("needs_owner", summary[finding]);
     }
-    const decision = await reviewEvidence(scope, item, report.category);
+    const decision = await reviewEvidence(scope, item, report.category, requestSignal);
     if (!decision) return finish("needs_owner", "The course evidence did not support an automatic correction.");
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
@@ -348,7 +359,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 }
 
-export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }) {
+export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }, signal?: AbortSignal) {
   await gradedQuestion(scope, input.attemptId, input.qid);
   const subject = (await isCourseSharedQuestion(scope.course, input.qid, scope.data)) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
@@ -362,7 +373,7 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
     .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, now, now,
       scope.user, now - 86_400_000)
     .first<Report>();
-  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp });
+  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp }, signal);
   const prior = await db().prepare(`SELECT * FROM finals_question_reports
     WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn).first<Report>();
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
@@ -375,7 +386,7 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
       RETURNING *`)
       .bind(scope.user, input.attemptId, input.category, now, now, prior.id, scope.user, now - 86_400_000)
       .first<Report>();
-    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp });
+    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp }, signal);
     const latest = await findReport(prior.id);
     if (latest.subject === "" && latest.reporter_id.startsWith("p2guest:") && latest.status === "needs_owner") {
       const proposal = await db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?")
@@ -401,8 +412,8 @@ export async function listQuestionReports() {
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
 }
 
-export async function retryQuestionReport(id: string) {
-  return processReport(await findReport(id));
+export async function retryQuestionReport(id: string, signal?: AbortSignal) {
+  return processReport(await findReport(id), undefined, signal);
 }
 
 
@@ -482,7 +493,7 @@ function pickProbeQuestion(data: CourseData, pool: Question[]): Question | undef
   ) ?? eligible[0];
 }
 
-export async function probeQuestionReport(user: string) {
+export async function probeQuestionReport(user: string, signal?: AbortSignal) {
   if (!providerAvailable()) throw new FinalsError("Question review is unavailable.", 503);
   const candidateIds = [...new Set([...probeCoursePriority, ...activeCourses.map(({ id }) => id)])];
   let course: ReturnType<typeof findCourse>;
@@ -503,7 +514,7 @@ export async function probeQuestionReport(user: string) {
   const scope = { course: course.id, data: course.data, customOnly: course.customOnly, user };
   try {
     const decision = await reviewEvidence(scope, { question, feedback: { id: question.id, answer: wrongAnswer, response: null, correct: false,
-      rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources } }, "answer_key");
+      rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources } }, "answer_key", signal);
     if (decision?.correction?.answer !== question.answer) throw new FinalsError("The provider check did not reach the expected verified correction.", 503);
   } catch (cause) {
     if (isFinalsError(cause)) throw cause;
