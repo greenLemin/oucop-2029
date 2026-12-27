@@ -3179,6 +3179,11 @@
     color: var(--accent-ink);
   }
 
+  .status-tag.unsure {
+    background: var(--info-tint);
+    color: var(--info);
+  }
+
   .status-tag.due {
     background: var(--accent-tint);
     color: var(--accent-ink);

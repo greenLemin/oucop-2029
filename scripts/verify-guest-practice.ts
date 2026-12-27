@@ -260,6 +260,25 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.deepEqual(computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000), [],
     "never-missed unflagged guest question stays unscheduled");
 
+  // Unflagged correct answer marked Unsure appears in queue without auto-scheduling a dueAt
+  const unsureOnly = computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000, undefined, new Set([q.id]));
+  assert.equal(unsureOnly.length, 1, "unflagged correct answer rated Unsure enters guest review queue");
+  assert.equal(unsureOnly[0].unsure, true);
+  assert.equal(unsureOnly[0].missed, false);
+  assert.equal(unsureOnly[0].flagged, false);
+  assert.equal(unsureOnly[0].dueAt, undefined, "Unsure-only guest item is not auto-scheduled for spaced review");
+  assert.deepEqual(
+    computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000, undefined, new Set()),
+    [],
+    "clearing Unsure removes unflagged correct answer from guest review queue",
+  );
+
+  // Missed + Unsure produces a single row without duplication
+  const missedAndUnsure = computeGuestReviewItems([makeRecord("g-miss-unsure", t0, false)], new Set(), t0 + 1000, undefined, new Set([q.id]));
+  assert.equal(missedAndUnsure.length, 1, "missed + Unsure produces one guest review row");
+  assert.equal(missedAndUnsure[0].missed, true);
+  assert.equal(missedAndUnsure[0].unsure, true);
+
   // Miss -> due immediately; correct retry -> +3d (not due immediately, due at +3d)
   const missed = makeRecord("g-miss", t0, false);
   const retry1 = makeRecord("g-retry1", t0 + 3600_000, true, [], "Review drill");
@@ -3099,8 +3118,8 @@ function pause() {
   assert.ok(!dueIds.has(qs[2].id), "due filter excludes flagged item whose dueAt is in the future");
 
   const reviewNavSource = readFileSync("components/finals/ReviewNavigation.tsx", "utf8");
-  assert.match(reviewNavSource, /export type ReviewFilter = "all" \| "missed" \| "flagged" \| "due";/, "ReviewFilter includes 'due'");
-  assert.match(reviewNavSource, /f === "missed" \|\| f === "flagged" \|\| f === "due" \? f : "all"/, "useReviewNavigation preserves ?filter=due");
+  assert.match(reviewNavSource, /export type ReviewFilter = "all" \| "missed" \| "flagged" \| "due" \| "unsure";/, "ReviewFilter includes 'due' and 'unsure'");
+  assert.match(reviewNavSource, /f === "missed" \|\| f === "flagged" \|\| f === "due" \|\| f === "unsure" \? f : "all"/, "useReviewNavigation preserves ?filter=due and ?filter=unsure");
 
   const reviewPanelSource = readFileSync("components/finals/ReviewQueuePanel.tsx", "utf8");
   assert.equal((reviewPanelSource.match(/\["due", "Due"\]/g) ?? []).length, 2, "ReviewQueuePanel renders Due chip in both loading and loaded states");
@@ -3117,10 +3136,139 @@ function pause() {
   assert.match(guestPracticeSource, /filter === "due" && dueAt !== undefined && dueAt <= reviewClock/, "GuestPractice filters queued review drills when filter === 'due'");
 
   const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
-  assert.match(examSource, /\["all", "missed", "flagged", "due"\]\.includes\(params\.get\("filter"\) \|\| ""\)/, "Exam returnFilter preserves filter=due");
+  assert.match(examSource, /\["all", "missed", "flagged", "due", "unsure"\]\.includes\(params\.get\("filter"\) \|\| ""\)/, "Exam returnFilter preserves filter=due and filter=unsure");
 
   const coursePageSource = readFileSync("app/courses/[course]/page.tsx", "utf8");
-  assert.match(coursePageSource, /\["missed", "flagged", "due"\]\.includes\(get\("filter"\) \?\? ""\)/, "Course page focusContext.href preserves filter=due");
+  assert.match(coursePageSource, /\["missed", "flagged", "due", "unsure"\]\.includes\(get\("filter"\) \?\? ""\)/, "Course page focusContext.href preserves filter=due and filter=unsure");
+}
+
+// 16. End-to-end guestDashboard unsureIds from finals-study-v1 confidence entries,
+//     including deleted filtering and owner course scoping.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unavailable"); } };
+    const qBase = all.find((item) => Boolean(item.answer) && !item.fields?.length)!;
+    const t0 = Date.now() - 30_000;
+    const record: GuestRecord = {
+      id: "guest-unsure-dashboard",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0 - 1000,
+      updatedAt: t0,
+      deadline: null,
+      submittedAt: t0,
+      answers: { [qBase.id]: qBase.answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qBase],
+    };
+    // Create the guest database and stores via the production open path.
+    await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    await putRaw(fake, "attempts", [record as unknown as Record<string, unknown>]);
+
+    const openStudyDb = () =>
+      new Promise<FakeDatabase>((resolve, reject) => {
+        const req = fake.indexedDB.open("finals-study-v1", 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("items")) {
+            db.createObjectStore("items", { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    const putConfidence = (input: {
+      key: string;
+      owner: string;
+      course: string;
+      questionId: string;
+      confidence: number;
+      deleted?: boolean;
+    }) =>
+      new Promise<void>((resolve, reject) => {
+        void openStudyDb().then((db) => {
+          const tx = db.transaction();
+          tx.objectStore("items").put({
+            key: input.key,
+            owner: input.owner,
+            course: input.course,
+            pending: true,
+            item: {
+              id: "confidence:" + input.questionId,
+              kind: "note",
+              title: "Dashboard confidence question",
+              body: "Unsure",
+              confidence: input.confidence,
+              objectiveIds: qBase.objectiveIds,
+              updatedAt: Date.now(),
+              ...(input.deleted ? { deleted: true } : {}),
+            },
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.arm();
+        }, reject);
+      });
+
+    // Another course/owner confidence rows must not leak into this course's queue.
+    await putConfidence({
+      key: JSON.stringify(["guest", "pharmacy-practice-iii", "confidence:" + qBase.id]),
+      owner: "guest",
+      course: "pharmacy-practice-iii",
+      questionId: qBase.id,
+      confidence: 1,
+    });
+    await putConfidence({
+      key: JSON.stringify(["user-1", course.id, "confidence:" + qBase.id]),
+      owner: "user-1",
+      course: course.id,
+      questionId: qBase.id,
+      confidence: 1,
+    });
+    const before = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    assert.equal(
+      before.review.some((row) => row.question.id === qBase.id && row.unsure),
+      false,
+      "confidence rows from another course or owner do not enter guest review queue",
+    );
+
+    await putConfidence({
+      key: JSON.stringify(["guest", course.id, "confidence:" + qBase.id]),
+      owner: "guest",
+      course: course.id,
+      questionId: qBase.id,
+      confidence: 1,
+    });
+    const unsureDashboard = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    const unsureRow = unsureDashboard.review.find((row) => row.question.id === qBase.id);
+    assert.ok(unsureRow, "guestDashboard includes a clean question rated Unsure from finals-study-v1");
+    assert.equal(unsureRow.unsure, true);
+    assert.equal(unsureRow.missed, false);
+    assert.equal(unsureRow.flagged, false);
+
+    await putConfidence({
+      key: JSON.stringify(["guest", course.id, "confidence:" + qBase.id]),
+      owner: "guest",
+      course: course.id,
+      questionId: qBase.id,
+      confidence: 1,
+      deleted: true,
+    });
+    const afterDelete = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    assert.equal(
+      afterDelete.review.some((row) => row.question.id === qBase.id && row.unsure),
+      false,
+      "deleted guest confidence entries are excluded from guestDashboard unsureIds",
+    );
+  } finally {
+    restoreIndexedDB();
+  }
 }
 
 console.log("Guest quick-drill and calculation checks passed.");
