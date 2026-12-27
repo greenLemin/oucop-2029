@@ -202,7 +202,7 @@
 
 .title {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: var(--type-body-sm);
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
@@ -243,7 +243,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--type-label-md);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -330,7 +330,7 @@
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.78rem;
+  font-size: var(--type-label-md);
   font-weight: 500;
 }
 
@@ -347,7 +347,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  font-size: 0.78rem;
+  font-size: var(--type-label-md);
   font-weight: 500;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -362,7 +362,7 @@
   border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.78rem;
+  font-size: var(--type-label-md);
   font-weight: 600;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -386,7 +386,7 @@
   border: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 0.85rem;
+  font-size: var(--type-body-sm);
   font-weight: 600;
 }
 
@@ -403,7 +403,7 @@
   min-width: 48px;
   text-align: center;
   padding: 0 0.4rem;
-  font-size: 0.78rem;
+  font-size: var(--type-label-md);
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -436,7 +436,7 @@
 
 .excerptLabel {
   display: block;
-  font-size: 0.72rem;
+  font-size: var(--type-label-sm);
   font-weight: 700;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -447,7 +447,7 @@
   margin: 0.2rem 0 0;
   max-height: 5.5rem;
   overflow-y: auto;
-  font-size: 0.83rem;
+  font-size: var(--type-label-md);
   line-height: 1.45;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -537,7 +537,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--type-body-sm);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -559,7 +559,7 @@
   border: 1px solid color-mix(in srgb, var(--caution) 35%, var(--line));
   background: var(--caution-bg);
   color: var(--ink);
-  font-size: 0.85rem;
+  font-size: var(--type-body-sm);
   line-height: 1.5;
 }
 
@@ -594,7 +594,7 @@
   min-height: var(--target-min, 2.75rem);
   padding: 0.25rem 0.8rem;
   border-radius: 8px;
-  font-size: 0.8rem;
+  font-size: var(--type-label-md);
   font-weight: 600;
   white-space: nowrap;
   text-decoration: none;
@@ -634,7 +634,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--type-body-sm);
   text-align: center;
 }
 
@@ -651,7 +651,7 @@
 
 .shellTitle {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: var(--type-body-md);
   font-weight: 600;
   color: var(--ink);
 }
@@ -707,7 +707,7 @@
   padding-bottom: 0.65rem;
   margin-bottom: 0.85rem;
   border-bottom: 1px solid var(--line);
-  font-size: 0.75rem;
+  font-size: var(--type-label-sm);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -717,7 +717,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.82rem;
+  font-size: var(--type-label-md);
   line-height: 1.65;
   color: var(--ink);
 }
@@ -764,7 +764,7 @@
   .tabBtn {
     min-height: var(--target-min, 2.75rem);
     padding: 0.25rem 0.8rem;
-    font-size: 0.84rem;
+    font-size: var(--type-label-md);
   }
 
   .iconAction {
@@ -775,7 +775,7 @@
   .navBtn {
     min-height: var(--target-min, 2.75rem);
     padding: 0.35rem 0.75rem;
-    font-size: 0.84rem;
+    font-size: var(--type-label-md);
   }
 
   .pageInput {

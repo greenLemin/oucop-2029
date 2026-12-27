@@ -251,6 +251,55 @@ const materialsSrc = readRepoFile("components/finals/Materials.tsx");
 assert.match(materialsSrc, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, "components/finals/Materials.tsx must import sanitizeDisplaySnippet");
 assert.match(materialsSrc, /\bsanitizeDisplaySnippet\(/, "components/finals/Materials.tsx must call sanitizeDisplaySnippet");
 
+// 4. Clarity Desk type scale tokens & Lora 500 weight invariants across all stylesheets
+const allCssFiles = [
+  ...collectFiles("app", new Set([".css"])),
+  ...collectFiles("components", new Set([".css"])),
+];
+const allowedFontSizeTokens = new Set([
+  "var(--type-display)",
+  "var(--type-headline-lg)",
+  "var(--type-headline-md)",
+  "var(--type-headline-sm)",
+  "var(--type-body-lg)",
+  "var(--type-body-md)",
+  "var(--type-body-sm)",
+  "var(--type-label-lg)",
+  "var(--type-label-md)",
+  "var(--type-label-sm)",
+  "var(--type-mono-code)",
+  "var(--type-mono-timer)",
+  "inherit",
+]);
+let checkedFontSizeDecls = 0;
+for (const filePath of allCssFiles) {
+  const rel = path.relative(root, filePath);
+  const content = fs.readFileSync(filePath, "utf8");
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    for (const match of lines[i].matchAll(/font-size\s*:\s*([^;{}]+)/g)) {
+      const value = match[1].trim();
+      checkedFontSizeDecls++;
+      if (rel === "app/globals.css" && value === "100%") continue;
+      assert.ok(
+        allowedFontSizeTokens.has(value),
+        `Off-scale font-size "${value}" in ${rel}:${i + 1}; use a Clarity Desk --type-* token`,
+      );
+    }
+  }
+  for (const match of content.matchAll(/([^{}]+)\{([^{}]*--font-title[^{}]*)\}/g)) {
+    const selector = match[1].trim();
+    const body = match[2];
+    const weightMatch = /font-weight\s*:\s*([^;]+)/.exec(body);
+    assert.equal(
+      weightMatch?.[1].trim(),
+      "500",
+      `Lora (--font-title) selector "${selector}" in ${rel} must explicitly use font-weight: 500`,
+    );
+  }
+}
+assert.ok(checkedFontSizeDecls > 0, "Expected font-size declarations across stylesheets");
+
 console.log(
-  `Clarity Desk regression checks passed (${pagesChecked} data pages verified, ${lightDarkTokens.size} CSS tokens paired).`,
+  `Clarity Desk regression checks passed (${pagesChecked} data pages verified, ${lightDarkTokens.size} CSS tokens paired, ${checkedFontSizeDecls} font-size declarations on scale).`,
 );

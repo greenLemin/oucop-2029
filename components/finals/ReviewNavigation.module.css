@@ -19,24 +19,24 @@
   border-radius: .55rem;
   background: transparent;
   color: var(--muted);
-  font-size: .925rem;
+  font-size: var(--type-body-md);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
 .item:hover { color: var(--ink); }
 .item[aria-current="page"] { background: var(--surface); color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
-.item span { font-size: .8125rem; padding: .1rem .45rem; border-radius: 1rem; background: var(--paper-raised); font-variant-numeric: tabular-nums; }
+.item span { font-size: var(--type-label-md); padding: .1rem .45rem; border-radius: 1rem; background: var(--paper-raised); font-variant-numeric: tabular-nums; }
 .controls { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: .75rem; margin: 1.25rem 0; }
-.controls label { display: grid; gap: .3rem; min-width: 0; font-size: .875rem; font-weight: 500; }
-.controls input, .controls select { width: 100%; min-width: 0; font-size: 1rem; font-weight: 400; min-height: 2.75rem; }
+.controls label { display: grid; gap: .3rem; min-width: 0; font-size: var(--type-body-sm); font-weight: 500; }
+.controls input, .controls select { width: 100%; min-width: 0; font-size: var(--type-body-lg); font-weight: 400; min-height: 2.75rem; }
 .more { display: grid; gap: .65rem; margin-top: 1rem; }
 .more p { margin: 0; }
 .more button { justify-self: start; }
 @media (max-width: 42rem) {
   .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .controls label:first-child { grid-column: 1 / -1; }
-  .item { font-size: .875rem; gap: .3rem; padding: .5rem .25rem; }
+  .item { font-size: var(--type-body-sm); gap: .3rem; padding: .5rem .25rem; }
 }
 @media (max-width: 26rem) {
   .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
