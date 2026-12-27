@@ -152,7 +152,6 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
   const action = list ? "Show book covers" : "Show course list and counts";
 
   return <>
-    <h1 className="sr-only">Study library</h1>
     {current && course && attempt && (
       <section className="continue-study" aria-labelledby="resume-title">
         <div>
