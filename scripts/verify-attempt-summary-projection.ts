@@ -427,7 +427,10 @@ try {
     b.queries.some((q) => q.includes("ORDER BY submitted_at DESC, id DESC LIMIT 1")),
   );
   assert.ok(latestSubmittedBatch, "expected latestSubmitted query in latestCoursePractice");
-  const submittedRow = latestSubmittedBatch.results[0]?.results[0];
+  const latestSubmittedIdx = latestSubmittedBatch.queries.findIndex((q) =>
+    q.includes("ORDER BY submitted_at DESC, id DESC LIMIT 1"),
+  );
+  const submittedRow = latestSubmittedBatch.results[latestSubmittedIdx]?.results[0];
   assert.ok(submittedRow, "expected latestSubmitted row");
   assert.equal(Object.hasOwn(submittedRow, "state"), false, "latestSubmitted must not transfer state when not expired");
   assert.deepEqual(

@@ -9,7 +9,6 @@ import type { TutorReply } from "./tutor-output";
 import type { TutorMessage, TutorMode } from "./types";
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
-let lastUsageCleanup = 0;
 const modes: Record<Exclude<TutorMode, "quiz">, string> = {
   ask: "Answer only what the student asks using the evidence. Teach at a PharmD student level. For a calculation the student requested, show assumptions, equation, substitution and units. Ask for missing inputs when needed.",
   hint: "Give a short useful hint without giving away the solution.",
@@ -37,14 +36,8 @@ export function providerAvailable() {
 }
 
 export async function recordCall(user: string, pool: "learner" | "builder" | "diagnostic" | "question-report" | "anonymous" = "learner") {
-  const now = Date.now();
-  if (now - lastUsageCleanup > 60 * 60 * 1000) {
-    lastUsageCleanup = now;
-    const cutoff = dayFormat.format(new Date(now - 30 * 24 * 60 * 60 * 1000));
-    await db().prepare("DELETE FROM finals_ai_calls WHERE day<?").bind(cutoff).run();
-  }
   await db().prepare("INSERT INTO finals_ai_calls (id,user_id,day,pool) VALUES (?,?,?,?)")
-    .bind(crypto.randomUUID(), user, dayFormat.format(new Date(now)), pool).run();
+    .bind(crypto.randomUUID(), user, dayFormat.format(new Date()), pool).run();
 }
 
 function modelProfile(model: string, profile: string | undefined) {
@@ -166,7 +159,6 @@ export async function generateTutorReply(input: TutorPrompt & {
       const answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
         signal: input.signal,
         admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp },
-        onAdmitted: () => recordCall(input.user, input.pool ?? "learner"),
       });
       const reply = parseTutorReply(answer.text, evidence, input.mode, exactLookup);
       console.info("finals_tutor_ready", { elapsedMs: Date.now() - generationStarted, mode: input.mode, status: reply.status, evidence: evidence.length, attempts });
