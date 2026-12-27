@@ -13,6 +13,9 @@ const {
   MAX_RETRIES,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
+  connectFailureCode,
+  isRetryableStatus,
+  isRetryableTransportError,
   jitteredBackoffMs,
   readUtf8Lines,
   waitForRetry,
@@ -315,7 +318,112 @@ async function testSsePackets() {
   assert.equal(hangingSse.locked, false);
 }
 
+function testRetryClassifiers() {
+  // 1. isRetryableStatus: only 429 is retryable.
+  assert.equal(isRetryableStatus(429), true);
+  for (const status of [200, 400, 401, 403, 408, 500, 502, 503, 504]) {
+    assert.equal(isRetryableStatus(status), false, `status ${status} must not be retryable`);
+  }
+
+  // 2. connectFailureCode: all 8 connect-failure codes match via .code and .message.
+  const expectedCodes = [
+    "ECONNREFUSED",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "ENETDOWN",
+    "EADDRNOTAVAIL",
+    "UND_ERR_CONNECT_TIMEOUT",
+  ] as const;
+  for (const code of expectedCodes) {
+    assert.equal(connectFailureCode({ code }), code);
+    assert.equal(connectFailureCode(new Error(`connect failed: ${code} upstream`)), code);
+  }
+
+  // Non-object inputs return undefined.
+  for (const primitive of [null, undefined, "ECONNREFUSED", 429, true]) {
+    assert.equal(connectFailureCode(primitive), undefined);
+  }
+
+  // 3. Non-retryable .code returns undefined immediately without falling through to .message or .cause.
+  const resetWithMisleadingMessageAndCause = Object.assign(
+    new Error("socket closed after ECONNREFUSED", {
+      cause: { code: "ECONNREFUSED" },
+    }),
+    { code: "ECONNRESET" },
+  );
+  assert.equal(connectFailureCode(resetWithMisleadingMessageAndCause), undefined);
+  assert.equal(connectFailureCode({ code: "ETIMEDOUT", message: "ENOTFOUND" }), undefined);
+
+  // 4. Nested cause chains up to depth 4 succeed; depth 5 returns undefined.
+  const depth4 = {
+    cause: {
+      cause: {
+        cause: {
+          cause: { code: "ENOTFOUND" },
+        },
+      },
+    },
+  };
+  assert.equal(connectFailureCode(depth4), "ENOTFOUND");
+  const depth5 = { cause: depth4 };
+  assert.equal(connectFailureCode(depth5), undefined);
+
+  // 5. AggregateError: empty errors array does not match; all-match succeeds; partial-match returns undefined.
+  assert.equal(connectFailureCode(new AggregateError([], "empty")), undefined);
+  assert.equal(
+    connectFailureCode(
+      new AggregateError([{ code: "ECONNREFUSED" }, { code: "ENETUNREACH" }], "all connect failures"),
+    ),
+    "ENETUNREACH",
+  );
+  assert.equal(
+    connectFailureCode(
+      new AggregateError([{ code: "ECONNREFUSED" }, { code: "ECONNRESET" }], "partial connect failure"),
+    ),
+    undefined,
+  );
+  // AggregateError nested at depth 4 pushes children to depth 5 -> undefined.
+  const deepAggregate = {
+    cause: {
+      cause: {
+        cause: {
+          cause: new AggregateError([{ code: "ECONNREFUSED" }], "too deep"),
+        },
+      },
+    },
+  };
+  assert.equal(connectFailureCode(deepAggregate), undefined);
+
+  // 6. isRetryableTransportError: retryable codes, non-retryable errors, TimeoutError, and multi-signal aborts.
+  const connectErr = Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" });
+  const resetErr = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  const domTimeout = new DOMException("timed out", "TimeoutError");
+  const namedTimeout = Object.assign(new Error("ECONNREFUSED timed out"), { name: "TimeoutError" });
+
+  assert.equal(isRetryableTransportError(connectErr), true);
+  assert.equal(isRetryableTransportError(resetErr), false);
+  assert.equal(isRetryableTransportError(new Error("generic failure")), false);
+  assert.equal(isRetryableTransportError(domTimeout), false);
+  assert.equal(isRetryableTransportError(namedTimeout), false);
+
+  const activeA = new AbortController();
+  const activeB = new AbortController();
+  const abortedA = new AbortController();
+  abortedA.abort(new Error("caller aborted"));
+  const abortedB = new AbortController();
+  abortedB.abort(new Error("timeout aborted"));
+
+  assert.equal(isRetryableTransportError(connectErr, undefined, activeA.signal, activeB.signal), true);
+  assert.equal(isRetryableTransportError(connectErr, abortedA.signal), false);
+  assert.equal(isRetryableTransportError(connectErr, abortedA.signal, activeB.signal), false);
+  assert.equal(isRetryableTransportError(connectErr, activeA.signal, abortedB.signal), false);
+  assert.equal(isRetryableTransportError(connectErr, undefined, abortedB.signal), false);
+}
+
 await testOuErrorClassification();
+testRetryClassifiers();
 testJitteredBackoffMs();
 await testWaitForRetry();
 await testReadUtf8Lines();

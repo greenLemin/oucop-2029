@@ -26,8 +26,8 @@ function formatReportStatus(status: string) {
   return plain ? plain[0].toUpperCase() + plain.slice(1) : status;
 }
 
-type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number; guest_ai?: number; guest_calc?: number; private_guest?: number };
-type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; fieldResults?: WrittenFieldResult[]; proof?: {
+type Report = { id: string; course: string; question_id: string; category: string; note?: string | null; status: string; detail: string | null; shared: number; guest_ai?: number; guest_calc?: number; private_guest?: number };
+type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; note?: string | null; fieldResults?: WrittenFieldResult[]; proof?: {
   prior: { answer: string }; revision: { answer: string }; sources: Source[];
 } };
 
@@ -141,11 +141,13 @@ export function QuestionReportAdmin() {
         const detailId = `${detailIdPrefix}-${index}`;
         const courseTitle = findCourseSummary(report.course)?.title ?? report.course;
         const privateGuest = Boolean(report.private_guest || report.guest_ai || report.guest_calc);
+        const studentNote = detail?.note ?? report.note;
         return <li className="content-row" key={report.id}>
           <div>
             <strong>{courseTitle}</strong>
             <p>{report.shared ? "Shared bank" : report.guest_ai ? "Guest AI question" : report.guest_calc ? "Guest calculation question" : "Private question"} · {formatReportStatus(report.status)}</p>
             {report.detail && <p>{report.detail}</p>}
+            {studentNote && <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><strong>Student note:</strong> {studentNote}</p>}
             {detail && <div id={detailId}>
               <p><strong>{detail.question.stem}</strong></p>
               {detail.question.options.map((option, index) => <p key={option}>{"ABCDE"[index]}. {option}</p>)}

@@ -960,12 +960,15 @@
   color: var(--caution);
 }
 
-.chat-markdown table {
-  display: block;
-  width: max-content;
+.chat-markdown-table {
   max-width: 100%;
   overflow-x: auto;
   margin: 0.85rem 0;
+}
+
+.chat-markdown table {
+  width: max-content;
+  margin: 0;
   border-collapse: collapse;
   font-size: 0.9rem;
 }
@@ -1366,6 +1369,39 @@
   border-radius: 8px;
   font-size: 0.875rem;
   line-height: 1.5;
+}
+
+.chat-quiz-rationale summary {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: var(--target-min, 2.75rem);
+  max-width: 100%;
+  padding: 0.25rem 0;
+  box-sizing: border-box;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-quiz-rationale summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-quiz-rationale summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-left: 0.1rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-state-change, 120ms ease);
+  flex-shrink: 0;
+}
+
+.chat-quiz-rationale details[open] > summary::before {
+  transform: rotate(45deg);
 }
 
 .chat-quiz-rationale.is-correct {
@@ -2403,6 +2439,63 @@
   font-size: 0.8rem;
 }
 
+.chat-source-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.chat-source-bulk-count {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-source-bulk-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.chat-source-bulk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-source-bulk-btn:hover:not(:disabled) {
+  background: var(--paper-raised);
+  border-color: var(--control-line);
+}
+
+.chat-source-bulk-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.chat-source-bulk-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .chat-source-groups {
   display: flex;
   flex-direction: column;
@@ -2412,6 +2505,15 @@
   padding-right: 0.25rem;
 }
 
+.chat-source-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
 .chat-source-group h3,
 .chat-source-group h4 {
   margin: 0 0 0.35rem;
@@ -2419,6 +2521,10 @@
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.chat-source-group-head h3 {
+  margin: 0;
 }
 
 .chat-source-item {
@@ -2814,6 +2920,33 @@
 .chat-study-context details > div, .chat-archive-turn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .chat-saved-context { margin-top: .4rem; font-size: .88rem; color: var(--muted); }
 .chat-archive-turn { margin: 1.25rem 0; }
+.chat-archive-turn details { margin: 0.35rem 0; }
+.chat-archive-turn summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: var(--target-min, 2.75rem);
+  max-width: 100%;
+  padding: 0.35rem 0;
+  box-sizing: border-box;
+  line-height: 1.45;
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.chat-archive-turn summary::-webkit-details-marker { display: none; }
+.chat-archive-turn summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-left: 0.1rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-state-change, 120ms ease);
+  flex-shrink: 0;
+}
+.chat-archive-turn details[open] > summary::before { transform: rotate(45deg); }
 .chat-status-btn { text-decoration: none; }
 
 .chat-study-sync-banner,

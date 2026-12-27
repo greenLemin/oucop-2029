@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { createElement } from "react";
+import { createElement, Fragment, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { StatusAnnouncer } from "../components/ui/status-announcer";
 import {
   ChatMarkdownFallback,
   QuizTextFallback,
@@ -73,7 +74,13 @@ import {
   isAuthExpiredError,
   parseChatResponse,
 } from "../components/chat/chat-errors";
-import { SkillsDialog, SourcesDialog } from "../components/chat/ChatDialogs";
+import {
+  SkillsDialog,
+  SourcesDialog,
+  applySourceSelectionUpdate,
+  mergeSourceIds,
+  removeSourceIds,
+} from "../components/chat/ChatDialogs";
 import { ChatSidebar } from "../components/chat/ChatSidebar";
 import {
   classifyStudySyncStatus,
@@ -97,11 +104,15 @@ import {
   sanitizeThreadId,
 } from "../lib/chat/thread-return";
 import {
+  beginEditDraft,
+  cancelEditDraft,
   hasDraftContent,
   persistThreadDrafts,
   restoreThreadDrafts,
+  toStoredDraft,
   type ThreadDraft,
 } from "../components/chat/drafts";
+import { createThreadSkillSync } from "../components/chat/thread-skills";
 import { remarkCitationLinks } from "../components/chat/citations";
 import {
   decideOlderMessagesPage,
@@ -1723,7 +1734,7 @@ assert.ok(stopStart > 0 && stopEnd > stopStart);
 const stopBody = desk.slice(stopStart, stopEnd);
 assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame tokens");
 assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
-assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
+assert.match(stopBody, /finalizeCitationText\(/, "stop() sanitizes and filters unreferenced citations locally");
 assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
 assert.match(
   stopBody,
@@ -1748,16 +1759,18 @@ assert.match(
   "executeSend upserts newly created thread into sidebar state when search filter is empty",
 );
 
-// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+// 9c. onCancelEdit restores stashed draft and preserves active filters, skills, and attachments.
 const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
 const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
 assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
 const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
 assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
 assert.match(cancelEditBody, /markDraftEdited\(\);/);
-assert.match(cancelEditBody, /setEditing\(null\);/);
-assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
-assert.match(cancelEditBody, /setText\(""\);/);
+assert.match(cancelEditBody, /cancelEditDraft\(editStash\)/);
+assert.match(cancelEditBody, /setEditing\(restored\.editing\);/);
+assert.match(cancelEditBody, /setEditStash\(restored\.editStash\);/);
+assert.match(cancelEditBody, /setStudyContext\(restored\.studyContext\);/);
+assert.match(cancelEditBody, /setText\(restored\.text\);/);
 for (const forbidden of [
   "clearDraftFor",
   "setFiles",
@@ -1946,6 +1959,11 @@ assert.doesNotMatch(
   /No course materials available\./,
   "SourcesDialog does not show empty-library copy while loading",
 );
+assert.doesNotMatch(
+  sourcesLoadingMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar while loading",
+);
 
 const sourcesErrorMarkup = renderToStaticMarkup(
   createElement(SourcesDialog, {
@@ -1970,6 +1988,11 @@ assert.doesNotMatch(
   /No course materials available\./,
   "SourcesDialog does not show empty-library copy on error",
 );
+assert.doesNotMatch(
+  sourcesErrorMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar on error",
+);
 
 const sourcesEmptyMarkup = renderToStaticMarkup(
   createElement(SourcesDialog, {
@@ -1985,6 +2008,186 @@ const sourcesEmptyMarkup = renderToStaticMarkup(
   }),
 );
 assert.match(sourcesEmptyMarkup, /No course materials available\./);
+assert.doesNotMatch(
+  sourcesEmptyMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar when there are no sources",
+);
+
+const sampleSources = [
+  { id: "src-pk-1", label: "Lecture 1: Clearance", course: "Pharmacokinetics" },
+  { id: "src-pk-2", label: "Lecture 2: Half-life", course: "Pharmacokinetics" },
+  { id: "src-pda-1", label: "Beta-lactams", course: "PDA II" },
+];
+
+const sourcesReadyNoneSelectedMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyNoneSelectedMarkup, /role="toolbar"/);
+assert.match(sourcesReadyNoneSelectedMarkup, /0 of 3 visible selected/);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*>Select visible<\/button>/,
+);
+assert.doesNotMatch(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is enabled when none are selected",
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is disabled when none are selected",
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Select all sources in Pharmacokinetics"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Clear sources in Pharmacokinetics"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Select all sources in PDA II"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Clear sources in PDA II"/,
+);
+assert.equal(
+  (sourcesReadyNoneSelectedMarkup.match(/role="status"/g) ?? []).length,
+  2,
+  "SourcesDialog renders separate polite live regions for filter status and bulk selection",
+);
+
+const sourcesReadyPartialMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: ["src-pda-1"],
+    evidenceOnly: true,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyPartialMarkup, /1 of 3 visible selected/);
+assert.doesNotMatch(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is enabled when partially selected",
+);
+assert.doesNotMatch(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is enabled when partially selected",
+);
+assert.match(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*aria-label="Select all sources in PDA II"[^>]*disabled=""[^>]*>Select all<\/button>/,
+  "Course Select all is disabled when all sources in that course are selected",
+);
+assert.match(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*aria-label="Clear sources in Pharmacokinetics"[^>]*disabled=""[^>]*>Clear<\/button>/,
+  "Course Clear is disabled when no sources in that course are selected",
+);
+
+const sourcesReadyAllSelectedMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: ["src-pk-1", "src-pk-2", "src-pda-1"],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyAllSelectedMarkup, /3 of 3 visible selected/);
+assert.match(
+  sourcesReadyAllSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is disabled when all visible sources are selected",
+);
+assert.doesNotMatch(
+  sourcesReadyAllSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is enabled when all visible sources are selected",
+);
+
+// Bulk selection helper logic: deduplication, preserving out-of-scope selections, and fallback toggling
+assert.deepEqual(
+  mergeSourceIds(["src-other", "src-pk-1"], ["src-pk-1", "src-pk-2", "src-pk-2"]),
+  ["src-other", "src-pk-1", "src-pk-2"],
+  "mergeSourceIds deduplicates IDs and preserves existing selections outside the current group/filter",
+);
+assert.deepEqual(
+  removeSourceIds(["src-other", "src-pk-1", "src-pk-2"], ["src-pk-1", "src-pk-2"]),
+  ["src-other"],
+  "removeSourceIds removes only target IDs and preserves selections outside the current group/filter",
+);
+
+let setIdsResult: string[] | null = null;
+const toggledWhenSetProvided: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-pk-1"],
+  nextIds: ["src-pk-1", "src-pk-2", "src-pk-2"],
+  onSetSourceIds: (ids) => {
+    setIdsResult = ids;
+  },
+  onToggleSource: (id) => {
+    toggledWhenSetProvided.push(id);
+  },
+});
+assert.deepEqual(setIdsResult, ["src-pk-1", "src-pk-2"]);
+assert.deepEqual(toggledWhenSetProvided, []);
+
+const toggledFallbackAdd: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-other", "src-pk-1"],
+  nextIds: mergeSourceIds(["src-other", "src-pk-1"], ["src-pk-1", "src-pk-2", "src-pda-1"]),
+  onToggleSource: (id) => {
+    toggledFallbackAdd.push(id);
+  },
+});
+assert.deepEqual(
+  toggledFallbackAdd,
+  ["src-pk-2", "src-pda-1"],
+  "Fallback calls onToggleSource only for newly added IDs when onSetSourceIds is absent",
+);
+
+const toggledFallbackRemove: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-other", "src-pk-1", "src-pk-2"],
+  nextIds: removeSourceIds(["src-other", "src-pk-1", "src-pk-2"], ["src-pk-1", "src-pk-2", "src-unselected"]),
+  onToggleSource: (id) => {
+    toggledFallbackRemove.push(id);
+  },
+});
+assert.deepEqual(
+  toggledFallbackRemove,
+  ["src-pk-1", "src-pk-2"],
+  "Fallback calls onToggleSource only for removed IDs when onSetSourceIds is absent",
+);
 
 const sidebarLoadingMarkup = renderToStaticMarkup(
   createElement(ChatSidebar, {
@@ -2433,6 +2636,74 @@ assert.match(
   "block error fallback includes a polite status announcer",
 );
 
+// Verify MarkdownErrorBoundary keeps one StatusAnnouncer at the same Fragment child index across
+// initial, error, and recovery transitions so the DOM live region node never unmounts/remounts.
+{
+  const persistentBoundary = new MarkdownErrorBoundary({
+    fallback: createElement(ChatMarkdownFallback, {
+      text: "Line 1",
+      inline: false,
+      className: "chat-markdown",
+    }),
+    allowRetry: true,
+    children: createElement("div", { className: "rich" }, "rich"),
+  });
+
+  const assertPersistentAnnouncer = (expectedMessage: string, label: string) => {
+    const rendered = persistentBoundary.render();
+    assert.ok(isValidElement(rendered), `${label}: renders a React element`);
+    assert.equal(rendered.type, Fragment, `${label}: renders a stable Fragment wrapper`);
+    const children = (rendered.props as { children: unknown[] }).children;
+    assert.equal(children.length, 2, `${label}: Fragment keeps 2 positional children`);
+    const announcer = children[1];
+    assert.ok(isValidElement(announcer), `${label}: second child is a React element`);
+    assert.equal(
+      announcer.type,
+      StatusAnnouncer,
+      `${label}: second child is always StatusAnnouncer`,
+    );
+    assert.equal(
+      (announcer.props as { srOnly?: boolean; message?: string }).srOnly,
+      true,
+      `${label}: StatusAnnouncer is srOnly`,
+    );
+    assert.equal(
+      (announcer.props as { srOnly?: boolean; message?: string }).message,
+      expectedMessage,
+      `${label}: StatusAnnouncer message matches state`,
+    );
+  };
+
+  assertPersistentAnnouncer("", "initial mount");
+  Object.assign(persistentBoundary.state, {
+    hasError: true,
+    canRetry: true,
+    retrying: false,
+    retryFailed: false,
+    statusMessage: "Rich formatting unavailable. Showing plain text.",
+  });
+  assertPersistentAnnouncer(
+    "Rich formatting unavailable. Showing plain text.",
+    "degraded error state",
+  );
+  Object.assign(persistentBoundary.state, {
+    hasError: false,
+    canRetry: false,
+    retrying: false,
+    retryFailed: false,
+    statusMessage: "Rich formatting restored.",
+  });
+  assertPersistentAnnouncer("Rich formatting restored.", "recovered state");
+  const restoredHtml = renderToStaticMarkup(
+    persistentBoundary.render() as React.ReactElement,
+  );
+  assert.match(
+    restoredHtml,
+    /<span role="status" aria-live="polite" aria-atomic="true" class="sr-only">Rich formatting restored\.<\/span>/,
+    "recovered state populates the persistent live region with 'Rich formatting restored.'",
+  );
+}
+
 // Render errors after the module has loaded must not advertise a futile retry.
 const renderErrorBoundary = new MarkdownErrorBoundary({
   fallback: createElement(ChatMarkdownFallback, {
@@ -2551,8 +2822,8 @@ async function verifyLazyMarkdownRetryRecovery() {
     );
     assert.equal(
       recoveredBlockHtml,
-      '<div class="rich-md-recovered">RICH:**Recovered**</div>',
-      "ChatMarkdown renders rich markdown after recovery",
+      '<div class="rich-md-recovered">RICH:**Recovered**</div><span role="status" aria-live="polite" aria-atomic="true" class="sr-only"></span>',
+      "ChatMarkdown renders rich markdown with pre-mounted persistent StatusAnnouncer after recovery",
     );
 
     const loadedQuiz = await preloadQuizText();
@@ -2888,6 +3159,287 @@ await verifyContentGatedMarkdownPlugins();
   );
 }
 
+// 13. Edit-mode draft stashing, reload serialization, and "new" threadSkillIds draft persistence.
+{
+  const originalContext = {
+    label: "PK Question 4",
+    context: "Loading dose calculation for vancomycin",
+  };
+  const msgA = {
+    id: "msg-a",
+    text: "Earlier message A",
+    studyContext: { label: "Earlier context A", context: "Context A" },
+  };
+  const msgB = {
+    id: "msg-b",
+    text: "Earlier message B",
+    studyContext: undefined,
+  };
+
+  // Starting edit stashes unsent text and studyContext.
+  const editA = beginEditDraft(
+    {
+      editing: null,
+      editStash: undefined,
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    msgA,
+  );
+  assert.equal(editA.editing, "msg-a");
+  assert.equal(editA.text, "Earlier message A");
+  assert.deepEqual(editA.studyContext, msgA.studyContext);
+  assert.deepEqual(editA.editStash, {
+    text: "My unsent follow-up question",
+    studyContext: originalContext,
+  });
+
+  // Switching to edit a second message while already editing preserves the original stash.
+  const editB = beginEditDraft(editA, msgB);
+  assert.equal(editB.editing, "msg-b");
+  assert.equal(editB.text, "Earlier message B");
+  assert.equal(editB.studyContext, undefined);
+  assert.deepEqual(
+    editB.editStash,
+    {
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    "switching edit target preserves original stashed draft",
+  );
+
+  // Canceling edit restores original text and studyContext and clears editing/stash.
+  const restored = cancelEditDraft(editB.editStash);
+  assert.equal(restored.editing, null);
+  assert.equal(restored.editStash, undefined);
+  assert.equal(restored.text, "My unsent follow-up question");
+  assert.deepEqual(restored.studyContext, originalContext);
+
+  // Serializing during active edit stores the stashed unsent draft, not the edited message text.
+  const activeEditDraft: ThreadDraft = {
+    text: editB.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: editB.studyContext,
+    editing: editB.editing,
+    editStash: editB.editStash,
+    skillIds: ["skill-msg"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  const storedDuringEdit = toStoredDraft(activeEditDraft);
+  assert.equal(
+    storedDuringEdit.text,
+    "My unsent follow-up question",
+    "toStoredDraft serializes stashed text during active edit",
+  );
+  assert.deepEqual(
+    storedDuringEdit.studyContext,
+    originalContext,
+    "toStoredDraft serializes stashed studyContext during active edit",
+  );
+
+  const editStorageMap = new Map<string, string>();
+  const editStorage = {
+    getItem: (k: string) => editStorageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      editStorageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      editStorageMap.delete(k);
+    },
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.edit-test",
+    new Map([["thread-1", activeEditDraft]]),
+  );
+  const afterReload = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.edit-test"),
+  );
+  assert.equal(
+    afterReload.get("thread-1")?.text,
+    "My unsent follow-up question",
+    "reload during edit recovers stashed unsent draft text",
+  );
+  assert.deepEqual(
+    afterReload.get("thread-1")?.studyContext,
+    originalContext,
+    "reload during edit recovers stashed studyContext",
+  );
+  assert.equal(afterReload.get("thread-1")?.editing, null);
+
+  // Editing with an empty prior draft must not leak the edited message into sessionStorage.
+  const emptyEdit = beginEditDraft(
+    { editing: null, editStash: undefined, text: "", studyContext: undefined },
+    msgA,
+  );
+  const emptyEditDraft: ThreadDraft = {
+    text: emptyEdit.text,
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: emptyEdit.studyContext,
+    editing: emptyEdit.editing,
+    editStash: emptyEdit.editStash,
+    skillIds: [],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.empty-edit",
+    new Map([["thread-1", emptyEditDraft]]),
+  );
+  assert.equal(
+    editStorage.getItem("p2.chat.drafts.empty-edit"),
+    null,
+    "editing with an empty unsent draft does not persist edited message text",
+  );
+
+  // Unsent "new" chat threadSkillIds survives persistence and reload even with empty text.
+  const newChatSkillsDraft: ThreadDraft = {
+    text: "",
+    files: [],
+    preferences: initialPreferences(),
+    studyContext: undefined,
+    editing: null,
+    skillIds: [],
+    threadSkillIds: ["skill-chat-1", "skill-chat-2"],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  };
+  assert.equal(
+    hasDraftContent(newChatSkillsDraft),
+    true,
+    "threadSkillIds counts as draft content for unsent new chats",
+  );
+  persistThreadDrafts(
+    editStorage,
+    "p2.chat.drafts.new-skills",
+    new Map([["new", newChatSkillsDraft]]),
+  );
+  const restoredNew = restoreThreadDrafts(
+    editStorage.getItem("p2.chat.drafts.new-skills"),
+  );
+  assert.deepEqual(
+    restoredNew.get("new")?.threadSkillIds,
+    ["skill-chat-1", "skill-chat-2"],
+    "new chat threadSkillIds survives sessionStorage round-trip",
+  );
+}
+
+// 14. Serialized thread-skill PATCH sync handles rapid clicks, rollback, and retry.
+{
+  const sync = createThreadSkillSync();
+  const threadId = "thread-sync-1";
+  sync.syncConfirmed(threadId, ["skill-0"]);
+
+  const sentPayloads: string[][] = [];
+  const resolvers: Array<{
+    resolve: (thread: { id: string; title: string; updatedAt: string; threadSkillIds: string[] }) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const successes: Array<{ ids: string[]; isLatest: boolean }> = [];
+  const rollbacks: Array<{ confirmed: string[]; retryIds: string[]; message: string }> = [];
+
+  const callbacks = {
+    patch: (_id: string, ids: string[]) => {
+      sentPayloads.push([...ids]);
+      return new Promise<{ id: string; title: string; updatedAt: string; threadSkillIds: string[] }>(
+        (resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        },
+      );
+    },
+    onSuccess: (
+      _id: string,
+      t: { threadSkillIds?: string[] },
+      isLatest: boolean,
+    ) => {
+      successes.push({ ids: t.threadSkillIds ?? [], isLatest });
+    },
+    onRollback: (
+      _id: string,
+      confirmed: string[],
+      error: unknown,
+      retryIds: string[],
+    ) => {
+      rollbacks.push({
+        confirmed,
+        retryIds,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    },
+  };
+
+  // Three rapid toggles while PATCH #1 is in flight coalesce into PATCH #1 followed by final state PATCH #2.
+  const p1 = sync.update(threadId, ["skill-0", "skill-1"], callbacks);
+  const p2 = sync.update(threadId, ["skill-0", "skill-1", "skill-2"], callbacks);
+  const p3 = sync.update(threadId, ["skill-0", "skill-2"], callbacks);
+  assert.equal(sentPayloads.length, 1, "only one PATCH is in flight at a time");
+  assert.deepEqual(sentPayloads[0], ["skill-0", "skill-1"]);
+  assert.equal(sync.hasPending(threadId), true);
+
+  resolvers[0].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "1",
+    threadSkillIds: ["skill-0", "skill-1"],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(sentPayloads.length, 2, "queued latest toggle runs after first PATCH settles");
+  assert.deepEqual(
+    sentPayloads[1],
+    ["skill-0", "skill-2"],
+    "intermediate rapid toggle is coalesced into latest desired list",
+  );
+  assert.equal(successes[0]?.isLatest, false, "superseded response is marked non-latest");
+
+  // Simulate failure on the latest PATCH -> rolls back to last server-confirmed list (["skill-0", "skill-1"]).
+  resolvers[1].reject(new Error("Server busy"));
+  await Promise.all([p1, p2, p3]);
+  assert.equal(sync.hasPending(threadId), false);
+  assert.equal(rollbacks.length, 1);
+  assert.deepEqual(rollbacks[0].confirmed, ["skill-0", "skill-1"]);
+  assert.deepEqual(rollbacks[0].retryIds, ["skill-0", "skill-2"]);
+  assert.equal(rollbacks[0].message, "Server busy");
+
+  // Retry succeeds and updates confirmed list.
+  const retryPromise = sync.update(threadId, rollbacks[0].retryIds, callbacks);
+  assert.equal(sentPayloads.length, 3);
+  resolvers[2].resolve({
+    id: threadId,
+    title: "T",
+    updatedAt: "2",
+    threadSkillIds: ["skill-0", "skill-2"],
+  });
+  await retryPromise;
+  assert.deepEqual(sync.getConfirmed(threadId), ["skill-0", "skill-2"]);
+  assert.equal(successes[1]?.isLatest, true);
+}
+
+// 15. ChatDesk source wiring checks for edit stash and threadSkillIds PATCH persistence.
+assert.match(desk, /beginEditDraft\(/, "ChatDesk onEdit uses beginEditDraft");
+assert.match(
+  desk,
+  /if \(pending\.editing\) \{\s*setEditStash\(undefined\);\s*\}/,
+  "ChatDesk clears editStash once an edit run starts",
+);
+assert.match(
+  desk,
+  /jsonReq\(\{ threadSkillIds: skillIdsToSave \}\)[\s\S]*method: "PATCH"/,
+  "ChatDesk persists threadSkillIds via PATCH /threads/:id",
+);
+assert.match(
+  desk,
+  /tag: "thread-skills"/,
+  "ChatDesk reports thread-skill PATCH failures with retry tag",
+);
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
 );

@@ -48,7 +48,7 @@ import type { Answer, Objective, Question } from "../lib/finals/types";
 import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
-import { planRetryDrillWaves } from "../components/finals/GuestMerge";
+import { maxReviewSourcesPerWave, planRetryDrillWaves } from "../components/finals/GuestMerge";
 import { readData, type RetryableRequestError } from "../components/finals/client";
 import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 
@@ -372,7 +372,7 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.equal(afterFlagDue3d[0].dueAt, dueFlagCorrect.submittedAt! + 3 * day,
     "unflagging does not change the advanced due time");
 
-  // Readiness due count aligns with server launcherReadiness: only due_at <= now.
+  // Readiness due count aligns with server launcherSummary: only due_at <= now.
   const projection = guestReadinessProjection;
   const assertDueParity = (records: GuestRecord[], flags: Set<string>, now: number) => {
     const reviewDue = computeGuestReviewItems(records, flags, now)
@@ -2266,7 +2266,72 @@ function pause() {
   for (const invalidBatchSize of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() => planRetryDrillWaves(independent20, invalidBatchSize), RangeError,
       `non-positive/invalid maxBatchSize ${invalidBatchSize} is rejected instead of looping`);
+    assert.throws(() => planRetryDrillWaves(independent20, 20, invalidBatchSize), RangeError,
+      `non-positive/invalid maxUniqueSources ${invalidBatchSize} is rejected instead of looping`);
   }
+
+  // Unique review source capping: disjoint sources pack into bounded waves, shared/duplicate sources deduplicate.
+  assert.equal(maxReviewSourcesPerWave, 15, "default maxReviewSourcesPerWave keeps waves below subrequest cap");
+  const disjoint20 = Array.from({ length: 20 }, (_, i) => ({
+    id: `disjoint-${i}`,
+    course: "pharmacokinetics",
+    reviewSources: [`src-${i}`, `src-${i}`],
+  }));
+  const plannedDisjoint = planRetryDrillWaves(disjoint20, 20, maxReviewSourcesPerWave);
+  assert.equal(plannedDisjoint.hasCycle, false);
+  assert.deepEqual(plannedDisjoint.waves.map((w) => w.length), [15, 5],
+    "20 drills with 20 distinct sources (even with internal duplicates) split into 15 + 5 waves");
+
+  // Overlapping sources share budget across records in the same wave.
+  const overlapping = [
+    { id: "o1", course: "pharmacokinetics", reviewSources: ["s1", "s2", "s3"] },
+    { id: "o2", course: "pharmacokinetics", reviewSources: ["s2", "s3", "s4"] },
+    { id: "o3", course: "pharmacokinetics", reviewSources: ["s4", "s5"] },
+    { id: "o4", course: "pharmacokinetics", reviewSources: ["s6"] },
+  ];
+  const plannedOverlap = planRetryDrillWaves(overlapping, 20, 5);
+  assert.deepEqual(
+    plannedOverlap.waves.map((w) => w.map((r) => r.id)),
+    [["o1", "o2", "o3"], ["o4"]],
+    "shared review sources across records count once toward the per-wave unique source cap",
+  );
+
+  // Course-scoped uniqueness: same sourceId in different courses counts separately.
+  const crossCourse = [
+    { id: "c1", course: "pharmacokinetics", reviewSources: ["shared-id"] },
+    { id: "c2", course: "pharmacy-practice-iii", reviewSources: ["shared-id"] },
+  ];
+  assert.deepEqual(
+    planRetryDrillWaves(crossCourse, 20, 1).waves.map((w) => w.map((r) => r.id)),
+    [["c1"], ["c2"]],
+    "unique source counting scopes by course when present",
+  );
+
+  // A single record exceeding maxUniqueSources is isolated in its own 1-record wave without dropping or combining.
+  const oversizedSingle = [
+    { id: "big", reviewSources: ["a", "b", "c", "d"] },
+    { id: "small", reviewSources: ["a"] },
+  ];
+  assert.deepEqual(
+    planRetryDrillWaves(oversizedSingle, 20, 2).waves.map((w) => w.map((r) => r.id)),
+    [["big"], ["small"]],
+    "single record exceeding maxUniqueSources still emits in its own 1-record wave",
+  );
+
+  // Dependency ordering is preserved when a ready tier splits across multiple source-capped waves.
+  const sourceCappedDag = [
+    { id: "child", reviewSources: ["p1", "p2", "p3"] },
+    { id: "p1", reviewSources: ["u1", "u2"] },
+    { id: "p2", reviewSources: ["u3", "u4"] },
+    { id: "p3", reviewSources: ["u5"] },
+  ];
+  const plannedSourceDag = planRetryDrillWaves(sourceCappedDag, 20, 3);
+  assert.equal(plannedSourceDag.hasCycle, false);
+  assert.deepEqual(
+    plannedSourceDag.waves.map((w) => w.map((r) => r.id)),
+    [["p1"], ["p2", "p3"], ["child"]],
+    "dependency ordering is preserved when ready parents split by unique source cap",
+  );
 }
 
 // 12. Equivalence regression tests & 50x50x40 before-and-after microbenchmark for guestDashboard, toAttempt, computeGuestReviewItems, and tutorContexts.
