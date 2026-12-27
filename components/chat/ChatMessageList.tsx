@@ -708,7 +708,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const lastId = props.messages.at(-1)?.id;
   useEffect(() => {
     if (props.messages.length > 0 || props.busy) {
-      void preloadChatMarkdown();
+      void preloadChatMarkdown().catch(() => {});
     }
   }, [props.messages.length, props.busy]);
   useIsomorphicLayoutEffect(() => {
