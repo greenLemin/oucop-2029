@@ -12,6 +12,10 @@ import {
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, feedbackModeLabel } from "@/lib/finals/feedback-mode";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "./citation-drawer-context";
 
 export function estimateBuildTime(total: number): string {
@@ -225,6 +229,35 @@ export function ExamBuilderControls({
     () => (scope === "objectives" ? filterObjectivesByTopic(objectives, topics, query) : []),
     [scope, objectives, topics, query],
   );
+  const matchingObjectiveCount = useMemo(
+    () => matchingObjectiveGroups.reduce((sum, group) => sum + group.items.length, 0),
+    [matchingObjectiveGroups],
+  );
+  const focusMatchCount =
+    scope === "lectures" ? matchingTopics.length : matchingObjectiveCount;
+  const trimmedFocusSearch = focusSearch.trim();
+  const focusSingular =
+    scope === "lectures" ? "lecture topic" : "learning objective";
+  const focusPlural =
+    scope === "lectures" ? "lecture topics" : "learning objectives";
+  const focusFilterStatus = useFilterStatusAnnouncement({
+    count: focusMatchCount,
+    singular: focusSingular,
+    plural: focusPlural,
+    emptyMessage: `No matching ${focusPlural}${trimmedFocusSearch ? ` for “${trimmedFocusSearch}”` : ""}.`,
+    filterKey: scope,
+    searchQuery: focusSearch,
+    enabled: scope !== "all",
+  });
+  const trimmedDocSearch = docSearch.trim();
+  const docFilterStatus = useFilterStatusAnnouncement({
+    count: filteredDocuments.length,
+    singular: "teaching material",
+    plural: "teaching materials",
+    emptyMessage: `No matching teaching materials${trimmedDocSearch ? ` for “${trimmedDocSearch}”` : ""}.`,
+    searchQuery: docSearch,
+    enabled: teachingDocuments.length > 0,
+  });
 
   const hasMatches =
     scope === "lectures" ? matchingTopics.length > 0 : matchingObjectiveGroups.length > 0;
@@ -273,6 +306,7 @@ export function ExamBuilderControls({
         </div>
 
         <p className="material-scope-summary muted">{scopeSummary}</p>
+        <FilterStatusRegion message={focusFilterStatus} />
 
         {(scope !== "all" || teachingDocuments.length > 0) && (
           <div className="material-scope-box">
@@ -371,6 +405,7 @@ export function ExamBuilderControls({
                       onChange={(event) => setDocSearch(event.target.value)}
                     />
                   </div>
+                  <FilterStatusRegion message={docFilterStatus} />
                   <div className="material-scope-doc-list">
                     {filteredDocuments.map((document) => (
                       <div key={document.id} className="material-scope-doc-row">

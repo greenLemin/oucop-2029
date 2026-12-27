@@ -1281,6 +1281,82 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
+  // Guard practiceQuestion exact-match shortcut against opts.documentIds.
+  type ScopedEvidenceItem = { id: string; source: { documentId: string } };
+  resetMetrics();
+  const lectureScopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain Practice Exam V1 Question 1 about Matzke daily dose",
+    undefined,
+    {
+      documentIds: ["lec-1-renal"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    lectureScopedPractice.length > 0,
+    "scoped retrieveEvidence must still search permitted lecture documents",
+  );
+  assert.ok(
+    lectureScopedPractice.every((item) => item.source.documentId === "lec-1-renal"),
+    `retrieveEvidence with opts.documentIds excluding exam/key must not return unscoped practice docs, got ${JSON.stringify(lectureScopedPractice.map((i) => i.source.documentId))}`,
+  );
+
+  resetMetrics();
+  const bookOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    bookOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1 must return the exact question",
+  );
+  assert.ok(
+    bookOnlyPractice.every((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence with opts.documentIds=['practice-v1'] must not leak practice-v1-key",
+  );
+  assert.equal(bookOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const keyOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1-key"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    keyOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1-key must return the exact key",
+  );
+  assert.ok(
+    keyOnlyPractice.every((item) => item.source.documentId === "practice-v1-key"),
+    "retrieveEvidence with opts.documentIds=['practice-v1-key'] must filter out practice-v1",
+  );
+  assert.equal(keyOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const unscopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    unscopedPractice.some((item) => item.source.documentId === "practice-v1-key") &&
+      unscopedPractice.some((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence without opts.documentIds must preserve exact exam and key lookup",
+  );
+
   console.log(
     `Narrow Postgres corpus retrieval & 0014 plpgsql dispatch checks passed (${parityCases.length} parity cases, 8 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
