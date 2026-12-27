@@ -48,3 +48,13 @@ export function quoteQualityIssue(text: string) {
   if ((text.match(/[A-Za-z0-9]+/g) ?? []).length < 3) return "fragment";
   return undefined;
 }
+
+export const DEFAULT_MIN_QUOTE_LENGTH = 15;
+
+export function validNormalizedQuote(rawQuote: string, minLength = DEFAULT_MIN_QUOTE_LENGTH): string | null {
+  if (quoteQualityIssue(rawQuote)) return null;
+  const normalized = normalizedQuote(rawQuote);
+  if (normalized.length < minLength) return null;
+  if (quoteQualityIssue(normalized)) return null;
+  return normalized;
+}

@@ -17,7 +17,7 @@ import {
 import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { DEFAULT_MIN_QUOTE_LENGTH, quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Question, Source } from "./types";
 
@@ -387,12 +387,18 @@ export async function generationCorpusReady(scope: CorpusScope) {
 
 // A graded custom question may supply a quotation only from the currently
 // active teaching corpus, with the same exclusions as ordinary course Ask.
-export async function verifyTeachingQuote(scope: CorpusScope, source: Source, quote: string, signal?: AbortSignal): Promise<boolean> {
+export async function verifyTeachingQuote(
+  scope: CorpusScope,
+  source: Source,
+  quote: string,
+  signal?: AbortSignal,
+  minQuoteLength = DEFAULT_MIN_QUOTE_LENGTH,
+): Promise<boolean> {
   signal?.throwIfAborted();
   const document = scope.data.documents.find(({ id }) => id === source.documentId);
   if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
       !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
-  if (!normalizedQuote(quote)) return false;
+  if (!validNormalizedQuote(quote, minQuoteLength)) return false;
   try {
     const manifest = await manifestDigest(scope.data);
     const revision = await currentCorpusRevision(scope.course, manifest, signal);
@@ -410,6 +416,7 @@ export async function verifyTeachingQuotes(
   scope: CorpusScope,
   items: { source: Source; quote: string }[],
   signal?: AbortSignal,
+  minQuoteLength = DEFAULT_MIN_QUOTE_LENGTH,
 ): Promise<boolean[]> {
   signal?.throwIfAborted();
   if (!items.length) return [];
@@ -421,7 +428,7 @@ export async function verifyTeachingQuotes(
     const document = documents.get(source.documentId);
     if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
         !finalTeachingPage(scope.data, source.documentId, source.page)) continue;
-    if (!normalizedQuote(quote)) continue;
+    if (!validNormalizedQuote(quote, minQuoteLength)) continue;
     eligible[i] = true;
     const key = source.documentId + ":" + source.page;
     if (!uniqueKeys.has(key)) uniqueKeys.set(key, { documentId: source.documentId, page: source.page });

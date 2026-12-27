@@ -457,33 +457,34 @@ export async function completeWithOu(
 export function parseOuJson(text: string): unknown {
   const clean = text
     .replace(/^\uFEFF/, "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  const objectStart = clean.indexOf("{");
-  const arrayStart = clean.indexOf("[");
-  const start = [objectStart, arrayStart].filter((index) => index >= 0).sort((a, b) => a - b)[0];
-  if (start === undefined) throw new OuError("invalid_output");
-  const opening = clean[start];
-  const closing = opening === "{" ? "}" : "]";
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  for (let index = start; index < clean.length; index++) {
-    const character = clean[index];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === '"') quoted = false;
-      continue;
-    }
-    if (character === '"') quoted = true;
-    else if (character === opening) depth++;
-    else if (character === closing && --depth === 0) {
-      try { return JSON.parse(clean.slice(start, index + 1)); }
-      catch (cause) {
-        if (!(cause instanceof SyntaxError)) throw cause;
-        throw new OuError("invalid_output");
+  for (let start = 0; start < clean.length; start++) {
+    const opening = clean[start];
+    if (opening !== "{" && opening !== "[") continue;
+    const closing = opening === "{" ? "}" : "]";
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < clean.length; index++) {
+      const character = clean[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') quoted = false;
+        continue;
+      }
+      if (character === '"') quoted = true;
+      else if (character === opening) depth++;
+      else if (character === closing && --depth === 0) {
+        try { return JSON.parse(clean.slice(start, index + 1)); }
+        catch (cause) {
+          if (!(cause instanceof SyntaxError)) throw cause;
+          break;
+        }
       }
     }
   }
