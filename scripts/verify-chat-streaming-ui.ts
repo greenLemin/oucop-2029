@@ -45,9 +45,12 @@ import {
 import {
   ChatRequestError,
   chatErrorFromResponse,
+  isAbortError,
   isAuthExpiredError,
   parseChatResponse,
 } from "../components/chat/chat-errors";
+import { SkillsDialog, SourcesDialog } from "../components/chat/ChatDialogs";
+import { ChatSidebar } from "../components/chat/ChatSidebar";
 import {
   classifyStudySyncStatus,
   resolveFollowUpAction,
@@ -1326,6 +1329,236 @@ assert.match(
   "virtual ChatMarkdown SSR module uses the shared fallback stub code",
 );
 
+// 10. Thread-fetch cancellation guards, loading states, and dialog retry states.
+assert.equal(
+  isAbortError(new DOMException("Aborted", "AbortError")),
+  true,
+  "DOMException AbortError is detected",
+);
+assert.equal(
+  isAbortError(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+  true,
+  "Error with name AbortError is detected",
+);
+assert.equal(isAbortError(new Error("Network failed")), false);
+assert.equal(isAbortError(null), false);
+
+const noop = () => {};
+const noopAsync = async () => {};
+
+const skillsLoadingMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "loading",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsLoadingMarkup, /Loading custom skills…/);
+assert.match(skillsLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  skillsLoadingMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy while loading",
+);
+
+const skillsErrorMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "error",
+    error: "Could not reach skills service.",
+    onRetry: noop,
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsErrorMarkup, /role="alert"/);
+assert.match(skillsErrorMarkup, /Could not reach skills service\./);
+assert.match(skillsErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  skillsErrorMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy on error",
+);
+
+const skillsEmptyMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "ready",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsEmptyMarkup, /No custom skills yet\./);
+
+const sourcesLoadingMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "loading",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesLoadingMarkup, /Loading course materials…/);
+assert.match(sourcesLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  sourcesLoadingMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy while loading",
+);
+
+const sourcesErrorMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "error",
+    error: "Could not reach course materials.",
+    onRetry: noop,
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesErrorMarkup, /role="alert"/);
+assert.match(sourcesErrorMarkup, /Could not reach course materials\./);
+assert.match(sourcesErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  sourcesErrorMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy on error",
+);
+
+const sourcesEmptyMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesEmptyMarkup, /No course materials available\./);
+
+const sidebarLoadingMarkup = renderToStaticMarkup(
+  createElement(ChatSidebar, {
+    busy: false,
+    loadingThreads: false,
+    loadingThreadId: "t2",
+    open: true,
+    mobileOpen: false,
+    onClose: noop,
+    threads: [
+      { id: "t1", title: "Thread A", updatedAt: "1" },
+      { id: "t2", title: "Thread B", updatedAt: "2" },
+    ],
+    currentId: "t1",
+    search: "",
+    onSearchChange: noop,
+    onNewChat: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onRequestRename: noop,
+    onRequestDelete: noop,
+    owner: false,
+    models: [],
+    onOpenModelStatus: noop,
+  }),
+);
+assert.match(sidebarLoadingMarkup, /chat-thread-row is-loading/);
+assert.match(sidebarLoadingMarkup, /aria-busy="true"/);
+assert.match(sidebarLoadingMarkup, /Loading chat…/);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-new-btn"[^>]*disabled/,
+  "New chat remains clickable while a thread fetch is loading",
+);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-thread-open"[^>]*disabled/,
+  "Thread buttons remain clickable while a thread fetch is loading",
+);
+
+const openStart = desk.indexOf("const open = async (");
+const openEnd = desk.indexOf("useEffect(() => {\n    openRef.current = open;", openStart);
+assert.ok(openStart > 0 && openEnd > openStart);
+const openBody = desk.slice(openStart, openEnd);
+assert.match(openBody, /threadLoadAbortRef\.current\?\.abort\(\)/);
+assert.match(openBody, /const controller = new AbortController\(\)/);
+assert.match(openBody, /const seq = \+\+threadLoadSeqRef\.current/);
+assert.match(openBody, /signal:\s*controller\.signal/);
+assert.match(openBody, /seq !== threadLoadSeqRef\.current/);
+assert.match(openBody, /isAbortError\(e\)/);
+assert.match(openBody, /setLoadingThreadId\(switching \? id : null\)/);
+
+const createStart = desk.indexOf("const create = (archived?: string) => {");
+const createEnd = desk.indexOf("const executeSend = async", createStart);
+assert.ok(createStart > 0 && createEnd > createStart);
+const createBody = desk.slice(createStart, createEnd);
+assert.match(
+  createBody,
+  /invalidateThreadLoad\(\)/,
+  "create() cancels any pending thread fetch",
+);
+
+const retryInitialStart = desk.indexOf("const retryInitial = async () => {");
+const retryInitialEnd = desk.indexOf("useEffect(() => {\n    retryInitialRef.current = retryInitial;", retryInitialStart);
+assert.ok(retryInitialStart > 0 && retryInitialEnd > retryInitialStart);
+const retryInitialBody = desk.slice(retryInitialStart, retryInitialEnd);
+assert.match(
+  retryInitialBody,
+  /sourcesStatusRef\.current === "error"[\s\S]*?loadSources\(\)/,
+  "retryInitial() retries failed /sources loads",
+);
+assert.match(
+  retryInitialBody,
+  /skillsStatusRef\.current === "error"[\s\S]*?loadSkills\(\)/,
+  "retryInitial() retries failed /skills loads",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SourcesResponse>\("\/sources"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /sources errors",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SkillsResponse>\("\/skills"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /skills errors",
+);
+assert.match(
+  messageList,
+  /props\.loadingThread \?[\s\S]*?chat-thread-loading[\s\S]*?role="status"[\s\S]*?Loading chat…/,
+  "ChatMessageList renders an accessible loading state while switching threads",
+);
 // 10. Prepend scroll anchor restoration and stale/empty older-page guards.
 const anchor = {
   scrollHeight: 1200,

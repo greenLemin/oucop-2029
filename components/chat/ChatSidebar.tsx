@@ -5,6 +5,7 @@ import type { RefObject } from "react";
 import {
   Activity,
   ArrowLeft,
+  Loader2,
   PanelLeftClose,
   Pencil,Pin,PinOff,
   Search,
@@ -27,6 +28,7 @@ type Props = {
   backHref?: string;
   busy?: boolean;
   loadingThreads?: boolean;
+  loadingThreadId?: string | null;
   open: boolean;
   mobileOpen: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -46,7 +48,7 @@ type Props = {
 };
 
 export function ChatSidebar({
-  children, embedded = false, backHref, busy, loadingThreads = false,
+  children, embedded = false, backHref, busy, loadingThreads = false, loadingThreadId = null,
   open,
   mobileOpen,
   returnFocusRef,
@@ -167,10 +169,14 @@ export function ChatSidebar({
               {search.trim() ? "No matching chats." : "No saved chats yet."}
             </p>
           ) : (
-            threads.map((t) => (
+            threads.map((t) => {
+              const isLoading = t.id === loadingThreadId;
+              return (
               <div
                 className={
-                  "chat-thread-row" + (t.id === currentId ? " is-active" : "")
+                  "chat-thread-row" +
+                  (t.id === currentId ? " is-active" : "") +
+                  (isLoading ? " is-loading" : "")
                 }
                 key={t.id}
               >
@@ -178,6 +184,7 @@ export function ChatSidebar({
                   type="button"
                   className="chat-thread-open" disabled={busy}
                   aria-current={t.id === currentId ? "page" : undefined}
+                  aria-busy={isLoading || undefined}
                   onClick={() => {
                     onOpenThread(t.id);
                     if (window.matchMedia("(max-width: 767px)").matches) {
@@ -188,6 +195,12 @@ export function ChatSidebar({
                   <span className="chat-thread-title">
                     {t.pinned?<Pin size={13} role="img" aria-label="Pinned"/>:null} {t.title || "New chat"}
                   </span>
+                  {isLoading && (
+                    <span className="chat-thread-loading-indicator">
+                      <Loader2 size={14} className="chat-spin" aria-hidden="true" />
+                      <span className="sr-only">Loading chat…</span>
+                    </span>
+                  )}
                 </button>
                 <div className="chat-thread-actions">
                   <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
@@ -214,7 +227,8 @@ export function ChatSidebar({
                   </button>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </nav>
 
