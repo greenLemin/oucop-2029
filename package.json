@@ -43,6 +43,7 @@
     "verify:ai-exam": "node scripts/run-verify.mjs",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts && npm run verify:study-sync && npm run verify:quiz-eligibility && tsx scripts/verify-exam-navigation.ts",
     "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
+    "verify:branch-protection": "node scripts/verify-branch-protection.mjs",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "sh -c 'npm run verify:classmate -- \"$@\" && npm run verify:chat -- \"$@\" && node scripts/migration/guest.mjs \"$@\"' --",
     "verify:smoke-config": "node scripts/verify-smoke-config.mjs",
@@ -58,6 +59,7 @@
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",
     "verify:hmac-secrets": "npx tsx scripts/verify-hmac-secrets.ts",
     "verify:auth-outage": "npx tsx scripts/verify-auth-outage.ts",
+    "verify:supabase-timeouts": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-supabase-timeouts.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
     "verify:migrations": "node scripts/verify-migrations.mjs",
     "verify:migrations:test": "node --test scripts/verify-migrations.test.mjs",
@@ -73,6 +75,7 @@
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
     "verify:mistake-notes": "npx tsx scripts/verify-mistake-notes.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
+    "verify:lazy-ai-builders": "npx tsx scripts/verify-lazy-ai-builders.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts",
     "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts"
   },
