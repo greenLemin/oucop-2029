@@ -172,14 +172,10 @@ export function useFilterStatusAnnouncement({
     }
 
     pendingDelayRef.current = delay;
-    const shouldClearAsyncFlag =
-      filterChanged || countChanged || (normalizedQuery === "" && immediateOnClear);
 
     const timer = setTimeout(() => {
       pendingDelayRef.current = null;
-      if (shouldClearAsyncFlag) {
-        awaitingAsyncSearchRef.current = false;
-      }
+      awaitingAsyncSearchRef.current = false;
       setMessage(nextMessage);
     }, delay);
 

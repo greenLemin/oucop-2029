@@ -883,6 +883,7 @@ export function ChatDesk({
   );
   useEffect(() => {
     let active = true;
+    setLoadingThreads(true);
     void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
       .then((d) => {
         if (active) {
