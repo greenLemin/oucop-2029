@@ -21,6 +21,7 @@
     "verify:chat-runs": "npx tsx scripts/verify-chat-run-idempotency.ts",
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",
     "verify:chat-memoization": "tsx scripts/verify-chat-memoization.ts",
+    "verify:exam-memoization": "tsx scripts/verify-exam-memoization.ts",
     "verify:chat-security-headers": "npx tsx scripts/verify-chat-security-headers.ts",
     "verify:guest-chat-quotas": "node scripts/verify-guest-chat-quotas.mjs",
     "verify:chat-quota-scope": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-chat-quota-scope.ts",

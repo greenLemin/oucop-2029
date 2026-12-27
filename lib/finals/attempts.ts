@@ -1379,7 +1379,8 @@ export async function reviewQueue(scope: Scope) {
   const objectivePerformance = buildObjectivePerformance(scope, records, cachedReview);
   const pool = drillPool(await loader.ensureCourseData());
   const coverage = buildCoverage(scope, submittedAttempts, pool);
-  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount };
+  const submittedAttemptIds = submittedRows.map((row) => row.id);
+  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount, submittedAttemptIds };
 }
 
 export async function quizProgress(scope: Scope) {

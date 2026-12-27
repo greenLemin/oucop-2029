@@ -9,6 +9,7 @@ import {
 import { courseLink } from "@/lib/finals/links";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import { REVIEW_BATCH_SIZES } from "@/lib/finals/review-batch";
+import { isReviewItemLaunchableForFilter } from "@/lib/finals/review-local";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
 import { Empty, Notice } from "./Shared";
@@ -23,6 +24,7 @@ export type ReviewQueueRow = {
   missed: boolean;
   flagged: boolean;
   unsure?: boolean;
+  unsurePendingSync?: boolean;
   dueAt?: number;
   objectiveIds: string[];
   sourceHref?: string;
@@ -53,6 +55,9 @@ export type ReviewQueuePanelProps = {
   error?: string;
   onRetry?: () => void;
   banner?: ReactNode;
+  unsureSyncBlocked?: boolean;
+  syncError?: string;
+  onRetrySync?: () => void;
 };
 
 export function ReviewQueuePanel({
@@ -79,6 +84,9 @@ export function ReviewQueuePanel({
   error,
   onRetry,
   banner,
+  unsureSyncBlocked = false,
+  syncError,
+  onRetrySync,
 }: ReviewQueuePanelProps) {
   const [visibleCount, setVisibleCount] = useState(10);
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
@@ -92,6 +100,14 @@ export function ReviewQueuePanel({
       (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock) ||
       (filter === "unsure" && Boolean(item.unsure)),
   );
+  const hasPendingUnsureInFilter =
+    (filter === "all" || filter === "unsure") &&
+    filteredItems.some((item) => !isReviewItemLaunchableForFilter(item, filter, reviewClock));
+  const launchableFilteredItems = unsureSyncBlocked
+    ? filteredItems.filter((item) => isReviewItemLaunchableForFilter(item, filter, reviewClock))
+    : filteredItems;
+  const showSyncPendingNotice =
+    Boolean(syncError) || (unsureSyncBlocked && hasPendingUnsureInFilter);
   const visibleItems = filteredItems.slice(0, visibleCount);
   const filterStatus = useFilterStatusAnnouncement({
     count: filteredItems.length,
@@ -117,14 +133,14 @@ export function ReviewQueuePanel({
           <div className="button-row">
             {dueCount > 0 ? (
               <>
-                {filteredItems.length > 0 && (
+                {launchableFilteredItems.length > 0 && (
                   <button
                     className="button secondary"
                     type="button"
                     disabled={busy}
                     onClick={onStartQueuedReview}
                   >
-                    {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredItems.length)})`}
+                    {busy ? "Starting…" : `Practice queue (${Math.min(15, launchableFilteredItems.length)})`}
                   </button>
                 )}
                 <div className="review-batch-picker">
@@ -162,10 +178,10 @@ export function ReviewQueuePanel({
               <button
                 className="button primary"
                 type="button"
-                disabled={busy || filteredItems.length === 0}
+                disabled={busy || launchableFilteredItems.length === 0}
                 onClick={onStartQueuedReview}
               >
-                {busy ? "Starting…" : `Start review drill (${Math.min(15, filteredItems.length)})`}
+                {busy ? "Starting…" : `Start review drill (${Math.min(15, launchableFilteredItems.length)})`}
               </button>
             )}
           </div>
@@ -216,6 +232,32 @@ export function ReviewQueuePanel({
       ) : (
         <>
           {banner}
+          {showSyncPendingNotice && (
+            <div style={{ marginTop: ".65rem" }}>
+              <Notice>
+                <span className="notice-layout">
+                  <span>
+                    {syncError ||
+                      (launchableFilteredItems.length === 0
+                        ? "Unsure ratings saved on this device need to sync before starting this review drill."
+                        : "Some local Unsure ratings have not synced yet and will join review drills once online.")}
+                  </span>
+                  {onRetrySync && (
+                    <span className="notice-actions">
+                      <button
+                        className="inline-action"
+                        type="button"
+                        disabled={busy}
+                        onClick={onRetrySync}
+                      >
+                        Retry sync
+                      </button>
+                    </span>
+                  )}
+                </span>
+              </Notice>
+            </div>
+          )}
           {items.length === 0 && dueCount === 0 ? (
             <Empty title="No missed, flagged, unsure, or due questions">
               {!hasSubmissions ? (
