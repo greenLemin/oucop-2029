@@ -43,6 +43,7 @@
     --line: light-dark(#DFE5E1, #33353B);
     --line-strong: light-dark(#C5D0CA, #50545D);
     --control-line: light-dark(#7C8984, #808691);
+    --control-active-border: light-dark(#D2DBD6, #4A4E58);
 
     --accent: light-dark(#235B56, #8CA9E2);
     --accent-fill: light-dark(#235B56, #506591);
@@ -83,6 +84,7 @@
 
     /* Shadows kept outside light-dark() */
     --shadow-card: 0 2px 5px rgb(23 49 40 / 3%);
+    --shadow-control: 0 1px 2px rgba(17, 19, 24, 0.08), 0 1px 3px rgba(17, 19, 24, 0.05);
     --shadow-float: 0 12px 32px -8px rgba(17, 19, 24, 0.14);
     --shadow: var(--shadow-card);
 
@@ -114,7 +116,9 @@
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
+      --control-active-border: #4A4E58;
       --shadow-card: 0 2px 5px rgb(0 0 0 / 10%);
+      --shadow-control: 0 2px 6px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
       --shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
       --shadow: var(--shadow-card);
     }
@@ -126,7 +130,9 @@
 
   :root[data-theme="dark"] {
     color-scheme: dark;
+    --control-active-border: #4A4E58;
     --shadow-card: 0 2px 5px rgb(0 0 0 / 10%);
+    --shadow-control: 0 2px 6px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
     --shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
     --shadow: var(--shadow-card);
   }
@@ -142,6 +148,7 @@
       --line: #DFE5E1;
       --line-strong: #C5D0CA;
       --control-line: #7C8984;
+      --control-active-border: #D2DBD6;
       --accent: #235B56;
       --accent-fill: #235B56;
       --accent-fill-hover: #174844;
@@ -183,6 +190,7 @@
         --line: #33353B;
         --line-strong: #50545D;
         --control-line: #808691;
+        --control-active-border: #4A4E58;
         --accent: #8CA9E2;
         --accent-fill: #506591;
         --accent-fill-hover: #5A709C;
@@ -224,6 +232,7 @@
       --line: #33353B;
       --line-strong: #50545D;
       --control-line: #808691;
+      --control-active-border: #4A4E58;
       --accent: #8CA9E2;
       --accent-fill: #506591;
       --accent-fill-hover: #5A709C;
@@ -1395,7 +1404,7 @@
   }
 
   .notice:has(.notice-layout) {
-    padding-block: .35rem;
+    padding-block: .5rem;
   }
 
   .notice-layout {
@@ -1410,7 +1419,7 @@
   .notice-layout .notice-actions {
     display: inline-flex;
     align-items: center;
-    gap: .25rem;
+    gap: .25rem .65rem;
     margin-top: 0;
     margin-inline-start: auto;
   }
@@ -1437,6 +1446,23 @@
     margin-top: .95rem;
     border: 1px dashed var(--line-strong);
     text-align: left;
+  }
+
+  .panel .notice,
+  .panel .notice.error {
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+
+  .panel > h2 + .notice {
+    margin-top: .75rem;
+  }
+
+  .panel .empty {
+    border: 0;
+    background: var(--surface-subtle);
   }
 
   .empty p {
@@ -1571,7 +1597,7 @@
     align-items: center;
     gap: .4rem;
     padding: .35rem .8rem;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 7px;
     background: transparent;
     color: var(--muted);
@@ -1588,7 +1614,8 @@
   .segmented-control button[aria-pressed="true"] {
     background: var(--surface);
     color: var(--ink);
-    box-shadow: 0 1px 2px rgba(17, 19, 24, 0.08);
+    border-color: var(--control-active-border);
+    box-shadow: var(--shadow-control);
   }
 
   .preset-pills {
@@ -4817,7 +4844,7 @@
   .workspace > *, .practice-primary .form-stack > * { min-width: 0; }
   .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
   .segmented-control button { font-size: .9rem; font-weight: 500; }
-  .segmented-control button:is([aria-current="true"],[aria-pressed="true"]) { color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
+  .segmented-control button:is([aria-current="true"],[aria-pressed="true"]) { color: var(--accent-ink); border-color: var(--control-active-border); box-shadow: var(--shadow-control); }
   .resume { background: transparent; padding: 0 0 0 .9rem; border: 0; border-left: 3px solid var(--accent); border-radius: 0; gap: .5rem; flex-wrap: nowrap; }
   .resume > div { overflow-wrap: anywhere; min-width: 0; }
   .resume .button { flex-shrink: 0; }

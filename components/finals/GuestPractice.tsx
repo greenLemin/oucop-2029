@@ -498,7 +498,7 @@ export function GuestPractice({
   const selectedActivity = versionActivity.find(item => item.version === version);
 
   const practicePdfAction = practicePdf ? (
-    <> · {parsedPracticePdf ? (
+    parsedPracticePdf ? (
       <button
         type="button"
         className="text-link"
@@ -518,7 +518,7 @@ export function GuestPractice({
       </button>
     ) : (
       <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a>
-    )}</>
+    )
   ) : null;
 
   return <div className="workspace">
@@ -546,13 +546,27 @@ export function GuestPractice({
     {section === "premade" &&
       <section className="panel practice-primary guest-primary" aria-labelledby="guest-practice-title">
         <h2 id="guest-practice-title">Choose an exam</h2>
-        {bankUnavailable ? <Notice error>The question bank is temporarily unavailable. Your saved work is still here.{" "}
-          <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdfAction}
-        </Notice> : correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
-          <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdfAction}
-        </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
+        {bankUnavailable ? (
+          <Notice error>
+            <span className="notice-layout">
+              <span>The question bank is temporarily unavailable. Your saved work is still here.</span>
+              <span className="notice-actions">
+                <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
+                {practicePdfAction}
+              </span>
+            </span>
+          </Notice>
+        ) : correctionsUnavailable ? (
+          <Notice error>
+            <span className="notice-layout">
+              <span>Exam corrections are temporarily unavailable. Your saved work is still here.</span>
+              <span className="notice-actions">
+                <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
+                {practicePdfAction}
+              </span>
+            </span>
+          </Notice>
+        ) : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
             value={version} onSelect={setVersion} documents={calculationDocuments} name="guest-version" />
