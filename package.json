@@ -71,6 +71,7 @@
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
     "verify:mistake-notes": "npx tsx scripts/verify-mistake-notes.ts",
+    "verify:study-export-clip": "npx tsx scripts/verify-study-export-clip.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts",
     "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts"
