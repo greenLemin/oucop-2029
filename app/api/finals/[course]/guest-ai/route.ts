@@ -298,12 +298,15 @@ export async function POST(request: Request, context: Context) {
     const continuation = await signGuestBuild({ ...build, state });
     return await finishStep({ continuation, build: buildSummary });
   } catch (error) {
-    if (step && !stepCommitted && session)
-      await settleCleanup(
+    if (step && !stepCommitted && session) {
+      const sessionId = session.id;
+      const leaseToken = step.leaseToken;
+      await settleCleanup(() =>
         releaseGuestStep({
-          sessionId: session.id, buildId: stepBuildId, stepId, leaseToken: step.leaseToken,
+          sessionId, buildId: stepBuildId, stepId, leaseToken,
         }),
       );
+    }
     return withCookie(errorResponse(error), session?.setCookie);
   }
 }

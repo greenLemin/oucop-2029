@@ -13,7 +13,11 @@ import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
-import { settleCleanup, waitUntil } from "../worker-context";
+import {
+  runWithDetachedSupabaseContext,
+  settleCleanup,
+  waitUntil,
+} from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
@@ -277,7 +281,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   async function finish(status: Status, detail: string) {
-    return (await settleCleanup(releaseLease(status, detail))) ?? { id: report.id, status, detail };
+    return (await settleCleanup(() => releaseLease(status, detail))) ?? { id: report.id, status, detail };
   }
 
   try {
@@ -397,12 +401,14 @@ async function processReport(report: Report, admission?: { user?: string; client
 }
 
 function scheduleReportReview(report: Report, admission?: { user?: string; clientIp?: string }) {
-  const task = processReport(report, admission).catch((cause) => {
-    console.warn("finals_question_report_background_failed", {
-      course: report.course,
-      type: cause instanceof Error ? cause.name : "unknown",
-    });
-  });
+  const task = runWithDetachedSupabaseContext(() =>
+    processReport(report, admission).catch((cause) => {
+      console.warn("finals_question_report_background_failed", {
+        course: report.course,
+        type: cause instanceof Error ? cause.name : "unknown",
+      });
+    }),
+  );
   waitUntil(task);
 }
 

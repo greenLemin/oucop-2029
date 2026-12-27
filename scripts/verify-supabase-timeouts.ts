@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { env } from "cloudflare:workers";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import { PostgrestClient } from "@supabase/postgrest-js";
 import {
   SUPABASE_AUTH_TIMEOUT_MS,
   SUPABASE_FETCH_TIMEOUT_MS,
+  study,
   supabaseAuthFetch,
   supabaseFetch,
 } from "../db";
@@ -16,6 +18,13 @@ import {
   runWithSubrequestBudget,
   subrequestCount,
 } from "../lib/subrequest-budget";
+import {
+  CLEANUP_DEADLINE_MS,
+  runWithDetachedSupabaseContext,
+  runWithRequestSignal,
+  runWithWaitUntil,
+  settleCleanup,
+} from "../lib/worker-context";
 import type { CourseData } from "../lib/finals/types";
 
 type FetchCallRecord = {
@@ -598,6 +607,200 @@ assert.equal(
   } finally {
     delete globalCorpus.__timeoutCorpusFixture;
     await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// 8. Ambient request signal via runWithRequestSignal aborts in-flight supabaseFetch and composes with caller signal
+{
+  const originalFetch = globalThis.fetch;
+  const records: FetchCallRecord[] = [];
+  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  try {
+    const requestController = new AbortController();
+    const callerController = new AbortController();
+    const disconnectReason = new DOMException("client disconnected", "AbortError");
+    const promise = runWithRequestSignal(requestController.signal, () =>
+      supabaseFetch(
+        "https://example.supabase.co/rest/v1/pages",
+        { signal: callerController.signal },
+        10_000,
+      ),
+    );
+    setTimeout(() => requestController.abort(disconnectReason), 20);
+    const started = performance.now();
+    await assert.rejects(
+      () => promise,
+      (error: unknown) => error === disconnectReason,
+      "ambient request.signal must abort in-flight supabaseFetch immediately",
+    );
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1_000, `Expected immediate ambient abort, took ${elapsed}ms`);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].aborted, true);
+    assert.equal(records[0].reason, disconnectReason);
+    assert.equal(callerController.signal.aborted, false, "caller signal must remain untouched");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 9. Stalled study.batch RPC inherits ambient timeout and ambient request.signal
+{
+  const originalFetch = globalThis.fetch;
+  const prevUrl = env.SUPABASE_URL;
+  const prevKey = env.SUPABASE_SECRET_KEY;
+  env.SUPABASE_URL = "https://example.supabase.co";
+  env.SUPABASE_SECRET_KEY = "test-secret-key";
+  const records: FetchCallRecord[] = [];
+  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  try {
+    // 9a. Timeout via ambient detached scope timeout
+    const startedTimeout = performance.now();
+    await assert.rejects(
+      () =>
+        runWithDetachedSupabaseContext(
+          () => study.batch([study.prepare("SELECT 1")]),
+          { timeoutMs: 40 },
+        ),
+      (error: unknown) =>
+        error instanceof Error && /timeout|aborted/i.test(error.message),
+      "stalled study.batch RPC must reject with a timeout error",
+    );
+    const elapsedTimeout = performance.now() - startedTimeout;
+    assert.ok(elapsedTimeout < 1_000, `Expected fast study.batch timeout, took ${elapsedTimeout}ms`);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].aborted, true);
+
+    // 9b. Client disconnect via runWithRequestSignal aborts in-flight study.batch
+    records.length = 0;
+    const reqController = new AbortController();
+    const batchPromise = runWithRequestSignal(reqController.signal, () =>
+      study.batch([study.prepare("SELECT 2")]),
+    );
+    setTimeout(() => reqController.abort(new DOMException("client left", "AbortError")), 20);
+    const startedAbort = performance.now();
+    await assert.rejects(
+      () => batchPromise,
+      (error: unknown) =>
+        error instanceof Error && /abort|client left/i.test(error.message),
+      "study.batch must reject when ambient request.signal aborts",
+    );
+    const elapsedAbort = performance.now() - startedAbort;
+    assert.ok(elapsedAbort < 1_000, `Expected fast study.batch abort, took ${elapsedAbort}ms`);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].aborted, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.SUPABASE_URL = prevUrl;
+    env.SUPABASE_SECRET_KEY = prevKey;
+  }
+}
+
+// 10. settleCleanup runs inside a detached cleanup scope: ignores client disconnect, enforces strict cleanup deadline
+{
+  assert.ok(
+    CLEANUP_DEADLINE_MS > 0 && CLEANUP_DEADLINE_MS < SUPABASE_FETCH_TIMEOUT_MS,
+    `Expected CLEANUP_DEADLINE_MS (${CLEANUP_DEADLINE_MS}) < SUPABASE_FETCH_TIMEOUT_MS (${SUPABASE_FETCH_TIMEOUT_MS})`,
+  );
+
+  // 10a. Already-aborted ambient request.signal does NOT abort detached cleanup write
+  const originalFetch = globalThis.fetch;
+  const seenSignals: (AbortSignal | null)[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    seenSignals.push(signal);
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  }) as typeof fetch;
+  try {
+    const disconnected = new AbortController();
+    disconnected.abort(new DOMException("browser closed", "AbortError"));
+    const waitUntilTasks: Promise<unknown>[] = [];
+    await runWithWaitUntil(
+      (p) => waitUntilTasks.push(p),
+      () =>
+        runWithRequestSignal(disconnected.signal, async () => {
+          const res = await settleCleanup(
+            () => supabaseFetch("https://example.supabase.co/rest/v1/rpc/study_batch"),
+            200,
+            1_000,
+          );
+          assert.ok(res instanceof Response && res.status === 200, "detached cleanup write must succeed despite client disconnect");
+        }),
+    );
+    await Promise.all(waitUntilTasks);
+    assert.equal(seenSignals.length, 1);
+    assert.equal(seenSignals[0]?.aborted, false, "cleanup fetch signal must not inherit aborted request.signal");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 10b. Stalled waitUntil cleanup call wrapped by settleCleanup aborts within its bounded cleanup deadline
+  const records: FetchCallRecord[] = [];
+  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  try {
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const disconnected = new AbortController();
+    disconnected.abort(new DOMException("browser closed", "AbortError"));
+    const started = performance.now();
+    await runWithWaitUntil(
+      (p) => waitUntilTasks.push(p),
+      () =>
+        runWithRequestSignal(disconnected.signal, async () => {
+          const result = await settleCleanup(
+            () => supabaseFetch("https://example.supabase.co/rest/v1/rpc/study_batch"),
+            25,
+            80,
+          );
+          assert.equal(result, undefined, "response-path await must return undefined at response timeout");
+        }),
+    );
+    assert.equal(waitUntilTasks.length, 1, "settleCleanup must register background promise with waitUntil");
+    await Promise.all(waitUntilTasks);
+    const totalElapsed = performance.now() - started;
+    assert.ok(totalElapsed >= 60 && totalElapsed < 1_000, `Expected cleanup deadline abort ~80ms, took ${totalElapsed}ms`);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].aborted, true, "stalled cleanup fetch must abort at cleanup deadline");
+    assert.equal(
+      (records[0].reason as { name?: string } | undefined)?.name,
+      "TimeoutError",
+      "stalled cleanup fetch must abort with TimeoutError (not client disconnect)",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 11. supabaseAuthFetch inside runWithRequestSignal: upstream stall -> HTTP 408 outage; client disconnect -> abort
+{
+  const originalFetch = globalThis.fetch;
+  const records: FetchCallRecord[] = [];
+  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  try {
+    const activeRequest = new AbortController();
+    const res = await runWithRequestSignal(activeRequest.signal, () =>
+      supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 40),
+    );
+    assert.equal(res.status, 408, "upstream auth stall with active request must convert to HTTP 408");
+    assert.equal(records.length, 1);
+    assert.equal(records[0].aborted, true);
+
+    records.length = 0;
+    const disconnectingRequest = new AbortController();
+    const disconnectReason = new DOMException("client closed tab", "AbortError");
+    const authPromise = runWithRequestSignal(disconnectingRequest.signal, () =>
+      supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 10_000),
+    );
+    setTimeout(() => disconnectingRequest.abort(disconnectReason), 20);
+    await assert.rejects(
+      () => authPromise,
+      (error: unknown) => error === disconnectReason,
+      "client disconnect during auth fetch must propagate abort instead of converting to HTTP 408",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 }
 

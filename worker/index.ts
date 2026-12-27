@@ -9,7 +9,10 @@ import {
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
-import { runWithExecutionContext } from "../lib/worker-context";
+import {
+  runWithExecutionContext,
+  runWithRequestSignal,
+} from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
@@ -82,7 +85,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
+    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithRequestSignal(request.signal, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = readAuthCookie(cookie, "oucop_refresh");
@@ -278,7 +281,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })()))));
+    })())))));
   },
   async scheduled(
     controller: ScheduledController,

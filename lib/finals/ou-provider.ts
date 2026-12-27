@@ -450,7 +450,7 @@ export async function completeWithOu(
       throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
     throw cause;
   } finally {
-    if (admissionId) await settleCleanup(releaseProviderCall(admissionId));
+    if (admissionId) await settleCleanup(() => releaseProviderCall(admissionId));
   }
 }
 
