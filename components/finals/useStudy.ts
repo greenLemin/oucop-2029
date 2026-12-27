@@ -2,7 +2,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
 import {courseApi} from "@/lib/finals/links";
-import {isPermanentHttpStatus, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
+import {isPermanentHttpStatus, markLocalGuestDataPresent, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
 const guest="guest";
@@ -101,7 +101,10 @@ async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<nu
   });
 }
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
-const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
+  if(owner===guest)markLocalGuestDataPresent();
+  return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+};
 const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
 function canonicalStudyItem(item:StudyItem):string{
   const rest:Record<string,unknown>={...item};

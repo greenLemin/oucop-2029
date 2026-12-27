@@ -162,6 +162,7 @@ sqlite.exec(`
     title TEXT NOT NULL,
     status TEXT NOT NULL,
     state TEXT NOT NULL,
+    summary_json TEXT,
     updated_at INTEGER NOT NULL,
     revision INTEGER DEFAULT 0 NOT NULL,
     lease TEXT,
@@ -236,7 +237,7 @@ registerHooks({
   },
 });
 
-const { buildState, customSummary, finalizeSavedPartial, readySet } = await import("../lib/finals/custom-store");
+const { buildState, customSummary, finalizeSavedPartial, listSaved, readySet } = await import("../lib/finals/custom-store");
 
 const scope = { user: "user-1", course: "pharmacokinetics" };
 const baseSettings = {
@@ -333,6 +334,15 @@ assert.equal(summary.status, "ready");
 assert.equal(summary.readyCount, 2);
 assert.equal(summary.issue, null);
 assert.equal(summary.pause, undefined);
+
+assert.ok(finalized.summary_json, "summary_json is materialized on finalization");
+const listed = await listSaved(scope);
+assert.equal(listed.exams.length, 1, "listSaved returns single finalized exam");
+assert.equal(listed.exams[0]?.status, "ready");
+assert.equal(listed.exams[0]?.readyCount, 2);
+assert.equal(listed.exams[0]?.settings.total, 2);
+assert.equal(listed.exams[0]?.issue, null);
+assert.equal(listed.exams[0]?.pause, undefined);
 
 const rowCount = sqlite.prepare("SELECT COUNT(*) AS count FROM finals_custom_exams").get() as { count: number };
 assert.equal(rowCount.count, 1, "no duplicate exam row is created");
