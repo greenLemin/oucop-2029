@@ -212,6 +212,7 @@ CREATE INDEX chat_quizzes_owner ON chat_quizzes (owner_id);
 `;
 
 const studyBatchLog = [];
+const importTutorThreadsLog = [];
 // Pin the mock rate-limit window for the lifetime of this ~10s test run so
 // bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
 // crosses a :00 minute boundary mid-burst.
@@ -529,6 +530,7 @@ const server = createServer(async (req, res) => {
     const uploadCutoff = now - Number(body.p_upload_reservation_ttl_ms);
     const limits = body.p_limits ?? {};
     const slots = guestOwners.map(() => "?").join(",");
+    const lockKeys = ["quota:guest-chat", "quota:tutor-account"];
     sqlite.exec("BEGIN");
     try {
       const hasAny =
@@ -541,6 +543,7 @@ const server = createServer(async (req, res) => {
         sqlite.prepare(`SELECT 1 FROM chat_attachments WHERE user_id IN (${slots}) LIMIT 1`).get(...guestOwners);
       if (!hasAny) {
         sqlite.exec("COMMIT");
+        importTutorThreadsLog.push({ lockKeys, status: "empty", fromOwners: guestOwners, toOwners: accountOwners });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ threads: 0, skills: 0, imported: 0 }));
         return;
@@ -551,6 +554,7 @@ const server = createServer(async (req, res) => {
         )
         .get(...guestOwners, busyCutoff);
       if (busy) {
+        importTutorThreadsLog.push({ lockKeys, status: "busy", fromOwners: guestOwners, toOwners: accountOwners });
         throw new Error("TUTOR_IMPORT_BUSY");
       }
       const acctPredT = `((t.quota_tier = 'tutor-account' AND t.quota_account = ?) OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
@@ -604,10 +608,15 @@ const server = createServer(async (req, res) => {
         other += Number(sqlite.prepare("UPDATE chat_attachments SET user_id=? WHERE user_id=?").run(to, from).changes ?? 0);
       }
       sqlite.exec("COMMIT");
+      const imported = threads + skills + other;
+      importTutorThreadsLog.push({ lockKeys, status: imported > 0 ? "imported" : "empty", fromOwners: guestOwners, toOwners: accountOwners });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ threads, skills, imported: threads + skills + other }));
+      res.end(JSON.stringify({ threads, skills, imported }));
     } catch (error) {
       sqlite.exec("ROLLBACK");
+      if (error.message === "TUTOR_IMPORT_QUOTA_EXCEEDED") {
+        importTutorThreadsLog.push({ lockKeys, status: "quota_exceeded", fromOwners: guestOwners, toOwners: accountOwners });
+      }
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ message: error.message, code: "P0001" }));
     }
@@ -645,6 +654,183 @@ const server = createServer(async (req, res) => {
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end("null");
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/import_tutor_threads" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    try {
+      const fromOwners = Array.isArray(body.p_from_owners) ? body.p_from_owners.map(String) : [];
+      const toOwners = Array.isArray(body.p_to_owners) ? body.p_to_owners.map(String) : [];
+      if (!fromOwners.length || fromOwners.length !== toOwners.length) {
+        throw new Error("Invalid tutor import owner mappings");
+      }
+      const accountScope = String(body.p_account_scope ?? "");
+      const activeRunCutoff = Number(body.p_active_run_cutoff);
+      const uploadCutoff = Number(body.p_upload_cutoff);
+      const limits = body.p_limits ?? {};
+      const slots = fromOwners.map(() => "?").join(",");
+      const lockKeys = ["quota:guest-chat", "quota:tutor-account"];
+
+      const activeAttachmentSql = `(
+        a.status != 'uploading'
+        OR EXISTS (
+          SELECT 1 FROM chat_upload_sessions s
+          WHERE s.attachment_id = a.id
+            AND ((s.state = 'open' AND s.created_at >= ?)
+              OR (s.state IN ('part','completing','deleting') AND s.lease_at >= ?))
+        )
+        OR (
+          NOT EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id = a.id)
+          AND a.created_at >= ?
+        )
+      )`;
+
+      const transcriptChars = (predicate, args) => {
+        const msg = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) AS c
+           FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const reasoning = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) AS c
+           FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id
+           JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const runs = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(cr.payload)),0) AS c
+           FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const quizzes = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(q.payload)),0) AS c
+           FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        return Number(msg) + Number(reasoning) + Number(runs) + Number(quizzes);
+      };
+
+      let outcome;
+      sqlite.exec("BEGIN");
+      try {
+        const hasGuestData = sqlite.prepare(
+          `SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
+           UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`,
+        ).get(...fromOwners, ...fromOwners);
+        if (!hasGuestData) {
+          outcome = { status: "empty", threads: 0, skills: 0, imported: 0 };
+        } else {
+          const busy = sqlite.prepare(
+            `SELECT 1 AS found FROM chat_threads
+             WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at > ? LIMIT 1`,
+          ).get(...fromOwners, activeRunCutoff);
+          if (busy) {
+            outcome = { status: "busy", threads: 0, skills: 0, imported: 0 };
+          } else {
+            const accountThreadPred = `((t.quota_tier = 'tutor-account' AND t.quota_account = ?) OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const globalThreadPred = `(t.quota_tier = 'tutor-account' OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const accountAttPred = `((a.quota_tier = 'tutor-account' AND a.quota_account = ?) OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const globalAttPred = `(a.quota_tier = 'tutor-account' OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const accountArgs = [accountScope, ...fromOwners];
+            const globalArgs = [...fromOwners];
+
+            const accountThreads = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...accountArgs).c);
+            const globalThreads = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...globalArgs).c);
+            const accountSkills = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...accountArgs).c);
+            const globalSkills = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...globalArgs).c);
+            const accountAtt = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(a.size),0) AS bytes FROM chat_attachments a WHERE ${accountAttPred} AND ${activeAttachmentSql}`,
+            ).get(...accountArgs, uploadCutoff, uploadCutoff, uploadCutoff);
+            const globalAtt = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(a.size),0) AS bytes FROM chat_attachments a WHERE ${globalAttPred} AND ${activeAttachmentSql}`,
+            ).get(...globalArgs, uploadCutoff, uploadCutoff, uploadCutoff);
+            const accountMessages = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${accountThreadPred}`,
+            ).get(...accountArgs).c);
+            const accountTranscript = transcriptChars(accountThreadPred, accountArgs);
+            const globalMessages = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globalThreadPred}`,
+            ).get(...globalArgs).c);
+            const globalTranscript = transcriptChars(globalThreadPred, globalArgs);
+            const accountChunks = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(length(c.content)),0) AS chars
+               FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttPred}`,
+            ).get(...accountArgs);
+            const globalChunks = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(length(c.content)),0) AS chars
+               FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttPred}`,
+            ).get(...globalArgs);
+
+            const exceeded =
+              accountThreads > Number(limits.max_threads) ||
+              globalThreads > Number(limits.max_global_threads) ||
+              accountSkills > Number(limits.max_skills) ||
+              globalSkills > Number(limits.max_global_skills) ||
+              Number(accountAtt.c) > Number(limits.max_files) ||
+              Number(accountAtt.bytes) > Number(limits.max_owner_bytes) ||
+              Number(globalAtt.c) > Number(limits.max_global_files) ||
+              Number(globalAtt.bytes) > Number(limits.max_global_bytes) ||
+              accountMessages > Number(limits.max_messages) ||
+              accountTranscript > Number(limits.max_transcript_chars) ||
+              globalMessages > Number(limits.max_global_messages) ||
+              globalTranscript > Number(limits.max_global_transcript_chars) ||
+              Number(accountChunks.c) > Number(limits.max_chunks) ||
+              Number(accountChunks.chars) > Number(limits.max_chunk_chars) ||
+              Number(globalChunks.c) > Number(limits.max_global_chunks) ||
+              Number(globalChunks.chars) > Number(limits.max_global_chunk_chars);
+
+            if (exceeded) {
+              outcome = { status: "quota_exceeded", threads: 0, skills: 0, imported: 0 };
+            } else {
+              let skills = 0;
+              for (let i = 0; i < fromOwners.length; i += 1) {
+                const info = sqlite.prepare(
+                  `UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
+                     (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
+                   WHERE owner_id=?`,
+                ).run(toOwners[i], toOwners[i], fromOwners[i]);
+                skills += Number(info.changes ?? 0);
+              }
+              const mapping = fromOwners.map(() => "WHEN ? THEN ?").join(" ");
+              const mappingArgs = fromOwners.flatMap((from, idx) => [from, toOwners[idx]]);
+              const threads = Number(sqlite.prepare(
+                `UPDATE chat_threads SET owner_id=CASE owner_id ${mapping} END WHERE owner_id IN (${slots})`,
+              ).run(...mappingArgs, ...fromOwners).changes ?? 0);
+              let other = 0;
+              for (const table of ["chat_runs", "chat_quizzes", "chat_quiz_attempts", "chat_checkpoints", "chat_attachments"]) {
+                const column = table === "chat_attachments" ? "user_id" : "owner_id";
+                other += Number(sqlite.prepare(
+                  `UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END WHERE ${column} IN (${slots})`,
+                ).run(...mappingArgs, ...fromOwners).changes ?? 0);
+              }
+              const imported = threads + skills + other;
+              outcome = {
+                status: imported > 0 ? "imported" : "empty",
+                threads,
+                skills,
+                imported,
+              };
+            }
+          }
+        }
+        sqlite.exec("COMMIT");
+      } catch (innerError) {
+        sqlite.exec("ROLLBACK");
+        throw innerError;
+      }
+      importTutorThreadsLog.push({ lockKeys, status: outcome.status, fromOwners, toOwners });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(outcome));
+    } catch (error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error.message, code: "P0001" }));
+    }
     return;
   }
   if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
@@ -1106,12 +1292,37 @@ try {
     body: "sync",
   });
   assert.equal(syncFileRes.status, 201);
-  // Active guest run blocks import with HTTP 409 + Retry-After header
+  // Active guest run blocks import with HTTP 409 + Retry-After header (checked inside dual-locked RPC)
+  const importMigrationSql = readFileSync(
+    new URL("../supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql", import.meta.url),
+    "utf8",
+  );
+  const guestLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:guest-chat', 0))");
+  const tutorLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:tutor-account', 0))");
+  assert.ok(guestLockPos !== -1 && tutorLockPos !== -1 && guestLockPos < tutorLockPos,
+    "import_tutor_threads migration must acquire quota:guest-chat before quota:tutor-account");
+  const quotaScopeMigrationSql = readFileSync(
+    new URL("../supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    importMigrationSql,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    "migration must index study.chat_attachments(user_id)",
+  );
+  assert.match(
+    quotaScopeMigrationSql,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    "quota scope migration must index study.chat_attachments(user_id)",
+  );
+
   sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
     "active-guest-run",
     Date.now(),
     syncThreadId,
   );
+  const batchStartBeforeBusyImport = studyBatchLog.length;
+  const rpcStartBeforeBusyImport = importTutorThreadsLog.length;
   const busyImportRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -1127,7 +1338,24 @@ try {
     "Finish the guest response before syncing Tutor chats.",
     "active-run 409 must preserve user-facing message",
   );
+  const busyRpcCalls = importTutorThreadsLog.slice(rpcStartBeforeBusyImport);
+  assert.equal(busyRpcCalls.length, 1, "active-run guard must execute inside import_tutor_threads RPC");
+  assert.equal(busyRpcCalls[0].status, "busy", "import_tutor_threads RPC must return busy when active_run_id is live");
+  assert.deepEqual(
+    busyRpcCalls[0].lockKeys,
+    ["quota:guest-chat", "quota:tutor-account"],
+    "import_tutor_threads RPC must acquire quota:guest-chat before quota:tutor-account",
+  );
+  const unlockedActiveRunBatch = studyBatchLog
+    .slice(batchStartBeforeBusyImport)
+    .some((queries) => queries.some((q) => /active_run_id/i.test(q)));
+  assert.equal(unlockedActiveRunBatch, false, "importTutorThreads must not query active_run_id outside the RPC lock");
+  assert.ok(
+    sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id = ?").get(syncThreadId).owner_id.includes(":guest:"),
+    "busy import must leave guest thread untouched",
+  );
   sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
+  const rpcStartBeforeOkImport = importTutorThreadsLog.length;
   const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -1138,6 +1366,10 @@ try {
   });
   assert.equal(importRes.status, 200, "tutor-import should transfer guest threads cleanly");
   assert.equal((await importRes.json()).status, "imported", "tutor-import should report imported threads");
+  const okRpcCalls = importTutorThreadsLog.slice(rpcStartBeforeOkImport);
+  assert.equal(okRpcCalls.length, 1, "successful import must execute via import_tutor_threads RPC");
+  assert.equal(okRpcCalls[0].status, "imported");
+  assert.deepEqual(okRpcCalls[0].lockKeys, ["quota:guest-chat", "quota:tutor-account"]);
   const transferred = await mf.dispatchFetch(`${base}/threads/${syncThreadId}`, {
     method: "GET",
     headers: {
@@ -1148,7 +1380,7 @@ try {
   assert.equal(transferred.status, 200, "signed-in student should access transferred guest thread");
   const transferredData = await transferred.json();
   assert.equal(transferredData.attachments.length, 1, "transferred thread should preserve guest attachment");
-  console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly on sign-in");
+  console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly via dual-locked RPC");
 
   // 9. Invalid requests do not spend guest write rate-limit budget
   const quotaLogStart = studyBatchLog.length;
@@ -2925,6 +3157,15 @@ try {
     const quotaGuestCookie = quotaGuestSeed.headers.get("set-cookie")?.split(";")[0] || "";
     const quotaGuestThreadId = (await quotaGuestSeed.json()).thread.id;
     const quotaGuestOwner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(quotaGuestThreadId).owner_id;
+    // Free one skill slot on student-1 so skill quota passes while testing message/transcript/chunk rejections
+    // (proving zero partial skill transfers when a later quota check fails).
+    sqlite.prepare(
+      "DELETE FROM chat_skills WHERE id IN (SELECT id FROM chat_skills WHERE owner_id LIKE 'tutor:%:account:student-1' LIMIT 1)",
+    ).run();
+    const quotaGuestSkillId = crypto.randomUUID();
+    sqlite.prepare(
+      "INSERT INTO chat_skills (id,owner_id,name,slug,description,instructions,updated_at) VALUES (?,?,?,?,?,?,?)",
+    ).run(quotaGuestSkillId, quotaGuestOwner, "Guest Skill", "guest-skill", "desc", "inst", Date.now());
     const s2Owner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(s2Thread).owner_id;
 
     const tryQuotaImport = () =>
@@ -2936,11 +3177,21 @@ try {
           "CF-Connecting-IP": "198.51.100.79",
         },
       });
-    const assertGuestStillUntouched = (label) => {
+    const assertGuestStillUntouched = (label, attachmentId = null) => {
       assert.ok(
         sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(quotaGuestThreadId).owner_id.includes(":guest:"),
         `${label} must leave guest thread untouched`,
       );
+      assert.ok(
+        sqlite.prepare("SELECT owner_id FROM chat_skills WHERE id=?").get(quotaGuestSkillId).owner_id.includes(":guest:"),
+        `${label} must leave guest skill untouched (zero partial transfers)`,
+      );
+      if (attachmentId) {
+        assert.ok(
+          sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(attachmentId).user_id.includes(":guest:"),
+          `${label} must leave guest attachment untouched (zero partial transfers)`,
+        );
+      }
     };
 
     // Per-account maxMessages (4)
@@ -2975,7 +3226,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "c", "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunks");
-    assertGuestStillUntouched("per-account maxChunks rejection");
+    assertGuestStillUntouched("per-account maxChunks rejection", guestAttId);
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
     for (let i = 0; i < 2; i++) {
@@ -2984,7 +3235,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "c".repeat(2600), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunkChars");
-    assertGuestStillUntouched("per-account maxChunkChars rejection");
+    assertGuestStillUntouched("per-account maxChunkChars rejection", guestAttId);
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
     // Global maxGlobalChunks (10) and maxGlobalChunkChars (7000)
@@ -3003,7 +3254,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(100), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunks");
-    assertGuestStillUntouched("maxGlobalChunks rejection");
+    assertGuestStillUntouched("maxGlobalChunks rejection", guestAttId);
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
     for (let i = 0; i < 2; i++) {
@@ -3012,7 +3263,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(1500), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunkChars");
-    assertGuestStillUntouched("maxGlobalChunkChars rejection");
+    assertGuestStillUntouched("maxGlobalChunkChars rejection", guestAttId);
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (?,?)").run(guestAttId, s2AttId);
     sqlite.prepare("DELETE FROM chat_attachments WHERE id IN (?,?)").run(guestAttId, s2AttId);

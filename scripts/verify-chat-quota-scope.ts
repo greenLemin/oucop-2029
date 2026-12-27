@@ -48,7 +48,8 @@ const migrationPaths = [
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
   "supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql",
-  "supabase/migrations/202612180024_study_import_tutor_threads_rpc.sql",
+  "supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql",
+  "supabase/migrations/202612180025_study_import_tutor_threads_rpc.sql",
 ];
 for (const rel of migrationPaths) {
   await pg.exec(await readFile(path.join(root, rel), "utf8"));
@@ -120,6 +121,16 @@ const privRes = await pg.query<{ svc: boolean; anon: boolean; auth: boolean }>(`
 assert.equal(privRes.rows[0]?.svc, true, "service_role must have EXECUTE on study_batch");
 assert.equal(privRes.rows[0]?.anon, false, "anon must not have EXECUTE on study_batch");
 assert.equal(privRes.rows[0]?.auth, false, "authenticated must not have EXECUTE on study_batch");
+
+const importPrivRes = await pg.query<{ svc: boolean; anon: boolean; auth: boolean }>(`
+  select
+    has_function_privilege('service_role', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as svc,
+    has_function_privilege('anon', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as anon,
+    has_function_privilege('authenticated', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as auth
+`);
+assert.equal(importPrivRes.rows[0]?.svc, true, "service_role must have EXECUTE on import_tutor_threads");
+assert.equal(importPrivRes.rows[0]?.anon, false, "anon must not have EXECUTE on import_tutor_threads");
+assert.equal(importPrivRes.rows[0]?.auth, false, "authenticated must not have EXECUTE on import_tutor_threads");
 
 // 2d. Verify single-gate pass, fail, read-only SELECT preservation, and allowlist enforcement
 const gateFailRes = await pg.query<{ out: Array<{ results: unknown[]; meta: { changes: number } }> }>(
@@ -208,6 +219,32 @@ const originalFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  if (url.endsWith("/rest/v1/rpc/import_tutor_threads")) {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    importRpcCalls.push(body);
+    try {
+      const res = await pg.query<{ out: unknown }>(
+        "select public.import_tutor_threads($1::text[], $2::text[], $3::text, $4::bigint, $5::bigint, $6::jsonb) as out",
+        [
+          body.p_from_owners ?? [],
+          body.p_to_owners ?? [],
+          body.p_account_scope ?? "",
+          body.p_active_run_cutoff ?? 0,
+          body.p_upload_cutoff ?? 0,
+          JSON.stringify(body.p_limits ?? {}),
+        ],
+      );
+      return new Response(JSON.stringify(res.rows[0].out), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch (error) {
+      return new Response(
+        JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: "P0001" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+  }
   if (url.endsWith("/rest/v1/rpc/study_batch")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as BatchCall;
     batchCalls.push(body);
@@ -346,7 +383,7 @@ for (const stmt of batchCalls[0].statements) {
   );
 }
 
-// 3b. Verify importTutorThreads uses dedicated study_import_tutor_threads RPC (1 RPC call, 0 study_batch calls)
+// 3b. Verify importTutorThreads executes the dedicated dual-locked study_import_tutor_threads RPC (0 study_batch calls)
 const guestId = "guest-gate-1";
 const guestOwner = `tutor:pharmacokinetics:guest:${guestId}`;
 await pg.query(
@@ -359,12 +396,14 @@ await pg.query(
 );
 
 batchCalls.length = 0;
-importRpcCalls.length = 0;
+const importRpcStart = importRpcCalls.length;
 const imported = await importTutorThreads(guestId, "student-gate");
 assert.equal(imported.threads, 1, "importTutorThreads must transfer 1 guest thread");
 assert.equal(imported.skills, 1, "importTutorThreads must transfer 1 guest skill");
+assert.equal(imported.imported, 2, "importTutorThreads must report exact imported total");
 assert.equal(batchCalls.length, 0, "importTutorThreads must not issue study_batch calls");
-assert.equal(importRpcCalls.length, 1, "importTutorThreads must issue 1 study_import_tutor_threads RPC call");
+assert.equal(importRpcCalls.length - importRpcStart, 1, "importTutorThreads must execute 1 study_import_tutor_threads RPC");
+assert.equal(importRpcCalls.at(-1)?.p_account_scope, "student-gate", "import RPC must pass indexed account scope");
 
 // Verify generated columns updated automatically after owner_id transfer
 const transferred = await pg.query<{ owner_id: string; quota_tier: string; quota_account: string }>(
@@ -374,7 +413,27 @@ assert.equal(transferred.rows[0]?.owner_id, tutorOwner);
 assert.equal(transferred.rows[0]?.quota_tier, "tutor-account");
 assert.equal(transferred.rows[0]?.quota_account, "student-gate");
 
-// 3c. Verify over-limit importTutorThreads skips all UPDATEs via failed gate and throws 409
+// Active guest run must produce a retryable 409 without moving rows
+const busyGuestId = "guest-busy-1";
+const busyGuestOwner = `tutor:pharmacokinetics:guest:${busyGuestId}`;
+await pg.query(
+  `insert into study.chat_threads(id, owner_id, title, created_at, updated_at, active_run_id) values ('busy-thread-1', $1, 'Busy', $2, $2, 'run-live')`,
+  [busyGuestOwner, now],
+);
+await assert.rejects(
+  importTutorThreads(busyGuestId, "student-gate"),
+  (err: unknown) => {
+    const e = err as { status?: number; headers?: Record<string, string> };
+    return e?.status === 409 && e?.headers?.["Retry-After"] === "3";
+  },
+  "busy importTutorThreads must reject with retryable HTTP 409",
+);
+const busyStillGuest = await pg.query<{ owner_id: string }>(
+  `select owner_id from study.chat_threads where id = 'busy-thread-1'`,
+);
+assert.equal(busyStillGuest.rows[0]?.owner_id, busyGuestOwner, "busy import must leave guest row unchanged");
+
+// 3c. Verify over-limit importTutorThreads rejects with 409 and leaves guest rows untouched
 const overGuestId = "guest-over-1";
 const overGuestOwner = `tutor:pharmacokinetics:guest:${overGuestId}`;
 for (let i = 0; i < 25; i++) {
