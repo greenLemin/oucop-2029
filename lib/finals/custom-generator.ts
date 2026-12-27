@@ -15,7 +15,7 @@ import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
 import { settleCleanup } from "../worker-context";
 import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "./source-quote";
-import { builderModelProfiles, recordCall } from "./tutor-ai";
+import { builderModelProfiles } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Objective, Question } from "./types";
 import type { Evidence } from "./evidence";
@@ -172,7 +172,6 @@ async function runBuilderCall(
     }, config.OU_LITELLM_API_KEY, timeoutMs, {
       signal,
       admission: { user: scope.user, pool: scope.anonymous ? "anonymous" : "builder", clientIp: scope.clientIp },
-      onAdmitted: () => recordCall(scope.user, scope.anonymous ? "anonymous" : "builder"),
     });
     const meta: AttemptMeta = {
       stage, attempt: plan.attempt, model: plan.model, profile: plan.label,
@@ -247,7 +246,7 @@ export function settingsIssue(scope: Scope, settings: CustomSettings) {
   return settings.calculations > capacity ? narrowCalculations : null;
 }
 
-function focusIssue(scope: Scope, settings: CustomSettings) {
+export function focusIssue(scope: Scope, settings: CustomSettings) {
   if (settings.multipleChoice + settings.calculations !== settings.total)
     return "The saved question counts no longer match.";
   const objectives = finalObjectives(scope.data);

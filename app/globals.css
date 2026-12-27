@@ -1922,7 +1922,7 @@
     margin-bottom: clamp(1.15rem, 2vw, 1.9rem);
   }
 
-  .shelf-heading h1 {
+  .shelf-heading :is(h1, h2) {
     font-family: var(--font-sans), sans-serif;
     font-size: clamp(1.6rem, 2.5vw, 2.35rem);
     font-weight: 700;
@@ -2935,11 +2935,15 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--target-min);
+    padding-block: 0;
     padding-inline: .5rem;
+    border: 0;
+    background: transparent;
     color: var(--accent-ink);
     font-size: .875rem;
     font-weight: 600;
     text-decoration: none;
+    cursor: pointer;
   }
 
   .saved-exam-secondary-link:hover,
@@ -4676,7 +4680,7 @@
   .library-header :is(.header-chat-pill, .theme-trigger) svg { width: 1.25rem; height: 1.25rem; }
   .launcher { padding-top: clamp(1.5rem, 3.2vw, 3rem); }
   .shelf-heading { margin-bottom: 1.15rem; }
-  .shelf-heading h1 { font: 500 clamp(1.75rem, 3vw, 2.5rem)/1.18 var(--font-title), serif; letter-spacing: -.025em; }
+  .shelf-heading :is(h1, h2) { font: 500 clamp(1.75rem, 3vw, 2.5rem)/1.18 var(--font-title), serif; letter-spacing: -.025em; }
   .shelf-toggle { display: inline-flex; align-items: center; justify-content: center; width: auto; padding-inline: .65rem; font-size: .875rem; gap: .4rem; }
   .book-shelf { margin: 0; gap: clamp(.75rem, 1.65vw, 1.65rem); }
   .book-shelf .book-link img { box-shadow: 0 2px 3px #0002, 0 9px 18px -8px #0004; }
