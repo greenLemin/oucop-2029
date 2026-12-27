@@ -10,11 +10,26 @@ import {
 import { ChatErrorBanner } from "../components/chat/ChatComposer";
 import {
   __setChatMarkdownLoaderForTests,
+  __setQuizTextLoaderForTests,
   ChatMarkdown as LazyChatMarkdown,
   MarkdownErrorBoundary,
   preloadChatMarkdown,
+  preloadQuizText,
   QuizText as LazyQuizText,
 } from "../components/chat/LazyChatMarkdown";
+import { ChatMarkdown as DirectChatMarkdown } from "../components/chat/ChatMarkdown";
+import { QuizText as DirectQuizText } from "../components/chat/QuizText";
+import {
+  __setHighlightPluginsLoaderForTests,
+  __setMathPluginsLoaderForTests,
+  hasFencedCodeBlock,
+  hasMathSyntax,
+  loadHighlightPlugins,
+  loadMathPlugins,
+} from "../components/chat/markdown-plugins";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
 import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
@@ -682,9 +697,15 @@ assert.doesNotMatch(
   /if \(dismissedRef\.current\) \{\s*dismissedRef\.current = false;\s*return;/,
   "focus handler no longer consumes dismissed state",
 );
-assert.match(markdown, /remarkGfm,\s*remarkMath,\s*\[remarkCitationLinks/);
-assert.match(markdown, /rehypeKatex/);
-assert.match(markdown, /rehypeHighlight/);
+assert.match(markdown, /remarkGfm/);
+assert.match(markdown, /remarkCitationLinks/);
+assert.match(markdown, /useMathPlugins\(hasMathSyntax\(text\)\)/);
+assert.match(markdown, /useHighlightPlugins\(\s*highlight && hasFencedCodeBlock\(text\)/);
+assert.doesNotMatch(
+  markdown,
+  /import\s+["'](?:katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)["']/,
+  "ChatMarkdown must not statically import KaTeX or highlight.js CSS",
+);
 assert.match(markdown, /formatCitationLabel\(/);
 assert.match(
   markdown,
@@ -2345,6 +2366,11 @@ assert.match(
 );
 assert.match(
   lazyMarkdown,
+  /import\("\.\/QuizText"\)/,
+  "LazyChatMarkdown must lazy-load QuizText from ./QuizText independently",
+);
+assert.match(
+  lazyMarkdown,
   /<MarkdownErrorBoundary fallback=\{fallback\} allowRetry=\{!props\.inline\}>/,
   "ChatMarkdown wraps Suspense in MarkdownErrorBoundary with retry disabled for inline contexts",
 );
@@ -2471,9 +2497,11 @@ async function verifyLazyMarkdownRetryRecovery() {
     const mockRichModule = {
       ChatMarkdown: ({ text }: { text: string }) =>
         createElement("div", { className: "rich-md-recovered" }, `RICH:${text}`),
+    } as unknown as typeof import("../components/chat/ChatMarkdown");
+    const mockQuizModule = {
       QuizText: ({ text }: { text: string }) =>
         createElement("span", { className: "rich-quiz-recovered" }, `QUIZ:${text}`),
-    } as unknown as typeof import("../components/chat/ChatMarkdown");
+    } as unknown as typeof import("../components/chat/QuizText");
 
     __setChatMarkdownLoaderForTests(async () => {
       attempts += 1;
@@ -2481,6 +2509,11 @@ async function verifyLazyMarkdownRetryRecovery() {
         throw new Error("Simulated chunk network failure");
       }
       return mockRichModule;
+    });
+    let quizAttempts = 0;
+    __setQuizTextLoaderForTests(async () => {
+      quizAttempts += 1;
+      return mockQuizModule;
     });
 
     const firstAttempt = await preloadChatMarkdown();
@@ -2507,6 +2540,11 @@ async function verifyLazyMarkdownRetryRecovery() {
       mockRichModule,
       "subsequent load resolves the recovered markdown module",
     );
+    assert.equal(
+      quizAttempts,
+      0,
+      "preloadChatMarkdown must not preload the separate QuizText chunk",
+    );
 
     const recoveredBlockHtml = renderToStaticMarkup(
       createElement(LazyChatMarkdown, { text: "**Recovered**" }),
@@ -2517,21 +2555,170 @@ async function verifyLazyMarkdownRetryRecovery() {
       "ChatMarkdown renders rich markdown after recovery",
     );
 
+    const loadedQuiz = await preloadQuizText();
+    assert.equal(loadedQuiz, mockQuizModule);
+    assert.equal(quizAttempts, 1);
+
     const recoveredQuizHtml = renderToStaticMarkup(
       createElement(LazyQuizText, { text: "$t_{1/2}$" }),
     );
     assert.equal(
       recoveredQuizHtml,
       '<span class="rich-quiz-recovered">QUIZ:$t_{1/2}$</span>',
-      "QuizText renders rich math after recovery",
+      "QuizText renders rich math after independent load",
     );
   } finally {
     process.off("unhandledRejection", onUnhandled);
     __setChatMarkdownLoaderForTests(null);
+    __setQuizTextLoaderForTests(null);
+  }
+}
+
+// 12. Content-gated dynamic math and highlight.js plugin loading.
+async function verifyContentGatedMarkdownPlugins() {
+  // Pure math detection predicates.
+  assert.equal(hasMathSyntax(""), false);
+  assert.equal(
+    hasMathSyntax("Vancomycin has a half-life of 6 hours and costs $25 per vial."),
+    false,
+    "plain pharmacy prose and lone currency values do not trigger KaTeX",
+  );
+  assert.equal(
+    hasMathSyntax("Range is \\$25 to \\$50 per refill."),
+    false,
+    "escaped dollar signs do not trigger KaTeX",
+  );
+  assert.equal(hasMathSyntax("where $k$ is elimination rate"), true);
+  assert.equal(hasMathSyntax("Half-life: $t_{1/2} = \\frac{0.693}{k}$"), true);
+  assert.equal(hasMathSyntax("$$\nC(t) = C_0 e^{-k_e t}\n$$"), true);
+  assert.equal(hasMathSyntax("Inline \\(CL = k_e V_d\\)"), true);
+  assert.equal(hasMathSyntax("Display \\[AUC = \\frac{Dose}{CL}\\]"), true);
+
+  // Pure fenced code block detection predicates.
+  assert.equal(hasFencedCodeBlock(""), false);
+  assert.equal(
+    hasFencedCodeBlock("Use `vancomycin` or ``double backticks`` inline."),
+    false,
+    "inline code spans do not trigger highlight.js",
+  );
+  assert.equal(
+    hasFencedCodeBlock("```ts\nconst halfLife = (ke: number) => Math.LN2 / ke;\n```"),
+    true,
+  );
+  assert.equal(hasFencedCodeBlock("Example:\n\n~~~sql\nSELECT 1;\n~~~"), true);
+  assert.equal(hasFencedCodeBlock("- Step:\n  ```js\n  foo()\n  ```"), true);
+
+  let mathLoadCalls = 0;
+  let highlightLoadCalls = 0;
+  try {
+    __setMathPluginsLoaderForTests(async () => {
+      mathLoadCalls += 1;
+      return { remarkMath, rehypeKatex };
+    });
+    __setHighlightPluginsLoaderForTests(async () => {
+      highlightLoadCalls += 1;
+      return { rehypeHighlight };
+    });
+
+    // Plain-text rendering works immediately and triggers zero optional plugin loads.
+    const plainChatHtml = renderToStaticMarkup(
+      createElement(DirectChatMarkdown, {
+        text: "## Clearance\n\nVancomycin is renally eliminated (`t1/2` ~ 6 h).",
+        highlight: true,
+      }),
+    );
+    assert.match(plainChatHtml, /<h2>Clearance<\/h2>/);
+    assert.match(plainChatHtml, /<code>t1\/2<\/code>/);
+    assert.equal(mathLoadCalls, 0, "plain-text ChatMarkdown must not load KaTeX");
+    assert.equal(
+      highlightLoadCalls,
+      0,
+      "plain-text ChatMarkdown must not load highlight.js",
+    );
+
+    const plainQuizHtml = renderToStaticMarkup(
+      createElement(DirectQuizText, {
+        text: "Which antibiotic covers **MRSA**?",
+      }),
+    );
+    assert.match(plainQuizHtml, /<strong>MRSA<\/strong>/);
+    assert.equal(mathLoadCalls, 0, "plain-text QuizText must not load KaTeX");
+
+    // Math content renders immediately before plugin resolution, then renders KaTeX once loaded.
+    const mathText = "Half-life $t_{1/2} = \\frac{0.693}{k}$";
+    assert.equal(hasMathSyntax(mathText), true);
+    assert.equal(hasFencedCodeBlock(mathText), false);
+    const preMathHtml = renderToStaticMarkup(
+      createElement(DirectChatMarkdown, { text: mathText, highlight: true }),
+    );
+    assert.match(preMathHtml, /Half-life/);
+
+    await loadMathPlugins();
+    await loadMathPlugins();
+    assert.equal(mathLoadCalls, 1, "math plugin promise must be cached after first load");
+    assert.equal(highlightLoadCalls, 0, "math message must not load highlight.js");
+
+    const postMathChatHtml = renderToStaticMarkup(
+      createElement(DirectChatMarkdown, { text: mathText, highlight: true }),
+    );
+    assert.match(
+      postMathChatHtml,
+      /class="katex"/,
+      "ChatMarkdown must render KaTeX markup once math plugins resolve",
+    );
+
+    const postMathQuizHtml = renderToStaticMarkup(
+      createElement(DirectQuizText, { text: mathText }),
+    );
+    assert.match(
+      postMathQuizHtml,
+      /class="katex"/,
+      "QuizText must render KaTeX markup once math plugins resolve",
+    );
+
+    // Fenced code blocks render highlighted markup when highlight=true and skip highlight when highlight=false.
+    const codeText = "```javascript\nconst doseMg = 500;\n```";
+    assert.equal(hasFencedCodeBlock(codeText), true);
+    assert.equal(hasMathSyntax(codeText), false);
+
+    const unhighlightedHtml = renderToStaticMarkup(
+      createElement(DirectChatMarkdown, { text: codeText, highlight: false }),
+    );
+    assert.doesNotMatch(
+      unhighlightedHtml,
+      /hljs-/,
+      "ChatMarkdown with highlight=false must not apply syntax highlighting",
+    );
+    assert.equal(
+      highlightLoadCalls,
+      0,
+      "highlight=false must not load highlight.js",
+    );
+
+    await loadHighlightPlugins();
+    await loadHighlightPlugins();
+    assert.equal(
+      highlightLoadCalls,
+      1,
+      "highlight plugin promise must be cached after first load",
+    );
+
+    const highlightedHtml = renderToStaticMarkup(
+      createElement(DirectChatMarkdown, { text: codeText, highlight: true }),
+    );
+    assert.match(
+      highlightedHtml,
+      /class="[^"]*\bhljs\b[^"]*"/,
+      "ChatMarkdown with highlight=true must render highlighted code markup once highlight plugin resolves",
+    );
+  } finally {
+    __setMathPluginsLoaderForTests(null);
+    __setHighlightPluginsLoaderForTests(null);
   }
 }
 
 await verifyLazyMarkdownRetryRecovery();
+await verifyContentGatedMarkdownPlugins();
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, and markdown error boundary assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, markdown error boundary, and content-gated plugin assertions passed.",
 );

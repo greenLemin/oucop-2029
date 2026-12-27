@@ -95,7 +95,7 @@ const worker = {
           apikey: key,
           Authorization: `Bearer ${key}`,
         },
-        fetch: supabaseFetch,
+        fetch: supabaseFetch.auth,
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false,

@@ -14,6 +14,7 @@ const pkg = JSON.parse(read("package.json")) as {
 const desk = read("components/chat/ChatDesk.tsx");
 const messageList = read("components/chat/ChatMessageList.tsx");
 const markdown = read("components/chat/ChatMarkdown.tsx");
+const quizText = read("components/chat/QuizText.tsx");
 const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
 
 // 1. The verifier must be wired into the release suite.
@@ -61,61 +62,76 @@ assert.match(
   "ChatMessageList must be wrapped in React.memo",
 );
 
-// 3. Static memoization invariants in ChatMarkdown.tsx and LazyChatMarkdown.tsx.
+// 3. Static memoization invariants in ChatMarkdown.tsx, QuizText.tsx, and LazyChatMarkdown.tsx.
 assert.match(
-  markdown,
-  /const QUIZ_REMARK_PLUGINS = \[remarkMath\];/,
-  "QuizText remarkPlugins must be hoisted to a module-level constant",
+  quizText,
+  /const EMPTY_REMARK_PLUGINS[\s\S]*?= \[\];/,
+  "QuizText empty remarkPlugins fallback must be hoisted to a module-level constant",
 );
 assert.match(
-  markdown,
-  /const QUIZ_REHYPE_PLUGINS = \[rehypeKatex\];/,
-  "QuizText rehypePlugins must be hoisted to a module-level constant",
+  quizText,
+  /const EMPTY_REHYPE_PLUGINS[\s\S]*?= \[\];/,
+  "QuizText empty rehypePlugins fallback must be hoisted to a module-level constant",
 );
 assert.match(
-  markdown,
+  quizText,
   /const QUIZ_COMPONENTS: Components = \{/,
   "QuizText components map must be hoisted to a module-level constant",
 );
 assert.match(
-  markdown,
+  quizText,
   /export const QuizText = memo\(function QuizText/,
   "QuizText must be wrapped in React.memo",
 );
 assert.match(
-  markdown,
-  /remarkPlugins=\{QUIZ_REMARK_PLUGINS\}/,
-  "QuizText must pass the hoisted remarkPlugins constant",
+  quizText,
+  /const remarkPlugins = useMemo\(/,
+  "QuizText must memoize remarkPlugins",
 );
 assert.match(
-  markdown,
-  /rehypePlugins=\{QUIZ_REHYPE_PLUGINS\}/,
-  "QuizText must pass the hoisted rehypePlugins constant",
+  quizText,
+  /const rehypePlugins = useMemo\(/,
+  "QuizText must memoize rehypePlugins",
 );
 assert.match(
-  markdown,
+  quizText,
+  /remarkPlugins=\{remarkPlugins\}/,
+  "QuizText must pass the memoized remarkPlugins array",
+);
+assert.match(
+  quizText,
+  /rehypePlugins=\{rehypePlugins\}/,
+  "QuizText must pass the memoized rehypePlugins array",
+);
+assert.match(
+  quizText,
   /components=\{QUIZ_COMPONENTS\}/,
   "QuizText must pass the hoisted components map",
 );
-assert.match(
+assert.doesNotMatch(
   markdown,
-  /const REHYPE_PLUGINS_PLAIN = \[rehypeKatex\];/,
-  "ChatMarkdown plain rehypePlugins must be hoisted",
+  /from\s+["'](?:remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)["']/,
+  "ChatMarkdown must not statically import KaTeX or highlight.js plugins/CSS",
 );
 assert.match(
   markdown,
-  /const REHYPE_PLUGINS_HIGHLIGHT = \[rehypeKatex, rehypeHighlight\];/,
-  "ChatMarkdown highlight rehypePlugins must be hoisted",
+  /const EMPTY_REHYPE_PLUGINS[\s\S]*?= \[\];/,
+  "ChatMarkdown empty rehypePlugins fallback must be hoisted",
 );
 assert.match(
   markdown,
-  /const rehypePlugins = highlight\s*\?\s*REHYPE_PLUGINS_HIGHLIGHT\s*:\s*REHYPE_PLUGINS_PLAIN;/,
-  "ChatMarkdown must select hoisted rehype plugin arrays",
+  /const rehypePluginsPlain = useMemo\(/,
+  "ChatMarkdown plain rehypePlugins must be memoized",
+);
+assert.match(
+  markdown,
+  /const rehypePlugins = useMemo\(/,
+  "ChatMarkdown highlight rehypePlugins must be memoized",
 );
 assert.match(
   markdown,
   /rehypePlugins=\{rehypePlugins\}/,
-  "ChatMarkdown must pass the selected rehype plugin arrays",
+  "ChatMarkdown must pass the memoized rehype plugin array",
 );
 assert.match(
   markdown,
@@ -129,7 +145,7 @@ assert.match(
 );
 assert.match(
   markdown,
-  /key="tail"[\s\S]*?rehypePlugins=\{REHYPE_PLUGINS_PLAIN\}/,
+  /key="tail"[\s\S]*?rehypePlugins=\{rehypePluginsPlain\}/,
   "ChatMarkdown must defer rehypeHighlight on the active streaming tail block",
 );
 assert.match(
@@ -246,10 +262,12 @@ const importFromRoot = (relPath: string) =>
 let ChatMessageList: MemoExport;
 let ChatMarkdown: MemoExport;
 let MemoizedMarkdownBlock: MemoExport;
+let QuizText: MemoExport;
 try {
-  const [messageListModule, markdownModule] = await Promise.all([
+  const [messageListModule, markdownModule, quizTextModule] = await Promise.all([
     importFromRoot("components/chat/ChatMessageList.tsx"),
     importFromRoot("components/chat/ChatMarkdown.tsx"),
+    importFromRoot("components/chat/QuizText.tsx"),
   ]);
   ChatMessageList = (messageListModule as { ChatMessageList: MemoExport })
     .ChatMessageList;
@@ -257,6 +275,7 @@ try {
   MemoizedMarkdownBlock = (
     markdownModule as { MemoizedMarkdownBlock: MemoExport }
   ).MemoizedMarkdownBlock;
+  QuizText = (quizTextModule as { QuizText: MemoExport }).QuizText;
 } finally {
   styleStubHook.deregister();
 }
@@ -266,6 +285,7 @@ for (const [name, component] of [
   ["ChatMessageList", ChatMessageList],
   ["ChatMarkdown", ChatMarkdown],
   ["MemoizedMarkdownBlock", MemoizedMarkdownBlock],
+  ["QuizText", QuizText],
 ] as const) {
   assert.equal(
     component.$$typeof,
