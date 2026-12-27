@@ -404,6 +404,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-mistake-notes.ts"],
   },
   {
+    name: "verify:study-export-clip",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-export-clip.ts"],
+  },
+  {
     name: "verify:study-plan",
     phase: "Phase 1 (offline)",
     bin: "tsx",

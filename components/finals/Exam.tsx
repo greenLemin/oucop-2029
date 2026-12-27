@@ -21,10 +21,12 @@ import {
   MessageCircle,
   Minus,
   NotebookPen,
+  Scissors,
   X,
 } from "lucide-react";
 import {
   FilterStatusRegion,
+  StatusAnnouncer,
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
@@ -74,6 +76,10 @@ import {
   writeTimerHiddenPreference,
 } from "./TimeRemaining";
 import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
+import {
+  buildClippedFlashcardItem,
+  buildClippedMistakeNoteItem,
+} from "@/lib/finals/rationale-clip";
 import {
   addHighlightRange,
   countQuestionHighlights,
@@ -2246,13 +2252,37 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
-  const { items, save, ready } = study;
+  const { items, save, remove, ready } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  const [clipPopover, setClipPopover] = useState<{
+    question: string;
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [clipFallbackQuestion, setClipFallbackQuestion] = useState<string | null>(null);
+  const [clipStatus, setClipStatus] = useState<{ question: string; message: string } | null>(null);
+  useEffect(() => {
+    setClipPopover(null);
+    setClipFallbackQuestion(null);
+    setClipStatus(null);
+  }, [question]);
+  const clipMenuId = useId();
+  const rationaleWrapRef = useRef<HTMLDivElement | null>(null);
+  const rationaleTextRef = useRef<HTMLParagraphElement | null>(null);
+  const clipPopoverRef = useRef<HTMLDivElement | null>(null);
+  const clipFallbackWrapRef = useRef<HTMLDivElement | null>(null);
+  const clipFallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
+
   const confidenceId = "confidence:" + question;
   const noteId = mistakeNoteId(question);
-  const noteItem = findMistakeNote(items, question).item;
+  const resolvedNote = findMistakeNote(items, question);
+  const noteItem = resolvedNote.item;
   const hasNote = hasMistakeNoteContent(noteItem);
   const noteOpen = Boolean(openNotes[noteId]);
+  const activeClipPopover = clipPopover?.question === question ? clipPopover : null;
+  const fallbackOpen = clipFallbackQuestion === question;
+  const activeClipStatus = clipStatus?.question === question ? clipStatus.message : "";
   const noteSources = review.sources.map((source) => ({
     label: source.label,
     href: sourceLink(course, source),
@@ -2261,6 +2291,132 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
+
+  const clearTextSelection = () => {
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // Ignore selection clearing errors in restricted environments.
+    }
+  };
+
+  const syncRationaleSelection = useCallback(() => {
+    const wrap = rationaleWrapRef.current;
+    const textEl = rationaleTextRef.current;
+    if (!wrap || !textEl || !rationale) {
+      setClipPopover(null);
+      return;
+    }
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+      setClipPopover(null);
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    if (!textEl.contains(range.startContainer) || !textEl.contains(range.endContainer)) {
+      setClipPopover(null);
+      return;
+    }
+    const selectedText = selection.toString().trim();
+    if (!selectedText) {
+      setClipPopover(null);
+      return;
+    }
+    const rangeRect = range.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    if (!rangeRect.width && !rangeRect.height) {
+      setClipPopover(null);
+      return;
+    }
+    const centerX = rangeRect.left + rangeRect.width / 2 - wrapRect.left;
+    const clampedLeft = Math.min(Math.max(centerX, 112), Math.max(112, wrapRect.width - 112));
+    const aboveTop = rangeRect.top - wrapRect.top - 58;
+    const top = aboveTop >= -4 ? aboveTop : rangeRect.bottom - wrapRect.top + 8;
+    setClipPopover({ question, text: selectedText, top, left: clampedLeft });
+  }, [question, rationale]);
+
+  useEffect(() => {
+    if (!activeClipPopover && !fallbackOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        activeClipPopover &&
+        clipPopoverRef.current &&
+        !clipPopoverRef.current.contains(target) &&
+        !rationaleTextRef.current?.contains(target)
+      ) {
+        setClipPopover(null);
+      }
+      if (
+        fallbackOpen &&
+        clipFallbackWrapRef.current &&
+        !clipFallbackWrapRef.current.contains(target)
+      ) {
+        setClipFallbackQuestion(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (activeClipPopover) {
+        event.preventDefault();
+        event.stopPropagation();
+        setClipPopover(null);
+        clearTextSelection();
+      } else if (fallbackOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setClipFallbackQuestion(null);
+        clipFallbackTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [activeClipPopover, fallbackOpen]);
+
+  const handleClipToNote = (excerpt: string) => {
+    const nextItem = buildClippedMistakeNoteItem({
+      questionId: question,
+      stem,
+      excerpt,
+      existing: noteItem,
+      href: noteHref,
+      sources: noteSources,
+      objectiveIds: review.objectiveIds,
+    });
+    if (!nextItem) return;
+    if (save(nextItem)) {
+      for (const legacyId of resolvedNote.legacyIds) {
+        if (legacyId !== nextItem.id) remove(legacyId);
+      }
+    }
+    setOpenNotes((prev) => ({ ...prev, [noteId]: true }));
+    setClipPopover(null);
+    setClipFallbackQuestion(null);
+    clearTextSelection();
+    setClipStatus({ question, message: "Clipped explanation to mistake note." });
+  };
+
+  const handleClipToCard = (excerpt: string) => {
+    const cardItem = buildClippedFlashcardItem({
+      questionId: question,
+      stem,
+      excerpt,
+      href: noteHref,
+      sources: noteSources,
+      objectiveIds: review.objectiveIds,
+    });
+    if (!cardItem) return;
+    save(cardItem);
+    setClipPopover(null);
+    setClipFallbackQuestion(null);
+    clearTextSelection();
+    setClipStatus({ question, message: "Saved flashcard to Study desk." });
+  };
 
   return <div className={"feedback " + tone}>
     <div className="feedback-title">
@@ -2276,7 +2432,47 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       </li>)}
     </ul>}
     {review.answerText && <p>{review.answerText}</p>}
-    {rationale && <p style={{ whiteSpace: "pre-line" }}><strong>Explanation</strong><br />{rationale}</p>}
+    {rationale && (
+      <div className={styles.rationaleWrap} ref={rationaleWrapRef}>
+        <p className={styles.rationaleHeading}><strong>Explanation</strong></p>
+        {activeClipPopover && (
+          <div
+            ref={clipPopoverRef}
+            role="toolbar"
+            aria-label="Clip selected explanation"
+            className={styles.clipPopover}
+            style={{ top: `${activeClipPopover.top}px`, left: `${activeClipPopover.left}px` }}
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <button
+              type="button"
+              className={styles.clipPrimaryBtn}
+              disabled={!ready}
+              onClick={() => handleClipToNote(activeClipPopover.text)}
+            >
+              Clip to Note
+            </button>
+            <button
+              type="button"
+              className={styles.clipSecondaryBtn}
+              disabled={!ready}
+              onClick={() => handleClipToCard(activeClipPopover.text)}
+            >
+              Clip to Card
+            </button>
+          </div>
+        )}
+        <p
+          ref={rationaleTextRef}
+          className={styles.rationaleBody}
+          onMouseUp={syncRationaleSelection}
+          onKeyUp={syncRationaleSelection}
+          onTouchEnd={syncRationaleSelection}
+        >
+          {rationale}
+        </p>
+      </div>
+    )}
     <SourceLinks course={course} sources={review.sources} maxVisible={3} />
     <details className="review-actions"><summary>Practice this concept</summary>
       <div className="button-row">
@@ -2301,11 +2497,53 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
           stem={stem}
           onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))}
         />
+        {rationale && (
+          <div className={styles.clipFallbackWrap} ref={clipFallbackWrapRef}>
+            <button
+              ref={clipFallbackTriggerRef}
+              type="button"
+              className={styles.clipFallbackTrigger}
+              aria-expanded={fallbackOpen}
+              aria-controls={fallbackOpen ? clipMenuId : undefined}
+              disabled={!ready}
+              onClick={() => setClipFallbackQuestion(fallbackOpen ? null : question)}
+            >
+              <Scissors size={14} aria-hidden="true" />
+              Clip explanation
+            </button>
+            {fallbackOpen && (
+              <div
+                id={clipMenuId}
+                role="toolbar"
+                aria-label="Clip full explanation"
+                className={styles.clipFallbackMenu}
+              >
+                <button
+                  type="button"
+                  className={styles.clipPrimaryBtn}
+                  disabled={!ready}
+                  onClick={() => handleClipToNote(rationale)}
+                >
+                  Clip to Note
+                </button>
+                <button
+                  type="button"
+                  className={styles.clipSecondaryBtn}
+                  disabled={!ready}
+                  onClick={() => handleClipToCard(rationale)}
+                >
+                  Clip to Card
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
       {guest && guestReport
         ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, note) => guestReport({ qid, category, ...(note ? { note } : {}) })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
+    <StatusAnnouncer message={activeClipStatus} className={styles.clipStatus} />
     {noteOpen && (
       <div className={styles.feedbackNote}>
         <MistakeNoteDrawer

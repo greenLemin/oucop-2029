@@ -419,6 +419,146 @@
   margin-top: .5rem;
 }
 
+.rationaleWrap {
+  position: relative;
+}
+
+.rationaleHeading {
+  margin: 0 0 .25rem;
+}
+
+.rationaleBody {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.clipPopover {
+  position: absolute;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  max-width: calc(100% - .5rem);
+}
+
+.clipPrimaryBtn,
+.clipSecondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: .45rem .85rem;
+  border-radius: var(--radius-sm);
+  font-size: .84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.clipPrimaryBtn {
+  border: 1px solid var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.clipPrimaryBtn:hover:not(:disabled) {
+  border-color: var(--accent-fill-hover);
+  background: var(--accent-fill-hover);
+}
+
+.clipSecondaryBtn {
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.clipSecondaryBtn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.clipPrimaryBtn:disabled,
+.clipSecondaryBtn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.clipPrimaryBtn:focus-visible,
+.clipSecondaryBtn:focus-visible,
+.clipFallbackTrigger:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.clipFallbackWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.clipFallbackTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: .4rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clipFallbackTrigger:hover:not(:disabled) {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.clipFallbackTrigger[aria-expanded="true"] {
+  color: var(--accent-ink);
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+}
+
+.clipFallbackTrigger:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.clipFallbackMenu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + .4rem);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.clipStatus {
+  display: block;
+  margin-top: .45rem;
+  font-size: .82rem;
+  font-weight: 500;
+  color: var(--accent-ink);
+}
+
 .questionMetaActions {
   display: inline-flex;
   align-items: center;
