@@ -391,7 +391,7 @@ async function readStreamedCompletion(
 export async function completeWithOu(
   request: OuRequest, key: string | undefined, timeoutMs: number,
   options: {
-    fetcher?: typeof fetch; signal?: AbortSignal; admission?: AdmissionInput; onAdmitted?: () => Promise<void>;
+    fetcher?: typeof fetch; signal?: AbortSignal; admission?: AdmissionInput;
   } = {},
 ) {
   const credential = key?.trim();
@@ -404,7 +404,6 @@ export async function completeWithOu(
   const fetcher = options.fetcher ?? trackedFetch;
   const admissionId = options.admission ? await admitProviderCall(options.admission) : undefined;
   try {
-    if (admissionId && options.onAdmitted) await options.onAdmitted();
     let response: Response;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();

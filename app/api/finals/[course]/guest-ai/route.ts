@@ -41,12 +41,12 @@ const reportSource = guestReportSourceSchema;
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
   z.object({action:z.literal("replace"),artifact:z.string().min(1).max(1400000),number:z.number().int().min(1).max(100)}),
-  z.object({ action: z.literal("create"), id: z.string().uuid(), title: customTitleSchema, settings: customSettingsSchema }),
-  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId: clientTabIdSchema }),
-  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId: clientTabIdSchema }),
+  z.object({ action: z.literal("create"), id: z.uuid(), title: customTitleSchema, settings: customSettingsSchema }),
+  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.uuid().optional(), clientTabId: clientTabIdSchema }),
+  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.uuid().optional(), clientTabId: clientTabIdSchema }),
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
-  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
+  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.uuid(),
     source: reportSource }),
 ]);
 
