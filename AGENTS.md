@@ -38,6 +38,16 @@ npm run verify:dist
 
 See `scripts/run-verify.mjs` for the exact suite lists in each stage. As part of `verify:dist`, `npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
 
+## Dependency Audit (`.github/workflows/dependency-audit.yml`)
+
+Run the high-severity dependency audit locally whenever updating `package.json` or `package-lock.json`:
+
+```sh
+npm run verify:audit
+```
+
+`npm run verify:audit` executes `npm audit --audit-level=high` (covering all dependencies, including `devDependencies` bundled into the Worker). `.github/workflows/dependency-audit.yml` runs the same command on pull requests touching `package.json` or `package-lock.json`, pushes to `main`, and a weekly schedule using the Node version from `.nvmrc`.
+
 ## Supabase Migration Verification & Rules
 
 - **Static migration validation (no Docker required):**
@@ -76,6 +86,20 @@ See `scripts/run-verify.mjs` for the exact suite lists in each stage. As part of
 
 - Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
 - CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets. Applying production migrations and deploying the Worker remain manual operator steps.
+
+## Branch Protection & Required Status Checks (`main`)
+
+GitHub repository ruleset `29886711` ("Copilot review for default branch") enforces strict branch currency (`strict_required_status_checks_policy: true`) and requires all four status checks below to pass on an up-to-date branch before merging into `main`:
+
+1. `Static & domain checks` (`.github/workflows/ci.yml`, job `checks`)
+2. `Build & Worker checks` (`.github/workflows/ci.yml`, job `build`)
+3. `Lint and replay migrations (PostgreSQL 17 + pgvector)` (`.github/workflows/supabase-migrations-ci.yml`, job `verify-migrations`)
+4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm run verify:audit` (`npm audit --audit-level=high`) when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
+
+### Keeping Ruleset `29886711` Synchronized
+
+- **Never rename** any of the four workflow job names above (or their `name:` fields) without also updating GitHub ruleset `29886711`; otherwise GitHub will wait indefinitely on the old status check name and block merges.
+- Updating ruleset `29886711` requires repository admin permissions and cannot be applied by git commits alone. Apply changes through the GitHub UI (**Settings → Rules → Rulesets → Copilot review for default branch**, `https://github.com/greenLemin/oucop-2029/rules/29886711`) or via the GitHub REST API (`PUT /repos/greenLemin/oucop-2029/rulesets/29886711`).
 
 ## Verify runner
 
