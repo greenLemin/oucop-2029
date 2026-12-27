@@ -4,6 +4,10 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
 import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
+import {
   NativeConfirmDialog,
   NativeDialogFormActions,
   NativeModalDialog,
@@ -499,6 +503,18 @@ export function SourcesDialog({
     }
     return Array.from(map.entries());
   }, [sources, query]);
+  const matchCount = useMemo(
+    () => grouped.reduce((sum, [, items]) => sum + items.length, 0),
+    [grouped],
+  );
+  const filterStatus = useFilterStatusAnnouncement({
+    count: matchCount,
+    singular: "course material",
+    plural: "course materials",
+    emptyMessage: "No course materials match this filter.",
+    searchQuery: query,
+    enabled: open,
+  });
 
   return (
     <NativeModalDialog
@@ -537,6 +553,8 @@ export function SourcesDialog({
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
+
+        <FilterStatusRegion message={filterStatus} />
 
         <div className="chat-source-groups">
           {grouped.length === 0 ? (

@@ -204,27 +204,29 @@ type ReviewGuardSignature = {
   correctionMaxSeq: number;
 };
 
-async function loadReviewGuardSignature(
+export async function loadReviewGuardSignature(
   database: ReturnType<typeof db>,
   scope: Scope,
 ): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await Promise.all([
+  const [attempts, corrections] = await database.batch([
     database.prepare(`
       SELECT COUNT(*) AS attempt_count, COALESCE(MAX(revision), 0) AS max_revision
       FROM finals_attempts
       WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
-    `).bind(scope.user, scope.course).all<{ attempt_count: number; max_revision: number }>(),
+    `).bind(scope.user, scope.course),
     database.prepare(`
       SELECT COUNT(*) AS correction_count, COALESCE(MAX(seq), 0) AS max_seq
       FROM finals_question_corrections
       WHERE course=? AND subject IN ('', ?)
-    `).bind(scope.course, scope.user).all<{ correction_count: number; max_seq: number }>(),
+    `).bind(scope.course, scope.user),
   ]);
+  const attemptRow = attempts.results[0] as unknown as { attempt_count?: number; max_revision?: number } | undefined;
+  const correctionRow = corrections.results[0] as unknown as { correction_count?: number; max_seq?: number } | undefined;
   return {
-    attemptCount: Number(attempts.results[0]?.attempt_count ?? 0),
-    attemptMaxRevision: Number(attempts.results[0]?.max_revision ?? 0),
-    correctionCount: Number(corrections.results[0]?.correction_count ?? 0),
-    correctionMaxSeq: Number(corrections.results[0]?.max_seq ?? 0),
+    attemptCount: Number(attemptRow?.attempt_count ?? 0),
+    attemptMaxRevision: Number(attemptRow?.max_revision ?? 0),
+    correctionCount: Number(correctionRow?.correction_count ?? 0),
+    correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
   };
 }
 
@@ -351,7 +353,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     const incomingFlag = event.flagged ? 1 : 0;
     const incomingMissed = event.missed ? 1 : 0;
     const incomingDueAt = incomingMissed === 1
-      ? submittedAt + day
+      ? submittedAt + (event.isDueDrill ? day : 0)
       : event.isDueDrill ? submittedAt + 3 * day : incomingFlag === 1 ? submittedAt : null;
     const incomingDueFromFlag = incomingMissed === 0 && !event.isDueDrill ? incomingFlag : 0;
     const incomingStreak = incomingMissed === 0 && event.isDueDrill ? 1 : 0;
@@ -368,7 +370,7 @@ function replayReviewState(snapshot: ReviewStateSnapshot, events: ReviewReplayEv
     else nextDueAt = oldDueAt ?? incomingDueAt;
     let nextDueFromFlag: number;
     if (incomingMissed === 1 || advance) nextDueFromFlag = 0;
-    else if (oldDueAt !== null || explicitFlag === 1) nextDueFromFlag = oldDueFromFlag;
+    else if (oldDueAt !== null || (oldFlagged === 0 && explicitFlag === 1)) nextDueFromFlag = oldDueFromFlag;
     else nextDueFromFlag = incomingDueFromFlag;
     dueAt = nextDueAt;
     dueFromFlag = nextDueFromFlag;
@@ -653,21 +655,12 @@ export function reconcileStaleReviewStateStatement(scope: Scope) {
   `).bind(3 * day, 7 * day, scope.user, scope.course);
 }
 
-export async function reconcileStaleReviewState(scope: Scope) {
-  await reconcileStaleReviewStateStatement(scope).run();
-}
-
 export function listReviewStateStatement(scope: Scope, now = Date.now()) {
   return db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND (missed=1 OR flagged=1 OR (due_at IS NOT NULL AND due_at<=?))
     ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
   `).bind(scope.user, scope.course, now);
-}
-
-export async function listReviewState(scope: Scope, now = Date.now()) {
-  const { results } = await listReviewStateStatement(scope, now).all<ReviewStateRow>();
-  return results;
 }
 
 export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {
@@ -679,11 +672,6 @@ export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: n
   return limit !== undefined
     ? statement.bind(scope.user, scope.course, now, limit)
     : statement.bind(scope.user, scope.course, now);
-}
-
-export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
-  const { results } = await listDueReviewStatement(scope, now, limit).all<ReviewStateRow>();
-  return results;
 }
 
 export async function setReviewFlag(scope: Scope, { attemptId, questionId, flagged }: {

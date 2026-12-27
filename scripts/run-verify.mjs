@@ -91,6 +91,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-builder-controls.ts"],
   },
   {
+    name: "verify:custom-exam-shared",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-custom-exam-shared.ts"],
+  },
+  {
     name: "verify:guest-practice",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -131,6 +137,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-question-report-polling.ts"],
+  },
+  {
+    name: "verify:question-report-async",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-question-report-async.ts"],
   },
   {
     name: "verify:guest-step-store",
@@ -271,6 +283,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-review-batching.ts"],
   },
   {
+    name: "verify:study-rpc-coalescing",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-rpc-coalescing.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -293,6 +311,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-hmac-secrets.ts"],
+  },
+  {
+    name: "verify:auth-outage",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-auth-outage.ts"],
   },
   {
     name: "verify:narrow-corpus-retrieval",
@@ -325,6 +349,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-clarity-desk.ts"],
   },
   {
+    name: "verify:mistake-notes",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-mistake-notes.ts"],
+  },
+  {
     name: "verify:guest-ai-observer",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -335,6 +365,18 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals.ts"],
+  },
+  {
+    name: "verify:finals-a11y",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-a11y.ts"],
+  },
+  {
+    name: "verify:custom-exams-summary",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
   },
 ];
 
@@ -353,6 +395,12 @@ export const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "node",
     args: ["scripts/verify-worker-size.mjs"],
+  },
+  {
+    name: "verify:client-bundles",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-client-bundles.mjs"],
   },
   {
     name: "verify:body-caps",

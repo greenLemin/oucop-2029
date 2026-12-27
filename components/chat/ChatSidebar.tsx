@@ -12,6 +12,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { useModalFocusTrap } from "@/hooks/use-modal-focus-trap";
 import type { Model, Thread } from "./types";
 
@@ -71,6 +75,15 @@ export function ChatSidebar({
   });
 
   const verifiedCount = models.filter((m) => m.status === "verified").length;
+  const searchStatus = useFilterStatusAnnouncement({
+    count: threads.length,
+    singular: "chat",
+    plural: "chats",
+    emptyMessage: search.trim() ? "No matching chats." : "No saved chats yet.",
+    searchQuery: search,
+    loading: loadingThreads,
+    immediateOnClear: false,
+  });
 
   return (
     <>
@@ -100,7 +113,7 @@ export function ChatSidebar({
             /* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */
             <a href={backHref ?? "/"} className="chat-back">
               <ArrowLeft size={16} aria-hidden="true" />
-              <span>{backHref ? "Back to course" : "Study desk"}</span>
+              <span>{backHref ? "Back to course" : "Courses"}</span>
             </a>
           )}
           <button
@@ -138,6 +151,8 @@ export function ChatSidebar({
             onChange={(e) => onSearchChange(e.target.value)}
           />
         </div>
+
+        <FilterStatusRegion message={searchStatus} />
 
         <nav className="chat-thread-list" aria-label="Chat history">
           {loadingThreads ? (

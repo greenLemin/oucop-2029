@@ -52,6 +52,19 @@
   background: var(--control-line);
 }
 
+@media (forced-colors: active) {
+  .resizeHandle:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .resizeHandle:focus-visible .resizePill {
+    background: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .resizeHandle:hover .resizePill,
 .resizeHandle[data-separator="active"] .resizePill {
   background: var(--accent);
@@ -67,6 +80,16 @@
   pointer-events: auto;
   padding: 0.75rem 0.75rem 0.75rem 0;
   height: 100%;
+}
+
+.desktopShellPane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--citation-drawer-width, 48%);
+  pointer-events: auto;
+  padding: 0.75rem 0.75rem 0.75rem 0;
 }
 
 .drawerSurface {
@@ -430,6 +453,12 @@
   overflow-wrap: anywhere;
 }
 
+.excerptText:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .excerptDismiss {
   display: inline-flex;
   align-items: center;
@@ -568,6 +597,7 @@
   font-size: 0.8rem;
   font-weight: 600;
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
 }
 
@@ -610,6 +640,27 @@
 
 .errorPanel p {
   margin: 0;
+}
+
+.shellMessage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.shellTitle {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.shellCopy {
+  margin: 0;
+  max-width: 30rem;
+  line-height: 1.5;
+  color: var(--muted);
 }
 
 .errorPanelActions {

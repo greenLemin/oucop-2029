@@ -19,6 +19,10 @@ import {
   Minus,
   X,
 } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import {
   deriveExamAttemptState,
@@ -51,9 +55,14 @@ import {
   parseShortcutPreference,
   resolveExamShortcut,
 } from "@/lib/finals/exam-shortcuts";
+import {
+  computeFocusClearanceDelta,
+  resolveFocusClearanceElement,
+} from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -172,6 +181,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const { openCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
+  const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -224,6 +234,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
   const examFocusActive = Boolean(attempt && submittedAt === null);
+  const attemptId = attempt?.id;
+  const activeQuestionId = attempt?.questions[index]?.id;
+  const metaSlot = examFocus.metaSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null);
+  const statusSlot = examFocus.statusSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null);
+  const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
+  const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
   const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
@@ -302,17 +318,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!examFocusActive) {
+    if (!examFocusActive || !attemptId || !activeQuestionId) {
       root.style.removeProperty("--sticky-header-offset");
       root.style.removeProperty("--sticky-footer-offset");
       return;
     }
 
+    const resolveStickyElements = () => {
+      const header = document.querySelector<HTMLElement>(".site-header");
+      const status = hasUnifiedHeader
+        ? null
+        : (statusBar.current ?? document.querySelector<HTMLElement>(".exam-status-bar"));
+      const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
+      return { header, status, controls };
+    };
+
     const syncStickyOffset = () => {
-      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
-      const statusHeight = statusBar.current?.getBoundingClientRect().height
-        ?? document.querySelector(".exam-status-bar")?.getBoundingClientRect().height
-        ?? 0;
+      const { header, status, controls } = resolveStickyElements();
+      const headerHeight = header?.getBoundingClientRect().height ?? 0;
+      const statusHeight = status?.getBoundingClientRect().height ?? 0;
       const totalHeight = Math.ceil(headerHeight + statusHeight);
       if (totalHeight > 0) {
         root.style.setProperty("--sticky-header-offset", `calc(${totalHeight}px + 1rem)`);
@@ -320,7 +344,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         root.style.removeProperty("--sticky-header-offset");
       }
 
-      const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
       const isStickyFooter = controls ? window.getComputedStyle(controls).position === "sticky" : false;
       const footerHeight = isStickyFooter && controls ? Math.ceil(controls.getBoundingClientRect().height) : 0;
       if (footerHeight > 0) {
@@ -330,25 +353,73 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       }
     };
 
+    const handleFocusIn = (event: FocusEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      if (!(event.target instanceof Element)) return;
+      try {
+        if (!event.target.matches(":focus-visible")) return;
+      } catch {
+        // Ignore engines without :focus-visible selector support.
+      }
+      const focusEl = resolveFocusClearanceElement(event.target);
+      if (!focusEl) return;
+
+      const { header, status, controls } = resolveStickyElements();
+      const viewportHeight = window.innerHeight;
+      let topObstructionBottom = 0;
+
+      for (const band of [header, status]) {
+        if (!band) continue;
+        const position = window.getComputedStyle(band).position;
+        if (position !== "sticky" && position !== "fixed") continue;
+        const rect = band.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > 0) {
+          topObstructionBottom = Math.max(topObstructionBottom, rect.bottom);
+        }
+      }
+
+      let bottomObstructionTop = viewportHeight;
+      if (controls) {
+        const position = window.getComputedStyle(controls).position;
+        if (position === "sticky" || position === "fixed") {
+          const rect = controls.getBoundingClientRect();
+          if (rect.height > 0 && rect.top < viewportHeight && rect.bottom > 0) {
+            bottomObstructionTop = Math.min(bottomObstructionTop, rect.top);
+          }
+        }
+      }
+
+      const delta = computeFocusClearanceDelta({
+        targetRect: focusEl.getBoundingClientRect(),
+        viewportHeight,
+        topObstructionBottom,
+        bottomObstructionTop,
+      });
+      if (delta !== 0) {
+        window.scrollBy({ top: delta, behavior: "instant" });
+      }
+    };
+
     syncStickyOffset();
 
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncStickyOffset) : undefined;
-    const header = document.querySelector(".site-header");
-    const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
+    const { header, status, controls } = resolveStickyElements();
     if (observer) {
       if (header) observer.observe(header);
-      if (statusBar.current) observer.observe(statusBar.current);
+      if (status) observer.observe(status);
       if (controls) observer.observe(controls);
     }
     window.addEventListener("resize", syncStickyOffset);
+    document.addEventListener("focusin", handleFocusIn);
 
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", syncStickyOffset);
+      document.removeEventListener("focusin", handleFocusIn);
       root.style.removeProperty("--sticky-header-offset");
       root.style.removeProperty("--sticky-footer-offset");
     };
-  }, [examFocusActive]);
+  }, [examFocusActive, attemptId, activeQuestionId, hasUnifiedHeader]);
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
@@ -747,6 +818,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const shown = attempt
     ? (submitted ? groups![resultFilter] : activeGroups![activeFilter])
     : [];
+  const navFilterStatus = useFilterStatusAnnouncement({
+    count: shown.length,
+    singular: "question",
+    plural: "questions",
+    emptyMessage: activeFilter === "all" ? "No questions." : `No ${activeFilter} questions.`,
+    filterKey: activeFilter,
+    loading: !attempt,
+    enabled: Boolean(attempt) && !submitted,
+  });
   const activeIndex = current ? shown.findIndex((q) => q.id === current.id) : -1;
 
   const jumpTo = (offset: number) => {
@@ -912,11 +992,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
 
-  const metaSlot = examFocus.metaSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null);
-  const statusSlot = examFocus.statusSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null);
-  const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
-  const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
-
   const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
   const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
   const isLastInShown = shown.length > 0 && activeIndex === shown.length - 1;
@@ -938,19 +1013,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </span>
     </summary>
     {!submitted && (
-      <div className={styles.navFilters} role="group" aria-label="Filter questions">
-        {activeFilterOptions.map(({ key, label, count }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={activeFilter === key}
-            onClick={() => setActiveFilter(key)}
-          >
-            <span>{label}</span>
-            <span className={styles.navFilterCount}>{count}</span>
-          </button>
-        ))}
-      </div>
+      <>
+        <div className={styles.navFilters} role="group" aria-label="Filter questions">
+          {activeFilterOptions.map(({ key, label, count }) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={activeFilter === key}
+              onClick={() => setActiveFilter(key)}
+            >
+              <span>{label}</span>
+              <span className={styles.navFilterCount}>{count}</span>
+            </button>
+          ))}
+        </div>
+        <FilterStatusRegion message={navFilterStatus} />
+      </>
     )}
     <div className="question-numbers-scroll">
       {shown.length > 0 ? (
@@ -1338,7 +1416,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          guestReport={guestTransport?.reportQuestion} />}
+          study={study} guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -1391,7 +1469,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <summary>Performance by objective</summary>
         <div className="button-row">
           <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
-          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
+          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
         </div>
         <div className="topic-group-list">
           {topics.map((topic) => {
@@ -1509,19 +1587,24 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, guestReport }: {
+function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
-  guestReport?: GuestExamTransport["reportQuestion"];
+  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
-  const study = useStudy(course);
-  const { items, save, status } = study;
+  const { items, save, ready } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const confidenceId = "confidence:" + question;
-  const noteId = `mistake:${attempt}:${question}`;
-  const noteItem = items.find((entry) => entry.id === noteId);
-  const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+  const noteId = mistakeNoteId(question);
+  const noteItem = findMistakeNote(items, question).item;
+  const hasNote = hasMistakeNoteContent(noteItem);
   const noteOpen = Boolean(openNotes[noteId]);
+  const noteSources = review.sources.map((source) => ({
+    label: source.label,
+    href: sourceLink(course, source),
+  }));
+  const firstNoteSource = noteSources[0];
+  const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
@@ -1549,7 +1632,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
         <a className="button secondary small" href={tutor + "&mode=cards"}>Make flashcards</a>
       </div>
       <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={status === "Loading…"} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
+        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
       </div>
     </details>
     <div className="feedback-footer">
@@ -1571,7 +1654,18 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
     </div>
     {noteOpen && (
       <div className={styles.feedbackNote}>
-        <MistakeNoteDrawer key={noteId} attemptId={attempt} questionId={question} stem={stem} study={study} />
+        <MistakeNoteDrawer
+          key={noteId}
+          attemptId={attempt}
+          questionId={question}
+          stem={stem}
+          study={study}
+          href={noteHref}
+          sources={noteSources}
+          objectiveIds={review.objectiveIds}
+          sourceHref={firstNoteSource?.href}
+          sourceLabel={firstNoteSource?.label}
+        />
       </div>
     )}
   </div>;
