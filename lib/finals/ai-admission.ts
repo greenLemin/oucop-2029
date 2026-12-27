@@ -6,6 +6,7 @@ export type AdmissionInput = { user: string; pool: string; clientIp?: string };
 const windowMs = 60_000;
 const activeMs = 135_000;
 const encoder = new TextEncoder();
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
 
 function positiveLimit(raw: string | undefined, fallback: number) {
   const parsed = Number(raw);
@@ -59,6 +60,7 @@ export async function admitProviderCall(input: AdmissionInput) {
   const ipConcurrent = ipKey ? positiveLimit(config.FINALS_AI_IP_CONCURRENT, 48) : null;
   const globalPerMinute = positiveLimit(config.FINALS_AI_GLOBAL_PER_MINUTE, 1_200);
   const globalConcurrent = positiveLimit(config.FINALS_AI_GLOBAL_CONCURRENT, 96);
+  const day = dayFormat.format(new Date(now));
 
   const { data, error } = await database().rpc("admit_ai_call", {
     p_call_id: callId,
@@ -79,6 +81,9 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_anon_ip_concurrent: anonIpConcurrent,
     p_anon_global_per_minute: anonGlobalPerMinute,
     p_anon_global_concurrent: anonGlobalConcurrent,
+    p_user_id: input.user,
+    p_day: day,
+    p_pool: input.pool,
   });
   if (error) {
     console.error("admit_ai_call", error.code);

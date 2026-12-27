@@ -343,32 +343,33 @@ export function activeGuestAttachmentSql(alias = "a") {
 
 export type QuotaSql = { sql: string; args: unknown[] };
 
-function transcriptCharsSql(
+export function transcriptCharsSql(
   ownerPredicate: string,
-  ownerValue: string,
+  ownerValues: readonly unknown[],
   excludeMessageId: string | undefined,
   args: unknown[],
 ) {
+  const predicate = `(${ownerPredicate})`;
   const exclude = excludeMessageId ? " AND m.id<>?" : "";
   const messages =
     `(SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) FROM chat_messages m ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerPredicate}${exclude})`;
-  args.push(ownerValue);
+    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}${exclude})`;
+  args.push(...ownerValues);
   if (excludeMessageId) args.push(excludeMessageId);
   const reasoning =
     `(SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) ` +
     `FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerPredicate}${exclude})`;
-  args.push(ownerValue);
+    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}${exclude})`;
+  args.push(...ownerValues);
   if (excludeMessageId) args.push(excludeMessageId);
   const runs =
     `(SELECT COALESCE(SUM(length(cr.payload)),0) FROM chat_runs cr ` +
-    `JOIN chat_threads t ON t.id=cr.thread_id WHERE ${ownerPredicate})`;
-  args.push(ownerValue);
+    `JOIN chat_threads t ON t.id=cr.thread_id WHERE ${predicate})`;
+  args.push(...ownerValues);
   const quizzes =
     `(SELECT COALESCE(SUM(length(q.payload)),0) FROM chat_quizzes q ` +
-    `JOIN chat_threads t ON t.id=q.thread_id WHERE ${ownerPredicate})`;
-  args.push(ownerValue);
+    `JOIN chat_threads t ON t.id=q.thread_id WHERE ${predicate})`;
+  args.push(...ownerValues);
   return `(${messages}+${reasoning}+${runs}+${quizzes})`;
 }
 
@@ -387,7 +388,7 @@ export function beginRunQuotaSql(
   );
   args.push(ownerMatch.value, incomingMessages, policy.maxMessages);
   clauses.push(
-    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.value, undefined, args)})+?<=?`,
+    `(${transcriptCharsSql(ownerMatch.sql, [ownerMatch.value], undefined, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxTranscriptChars);
   clauses.push(
@@ -395,7 +396,7 @@ export function beginRunQuotaSql(
   );
   args.push(policy.globalOwnerLike, incomingMessages, policy.maxGlobalMessages);
   clauses.push(
-    `(${transcriptCharsSql("t.owner_id LIKE ?", policy.globalOwnerLike, undefined, args)})+?<=?`,
+    `(${transcriptCharsSql("t.owner_id LIKE ?", [policy.globalOwnerLike], undefined, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxGlobalTranscriptChars);
   return { sql: clauses.join(" AND "), args };
@@ -412,28 +413,12 @@ export function saveRunQuotaSql(
   const args: unknown[] = [];
   const clauses: string[] = [];
   clauses.push(
-    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.value, excludeMessageId, args)})+?<=?`,
+    `(${transcriptCharsSql(ownerMatch.sql, [ownerMatch.value], excludeMessageId, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxTranscriptChars);
   clauses.push(
-    `(${transcriptCharsSql("t.owner_id LIKE ?", policy.globalOwnerLike, excludeMessageId, args)})+?<=?`,
+    `(${transcriptCharsSql("t.owner_id LIKE ?", [policy.globalOwnerLike], excludeMessageId, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxGlobalTranscriptChars);
   return { sql: clauses.join(" AND "), args };
-}
-
-export function guestBeginRunQuotaSql(
-  owner: string,
-  incomingMessages: number,
-  incomingChars: number,
-): QuotaSql {
-  return beginRunQuotaSql("guest", owner, incomingMessages, incomingChars);
-}
-
-export function guestSaveRunQuotaSql(
-  owner: string,
-  incomingChars: number,
-  excludeMessageId: string,
-): QuotaSql {
-  return saveRunQuotaSql("guest", owner, incomingChars, excludeMessageId);
 }

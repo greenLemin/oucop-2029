@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -795,7 +795,7 @@ export async function startAttempt(scope: Scope, input: Start) {
   if (!questions.length) throw new FinalsError("There are no questions for this selection.", 404);
   const needsDrillSnapshotCheck = !version && !customExamId && !isRetry && !isDue && !input.calculationFocus;
   const addedDrillIds = needsDrillSnapshotCheck
-    ? new Set((await loadCourseBank(scope.course, questionCtx?.hydratedData ?? scope.data)).drills.map(({ id }) => id))
+    ? await loadDrillQuestionIds(scope.course, questionCtx?.hydratedData ?? scope.data)
     : undefined;
   const snapshot = isRetry || isDue || Boolean(input.calculationFocus) || Boolean(addedDrillIds && questions.some(({ id }) => addedDrillIds.has(id))) ||
     (isReview && (scope.customOnly || questions.some(({ id }) => id.startsWith("custom-"))));
