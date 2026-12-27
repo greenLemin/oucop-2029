@@ -84,7 +84,8 @@ export function ReviewQueuePanel({
     (item) =>
       filter === "all" ||
       (filter === "missed" && item.missed) ||
-      (filter === "flagged" && item.flagged),
+      (filter === "flagged" && item.flagged) ||
+      (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
   const filterStatus = useFilterStatusAnnouncement({
@@ -171,6 +172,7 @@ export function ReviewQueuePanel({
                 ["all", "All"],
                 ["missed", "Missed"],
                 ["flagged", "Flagged"],
+                ["due", "Due"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -217,13 +219,18 @@ export function ReviewQueuePanel({
                     ["all", "All"],
                     ["missed", "Missed"],
                     ["flagged", "Flagged"],
+                    ["due", "Due"],
                   ] as const
                 ).map(([value, label]) => {
                   const count =
                     value === "all"
                       ? items.length
-                      : items.filter((item) => (value === "missed" ? item.missed : item.flagged))
-                          .length;
+                      : value === "missed"
+                        ? items.filter((item) => item.missed).length
+                        : value === "flagged"
+                          ? items.filter((item) => item.flagged).length
+                          : items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
+                              .length;
                   return (
                     <button
                       type="button"
