@@ -285,6 +285,15 @@ async function call(user, path, body, status = 200, extraHeaders = {}) {
   assert.equal(res.status, status, JSON.stringify(data));
   return data;
 }
+async function waitForSettled(id, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const row = sqlite.prepare("SELECT id,status,detail FROM finals_question_reports WHERE id=?").get(id);
+    if (row && row.status !== "pending" && row.status !== "reviewing") return row;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for report ${id} to settle`);
+}
 
 try {
   function seed(user, question, answer = question.answer) {
@@ -318,6 +327,7 @@ try {
     call(learner, api, report(attempt, shared.id)), call(other, api, report(duplicateAttempt, shared.id)),
   ]);
   assert.equal(fixed.id, duplicate.id);
+  await waitForSettled(fixed.id);
   assert.equal(calls, 2);
   const confirmed = await call(learner, api + "?view=question-report&id=" + fixed.id + "&attemptId=" + attempt + "&qid=" + shared.id);
   assert.equal(confirmed.status, "needs_owner");
@@ -370,7 +380,8 @@ try {
   expected = rejectedQuestion.answer === "A" ? "B" : "A";
   const rejectedAttempt = seed(learner, rejectedQuestion, expected);
   const rejected = await call(learner, api, report(rejectedAttempt, rejectedQuestion.id));
-  assert.equal(rejected.status, "needs_owner");
+  assert.equal(rejected.status, "pending");
+  assert.equal((await waitForSettled(rejected.id)).status, "needs_owner");
   assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id, {})).status, "no_change");
   assert.equal((await result(learner, rejectedAttempt)).score, 0);
   await call("owner", admin + "?action=approve-question-report&id=" + rejected.id, {}, 409);
@@ -378,7 +389,8 @@ try {
   expected = staleQuestion.answer === "A" ? "B" : "A";
   const staleAttempt = seed(learner, staleQuestion, expected);
   const stale = await call(learner, api, report(staleAttempt, staleQuestion.id));
-  assert.equal(stale.status, "needs_owner");
+  assert.equal(stale.status, "pending");
+  assert.equal((await waitForSettled(stale.id)).status, "needs_owner");
   const staleRow = sqlite.prepare("SELECT based_on FROM finals_question_reports WHERE id=?").get(stale.id);
   const prior = JSON.stringify({ answer: staleQuestion.answer, rationale: staleQuestion.rationale, sources: staleQuestion.sources });
   sqlite.prepare(`INSERT INTO finals_question_corrections
@@ -400,14 +412,16 @@ try {
     expected = scenario.question.answer === "A" ? "B" : "A";
     const retryAttempt = seed(learner, scenario.question, expected);
     const seeded = await call(learner, api, report(retryAttempt, scenario.question.id));
-    assert.equal(seeded.status, "needs_owner", scenario.name);
+    assert.equal(seeded.status, "pending", scenario.name);
+    assert.equal((await waitForSettled(seeded.id)).status, "needs_owner", scenario.name);
     const before = await call("owner", admin + "?view=question-report&id=" + seeded.id);
     assert.ok(before.proposal, `expected initial proposal for ${scenario.name}`);
 
     mock = scenario.retryMock;
     if (scenario.retryAnswer !== null) expected = scenario.retryAnswer;
     const retried = await call("owner", admin + "?action=retry-question-report&id=" + seeded.id, {});
-    assert.equal(retried.status, scenario.expectedStatus, scenario.name);
+    assert.equal(retried.status, "pending", scenario.name);
+    assert.equal((await waitForSettled(seeded.id)).status, scenario.expectedStatus, scenario.name);
 
     const after = await call("owner", admin + "?view=question-report&id=" + seeded.id);
     assert.equal(after.proposal, undefined, `expected proposal omitted after ${scenario.name} retry`);
@@ -433,8 +447,9 @@ try {
         .run(crypto.randomUUID(), other, raceQuestion.id, raceRow.based_on, racePrior, racePrior, Date.now());
     };
     const raced = await call(other, api, report(raceAttempt, raceQuestion.id));
+    assert.equal(raced.status, "pending");
+    assert.equal((await waitForSettled(raced.id)).status, "needs_owner");
     onModelCall = null;
-    assert.equal(raced.status, "needs_owner");
     const racedDetail = await call("owner", admin + "?view=question-report&id=" + raced.id);
     assert.equal(racedDetail.proposal, undefined);
     await call("owner", admin + "?action=approve-question-report&id=" + raced.id, {}, 409);
@@ -465,8 +480,9 @@ try {
         .run(row.id, JSON.stringify(newerProposal), Date.now());
     };
     const staleResult = await call(other, api, report(leaseAttempt, leaseQuestion.id));
+    assert.equal(staleResult.status, "pending");
+    assert.equal((await waitForSettled(staleResult.id)).status, "needs_owner");
     onModelCall = null;
-    assert.equal(staleResult.status, "needs_owner");
     const detailAfterSteal = await call("owner", admin + "?view=question-report&id=" + staleResult.id);
     assert.equal(detailAfterSteal.proposal.revision.rationale, "Newer worker proposal.");
   }
@@ -474,10 +490,14 @@ try {
   mock = "fix";
   expected = noChange.answer;
   const second = seed(learner, noChange);
-  assert.equal((await call(learner, api, report(second, noChange.id))).status, "no_change");
+  const secondReport = await call(learner, api, report(second, noChange.id));
+  assert.equal(secondReport.status, "pending");
+  assert.equal((await waitForSettled(secondReport.id)).status, "no_change");
   mock = "conflict";
   const third = seed(learner, conflict);
-  assert.equal((await call(learner, api, report(third, conflict.id))).status, "needs_owner");
+  const thirdReport = await call(learner, api, report(third, conflict.id));
+  assert.equal(thirdReport.status, "pending");
+  assert.equal((await waitForSettled(thirdReport.id)).status, "needs_owner");
   assert.equal((await result(learner, third)).feedback[conflict.id].answer, conflict.answer);
 
   const privateQuestion = { ...shared, id: "custom-" + crypto.randomUUID() };
@@ -485,14 +505,18 @@ try {
   const unrelated = seed("unrelated", privateQuestion);
   expected = privateQuestion.answer === "A" ? "B" : "A";
   mock = "fix";
-  assert.equal((await call(other, api, report(privateAttempt, privateQuestion.id))).status, "corrected");
+  const privateReport = await call(other, api, report(privateAttempt, privateQuestion.id));
+  assert.equal(privateReport.status, "pending");
+  assert.equal((await waitForSettled(privateReport.id)).status, "corrected");
   assert.equal((await result(other, privateAttempt)).score, 0);
   assert.equal((await result("unrelated", unrelated)).score, 1);
   for (const mode of ["invented", "failure"]) {
     mock = mode;
     const item = { ...shared, id: "custom-" + crypto.randomUUID() };
     const sample = seed("new-" + mode, item);
-    assert.equal((await call("new-" + mode, api, report(sample, item.id))).status, "needs_owner");
+    const modeReport = await call("new-" + mode, api, report(sample, item.id));
+    assert.equal(modeReport.status, "pending");
+    assert.equal((await waitForSettled(modeReport.id)).status, "needs_owner");
     assert.equal((await result("new-" + mode, sample)).score, 1);
   }
   console.log("Question report approval, retry cleanup, owner access, stale revisions, rejection, rollback, provider failure, and learner isolation passed.");

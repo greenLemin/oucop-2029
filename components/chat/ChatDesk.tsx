@@ -74,6 +74,7 @@ import {
   restoreThreadDrafts,
   type ThreadDraft,
 } from "./drafts";
+import { decideOlderMessagesPage } from "./scroll-anchor";
 import "./chat.css";
 
 const useIsomorphicLayoutEffect =
@@ -1774,20 +1775,30 @@ export function ChatDesk({
       onLoadOlder: async () => {
         const thread = currentRef.current;
         if (!thread || !messages.length) return;
+        const threadId = thread.id;
         try {
           const d = await api<ThreadMessagesResponse>(
             "/threads/" +
-              thread.id +
+              threadId +
               "?before=" +
               encodeURIComponent(messages[0].id),
           );
-          setMessages((existing) => [
-            ...applyThinkingSeconds(d.messages),
-            ...existing,
-          ]);
+          const decision = decideOlderMessagesPage({
+            requestedThreadId: threadId,
+            activeThreadId: currentRef.current?.id,
+            incomingCount: d.messages.length,
+          });
+          if (decision === "ignore") return;
+          if (decision === "prepend") {
+            setMessages((existing) => [
+              ...applyThinkingSeconds(d.messages),
+              ...existing,
+            ]);
+          }
           setOlder(Boolean(d.older));
           clearErrorFor("load-older");
         } catch (e) {
+          if (currentRef.current?.id !== threadId) return;
           reportCaughtError(e, undefined, "load-older");
         }
       },
@@ -1911,7 +1922,11 @@ export function ChatDesk({
         threads={threads}
         currentId={current?.id}
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(value) => {
+        if (value === search) return;
+        setLoadingThreads(true);
+        setSearch(value);
+      }}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
         onPin={(thread) => void togglePin(thread)}

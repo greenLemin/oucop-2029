@@ -302,7 +302,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   }
 
   async function copyAction(row: CustomSummary, operation: "shorten" | "replace", number?: number, rethrow = false) {
-    if (busy || active) {
+    const blocked = operation === "shorten" ? Boolean(busy || active?.id === row.id) : Boolean(busy || active);
+    if (blocked) {
       const message = "Another action is in progress. Try again once it finishes.";
       if (rethrow) throw new Error(message);
       return false;
@@ -580,7 +581,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               <button
                 type="button"
                 className="button secondary"
-                disabled={Boolean(busy || active)}
+                disabled={Boolean(busy) || active?.id === stalledRow.id}
                 onClick={() => {
                   void copyAction(stalledRow, "shorten");
                 }}
@@ -723,7 +724,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                 <button
                   className="button secondary small"
                   type="button"
-                  disabled={Boolean(busy || active)}
+                  disabled={Boolean(busy) || active?.id === row.id}
                   onClick={() => void copyAction(row, "shorten")}
                 >
                   Keep {row.readyCount} generated {row.readyCount === 1 ? "question" : "questions"}

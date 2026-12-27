@@ -1,3 +1,5 @@
+import { normalizedQuote } from "./source-quote";
+
 export type CitationTab = "pdf" | "text";
 
 export type DrawerWidthPreset = {
@@ -208,4 +210,103 @@ export function extractHighlightQuery(excerpt?: string | null): string | undefin
   }
 
   return chosen.length >= 2 ? chosen : undefined;
+}
+
+export type HighlightRange = {
+  start: number;
+  end: number;
+};
+
+const COMBINING_MARK_RE = /^\p{M}$/u;
+const SEPARATOR_CHAR_RE = /^[\s|]$/u;
+
+export function findHighlightRanges(
+  text: string,
+  query?: string | null,
+): HighlightRange[] {
+  if (!text || !query) return [];
+  const normalizedQuery = normalizedQuote(query).toLowerCase();
+  if (normalizedQuery.length < 2) return [];
+
+  let normText = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let pendingSpace = false;
+  let pendingSpaceStart = 0;
+  let pendingSpaceEnd = 0;
+
+  let cursor = 0;
+  while (cursor < text.length) {
+    const clusterStart = cursor;
+    const firstCp = text.codePointAt(cursor) ?? 0;
+    cursor += firstCp > 0xffff ? 2 : 1;
+
+    while (cursor < text.length) {
+      const nextCp = text.codePointAt(cursor) ?? 0;
+      const nextStep = nextCp > 0xffff ? 2 : 1;
+      if (!COMBINING_MARK_RE.test(text.slice(cursor, cursor + nextStep))) {
+        break;
+      }
+      cursor += nextStep;
+    }
+
+    const clusterEnd = cursor;
+    const normalizedCluster = text
+      .slice(clusterStart, clusterEnd)
+      .normalize("NFKC")
+      .toLowerCase();
+
+    let unitOffset = 0;
+    while (unitOffset < normalizedCluster.length) {
+      const cp = normalizedCluster.codePointAt(unitOffset) ?? 0;
+      const step = cp > 0xffff ? 2 : 1;
+      const unit = normalizedCluster.slice(unitOffset, unitOffset + step);
+      unitOffset += step;
+
+      if (SEPARATOR_CHAR_RE.test(unit)) {
+        if (normText.length > 0) {
+          if (!pendingSpace) {
+            pendingSpace = true;
+            pendingSpaceStart = clusterStart;
+          }
+          pendingSpaceEnd = clusterEnd;
+        }
+        continue;
+      }
+
+      if (pendingSpace) {
+        normText += " ";
+        starts.push(pendingSpaceStart);
+        ends.push(pendingSpaceEnd);
+        pendingSpace = false;
+      }
+
+      normText += unit;
+      for (let i = 0; i < unit.length; i += 1) {
+        starts.push(clusterStart);
+        ends.push(clusterEnd);
+      }
+    }
+  }
+
+  if (normText.length < normalizedQuery.length) return [];
+
+  const ranges: HighlightRange[] = [];
+  let searchFrom = 0;
+  let matchIndex = normText.indexOf(normalizedQuery, searchFrom);
+  while (matchIndex !== -1) {
+    const matchEnd = matchIndex + normalizedQuery.length;
+    const rawStart = starts[matchIndex];
+    const rawEnd = ends[matchEnd - 1];
+    const previous = ranges[ranges.length - 1];
+    if (previous && rawStart < previous.end) {
+      previous.end = Math.max(previous.end, rawEnd);
+    } else {
+      ranges.push({ start: rawStart, end: rawEnd });
+    }
+    searchFrom = matchEnd;
+    matchIndex = normText.indexOf(normalizedQuery, searchFrom);
+  }
+
+  return ranges;
 }
