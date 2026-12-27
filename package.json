@@ -64,7 +64,8 @@
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
-    "verify:finals": "npx tsx scripts/verify-finals.ts"
+    "verify:finals": "npx tsx scripts/verify-finals.ts",
+    "verify:custom-exams-summary": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-summary.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",
