@@ -10,13 +10,14 @@ import {
   filterMistakeNotes,
   getActiveMistakeNotes,
   isActiveMistakeNote,
+  listMistakeNotes,
   parseMistakeNoteId,
   resolveMistakeNoteHref,
   sanitizeObjectiveIds,
   sanitizeStudyHref,
   sanitizeStudySources,
 } from "../lib/finals/mistake-notes";
-import { safeStudyLink, type StudyItem } from "../lib/finals/study-items";
+import { countStudyDeskBadge, safeStudyLink, type StudyItem } from "../lib/finals/study-items";
 
 const items: StudyItem[] = [
   {
@@ -207,6 +208,136 @@ assert.match(
   /Mistake notes · \{mistakeNotes\.length\}/,
   "StudyDesk must display the Mistake notes disclosure header with active count",
 );
+assert.match(
+  studyDeskSource,
+  /type DisclosureSection = 'plan' \| 'cards' \| 'saved' \| 'notes';/,
+  "StudyDesk DisclosureSection must include 'notes'",
+);
+assert.match(
+  studyDeskSource,
+  /data-study-desk-section="mistake-notes"\s+open=\{activeOpenSections\.notes\}/,
+  "StudyDesk Mistake notes disclosure must bind open={activeOpenSections.notes}",
+);
+assert.match(
+  studyDeskSource,
+  /toggleSection\('notes'\)/,
+  "StudyDesk Mistake notes summary must call toggleSection('notes')",
+);
+assert.match(
+  studyDeskSource,
+  /kind:\s*'mistake-note'/,
+  "StudyDesk must route mistake note deletion through deleteTarget and ConfirmDialog",
+);
+assert.match(
+  studyDeskSource,
+  /for \(const id of deleteTarget\.ids\) remove\(id\);/,
+  "StudyDesk ConfirmDialog must remove every ID in deleteTarget.ids for mistake notes",
+);
+assert.match(
+  studyDeskSource,
+  /editingNoteQuestionId === deleteTarget\.questionId/,
+  "StudyDesk ConfirmDialog must clear editingNoteQuestionId when deleting the note being edited",
+);
+assert.match(
+  studyDeskSource,
+  /enabled:\s*activeOpenSections\.notes && mistakeNotes\.length > 0/,
+  "StudyDesk must guard useFilterStatusAnnouncement when Mistake notes disclosure is collapsed",
+);
+assert.match(
+  studyDeskSource,
+  /<FilterStatusRegion message=\{mistakeFilterStatus\} \/>/,
+  "StudyDesk must render FilterStatusRegion below mistake note filters",
+);
+assert.match(
+  studyDeskSource,
+  /<Empty title="No mistake notes match this filter">[\s\S]*Show all notes[\s\S]*<\/Empty>/,
+  "StudyDesk must render Empty with a Show all notes reset button when a filter matches 0 notes",
+);
 assert.equal(ERROR_CATEGORIES.length, 5);
+
+// 6. Study desk badge count includes deduplicated active mistake notes
+const badgeNow = 1_700_000_000_000;
+const mistakeOnlyItems: StudyItem[] = [
+  {
+    id: "confidence:q1",
+    kind: "note",
+    title: "Confidence",
+    body: "Should be excluded from desk badge",
+    category: "Knowledge gap",
+    confidence: 1,
+    updatedAt: badgeNow,
+  },
+  {
+    id: "mistake:q1",
+    kind: "note",
+    title: "Canonical note for q1",
+    body: "Remember half-life formula",
+    category: "Calculation",
+    updatedAt: badgeNow + 200,
+  },
+  {
+    id: "mistake:att-1:q1",
+    kind: "note",
+    title: "Legacy duplicate for q1",
+    body: "Older legacy note for same question",
+    category: "Knowledge gap",
+    updatedAt: badgeNow + 100,
+  },
+  {
+    id: "mistake:att-2:q2",
+    kind: "note",
+    title: "Legacy-only category note",
+    body: "   ",
+    category: "Misread question",
+    updatedAt: badgeNow + 150,
+  },
+  {
+    id: "mistake:q3",
+    kind: "note",
+    title: "Whitespace-only note",
+    body: "  \n ",
+    category: "   ",
+    updatedAt: badgeNow + 300,
+  },
+  {
+    id: "mistake:q4",
+    kind: "note",
+    title: "Deleted note",
+    body: "Deleted content",
+    category: "Other",
+    deleted: true,
+    updatedAt: badgeNow + 400,
+  },
+  {
+    id: "mistake::q5",
+    kind: "note",
+    title: "Malformed id",
+    body: "Should be ignored",
+    updatedAt: badgeNow + 500,
+  },
+];
+assert.equal(
+  countStudyDeskBadge(mistakeOnlyItems, badgeNow),
+  listMistakeNotes(mistakeOnlyItems).length,
+  "countStudyDeskBadge must match listMistakeNotes.length when only mistake notes exist",
+);
+assert.equal(
+  countStudyDeskBadge(mistakeOnlyItems, badgeNow),
+  2,
+  "countStudyDeskBadge must deduplicate canonical+legacy notes and exclude confidence/empty/deleted/malformed notes",
+);
+assert.equal(
+  countStudyDeskBadge(
+    [
+      ...mistakeOnlyItems,
+      { id: "card-due", kind: "card", title: "Due card", body: "Back", dueAt: badgeNow - 1, updatedAt: badgeNow },
+      { id: "guide-1", kind: "guide", title: "Guide", body: "Text", updatedAt: badgeNow },
+      { id: "quiz-1", kind: "quiz", title: "Quiz", body: "Text", updatedAt: badgeNow },
+    ],
+    badgeNow,
+  ),
+  5,
+  "countStudyDeskBadge must sum due cards, saved guides/quizzes, and deduplicated active mistake notes",
+);
 
 console.log("Mistake notes verification passed.");

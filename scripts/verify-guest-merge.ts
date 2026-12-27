@@ -35,6 +35,7 @@ import {
   TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
+import { importRecordsBatch } from "../components/finals/GuestMerge";
 import {
   clearGuestTutorMarker,
   hasGuestTutorMarker,
@@ -687,7 +688,130 @@ assert.ok(globalsCssSrc.includes(".course-tutor-chrome .import-status"), "global
   assert.ok(useStudySrc.includes("GUEST_MERGE_COMPLETE_EVENT") && useStudySrc.includes("shouldRefreshForGuestMerge"), "useStudy must subscribe to GUEST_MERGE_COMPLETE_EVENT");
 }
 
-// 15. Attempt ID href/chat remapping helpers and GuestMerge ordering invariants
+// 15. importRecordsBatch: split on HTTP 422 and multi-record HTTP 500, preserve local records on single-record HTTP 500
+{
+  type TestRecord = { id: string; course: string };
+  const batch4: TestRecord[] = [
+    { id: "r1", course: "pharmacokinetics" },
+    { id: "r2", course: "pharmacokinetics" },
+    { id: "r3", course: "pharmacokinetics" },
+    { id: "r4", course: "pharmacokinetics" },
+  ];
+
+  // 15a. Multi-record HTTP 422 splits in half and succeeds
+  const calls422: string[][] = [];
+  const acked422: string[] = [];
+  const rejected422: Array<string | undefined> = [];
+  const events422: string[] = [];
+  const count422 = await importRecordsBatch({
+    route: "/api/guest/import-drill",
+    batch: batch4,
+    onBeforeAcknowledge: ({ attemptIdMap }, ids) => {
+      events422.push(`remap:${[...ids].join(",")}:${JSON.stringify(attemptIdMap)}`);
+    },
+    acknowledge: async (recs) => {
+      const ids = recs.map((r) => r.id);
+      events422.push(`ack:${ids.join(",")}`);
+      acked422.push(...ids);
+      return ids;
+    },
+    onRejected: (reason) => rejected422.push(reason),
+    post: (async <T>(_url: string, body: unknown) => {
+      const records = (body as { records: TestRecord[] }).records;
+      calls422.push(records.map((r) => r.id));
+      if (records.length > 2) {
+        return { kind: "permanent" as const, status: 422, message: "Too many review sources in a single batch." };
+      }
+      const attemptIdMap = Object.fromEntries(records.map((r) => [r.id, `srv-${r.id}`]));
+      return { kind: "ok" as const, data: { acknowledgedIds: records.map((r) => r.id), attemptIdMap } as T };
+    }) as typeof postMergeJson,
+  });
+  assert.equal(count422, 4);
+  assert.deepEqual(calls422, [["r1", "r2", "r3", "r4"], ["r1", "r2"], ["r3", "r4"]]);
+  assert.deepEqual(acked422, ["r1", "r2", "r3", "r4"]);
+  assert.deepEqual(rejected422, [], "splitting a 422 batch that succeeds must not mark records rejected");
+  assert.deepEqual(
+    events422,
+    [
+      'remap:r1,r2:{"r1":"srv-r1","r2":"srv-r2"}',
+      "ack:r1,r2",
+      'remap:r3,r4:{"r3":"srv-r3","r4":"srv-r4"}',
+      "ack:r3,r4",
+    ],
+    "onBeforeAcknowledge must receive attemptIdMap before acknowledge deletes local records, including across split batches",
+  );
+
+  // 15b. Multi-record HTTP 500 splits in half and succeeds
+  const calls500: string[][] = [];
+  const acked500: string[] = [];
+  const count500 = await importRecordsBatch({
+    route: "/api/guest/import-drill",
+    batch: batch4,
+    acknowledge: async (recs) => {
+      const ids = recs.map((r) => r.id);
+      acked500.push(...ids);
+      return ids;
+    },
+    post: (async <T>(_url: string, body: unknown) => {
+      const records = (body as { records: TestRecord[] }).records;
+      calls500.push(records.map((r) => r.id));
+      if (records.length > 2) {
+        return { kind: "transient" as const, status: 500, message: "Worker subrequest limit exceeded." };
+      }
+      return { kind: "ok" as const, data: { acknowledgedIds: records.map((r) => r.id) } as T };
+    }) as typeof postMergeJson,
+  });
+  assert.equal(count500, 4);
+  assert.deepEqual(calls500, [["r1", "r2", "r3", "r4"], ["r1", "r2"], ["r3", "r4"]]);
+  assert.deepEqual(acked500, ["r1", "r2", "r3", "r4"]);
+
+  // 15c. Multi-record HTTP 500 where one single record still fails with HTTP 500:
+  //      healthy records are acknowledged, and the failing single record throws TransientMergeError (never permanently rejected).
+  const ackedPartial500: string[] = [];
+  const rejectedPartial500: Array<string | undefined> = [];
+  await assert.rejects(
+    () => importRecordsBatch({
+      route: "/api/guest/import-drill",
+      batch: batch4.slice(0, 2),
+      acknowledge: async (recs) => {
+        const ids = recs.map((r) => r.id);
+        ackedPartial500.push(...ids);
+        return ids;
+      },
+      onRejected: (reason) => rejectedPartial500.push(reason),
+      post: (async <T>(_url: string, body: unknown) => {
+        const records = (body as { records: TestRecord[] }).records;
+        if (records.some((r) => r.id === "r2")) {
+          return { kind: "transient" as const, status: 500, message: "Server error on r2" };
+        }
+        return { kind: "ok" as const, data: { acknowledgedIds: records.map((r) => r.id) } as T };
+      }) as typeof postMergeJson,
+    }),
+    (err: unknown) => err instanceof TransientMergeError && err.status === 500,
+    "single-record HTTP 500 after split must throw TransientMergeError so local drill remains safe for retry",
+  );
+  assert.deepEqual(ackedPartial500, ["r1"], "healthy sibling record is acknowledged before failing single record throws");
+  assert.deepEqual(rejectedPartial500, [], "single-record HTTP 500 must not call onRejected");
+
+  // 15d. Non-500 transient error (e.g. HTTP 503) does not split multi-record batches
+  const calls503: string[][] = [];
+  await assert.rejects(
+    () => importRecordsBatch({
+      route: "/api/guest/import-drill",
+      batch: batch4,
+      acknowledge: async () => [],
+      post: (async (_url: string, body: unknown) => {
+        const records = (body as { records: TestRecord[] }).records;
+        calls503.push(records.map((r) => r.id));
+        return { kind: "transient" as const, status: 503, message: "Service unavailable" };
+      }) as typeof postMergeJson,
+    }),
+    (err: unknown) => err instanceof TransientMergeError && err.status === 503,
+  );
+  assert.deepEqual(calls503, [["r1", "r2", "r3", "r4"]], "HTTP 503 must not split multi-record batches");
+}
+
+// 16. Attempt ID href/chat remapping helpers and GuestMerge ordering invariants
 {
   const idMap = toAttemptIdMap({
     "raw-premade-1": "srv-premade-1",

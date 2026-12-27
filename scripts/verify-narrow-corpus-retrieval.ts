@@ -316,7 +316,7 @@ const bundled = await build({
       export {
         manifestDigest,
         corpusStatus,
-        verifyTeachingQuote,
+        verifyTeachingQuotes,
         questionTeachingPages,
         fetchDocumentPages,
         lecturePages,
@@ -544,30 +544,29 @@ try {
   assert.equal(metrics.pageRowsReturned, 0, "corpusStatus must return 0 page rows");
   assert.equal(metrics.r2Reads, 0);
 
-  // 2. verifyTeachingQuote: 1-row PK lookup, rejects key/noncontent/out-of-scope.
+  // 2. verifyTeachingQuotes: keyed batch lookup via corpus_pages_by_keys, rejects key/noncontent/out-of-scope.
   resetMetrics();
-  const quoteOk = await corpus.verifyTeachingQuote(
+  const quotes = await corpus.verifyTeachingQuotes(
     pk.scope,
-    { documentId: "lec-1-renal", page: 1, label: "Lecture 1 · p. 1" },
-    "renal glomerular filtration with half-life t1/2 = 6 hours",
+    [
+      {
+        source: { documentId: "lec-1-renal", page: 1, label: "Lecture 1 · p. 1" },
+        quote: "renal glomerular filtration with half-life t1/2 = 6 hours",
+      },
+      {
+        source: { documentId: "practice-v1-key", page: 1, label: "Key · p. 1" },
+        quote: "Correct answer: B. 750 mg/day",
+      },
+      {
+        source: { documentId: "lec-2-excluded", page: 1, label: "Excluded · p. 1" },
+        quote: "Excluded lecture mentioning vancomycin",
+      },
+    ],
   );
-  assert.equal(quoteOk, true);
-  assert.equal(metrics.pageRowsReturned, 1, "verifyTeachingQuote must fetch only 1 row");
+  assert.deepEqual(quotes, [true, false, false], "verifyTeachingQuotes must verify valid quote and reject exam-key and out-of-finalScope pages");
+  assert.equal(metrics.pageRowsReturned, 1, "verifyTeachingQuotes must fetch only 1 row");
   assert.equal(metrics.r2Reads, 0);
-
-  const quoteKey = await corpus.verifyTeachingQuote(
-    pk.scope,
-    { documentId: "practice-v1-key", page: 1, label: "Key · p. 1" },
-    "Correct answer: B. 750 mg/day",
-  );
-  assert.equal(quoteKey, false, "verifyTeachingQuote must reject exam-key");
-
-  const quoteExcluded = await corpus.verifyTeachingQuote(
-    pk.scope,
-    { documentId: "lec-2-excluded", page: 1, label: "Excluded · p. 1" },
-    "Excluded lecture mentioning vancomycin",
-  );
-  assert.equal(quoteExcluded, false, "verifyTeachingQuote must reject out-of-finalScope page");
+  assert.ok(metrics.rpcCalls.includes("corpus_pages_by_keys"));
 
   // 3. questionTeachingPages: keyed batch lookup via corpus_pages_by_keys.
   resetMetrics();
@@ -1281,6 +1280,82 @@ try {
   assert.equal(metrics.rpcCalls.filter((name) => name === "workspace_hybrid_search").length, 1);
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
+
+  // Guard practiceQuestion exact-match shortcut against opts.documentIds.
+  type ScopedEvidenceItem = { id: string; source: { documentId: string } };
+  resetMetrics();
+  const lectureScopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain Practice Exam V1 Question 1 about Matzke daily dose",
+    undefined,
+    {
+      documentIds: ["lec-1-renal"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    lectureScopedPractice.length > 0,
+    "scoped retrieveEvidence must still search permitted lecture documents",
+  );
+  assert.ok(
+    lectureScopedPractice.every((item) => item.source.documentId === "lec-1-renal"),
+    `retrieveEvidence with opts.documentIds excluding exam/key must not return unscoped practice docs, got ${JSON.stringify(lectureScopedPractice.map((i) => i.source.documentId))}`,
+  );
+
+  resetMetrics();
+  const bookOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    bookOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1 must return the exact question",
+  );
+  assert.ok(
+    bookOnlyPractice.every((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence with opts.documentIds=['practice-v1'] must not leak practice-v1-key",
+  );
+  assert.equal(bookOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const keyOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1-key"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    keyOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1-key must return the exact key",
+  );
+  assert.ok(
+    keyOnlyPractice.every((item) => item.source.documentId === "practice-v1-key"),
+    "retrieveEvidence with opts.documentIds=['practice-v1-key'] must filter out practice-v1",
+  );
+  assert.equal(keyOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const unscopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    unscopedPractice.some((item) => item.source.documentId === "practice-v1-key") &&
+      unscopedPractice.some((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence without opts.documentIds must preserve exact exam and key lookup",
+  );
 
   console.log(
     `Narrow Postgres corpus retrieval & 0014 plpgsql dispatch checks passed (${parityCases.length} parity cases, 8 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,

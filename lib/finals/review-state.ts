@@ -16,6 +16,8 @@ type Submission = {
   allowReflag?: boolean;
 };
 
+export type ReviewFilter = "all" | "missed" | "flagged" | "due" | "unsure";
+
 export type ReviewStateRow = {
   question_id: string;
   attempt_id: string;
@@ -231,17 +233,6 @@ function parseReviewGuardSignature(
     correctionCount: Number(correctionRow?.correction_count ?? 0),
     correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
   };
-}
-
-export async function loadReviewGuardSignature(
-  database: ReturnType<typeof db>,
-  scope: Scope,
-): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await database.batch([...reviewGuardSignatureStatements(database, scope)]);
-  return parseReviewGuardSignature(
-    attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined,
-    corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined,
-  );
 }
 
 async function loadReviewRebuildState(
@@ -722,7 +713,35 @@ export function reconcileStaleReviewStateStatement(scope: Scope) {
   `).bind(3 * day, 7 * day, scope.user, scope.course);
 }
 
-export function listReviewStateStatement(scope: Scope, now = Date.now()) {
+export function listReviewStateStatement(
+  scope: Scope,
+  now = Date.now(),
+  filter: ReviewFilter = "all",
+  limit?: number,
+) {
+  let filterClause: string;
+  const params: unknown[] = [scope.user, scope.course];
+  switch (filter) {
+    case "missed":
+      filterClause = "r.missed=1";
+      break;
+    case "flagged":
+      filterClause = "r.flagged=1";
+      break;
+    case "due":
+      filterClause = "(r.due_at IS NOT NULL AND r.due_at<=?)";
+      params.push(now);
+      break;
+    case "unsure":
+      filterClause = "s.id IS NOT NULL";
+      break;
+    case "all":
+    default:
+      filterClause = "(r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)";
+      params.push(now);
+      break;
+  }
+  if (limit !== undefined) params.push(limit);
   return db().prepare(`
     SELECT r.question_id, r.attempt_id, r.missed, r.flagged, r.due_at, r.streak,
       CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS unsure
@@ -734,9 +753,9 @@ export function listReviewStateStatement(scope: Scope, now = Date.now()) {
       AND CAST(s.payload::jsonb->>'confidence' AS TEXT) = '1'
       AND COALESCE(LOWER(CAST(s.payload::jsonb->>'deleted' AS TEXT)), 'false') NOT IN ('true', '1', 't')
     WHERE r.user_id=? AND r.course=?
-      AND (r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)
-    ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id
-  `).bind(scope.user, scope.course, now);
+      AND ${filterClause}
+    ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id${limit !== undefined ? " LIMIT ?" : ""}
+  `).bind(...params);
 }
 
 export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {

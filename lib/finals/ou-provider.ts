@@ -3,6 +3,8 @@ import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import {
   MAX_RETRIES,
+  isRetryableStatus,
+  isRetryableTransportError,
   jitteredBackoffMs,
   readUtf8Lines,
   waitForRetry,
@@ -183,47 +185,6 @@ const completion = z.object({
 
 const minRetryBudgetMs = 150;
 const streamByteLimit = 1_000_000;
-
-// POST /chat/completions is not idempotent. A 5xx or a network failure after
-// the request was dispatched may already have generated (and billed) a
-// completion, so only 429s (rejected before dispatch) and transport failures
-// known to happen while connecting are retried automatically.
-function isRetryableStatus(status: number) {
-  return status === 429;
-}
-
-const connectFailureCodes = new Set([
-  "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN",
-  "EADDRNOTAVAIL", "UND_ERR_CONNECT_TIMEOUT",
-]);
-
-function connectFailureCode(cause: unknown, depth = 0): string | undefined {
-  if (!cause || typeof cause !== "object" || depth > 4) return undefined;
-  const record = cause as { code?: unknown; message?: unknown; errors?: unknown; cause?: unknown };
-  if (typeof record.code === "string")
-    return connectFailureCodes.has(record.code) ? record.code : undefined;
-  if (Array.isArray(record.errors) && record.errors.length > 0) {
-    let matched: string | undefined;
-    for (const nested of record.errors) {
-      const code = connectFailureCode(nested, depth + 1);
-      if (!code) return undefined;
-      matched = code;
-    }
-    return matched;
-  }
-  if (typeof record.message === "string") {
-    const match = /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)\b/
-      .exec(record.message);
-    if (match) return match[1];
-  }
-  return connectFailureCode(record.cause, depth + 1);
-}
-
-function isRetryableTransportError(cause: unknown, callerSignal?: AbortSignal, timeout?: AbortSignal) {
-  if (callerSignal?.aborted || timeout?.aborted) return false;
-  if (cause instanceof Error && cause.name === "TimeoutError") return false;
-  return connectFailureCode(cause) !== undefined;
-}
 
 function computeRetryDelay(attempt: number, response?: Response) {
   // Honor Retry-After in full; canRetry rejects it when it does not fit the
