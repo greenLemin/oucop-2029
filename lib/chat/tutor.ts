@@ -3,9 +3,8 @@ import { courses } from "@/lib/finals/catalog";
 import { db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
-  TUTOR_ACCOUNT_OWNER_LIKE,
+  quotaAccountForTier,
   quotaPolicyForTier,
-  tutorAccountOwnerLike,
   type ChatQuotaTier,
 } from "./guest-limits";
 
@@ -55,8 +54,7 @@ export async function importTutorThreads(guestId: string, account: string) {
   const { data, error } = await database().rpc("import_tutor_threads", {
     p_from_owners: owners,
     p_to_owners: targets,
-    p_account_like: tutorAccountOwnerLike(account),
-    p_global_like: TUTOR_ACCOUNT_OWNER_LIKE,
+    p_account_scope: quotaAccountForTier("tutor-account", account),
     p_active_run_cutoff: now - 125000,
     p_upload_cutoff: now - GUEST_UPLOAD_RESERVATION_TTL_MS,
     p_limits: {

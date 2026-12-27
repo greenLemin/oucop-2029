@@ -3,8 +3,7 @@
 create or replace function public.import_tutor_threads(
   p_from_owners text[],
   p_to_owners text[],
-  p_account_like text,
-  p_global_like text,
+  p_account_scope text,
   p_active_run_cutoff bigint,
   p_upload_cutoff bigint,
   p_limits jsonb
@@ -66,8 +65,7 @@ begin
     raise exception 'Duplicate or overlapping tutor import owner mappings';
   end if;
 
-  if p_account_like is null or btrim(p_account_like) = ''
-     or p_global_like is null or btrim(p_global_like) = ''
+  if p_account_scope is null or btrim(p_account_scope) = ''
      or p_active_run_cutoff is null
      or p_upload_cutoff is null
   then
@@ -154,8 +152,8 @@ begin
   select count(*)
   into v_count
   from chat_threads
-  where owner_id like p_account_like escape '\'
-     or owner_id = any(p_from_owners);
+  where (quota_tier = 'tutor-account' and quota_account = p_account_scope)
+     or (quota_tier = 'guest' and quota_account = any(p_from_owners));
   if v_count > v_max_threads then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -163,8 +161,8 @@ begin
   select count(*)
   into v_count
   from chat_threads
-  where owner_id like p_global_like
-     or owner_id = any(p_from_owners);
+  where quota_tier = 'tutor-account'
+     or (quota_tier = 'guest' and quota_account = any(p_from_owners));
   if v_count > v_max_global_threads then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -173,8 +171,8 @@ begin
   select count(*)
   into v_count
   from chat_skills
-  where owner_id like p_account_like escape '\'
-     or owner_id = any(p_from_owners);
+  where (quota_tier = 'tutor-account' and quota_account = p_account_scope)
+     or (quota_tier = 'guest' and quota_account = any(p_from_owners));
   if v_count > v_max_skills then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -182,8 +180,8 @@ begin
   select count(*)
   into v_count
   from chat_skills
-  where owner_id like p_global_like
-     or owner_id = any(p_from_owners);
+  where quota_tier = 'tutor-account'
+     or (quota_tier = 'guest' and quota_account = any(p_from_owners));
   if v_count > v_max_global_skills then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -192,7 +190,7 @@ begin
   select count(*), coalesce(sum(a.size), 0)
   into v_count, v_total
   from chat_attachments a
-  where (a.user_id like p_account_like escape '\' or a.user_id = any(p_from_owners))
+  where ((a.quota_tier = 'tutor-account' and a.quota_account = p_account_scope) or (a.quota_tier = 'guest' and a.quota_account = any(p_from_owners)))
     and (
       a.status <> 'uploading'
       or exists (
@@ -221,7 +219,7 @@ begin
   select count(*), coalesce(sum(a.size), 0)
   into v_count, v_total
   from chat_attachments a
-  where (a.user_id like p_global_like or a.user_id = any(p_from_owners))
+  where (a.quota_tier = 'tutor-account' or (a.quota_tier = 'guest' and a.quota_account = any(p_from_owners)))
     and (
       a.status <> 'uploading'
       or exists (
@@ -253,8 +251,8 @@ begin
   into v_count, v_total
   from chat_messages m
   join chat_threads t on t.id = m.thread_id
-  where t.owner_id like p_account_like escape '\'
-     or t.owner_id = any(p_from_owners);
+  where (t.quota_tier = 'tutor-account' and t.quota_account = p_account_scope)
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
   if v_count > v_max_messages then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -264,22 +262,22 @@ begin
   from chat_message_reasoning r
   join chat_messages m on m.id = r.message_id
   join chat_threads t on t.id = m.thread_id
-  where t.owner_id like p_account_like escape '\'
-     or t.owner_id = any(p_from_owners);
+  where (t.quota_tier = 'tutor-account' and t.quota_account = p_account_scope)
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   select coalesce(sum(length(cr.payload)), 0)
   into v_run_chars
   from chat_runs cr
   join chat_threads t on t.id = cr.thread_id
-  where t.owner_id like p_account_like escape '\'
-     or t.owner_id = any(p_from_owners);
+  where (t.quota_tier = 'tutor-account' and t.quota_account = p_account_scope)
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   select coalesce(sum(length(q.payload)), 0)
   into v_quiz_chars
   from chat_quizzes q
   join chat_threads t on t.id = q.thread_id
-  where t.owner_id like p_account_like escape '\'
-     or t.owner_id = any(p_from_owners);
+  where (t.quota_tier = 'tutor-account' and t.quota_account = p_account_scope)
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   if (v_total + v_reasoning_chars + v_run_chars + v_quiz_chars) > v_max_transcript_chars then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
@@ -292,8 +290,8 @@ begin
   into v_count, v_total
   from chat_messages m
   join chat_threads t on t.id = m.thread_id
-  where t.owner_id like p_global_like
-     or t.owner_id = any(p_from_owners);
+  where t.quota_tier = 'tutor-account'
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
   if v_count > v_max_global_messages then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -303,22 +301,22 @@ begin
   from chat_message_reasoning r
   join chat_messages m on m.id = r.message_id
   join chat_threads t on t.id = m.thread_id
-  where t.owner_id like p_global_like
-     or t.owner_id = any(p_from_owners);
+  where t.quota_tier = 'tutor-account'
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   select coalesce(sum(length(cr.payload)), 0)
   into v_run_chars
   from chat_runs cr
   join chat_threads t on t.id = cr.thread_id
-  where t.owner_id like p_global_like
-     or t.owner_id = any(p_from_owners);
+  where t.quota_tier = 'tutor-account'
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   select coalesce(sum(length(q.payload)), 0)
   into v_quiz_chars
   from chat_quizzes q
   join chat_threads t on t.id = q.thread_id
-  where t.owner_id like p_global_like
-     or t.owner_id = any(p_from_owners);
+  where t.quota_tier = 'tutor-account'
+     or (t.quota_tier = 'guest' and t.quota_account = any(p_from_owners));
 
   if (v_total + v_reasoning_chars + v_run_chars + v_quiz_chars) > v_max_global_transcript_chars then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
@@ -329,8 +327,8 @@ begin
   into v_count, v_total
   from chat_attachment_chunks c
   join chat_attachments a on a.id = c.attachment_id
-  where a.user_id like p_account_like escape '\'
-     or a.user_id = any(p_from_owners);
+  where (a.quota_tier = 'tutor-account' and a.quota_account = p_account_scope)
+     or (a.quota_tier = 'guest' and a.quota_account = any(p_from_owners));
   if v_count > v_max_chunks or v_total > v_max_chunk_chars then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -340,8 +338,8 @@ begin
   into v_count, v_total
   from chat_attachment_chunks c
   join chat_attachments a on a.id = c.attachment_id
-  where a.user_id like p_global_like
-     or a.user_id = any(p_from_owners);
+  where a.quota_tier = 'tutor-account'
+     or (a.quota_tier = 'guest' and a.quota_account = any(p_from_owners));
   if v_count > v_max_global_chunks or v_total > v_max_global_chunk_chars then
     return jsonb_build_object('status', 'quota_exceeded', 'threads', 0, 'skills', 0, 'imported', 0);
   end if;
@@ -413,10 +411,10 @@ begin
 end
 $$;
 
-revoke all on function public.import_tutor_threads(text[], text[], text, text, bigint, bigint, jsonb)
+revoke all on function public.import_tutor_threads(text[], text[], text, bigint, bigint, jsonb)
   from public, anon, authenticated;
-grant execute on function public.import_tutor_threads(text[], text[], text, text, bigint, bigint, jsonb)
+grant execute on function public.import_tutor_threads(text[], text[], text, bigint, bigint, jsonb)
   to service_role;
 
-create index if not exists chat_attachments_user_id
+create index if not exists chat_attachments_user
   on study.chat_attachments (user_id);

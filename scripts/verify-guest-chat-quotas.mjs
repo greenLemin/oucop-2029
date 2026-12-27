@@ -38,7 +38,21 @@ CREATE TABLE chat_threads (
   revision INTEGER DEFAULT 0 NOT NULL,
   thread_skill_ids TEXT DEFAULT '[]' NOT NULL,
   active_run_id TEXT,
-  pinned INTEGER NOT NULL DEFAULT 0
+  pinned INTEGER NOT NULL DEFAULT 0,
+  quota_tier TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+      ELSE 'private-chat'
+    END
+  ) STORED NOT NULL,
+  quota_account TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+        THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
+      ELSE owner_id
+    END
+  ) STORED NOT NULL
 );
 CREATE TABLE chat_messages (
   id TEXT PRIMARY KEY NOT NULL,
@@ -81,7 +95,21 @@ CREATE TABLE chat_attachments (
   object_key TEXT NOT NULL,
   status TEXT NOT NULL,
   extracted_text TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  quota_tier TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+      WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+      ELSE 'private-chat'
+    END
+  ) STORED NOT NULL,
+  quota_account TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:'
+        THEN substr(user_id, instr(substr(user_id, 7), ':') + 15)
+      ELSE user_id
+    END
+  ) STORED NOT NULL
 );
 CREATE TABLE chat_attachment_chunks (
   id TEXT PRIMARY KEY NOT NULL,
@@ -99,6 +127,20 @@ CREATE TABLE chat_skills (
   description TEXT NOT NULL,
   instructions TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
+  quota_tier TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+      ELSE 'private-chat'
+    END
+  ) STORED NOT NULL,
+  quota_account TEXT GENERATED ALWAYS AS (
+    CASE
+      WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+        THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
+      ELSE owner_id
+    END
+  ) STORED NOT NULL,
   UNIQUE (owner_id, slug)
 );
 CREATE TABLE chat_quizzes (
@@ -159,6 +201,14 @@ CREATE TABLE chat_capabilities (
   payload TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE INDEX chat_threads_quota_scope ON chat_threads (quota_tier, quota_account);
+CREATE INDEX chat_threads_quota_tier_updated ON chat_threads (quota_tier, updated_at);
+CREATE INDEX chat_skills_quota_scope ON chat_skills (quota_tier, quota_account);
+CREATE INDEX chat_attachments_quota_scope_status ON chat_attachments (quota_tier, quota_account, status);
+CREATE INDEX chat_attachments_user ON chat_attachments (user_id);
+CREATE INDEX chat_runs_owner ON chat_runs (owner_id);
+CREATE INDEX chat_quizzes_thread ON chat_quizzes (thread_id);
+CREATE INDEX chat_quizzes_owner ON chat_quizzes (owner_id);
 `;
 
 const studyBatchLog = [];
@@ -207,13 +257,29 @@ assert.throws(
   "mock must reject integer WHERE predicates like PostgreSQL",
 );
 
-function runStudyBatch(statements, lockKeys = []) {
+function runStudyBatch(statements, lockKeys = [], gate = null) {
   const queries = statements.map((item) => item.query);
   queries.lockKeys = Array.isArray(lockKeys) ? lockKeys : [];
+  queries.gate = gate?.query ?? null;
   studyBatchLog.push(queries);
   const out = [];
   sqlite.exec("BEGIN");
   try {
+    let gatePassed = true;
+    if (gate != null) {
+      if (typeof gate !== "object" || typeof gate.query !== "string") {
+        throw new Error("Invalid study operation");
+      }
+      const gateTrimmed = gate.query.trim();
+      if (!/^select\s/i.test(gateTrimmed)) {
+        throw new Error("Invalid study operation: " + gateTrimmed);
+      }
+      const { sql: gateSql, bound: gateBound } = translateQuery(
+        gateTrimmed,
+        gate.args ?? [],
+      );
+      gatePassed = sqlite.prepare(gateSql).all(...gateBound).length > 0;
+    }
     for (const item of statements) {
       if (
         /\b(chat_search|to_tsvector|websearch_to_tsquery|#>>)\b/i.test(
@@ -237,6 +303,10 @@ function runStudyBatch(statements, lockKeys = []) {
         args[5] = pinnedRateLimitWindowStart;
       }
       const { sql, bound } = translateQuery(item.query, args);
+      if (!gatePassed && !/^select\s/i.test(sql)) {
+        out.push({ results: [], meta: { changes: 0 }, success: true });
+        continue;
+      }
       const stmt = sqlite.prepare(sql);
       if (/^(select|with recursive)\s|\breturning\b/i.test(sql)) {
         const rows = stmt.all(...bound);
@@ -379,7 +449,11 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     try {
-      const data = runStudyBatch(body.statements ?? [], body.lock_keys ?? []);
+      const data = runStudyBatch(
+        body.statements ?? [],
+        body.lock_keys ?? [],
+        body.gate ?? null,
+      );
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     } catch (error) {
@@ -488,8 +562,7 @@ const server = createServer(async (req, res) => {
       if (!fromOwners.length || fromOwners.length !== toOwners.length) {
         throw new Error("Invalid tutor import owner mappings");
       }
-      const accountLike = String(body.p_account_like ?? "");
-      const globalLike = String(body.p_global_like ?? "");
+      const accountScope = String(body.p_account_scope ?? "");
       const activeRunCutoff = Number(body.p_active_run_cutoff);
       const uploadCutoff = Number(body.p_upload_cutoff);
       const limits = body.p_limits ?? {};
@@ -548,24 +621,24 @@ const server = createServer(async (req, res) => {
           if (busy) {
             outcome = { status: "busy", threads: 0, skills: 0, imported: 0 };
           } else {
-            const accountThreadPred = `(t.owner_id LIKE ? ESCAPE '\\' OR t.owner_id IN (${slots}))`;
-            const globalThreadPred = `(t.owner_id LIKE ? OR t.owner_id IN (${slots}))`;
-            const accountAttPred = `(a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots}))`;
-            const globalAttPred = `(a.user_id LIKE ? OR a.user_id IN (${slots}))`;
-            const accountArgs = [accountLike, ...fromOwners];
-            const globalArgs = [globalLike, ...fromOwners];
+            const accountThreadPred = `((t.quota_tier = 'tutor-account' AND t.quota_account = ?) OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const globalThreadPred = `(t.quota_tier = 'tutor-account' OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const accountAttPred = `((a.quota_tier = 'tutor-account' AND a.quota_account = ?) OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const globalAttPred = `(a.quota_tier = 'tutor-account' OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const accountArgs = [accountScope, ...fromOwners];
+            const globalArgs = [...fromOwners];
 
             const accountThreads = Number(sqlite.prepare(
-              `SELECT COUNT(*) AS c FROM chat_threads WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})`,
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
             ).get(...accountArgs).c);
             const globalThreads = Number(sqlite.prepare(
-              `SELECT COUNT(*) AS c FROM chat_threads WHERE owner_id LIKE ? OR owner_id IN (${slots})`,
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
             ).get(...globalArgs).c);
             const accountSkills = Number(sqlite.prepare(
-              `SELECT COUNT(*) AS c FROM chat_skills WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})`,
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
             ).get(...accountArgs).c);
             const globalSkills = Number(sqlite.prepare(
-              `SELECT COUNT(*) AS c FROM chat_skills WHERE owner_id LIKE ? OR owner_id IN (${slots})`,
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
             ).get(...globalArgs).c);
             const accountAtt = sqlite.prepare(
               `SELECT COUNT(*) AS c, COALESCE(SUM(a.size),0) AS bytes FROM chat_attachments a WHERE ${accountAttPred} AND ${activeAttachmentSql}`,
@@ -1117,7 +1190,7 @@ try {
   assert.equal(syncFileRes.status, 201);
   // Active guest run blocks import with HTTP 409 + Retry-After header (checked inside dual-locked RPC)
   const importMigrationSql = readFileSync(
-    new URL("../supabase/migrations/202612180023_tutor_import_rpc_and_attachment_index.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql", import.meta.url),
     "utf8",
   );
   const guestLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:guest-chat', 0))");
@@ -1126,7 +1199,7 @@ try {
     "import_tutor_threads migration must acquire quota:guest-chat before quota:tutor-account");
   assert.match(
     importMigrationSql,
-    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user_id\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
     "migration must index study.chat_attachments(user_id)",
   );
 
