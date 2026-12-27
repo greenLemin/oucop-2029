@@ -272,46 +272,39 @@ export class MarkdownErrorBoundary extends Component<
       this.state;
     const { allowRetry, fallback, children } = this.props;
 
-    if (hasError) {
-      if (!allowRetry) {
-        return fallback;
-      }
+    if (!allowRetry) {
+      return hasError ? fallback : children;
+    }
 
-      return (
-        <div className="chat-markdown-fallback-wrap">
-          {fallback}
-          <div className="chat-markdown-fallback-notice" role="note">
-            <span className="chat-markdown-fallback-text">
-              {retryFailed
-                ? "Rich formatting is still unavailable."
-                : "Rich formatting unavailable."}
-            </span>
-            {canRetry ? (
-              <button
-                type="button"
-                className="chat-markdown-retry-btn"
-                onClick={this.handleRetry}
-                disabled={retrying}
-              >
-                {retrying ? "Retrying…" : "Retry formatting"}
-              </button>
-            ) : null}
+    return (
+      <>
+        {hasError ? (
+          <div className="chat-markdown-fallback-wrap">
+            {fallback}
+            <div className="chat-markdown-fallback-notice" role="note">
+              <span className="chat-markdown-fallback-text">
+                {retryFailed
+                  ? "Rich formatting is still unavailable."
+                  : "Rich formatting unavailable."}
+              </span>
+              {canRetry ? (
+                <button
+                  type="button"
+                  className="chat-markdown-retry-btn"
+                  onClick={this.handleRetry}
+                  disabled={retrying}
+                >
+                  {retrying ? "Retrying…" : "Retry formatting"}
+                </button>
+              ) : null}
+            </div>
           </div>
-          <StatusAnnouncer srOnly message={statusMessage} />
-        </div>
-      );
-    }
-
-    if (allowRetry && statusMessage) {
-      return (
-        <>
-          {children}
-          <StatusAnnouncer srOnly message={statusMessage} />
-        </>
-      );
-    }
-
-    return children;
+        ) : (
+          children
+        )}
+        <StatusAnnouncer srOnly message={statusMessage} />
+      </>
+    );
   }
 }
 
