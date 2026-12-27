@@ -47,7 +47,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.uuid().optional(), clientTabId: clientTabIdSchema }),
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
-  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.uuid(),
+  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), note: z.string().trim().max(500).optional(), attemptId: z.uuid(),
     source: reportSource }),
 ]);
 
@@ -154,12 +154,13 @@ export async function POST(request: Request, context: Context) {
       }
       const id = crypto.randomUUID();
       const now = Date.now();
+      const note = action.note?.trim() || null;
       let inserted: { id: string; status: string; detail: string | null } | null;
       try {
         inserted = await db().prepare(`INSERT INTO finals_question_reports
-          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id,status,detail`)
-          .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
+          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,note,status,lease,lease_until,detail,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id,status,detail`)
+          .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category, note,
             "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now)
           .first<{ id: string; status: string; detail: string | null }>();
       } catch (error) {

@@ -163,6 +163,7 @@ sqlite.exec(`
     status TEXT NOT NULL,
     state TEXT NOT NULL,
     summary_json TEXT,
+    dedup_json TEXT,
     updated_at INTEGER NOT NULL,
     revision INTEGER DEFAULT 0 NOT NULL,
     lease TEXT,
