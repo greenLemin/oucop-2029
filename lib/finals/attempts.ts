@@ -7,7 +7,8 @@ import { readySet, readySets } from "./custom-store";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
-  reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncReviewHistory } from "./review-state";
+  reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
+import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { PendingAttempt, ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
 import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, Question, ReviewItem, VersionActivity } from "./types";
@@ -728,12 +729,21 @@ function isUnresolvedQuestionError(error: unknown) {
     || (error instanceof Error && error.message === "A saved question is unavailable.");
 }
 
+type ReviewHistoryImport = {
+  more: boolean;
+  deferred: boolean;
+  deferredReason?: "budget" | "conflict";
+  importingHistory: boolean;
+};
+
 async function importReviewHistory(
   scope: Scope,
   loader: ReviewLoader,
   preloaded: { pending: PendingAttempt[]; legacy: PendingAttempt[] },
-) {
-  if (!preloaded.pending.length && !preloaded.legacy.length) return false;
+): Promise<ReviewHistoryImport> {
+  if (!preloaded.pending.length && !preloaded.legacy.length) {
+    return { more: false, deferred: false, importingHistory: false };
+  }
   const toSync = [...preloaded.pending, ...preloaded.legacy]
     .sort((a, b) => Number(a.submitted_at) - Number(b.submitted_at)
       || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
@@ -756,7 +766,7 @@ async function importReviewHistory(
     }
     return pending;
   };
-  return syncReviewHistory(scope, async (row, generation) => {
+  const outcome = await syncReviewHistory(scope, async (row, generation) => {
     const active = await activeLoader(generation);
     const loaded = active.attempts.get(row.id);
     if (loaded) return loaded.questions;
@@ -768,6 +778,18 @@ async function importReviewHistory(
     }
     return active.attempts.get(row.id)?.questions ?? [];
   }, preloaded);
+  return {
+    more: outcome.more,
+    deferred: outcome.deferred,
+    deferredReason: outcome.deferredReason,
+    // Stop automatic polling when a budget-deferred sync made no progress; conflict
+    // retries and syncs that wrote rows can continue on the next poll.
+    importingHistory:
+      outcome.more &&
+      (!outcome.deferred ||
+        outcome.progress ||
+        outcome.deferredReason === "conflict"),
+  };
 }
 
 async function refreshCorrectedReviewEntries(
@@ -779,6 +801,7 @@ async function refreshCorrectedReviewEntries(
   const changed = (await loader.reviewDetails(candidates)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
   const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
+    if (remainingSubrequests(syncResponseReserve) < 1) break;
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
       UPDATE finals_review_state SET missed=?,
         due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
@@ -852,7 +875,8 @@ export async function reviewQueue(scope: Scope) {
   const { loader, submittedRows, pending, legacy, correctedCandidates } = await loadReviewContext(scope, { prehydrateBank: true });
   await loader.hydrateAttempts(submittedRows);
   const { records, answered, hasSubmissions } = summarizeSubmittedRecords(submittedRows, loader);
-  const importingHistory = await importReviewHistory(scope, loader, { pending, legacy });
+  const history = await importReviewHistory(scope, loader, { pending, legacy });
+  const importingHistory = history.importingHistory;
   await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
   const now = Date.now();
   const [, reviewRows] = await db().batch([
@@ -922,7 +946,15 @@ export async function startAttempt(scope: Scope, input: Start) {
         customExams: loader.customExams,
       });
     }
-    await importReviewHistory(scope, loader, { pending, legacy });
+    const history = await importReviewHistory(scope, loader, { pending, legacy });
+    if (history.more) {
+      throw new FinalsError(
+        history.deferredReason === "conflict"
+          ? "Review history is still being prepared. Refresh the review queue and try again."
+          : "Earlier practice is still being imported into the review queue. Refresh the review queue and try again once it finishes.",
+        503,
+      );
+    }
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
     const [, reviewRows] = await db().batch([

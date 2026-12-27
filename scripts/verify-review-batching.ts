@@ -200,7 +200,7 @@ type BundleApi = {
     loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
     preloaded?: { pending: unknown[]; legacy: unknown[] },
     reserve?: number,
-  ) => Promise<boolean>;
+  ) => Promise<{ more: boolean; deferred: boolean; deferredReason?: "budget" | "conflict"; progress: boolean }>;
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
   trackSubrequest: (count?: number) => void;
@@ -862,7 +862,9 @@ try {
       async (row) => (JSON.parse(row.state) as { snapshot: Question[] }).snapshot,
     ),
   );
-  assert.equal(wideSyncRun.result, false, "All 16 attempts fit in one page");
+  assert.equal(wideSyncRun.result.more, false, "All 16 attempts fit in one page");
+  assert.equal(wideSyncRun.result.deferred, false, "Wide sync completes without budget deferral");
+  assert.equal(wideSyncRun.result.progress, true, "Wide sync writes review state for imported attempts");
   const reviewLookupQueries = wideSyncRun.allQueries.filter((q) =>
     q.includes("SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state"),
   );
@@ -877,7 +879,7 @@ try {
   );
 
   // =========================================================================
-  // 12. Subrequest budget guard stops rebuild/scan cleanly with importingHistory=true & HTTP 200
+  // 12. Subrequest budget guard stops rebuild/scan cleanly without a no-progress polling loop
   // =========================================================================
   const budgetUser = "user-budget-guard";
   const rebuildQ = { ...v1[0], id: "budget-rebuild-q0" };
@@ -942,15 +944,15 @@ try {
   });
   assert.equal(
     budgetExhaustedReview.result.importingHistory,
-    true,
-    "Exhausted budget during rebuild/scan must stop cleanly and return importingHistory=true",
+    false,
+    "Exhausted budget with zero progress must not return importingHistory=true",
   );
   assert.ok(
     budgetExhaustedReview.subrequests <= api.SUBREQUEST_TARGET,
     `GET ?view=review with exhausted budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetExhaustedReview.subrequests}`,
   );
 
-  // Verify POST action=start (focus=review) also stays <= SUBREQUEST_TARGET when budget is tight
+  // Verify POST action=start (focus=review) refuses to create an incomplete drill when sync defers.
   const budgetStartId = crypto.randomUUID();
   const budgetStartRun = await measure(async () => {
     api.trackSubrequest(api.SUBREQUEST_TARGET - 10);
@@ -966,13 +968,20 @@ try {
       }),
       { params: Promise.resolve({ course }) },
     );
-    assert.equal(res.status, 404, "No missed/flagged/due items yet before rebuild completes, so 404 without exceeding budget");
+    assert.equal(res.status, 503, "Deferred review history must return a resumable 503");
+    const body = (await res.json()) as { error?: string };
+    assert.match(body.error ?? "", /review queue|history/i, "Resumable deferral error explains the review queue is still importing");
     return res.status;
   });
   assert.ok(
     budgetStartRun.subrequests <= api.SUBREQUEST_TARGET,
     `POST action=start with tight budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetStartRun.subrequests}`,
   );
+  const skippedAttempt = await pg.query<{ id: string }>(
+    "SELECT id FROM study.finals_attempts WHERE id=$1",
+    [budgetStartId],
+  );
+  assert.equal(skippedAttempt.rows.length, 0, "Deferred review history must not create an incomplete review drill");
 
   // Now run reviewQueue with full fresh budget — rebuild finishes cleanly and importingHistory becomes false
   const budgetRecoveredReview = await measure(() =>

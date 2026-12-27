@@ -40,7 +40,7 @@ const historyBatchSize = 4;
 const rebuildScanPageSize = 50;
 const questionLoadBatchSize = 8;
 const rebuildRetryLimit = 4;
-const syncResponseReserve = 6;
+export const syncResponseReserve = 6;
 const advanceCondition = `(
           finals_review_state.missed=1
           OR (finals_review_state.due_from_flag=0 AND finals_review_state.due_at IS NOT NULL AND finals_review_state.due_at<=excluded.last_submission_at)
@@ -538,24 +538,31 @@ function reviewRebuildStatement(
   );
 }
 
+type RebuildAffectedResult = {
+  rebuilt: boolean;
+  generation: number;
+  wrote: boolean;
+  blockedBy?: "budget" | "conflict";
+};
+
 async function rebuildAffectedReviewState(
   database: ReturnType<typeof db>,
   scope: Scope,
   affectedQuestionIds: Set<string>,
   loadQuestions: (attempt: PendingAttempt, generation: number) => Promise<Question[]>,
   reserve: number,
-) {
+): Promise<RebuildAffectedResult> {
   const affectedList = [...affectedQuestionIds];
-  if (!affectedList.length) return { rebuilt: true, generation: 0 };
+  if (!affectedList.length) return { rebuilt: true, generation: 0, wrote: false };
   // Rebuild all affected rows from one consistent snapshot in a single guarded statement inside one
   // study_batch transaction. Concurrent flags, corrections, replay-field changes, or submissions
   // invalidate the optimistic guard and retry with fresh data instead of partially overwriting.
   for (let generation = 0; generation < rebuildRetryLimit; generation++) {
-    if (remainingSubrequests(reserve + 2) <= 0) return { rebuilt: false, generation };
+    if (remainingSubrequests(reserve + 2) <= 0) return { rebuilt: false, generation, wrote: false, blockedBy: "budget" };
     const { signature, snapshots } = await loadReviewRebuildState(database, scope, affectedList);
-    if (!snapshots.length) return { rebuilt: true, generation };
+    if (!snapshots.length) return { rebuilt: true, generation, wrote: false };
     const matching = await scanMatchingAttempts(database, scope, affectedQuestionIds, reserve);
-    if (!matching) return { rebuilt: false, generation };
+    if (!matching) return { rebuilt: false, generation, wrote: false, blockedBy: "budget" };
     const questionCache = new Map<string, Promise<Question[]>>();
     const loadCachedQuestions = (attempt: PendingAttempt) => {
       let cached = questionCache.get(attempt.id);
@@ -566,14 +573,14 @@ async function rebuildAffectedReviewState(
       return cached;
     };
     const eventsByQuestion = await loadReplayEventsByQuestion(matching, affectedQuestionIds, loadCachedQuestions, reserve);
-    if (!eventsByQuestion) return { rebuilt: false, generation };
+    if (!eventsByQuestion) return { rebuilt: false, generation, wrote: false, blockedBy: "budget" };
     const rows = snapshots.flatMap((snapshot) => {
       const events = eventsByQuestion.get(snapshot.question_id);
       // Unresolved or archived questions must not reset previously persisted review state.
       return events?.length ? [replayReviewState(snapshot, events)] : [];
     });
-    if (!rows.length) return { rebuilt: true, generation };
-    if (remainingSubrequests(reserve) < 1) return { rebuilt: false, generation };
+    if (!rows.length) return { rebuilt: true, generation, wrote: false };
+    if (remainingSubrequests(reserve) < 1) return { rebuilt: false, generation, wrote: false, blockedBy: "budget" };
     const results = await database.batch([reviewRebuildStatement(database, scope, rows, signature)]);
     const applied = new Set<string>();
     for (const result of results) {
@@ -581,23 +588,31 @@ async function rebuildAffectedReviewState(
         if (typeof row.question_id === "string") applied.add(row.question_id);
       }
     }
-    if (applied.size === rows.length) return { rebuilt: true, generation };
+    if (applied.size === rows.length) return { rebuilt: true, generation, wrote: rows.length > 0 };
   }
-  return { rebuilt: false, generation: rebuildRetryLimit };
+  return { rebuilt: false, generation: rebuildRetryLimit, wrote: false, blockedBy: "conflict" };
 }
+
+export type ReviewHistorySyncResult = {
+  more: boolean;
+  deferred: boolean;
+  deferredReason?: "budget" | "conflict";
+  progress: boolean;
+};
 
 export async function syncReviewHistory(
   scope: Scope,
   loadQuestions: (attempt: PendingAttempt, generation: number) => Promise<Question[]>,
   preloaded?: { pending: PendingAttempt[]; legacy: PendingAttempt[] },
   reserve = syncResponseReserve,
-) {
+): Promise<ReviewHistorySyncResult> {
   const database = db();
   let combined: PendingAttempt[];
   if (preloaded) {
     combined = [...preloaded.pending, ...preloaded.legacy];
   } else {
-    if (remainingSubrequests(reserve) < 1) return true;
+    if (remainingSubrequests(reserve) < 1)
+      return { more: true, deferred: true, deferredReason: "budget", progress: false };
     const [pending, legacy] = await database.batch<PendingAttempt>([
       pendingReviewAttemptsStatement(scope),
       legacyReviewAttemptsStatement(scope),
@@ -608,7 +623,7 @@ export async function syncReviewHistory(
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const rows = combined.slice(0, historyPageSize + 1);
   const page = rows.slice(0, historyPageSize);
-  if (!page.length) return false;
+  if (!page.length) return { more: false, deferred: false, progress: false };
 
   const parsedPage = page.map((row) => ({ row, state: JSON.parse(row.state) as AttemptState }));
   const earliestByQuestion = new Map<string, { submittedAt: number; id: string }>();
@@ -624,7 +639,8 @@ export async function syncReviewHistory(
   const affectedQuestionIds = new Set<string>();
   const pageQuestionIds = [...earliestByQuestion.keys()];
   if (pageQuestionIds.length) {
-    if (remainingSubrequests(reserve) < 1) return true;
+    if (remainingSubrequests(reserve) < 1)
+      return { more: true, deferred: true, deferredReason: "budget", progress: false };
     const existing = await database.prepare(`
       SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state
       WHERE user_id=? AND course=? AND question_id IN (
@@ -644,9 +660,18 @@ export async function syncReviewHistory(
   }
 
   let generation = 0;
+  let progress = false;
   if (affectedQuestionIds.size > 0) {
     const result = await rebuildAffectedReviewState(database, scope, affectedQuestionIds, loadQuestions, reserve);
-    if (!result.rebuilt) return true;
+    if (!result.rebuilt) {
+      return {
+        more: true,
+        deferred: true,
+        deferredReason: result.blockedBy ?? "conflict",
+        progress,
+      };
+    }
+    if (result.wrote) progress = true;
     generation = result.generation;
   }
 
@@ -661,7 +686,8 @@ export async function syncReviewHistory(
   };
 
   for (let offset = 0; offset < parsedPage.length; offset += historyBatchSize) {
-    if (remainingSubrequests(reserve) < 1) return true;
+    if (remainingSubrequests(reserve) < 1)
+      return { more: true, deferred: true, deferredReason: "budget", progress };
     const group = parsedPage.slice(offset, offset + historyBatchSize);
     const submissions = await Promise.all(group.map(async ({ row, state }): Promise<Submission> => ({
       id: row.id,
@@ -670,10 +696,12 @@ export async function syncReviewHistory(
       state,
       questions: await loadPageQuestions(row),
     })));
-    if (remainingSubrequests(reserve) < 1) return true;
+    if (remainingSubrequests(reserve) < 1)
+      return { more: true, deferred: true, deferredReason: "budget", progress };
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
+    progress = true;
   }
-  return rows.length > historyPageSize;
+  return { more: rows.length > historyPageSize, deferred: false, progress };
 }
 
 export function reconcileStaleReviewStateStatement(scope: Scope) {
