@@ -93,6 +93,13 @@ export function database() {
 }
 
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
+export type BatchLock = { readonly lockKey: string };
+export type BatchItem = Statement | BatchLock;
+
+function isBatchLock(item: BatchItem): item is BatchLock {
+  return "lockKey" in item && typeof item.lockKey === "string";
+}
+
 export class Statement {
   constructor(
     readonly sql: string,
@@ -142,17 +149,55 @@ export class Statement {
       : (row ?? null);
   }
 }
-async function batch<T = Record<string, unknown>>(
+function batch<T = Record<string, unknown>>(
   items: Statement[],
+): Promise<Result<T>[]>;
+function batch<T = Record<string, unknown>>(
+  items: BatchItem[],
+): Promise<Result<T>[]>;
+async function batch<T = Record<string, unknown>>(
+  items: BatchItem[],
 ): Promise<Result<T>[]> {
   if (!items.length) return [];
-  const { data, error } = await database().rpc("study_batch", {
-    statements: items.map((item) => item.compile()),
-  });
+  const lockKeys: string[] = [];
+  const compiled: ReturnType<Statement["compile"]>[] = [];
+  const lockIndices = new Set<number>();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (isBatchLock(item)) {
+      const key = item.lockKey.trim();
+      if (!key) throw Error("Study batch lock key must be non-empty");
+      lockKeys.push(key);
+      lockIndices.add(i);
+    } else {
+      compiled.push(item.compile());
+    }
+  }
+  if (!compiled.length) {
+    return items.map(() => ({ results: [], meta: { changes: 0 }, success: true }));
+  }
+  const payload: {
+    statements: ReturnType<Statement["compile"]>[];
+    lock_keys?: string[];
+  } = { statements: compiled };
+  if (lockKeys.length) {
+    payload.lock_keys = [...new Set(lockKeys)].sort();
+  }
+  const { data, error } = await database().rpc("study_batch", payload);
   if (error) {
     console.error("study_batch", error.code);
     throw Error(error.message);
   }
-  return data;
+  if (!lockIndices.size) return data;
+  const out: Result<T>[] = [];
+  let dataIdx = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    if (lockIndices.has(i)) {
+      out.push({ results: [], meta: { changes: 0 }, success: true });
+    } else {
+      out.push(data[dataIdx++]);
+    }
+  }
+  return out;
 }
 export const study = { prepare: (sql: string) => new Statement(sql), batch };
