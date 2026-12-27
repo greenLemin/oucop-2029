@@ -2636,7 +2636,7 @@ function pause() {
   assert.equal((reviewPanelSource.match(/\["due", "Due"\]/g) ?? []).length, 2, "ReviewQueuePanel renders Due chip in both loading and loaded states");
   assert.match(reviewPanelSource, /filter === "due" && item\.dueAt !== undefined && item\.dueAt <= reviewClock/, "ReviewQueuePanel filters due items using reviewClock");
   assert.doesNotMatch(reviewPanelSource, /reviewClock === 0\s*\?\s*dueCount/, "ReviewQueuePanel Due chip count uses the same predicate as the filtered list");
-  assert.equal((reviewPanelSource.match(/item\.dueAt !== undefined && item\.dueAt <= reviewClock/g) ?? []).length, 2, "ReviewQueuePanel uses the same due predicate for filtering and chip counts");
+  assert.equal((reviewPanelSource.match(/item\.dueAt !== undefined && item\.dueAt <= reviewClock/g) ?? []).length, 3, "ReviewQueuePanel uses the same due predicate for filtering, chip counts, and row badges");
 
   const guestPracticeSource = readFileSync("components/finals/GuestPractice.tsx", "utf8");
   assert.ok(
