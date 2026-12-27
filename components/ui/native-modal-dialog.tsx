@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
 import { useNativeDialog } from "@/hooks/use-native-dialog";
 
@@ -167,9 +168,14 @@ export function NativeModalDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      <div className={classes.body} style={{ overscrollBehavior: "contain" }}>
+      <ScrollRegion
+        className={classes.body}
+        role="region"
+        aria-labelledby={titleId}
+        style={{ overscrollBehavior: "contain" }}
+      >
         {children}
-      </div>
+      </ScrollRegion>
     </dialog>
   );
 }

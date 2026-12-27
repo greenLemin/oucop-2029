@@ -743,7 +743,7 @@ export function GuestAIExams({
     {(rows.length > 0 || Boolean(listError)) && <section className="ledger-section" style={{ marginTop: ".35rem" }} aria-labelledby="guest-ai-list-title">
       <div className="ledger-heading">
         <div className="ledger-heading-title">
-          <h3 id="guest-ai-list-title">Saved AI exams &amp; drafts</h3>
+          <h2 id="guest-ai-list-title">Saved AI exams &amp; drafts</h2>
           {rows.length > 0 && <span className="meta-pill">{rows.length}</span>}
         </div>
         <span className="count">Saved in this browser</span>

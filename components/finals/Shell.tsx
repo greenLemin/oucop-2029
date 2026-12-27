@@ -47,6 +47,7 @@ function CourseSwitcher({
         type="button"
         className="course-switcher-trigger"
         popoverTarget={id}
+        aria-controls={id}
         aria-expanded={open}
         title={label}
       >
@@ -117,6 +118,7 @@ function OwnerToolsMenu({
         type="button"
         className="header-quiet-link owner-tools-trigger"
         popoverTarget={id}
+        aria-controls={id}
         aria-expanded={open}
       >
         <span>Owner tools</span>

@@ -261,9 +261,12 @@ for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
   );
   for (const line of ftsLines) {
     assert.ok(
-      /\bsearch\s+@@\s+websearch_to_tsquery\('english'/.test(line) &&
-        /\bsearch\s+@@\s+websearch_to_tsquery\('simple'/.test(line),
-      `${relative} FTS query must use stored search column with dual english/simple websearch_to_tsquery`,
+      /\bsearch\s+@@\s+\(websearch_to_tsquery\('english',\s*\?\)\s*\|\|\s*websearch_to_tsquery\('simple',\s*\?\)\)/.test(line),
+      `${relative} FTS query must combine english and simple websearch_to_tsquery with || against stored search column`,
+    );
+    assert.ok(
+      !/\bsearch\s+@@\s+websearch_to_tsquery\([^)]+\)\s+OR\s+[\w.]*search\s+@@/i.test(line),
+      `${relative} FTS query must not split english/simple @@ checks with OR`,
     );
     assert.ok(
       !line.includes("to_tsvector("),
@@ -274,8 +277,8 @@ for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
 }
 const storeSource = readFileSync(new URL("../lib/chat/store.ts", import.meta.url), "utf8");
 assert.ok(
-  storeSource.includes("EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',?) OR m.search @@ websearch_to_tsquery('simple',?)))"),
-  "listThreads must use correlated EXISTS scoped to chat_threads.id",
+  storeSource.includes("EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND m.search @@ (websearch_to_tsquery('english',?) || websearch_to_tsquery('simple',?)))"),
+  "listThreads must use correlated EXISTS scoped to chat_threads.id with combined || tsquery",
 );
 
 // 11. PGlite end-to-end verification of NFKC normalization across pages.search,
@@ -495,7 +498,7 @@ try {
 
     // 1) listThreads pattern (correlated EXISTS using stored m.search)
     const threads = await runStudyBatch(
-      "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',($1->>2)) OR m.search @@ websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
+      "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND m.search @@ (websearch_to_tsquery('english',($1->>2)) || websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
       ["u1", "%nomatch%", match, match],
     );
     assert.deepEqual(
@@ -506,7 +509,7 @@ try {
 
     // 2) chunksAtStatement pattern (direct join using stored c.search)
     const chunks = await runStudyBatch(
-      "SELECT c.id FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE (c.search @@ websearch_to_tsquery('english',($1->>0)) OR c.search @@ websearch_to_tsquery('simple',($1->>1))) AND a.thread_id=($1->>2) AND a.user_id=($1->>3) AND c.attachment_id IN (($1->>4)) ORDER BY c.id LIMIT 36",
+      "SELECT c.id FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE c.search @@ (websearch_to_tsquery('english',($1->>0)) || websearch_to_tsquery('simple',($1->>1))) AND a.thread_id=($1->>2) AND a.user_id=($1->>3) AND c.attachment_id IN (($1->>4)) ORDER BY c.id LIMIT 36",
       [match, match, "t1", "u1", "a1"],
     );
     assert.ok(
@@ -516,7 +519,7 @@ try {
 
     // 3) historyLexicalIdx pattern (direct query using stored search)
     const history = await runStudyBatch(
-      "SELECT id FROM chat_messages WHERE thread_id=($1->>0) AND (search @@ websearch_to_tsquery('english',($1->>1)) OR search @@ websearch_to_tsquery('simple',($1->>2))) ORDER BY id LIMIT 30",
+      "SELECT id FROM chat_messages WHERE thread_id=($1->>0) AND search @@ (websearch_to_tsquery('english',($1->>1)) || websearch_to_tsquery('simple',($1->>2))) ORDER BY id LIMIT 30",
       ["t1", match, match],
     );
     assert.ok(
@@ -525,14 +528,52 @@ try {
     );
   }
 
+  // Stopword regression test: when websearch_to_tsquery('english', ?) returns an empty
+  // tsquery, ''::tsquery || websearch_to_tsquery('simple', ?) must still match via simple.
+  const stopwordMatch = fullTextQuery("the and");
+  assert.equal(stopwordMatch, '"the" OR "and"');
+  const stopwordCheck = await pg.query<{ en: string; combined: string }>(
+    `select websearch_to_tsquery('english', $1)::text as en,
+            (websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1))::text as combined`,
+    [stopwordMatch],
+  );
+  assert.equal(stopwordCheck.rows[0].en, "", "english websearch_to_tsquery should be empty for English stopwords");
+  assert.ok(stopwordCheck.rows[0].combined.length > 0, "combined || tsquery should remain non-empty via simple");
+
+  const stopwordThreads = await runStudyBatch(
+    "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND m.search @@ (websearch_to_tsquery('english',($1->>2)) || websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
+    ["u1", "%nomatch%", stopwordMatch, stopwordMatch],
+  );
+  assert.deepEqual(stopwordThreads.map((r) => r.id), ["t1"], "listThreads should still match English stopwords via simple");
+
+  const stopwordChunks = await runStudyBatch(
+    "SELECT c.id FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE c.search @@ (websearch_to_tsquery('english',($1->>0)) || websearch_to_tsquery('simple',($1->>1))) AND a.thread_id=($1->>2) AND a.user_id=($1->>3) AND c.attachment_id IN (($1->>4)) ORDER BY c.id LIMIT 36",
+    [stopwordMatch, stopwordMatch, "t1", "u1", "a1"],
+  );
+  assert.ok(stopwordChunks.length > 0, "chunksAtStatement should still match English stopwords via simple");
+
+  const stopwordHistory = await runStudyBatch(
+    "SELECT id FROM chat_messages WHERE thread_id=($1->>0) AND search @@ (websearch_to_tsquery('english',($1->>1)) || websearch_to_tsquery('simple',($1->>2))) ORDER BY id LIMIT 30",
+    ["t1", stopwordMatch, stopwordMatch],
+  );
+  assert.ok(stopwordHistory.length > 0, "historyLexicalIdx should still match English stopwords via simple");
+
   // Regression test: listThreads must scope by owner_id before scanning messages,
   // never returning or scanning another owner's messages.
   const otherOwnerMatch = fullTextQuery("rifampin");
   const u1Rifampin = await runStudyBatch(
-    "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',($1->>2)) OR m.search @@ websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
+    "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND m.search @@ (websearch_to_tsquery('english',($1->>2)) || websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
     ["u1", "%nomatch%", otherOwnerMatch, otherOwnerMatch],
   );
   assert.equal(u1Rifampin.length, 0, "listThreads for u1 must not match u2's messages");
+
+  const collectNodes = (node: Record<string, unknown>, acc: Array<Record<string, unknown>> = []) => {
+    acc.push(node);
+    if (Array.isArray(node.Plans)) {
+      for (const child of node.Plans) collectNodes(child as Record<string, unknown>, acc);
+    }
+    return acc;
+  };
 
   const u3Explain = await pg.query<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }>(
     `EXPLAIN (ANALYZE, FORMAT JSON)
@@ -542,19 +583,12 @@ try {
             OR EXISTS (
               SELECT 1 FROM study.chat_messages m
               WHERE m.thread_id = study.chat_threads.id
-                AND (m.search @@ websearch_to_tsquery('english', '"rifampin"')
-                     OR m.search @@ websearch_to_tsquery('simple', '"rifampin"'))
+                AND m.search @@ (websearch_to_tsquery('english', '"rifampin"')
+                                 || websearch_to_tsquery('simple', '"rifampin"'))
             ))
      ORDER BY pinned DESC, updated_at DESC LIMIT 200`,
   );
-  const planNodes: Array<Record<string, unknown>> = [];
-  const collectNodes = (node: Record<string, unknown>) => {
-    planNodes.push(node);
-    if (Array.isArray(node.Plans)) {
-      for (const child of node.Plans) collectNodes(child as Record<string, unknown>);
-    }
-  };
-  collectNodes(u3Explain.rows[0]["QUERY PLAN"][0].Plan);
+  const planNodes = collectNodes(u3Explain.rows[0]["QUERY PLAN"][0].Plan);
   const msgScanNode = planNodes.find((n) => n["Relation Name"] === "chat_messages");
   assert.ok(msgScanNode, "EXPLAIN plan should reference study.chat_messages");
   assert.equal(
@@ -562,6 +596,75 @@ try {
     0,
     "listThreads for owner u3 (0 threads) must not scan any rows in chat_messages from other owners",
   );
+
+  // Verify combined || tsqueries use a single GIN Bitmap Index Scan with no BitmapOr node.
+  // Seed enough filler rows and ANALYZE so Postgres chooses the composite GIN indexes over btree+filter.
+  await pg.exec(`
+    insert into study.chat_messages(id, thread_id, role, created_at, text)
+    select 'm-fill-' || g, 't1', 'assistant', 1000 + g,
+           'filler' || g || ' ' || repeat('alpha beta gamma delta ', 25)
+    from generate_series(1, 300) g;
+    insert into study.chat_attachment_chunks(id, attachment_id, ordinal, content, locator)
+    select 'c-fill-' || g, 'a1', 1000 + g,
+           'filler' || g || ' ' || repeat('alpha beta gamma delta ', 25), '{}'
+    from generate_series(1, 300) g;
+    analyze study.chat_messages;
+    analyze study.chat_attachment_chunks;
+    set enable_seqscan = off;
+  `);
+  try {
+    const historyExplain = await pg.query<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }>(
+      `EXPLAIN (ANALYZE, FORMAT JSON)
+       SELECT id FROM study.chat_messages
+       WHERE thread_id = 't1'
+         AND search @@ (websearch_to_tsquery('english', '"eliminating"')
+                        || websearch_to_tsquery('simple', '"eliminating"'))
+       ORDER BY id LIMIT 30`,
+    );
+    const historyNodes = collectNodes(historyExplain.rows[0]["QUERY PLAN"][0].Plan);
+    assert.ok(
+      !historyNodes.some((n) => n["Node Type"] === "BitmapOr"),
+      "combined || history query must not plan a BitmapOr node",
+    );
+    const historyGinScans = historyNodes.filter(
+      (n) => n["Node Type"] === "Bitmap Index Scan" && n["Index Name"] === "chat_messages_thread_search_gin",
+    );
+    assert.equal(
+      historyGinScans.length,
+      1,
+      "combined || history query should use chat_messages_thread_search_gin via a single Bitmap Index Scan",
+    );
+
+    const chunksExplain = await pg.query<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }>(
+      `EXPLAIN (ANALYZE, FORMAT JSON)
+       SELECT c.id, c.attachment_id, c.content, c.locator
+       FROM study.chat_attachment_chunks c
+       JOIN study.chat_attachments a ON a.id = c.attachment_id
+       WHERE c.search @@ (websearch_to_tsquery('english', '"eliminating"')
+                          || websearch_to_tsquery('simple', '"eliminating"'))
+         AND a.thread_id = 't1'
+         AND a.user_id = 'u1'
+         AND c.attachment_id IN ('a1')
+       ORDER BY c.id LIMIT 36`,
+    );
+    const chunksNodes = collectNodes(chunksExplain.rows[0]["QUERY PLAN"][0].Plan);
+    assert.ok(
+      !chunksNodes.some((n) => n["Node Type"] === "BitmapOr"),
+      "combined || attachment chunks query must not plan a BitmapOr node",
+    );
+    const chunksGinScans = chunksNodes.filter(
+      (n) =>
+        n["Node Type"] === "Bitmap Index Scan" &&
+        n["Index Name"] === "chat_attachment_chunks_attachment_search_gin",
+    );
+    assert.equal(
+      chunksGinScans.length,
+      1,
+      "combined || attachment chunks query should use chat_attachment_chunks_attachment_search_gin via a single Bitmap Index Scan",
+    );
+  } finally {
+    await pg.exec("reset enable_seqscan;");
+  }
 } finally {
   await pg.close();
 }
