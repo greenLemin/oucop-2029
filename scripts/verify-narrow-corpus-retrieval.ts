@@ -102,6 +102,12 @@ const migration0028Sql = adaptForPglite(
     "utf8",
   ),
 );
+const migration0029Sql = adaptForPglite(
+  await readFile(
+    new URL("../supabase/migrations/202612180029_search_course_pages_semantic_similarity.sql", import.meta.url),
+    "utf8",
+  ),
+);
 
 // Verify service_role-only execution grants on all 5 new RPCs.
 const rpcSignatures = [
@@ -286,12 +292,17 @@ function makeQueryBuilder(table: string) {
 
 const globalRef = globalThis as typeof globalThis & {
   __pgNarrowAdapter: {
+    config: Record<string, string | undefined>;
     database: () => { from: (t: string) => unknown; rpc: (n: string, a: Record<string, unknown>) => unknown };
     bucket: () => { get: () => Promise<never>; head: () => Promise<null>; put: () => Promise<void>; delete: () => Promise<void> };
     exams: Map<string, unknown[]>;
   };
 };
 globalRef.__pgNarrowAdapter = {
+  config: {
+    FINALS_EMBEDDING_DIMENSIONS: "128",
+    OU_LITELLM_BASE_URL: "https://mock-embeddings.local",
+  },
   database: () => ({
     from: (table: string) => makeQueryBuilder(table),
     rpc: (name: string, args: Record<string, unknown>) => {
@@ -352,7 +363,7 @@ const bundled = await build({
         builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({ path: "admission", namespace: "fixture" }));
         builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
           contents: `
-            export const config = {};
+            export const config = globalThis.__pgNarrowAdapter.config;
             export const bucket = () => globalThis.__pgNarrowAdapter.bucket();
             export const db = () => { throw new Error("Unexpected db() call"); };
             export class FinalsError extends Error {
@@ -1287,6 +1298,294 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
+  // 14. Migration 0029: expose semantic_similarity from search_course_pages and
+  // gate retrieveEvidence on real cosine similarity instead of RRF score * 140.
+  await pg.exec("begin");
+  try {
+    await pg.exec(migration0029Sql);
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(migration0029Sql);
+
+  // Re-verify service_role-only execution grants on search_course_pages after 0029.
+  {
+    const sig = "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean, boolean)";
+    const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+      `select
+        has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+        has_function_privilege('anon', $1, 'EXECUTE') as anon,
+        has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+        has_function_privilege('public', $1, 'EXECUTE') as pub`,
+      [sig],
+    );
+    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0029`);
+    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0029`);
+    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0029`);
+    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0029`);
+  }
+
+  // Verify 0029 preserves exact RRF score parity and populates semantic_similarity accurately.
+  for (const tc of parityCases.filter((item) => item.rpc === "search_course_pages")) {
+    const res = await executeRpc(tc.rpc, tc.args);
+    const rows = res.data as Record<string, unknown>[];
+    assert.deepEqual(
+      normalizeParityRows(rows),
+      baseline0010.get(tc.label),
+      `0029 parity mismatch for "${tc.label}"`,
+    );
+    if (tc.args.query_vector === null) {
+      assert.ok(
+        rows.every((row) => row.semantic_similarity === null),
+        `lexical-only case "${tc.label}" must return semantic_similarity = null for all rows`,
+      );
+    } else {
+      assert.ok(
+        rows.some((row) => typeof row.semantic_similarity === "number" && Number.isFinite(row.semantic_similarity)),
+        `semantic/hybrid case "${tc.label}" must return numeric semantic_similarity for semantic matches`,
+      );
+    }
+  }
+
+  // Seed a dedicated 128-dim course to verify lexical-only guards, pure-semantic
+  // recall beyond rank 10 (ranks 11-15), and low-similarity rejection.
+  const makeUnitVec128 = (cosineSim: number) => {
+    const sim = Math.max(-1, Math.min(1, cosineSim));
+    const ortho = Math.sqrt(Math.max(0, 1 - sim * sim));
+    return [sim, ortho, ...Array(126).fill(0)];
+  };
+  const queryVec128 = makeUnitVec128(1.0);
+
+  const gatingCourse = await seedCourse(
+    "semantic-gating",
+    [
+      {
+        id: "doc-a",
+        title: "Lecture A Vasodilation",
+        group: "cardio",
+        kind: "slide",
+        pages: Array.from({ length: 10 }, (_, idx) => ({
+          page: idx + 1,
+          purpose: "teaching",
+          text: `Lecture A slide ${idx + 1}: nitric oxide stimulates guanylyl cyclase and raises intracellular cGMP.`,
+        })),
+      },
+      {
+        id: "doc-b",
+        title: "Lecture B Smooth Muscle Relaxation",
+        group: "cardio",
+        kind: "slide",
+        pages: Array.from({ length: 5 }, (_, idx) => ({
+          page: idx + 1,
+          purpose: "teaching",
+          text: `Lecture B slide ${idx + 1}: cGMP-dependent protein kinase promotes myosin light-chain dephosphorylation.`,
+        })),
+      },
+      {
+        id: "doc-low",
+        title: "Lecture C Distant Topic",
+        group: "cardio",
+        kind: "slide",
+        pages: Array.from({ length: 3 }, (_, idx) => ({
+          page: idx + 1,
+          purpose: "teaching",
+          text: `Lecture C slide ${idx + 1}: unrelated dermatology vehicle composition notes.`,
+        })),
+      },
+      {
+        id: "doc-lex-guard",
+        title: "Lecture D Stemmed Lexical Guard",
+        group: "renal",
+        kind: "slide",
+        pages: [
+          {
+            page: 1,
+            purpose: "teaching",
+            text: "Renal tubules eliminating organic acids depend on active transport.",
+          },
+        ],
+      },
+    ],
+    {
+      teaching: { "doc-a": true, "doc-b": true, "doc-low": true, "doc-lex-guard": true },
+      excludedObjectiveIds: [],
+      topics: ["cardio", "renal"],
+    },
+  );
+
+  // Assign deterministic 128-dim cosine similarities:
+  // - doc-a pages 1..10: 0.85 down to 0.76 (ranks 1..10)
+  // - doc-b pages 1..5:  0.70 down to 0.66 (ranks 11..15)
+  // - doc-low pages 1..3: 0.25, 0.20, 0.15 (ranks 16..18, below cosine floor ~0.3867)
+  // - doc-lex-guard page 1: 0.05
+  for (let p = 1; p <= 10; p++) {
+    const vec = `{${makeUnitVec128(0.86 - p * 0.01).join(",")}}`;
+    await pg.query(
+      `update public.chunks set embedding = $1::extensions.halfvec where course = 'semantic-gating' and document_id = 'doc-a' and page = $2`,
+      [vec, p],
+    );
+  }
+  for (let p = 1; p <= 5; p++) {
+    const vec = `{${makeUnitVec128(0.71 - p * 0.01).join(",")}}`;
+    await pg.query(
+      `update public.chunks set embedding = $1::extensions.halfvec where course = 'semantic-gating' and document_id = 'doc-b' and page = $2`,
+      [vec, p],
+    );
+  }
+  for (let p = 1; p <= 3; p++) {
+    const vec = `{${makeUnitVec128(0.30 - p * 0.05).join(",")}}`;
+    await pg.query(
+      `update public.chunks set embedding = $1::extensions.halfvec where course = 'semantic-gating' and document_id = 'doc-low' and page = $2`,
+      [vec, p],
+    );
+  }
+  await pg.query(
+    `update public.chunks set embedding = $1::extensions.halfvec where course = 'semantic-gating' and document_id = 'doc-lex-guard' and page = 1`,
+    [`{${makeUnitVec128(0.05).join(",")}}`],
+  );
+
+  // Capture finals_retrieval logs to assert strategy reporting.
+  const retrievalLogs: { course?: string; strategy?: string; count?: number }[] = [];
+  const originalConsoleInfo = console.info;
+  console.info = (...args: unknown[]) => {
+    if (args[0] === "finals_retrieval" && args[1] && typeof args[1] === "object") {
+      retrievalLogs.push(args[1] as { course?: string; strategy?: string; count?: number });
+    }
+    originalConsoleInfo(...args);
+  };
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // 14a. Lexical-only fallback (OU_LITELLM_API_KEY unset -> query_vector = null):
+    // - search_course_pages returns semantic_similarity = null for all rows.
+    // - retrieveEvidence sets meaning = 0, enforces lexical guard on rank 1, and logs strategy: "lexical".
+    delete globalRef.__pgNarrowAdapter.config.OU_LITELLM_API_KEY;
+    const lexRpcRows = (await executeRpc("search_course_pages", {
+      course_id: "semantic-gating",
+      keywords: '"elimination"',
+      query_vector: null,
+      doc_ids: ["doc-lex-guard"],
+      limit_count: 80,
+      allowed_purposes: ["teaching", "reference", "formula"],
+      extra_pages: [],
+      requested_page: null,
+      include_scoped_fallback: false,
+      respect_final_scope: true,
+    })).data as { document_id: string; page: number; score: number; semantic_similarity: number | null }[];
+    assert.equal(lexRpcRows.length, 1, "English FTS stem should match 'eliminating' for 'elimination' at rank 1");
+    assert.ok(lexRpcRows[0].score > 0.016, "rank 1 RRF score should be ~1/61");
+    assert.equal(lexRpcRows[0].semantic_similarity, null, "lexical-only RPC must return semantic_similarity = null");
+
+    retrievalLogs.length = 0;
+    const lexGuarded = await corpus.retrieveEvidence(
+      gatingCourse.scope,
+      "elimination",
+      undefined,
+      { purpose: "course-ask", documentIds: ["doc-lex-guard"], signal: new AbortController().signal },
+    );
+    assert.equal(lexGuarded.length, 0, "lexical-only run must keep meaning = 0 and enforce lexical guard on rank 1");
+    assert.equal(retrievalLogs.at(-1)?.strategy, "lexical", "lexical-only fallback must log strategy: 'lexical'");
+
+    retrievalLogs.length = 0;
+    const lexMatched = await corpus.retrieveEvidence(
+      pk.scope,
+      "What is the Matzke worked example calculated daily dose schedule?",
+      undefined,
+      { purpose: "course-ask", signal: new AbortController().signal },
+    );
+    assert.ok(lexMatched.length > 0);
+    assert.equal(retrievalLogs.at(-1)?.strategy, "lexical", "lexical-only hit must log strategy: 'lexical', not 'hybrid'");
+
+    // 14b. Pure-semantic RPC check: 15+ pure-semantic matches with keywords = '', limit = 80.
+    const pureSemRpc = (await executeRpc("search_course_pages", {
+      course_id: "semantic-gating",
+      keywords: "",
+      query_vector: queryVec128,
+      doc_ids: ["doc-a", "doc-b", "doc-low"],
+      limit_count: 80,
+      allowed_purposes: ["teaching", "reference", "formula"],
+      extra_pages: [],
+      requested_page: null,
+      include_scoped_fallback: false,
+      respect_final_scope: true,
+    })).data as { document_id: string; page: number; score: number; semantic_similarity: number | null }[];
+    assert.equal(pureSemRpc.length, 18, "pure-semantic RPC must return all 18 matching pages across ranks 1..18");
+    assert.equal(pureSemRpc[10].document_id, "doc-b", "rank 11 must be doc-b page 1");
+    assert.equal(pureSemRpc[14].document_id, "doc-b", "rank 15 must be doc-b page 5");
+    assert.ok(
+      Math.abs((pureSemRpc[10].semantic_similarity ?? 0) - 0.70) < 1e-4,
+      `rank 11 semantic_similarity should be ~0.70, got ${pureSemRpc[10].semantic_similarity}`,
+    );
+    assert.ok(
+      Math.abs((pureSemRpc[14].semantic_similarity ?? 0) - 0.66) < 1e-4,
+      `rank 15 semantic_similarity should be ~0.66, got ${pureSemRpc[14].semantic_similarity}`,
+    );
+
+    // Enable mock embeddings for retrieveEvidence semantic & hybrid checks.
+    globalRef.__pgNarrowAdapter.config.OU_LITELLM_API_KEY = "test-key";
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ data: [{ index: 0, embedding: queryVec128 }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+
+    // 14c. Pure-semantic paraphrase recall beyond rank 10:
+    // doc-a occupies ranks 1..10 (capped at 3 per doc by retrieveEvidence);
+    // doc-b occupies ranks 11..15 and must survive semantic gating to fill slots 4..6.
+    retrievalLogs.length = 0;
+    const paraphraseHits = await corpus.retrieveEvidence(
+      gatingCourse.scope,
+      "everyday phrasing about widening blood vessels",
+      undefined,
+      { purpose: "course-ask", signal: new AbortController().signal },
+    );
+    assert.equal(paraphraseHits.length, 6, "pure-semantic paraphrase query must fill all 6 slots using ranks 1..3 and 11..13");
+    assert.equal(
+      paraphraseHits.filter((e: { source: { documentId: string } }) => e.source.documentId === "doc-a").length,
+      3,
+      "perDocument cap keeps top 3 from doc-a",
+    );
+    assert.equal(
+      paraphraseHits.filter((e: { source: { documentId: string } }) => e.source.documentId === "doc-b").length,
+      3,
+      "relevant pure-semantic candidates at ranks 11..15 (doc-b) must survive gating",
+    );
+    assert.ok(
+      paraphraseHits.every((e: { source: { documentId: string } }) => e.source.documentId !== "doc-low"),
+      "low-similarity tail pages must not appear in paraphrase results",
+    );
+    assert.equal(retrievalLogs.at(-1)?.strategy, "hybrid", "semantic run with non-null semantic_similarity must log strategy: 'hybrid'");
+
+    // 14d. Low-similarity semantic candidates below cosine floor are rejected when lexical hits are absent.
+    retrievalLogs.length = 0;
+    const lowSimRejected = await corpus.retrieveEvidence(
+      gatingCourse.scope,
+      "everyday phrasing about widening blood vessels",
+      undefined,
+      { purpose: "course-ask", documentIds: ["doc-low"], signal: new AbortController().signal },
+    );
+    assert.equal(lowSimRejected.length, 0, "low-similarity semantic candidates below cosine floor must be rejected without lexical hits");
+    assert.equal(retrievalLogs.at(-1)?.strategy, "hybrid", "semantic search that returned non-null similarities logs strategy: 'hybrid'");
+
+    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0029.
+    const postWorkspace = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      "nitric oxide guanylyl cyclase",
+      undefined,
+      { alias: "Qwen3 VL Embedding 8B", values: queryVec128 },
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+    );
+    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0029 search_course_pages");
+  } finally {
+    console.info = originalConsoleInfo;
+    globalThis.fetch = originalFetch;
+    delete globalRef.__pgNarrowAdapter.config.OU_LITELLM_API_KEY;
+  }
+
   // Guard practiceQuestion exact-match shortcut against opts.documentIds.
   type ScopedEvidenceItem = { id: string; source: { documentId: string } };
   resetMetrics();
@@ -1531,7 +1830,7 @@ try {
   );
 
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, & 0028 bounded page_match checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });

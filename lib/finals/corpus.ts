@@ -51,11 +51,14 @@ const schema = z.object({
 });
 type Corpus = z.infer<typeof schema>;
 type PagePurpose = (typeof purposes)[number];
-type PageRow = { documentId: string; page: number; purpose: PagePurpose; text: string; score: number };
+type PageRow = { documentId: string; page: number; purpose: PagePurpose; text: string; score: number; semanticSimilarity: number | null };
 type WorkspacePageRow = PageRow & { course: string };
 type CandidatePage = PageRow & { terms: Set<string>; headLower: string };
 type PageKey = { documentId: string; page: number };
 type WorkspaceEvidenceResult = { source: Source; text: string; score: number };
+const SEMANTIC_SIMILARITY_BASELINE = 0.22;
+const SEMANTIC_MEANING_SCALE = 12;
+const MIN_SEMANTIC_MEANING = 2;
 let queryEmbeddingCooldownUntil = 0;
 
 function snapshotKey(course: string, revision: string) {
@@ -100,7 +103,20 @@ function normalizePageRow(raw: Record<string, unknown>): PageRow | null {
       : null;
   if (!documentId || !Number.isInteger(page) || page < 1 || !purpose || text === null) return null;
   const score = Number(raw.score ?? 0);
-  return { documentId, page, purpose, text, score: Number.isFinite(score) ? score : 0 };
+  const rawSemantic = raw.semantic_similarity ?? raw.semanticSimilarity;
+  const parsedSemantic = typeof rawSemantic === "number"
+    ? rawSemantic
+    : typeof rawSemantic === "string" && rawSemantic.trim() !== ""
+      ? Number(rawSemantic)
+      : NaN;
+  return {
+    documentId,
+    page,
+    purpose,
+    text,
+    score: Number.isFinite(score) ? score : 0,
+    semanticSimilarity: Number.isFinite(parsedSemantic) ? parsedSemantic : null,
+  };
 }
 
 function normalizePageRows(rows: unknown): PageRow[] {
@@ -1054,6 +1070,7 @@ export async function retrieveEvidence(
       : [...DEFAULT_SEARCH_PURPOSES];
   const wantsSemantic = purpose !== "materials" && !variant && words.length > 0;
   let candidateRows: PageRow[];
+  let ranSemantic = false;
   if (opts.survey && !words.length) {
     candidateRows = await surveyCandidatePages({
       course: scope.course,
@@ -1075,6 +1092,7 @@ export async function retrieveEvidence(
       ).then((r) => Array.from(r.vectors[0])).catch(() => undefined)
       : undefined;
     signal?.throwIfAborted();
+    ranSemantic = Boolean(queryVector?.length);
     const rawKeywords = [
       ...ftsTerms(query),
       ...extraFtsTerms,
@@ -1084,7 +1102,7 @@ export async function retrieveEvidence(
     candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords: searchKeywords,
-      vector: queryVector,
+      vector: ranSemantic ? queryVector : undefined,
       docIds: eligibleDocIds,
       limit: 80,
       allowedPurposes,
@@ -1098,7 +1116,7 @@ export async function retrieveEvidence(
   signal?.throwIfAborted();
   const totalCorpusPages = scope.data.documents.reduce((sum, doc) => sum + doc.pages, 0);
   const candidates = buildCandidates(candidateRows, totalCorpusPages);
-  const hasSemantic = wantsSemantic && candidates.pages.some((page) => page.score > 0);
+  const hasSemantic = ranSemantic && candidates.pages.some((page) => page.semanticSimilarity !== null);
   const weight = (term: string) => Math.log(1 + candidates.totalPages / (2 + candidates.termFrequency(term)));
   const objectiveTermList = objectiveTerms
     ? [...objectiveTerms].filter((term) => weight(term) > 1.55)
@@ -1129,10 +1147,12 @@ export async function retrieveEvidence(
     const objectiveMatches = objectiveTermList
       ? objectiveTermList.filter((term) => page.terms.has(term))
       : [];
-    const meaning = wantsSemantic ? page.score * 140 : 0;
+    const meaning = ranSemantic && page.semanticSimilarity !== null
+      ? Math.max(0, page.semanticSimilarity - SEMANTIC_SIMILARITY_BASELINE) * SEMANTIC_MEANING_SCALE
+      : 0;
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
-    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
-    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
+    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < MIN_SEMANTIC_MEANING) return [];
+    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < MIN_SEMANTIC_MEANING) return [];
     const questionAt = numberedQuestion && versionMatch ? page.text.search(numberedQuestion) : -1;
     // The Matzke worked example spans several nearly identical slides; prefer
     // its completed calculation when the student asks for the worked result.
