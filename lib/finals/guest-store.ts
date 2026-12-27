@@ -1,6 +1,7 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
 import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
+import type { DrillQuestionProgress } from "./drill-pool";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
@@ -980,16 +981,46 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
     }
   }
   const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);
+  const activeFlags = resolvedFlags(submitted, flagOverrides);
+  const drillProgress = new Map<string, DrillQuestionProgress>();
+  const chronologicalSubmitted = [...submitted].sort(
+    (a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id),
+  );
+  for (const attempt of chronologicalSubmitted) {
+    const gradedAttempt = graded.get(attempt);
+    for (let index = 0; index < attempt.questions.length; index++) {
+      const question = attempt.questions[index];
+      const answered = attempt.answers[question.id] !== undefined;
+      const correct = gradedAttempt
+        ? gradedAttempt.correctFor(index, question)
+        : gradeAnswer(question, attempt.answers[question.id]);
+      const prior = drillProgress.get(question.id);
+      drillProgress.set(question.id, {
+        answered: Boolean(prior?.answered || answered),
+        missed: !correct,
+        flagged: activeFlags.has(question.id),
+      });
+    }
+  }
+  for (const qid of activeFlags) {
+    const prior = drillProgress.get(qid);
+    if (prior) {
+      prior.flagged = true;
+    } else {
+      drillProgress.set(qid, { answered: false, missed: false, flagged: true });
+    }
+  }
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
     review: computeGuestReviewItemsWithCache(
       reconciled,
-      resolvedFlags(submitted, flagOverrides),
+      activeFlags,
       Date.now(),
       flagOverrides,
       graded,
       unsureIds,
     ),
+    drillProgress,
     coverage: computeObjectiveCoverage(objectives, submitted, {
       correctFor: (attempt, index, question) => {
         const gradedAttempt = graded.get(attempt);
@@ -1078,8 +1109,16 @@ export async function startGuestAttempt(course: string, version: string, questio
   await transact("readwrite", (store) => store.add(item));
   return summary(item);
 }
-export async function startGuestDrill(course: string, title: string, questions: Question[], drillType: "catalog" | "calculation" = "catalog"): Promise<AttemptSummary> {
-  return startGuestSession(course, null, "drill", title, questions, "study", undefined, undefined, drillType);
+export async function startGuestDrill(
+  course: string,
+  title: string,
+  questions: Question[],
+  drillType: "catalog" | "calculation" = "catalog",
+  options?: { mode?: "exam" | "study"; minutes?: number },
+): Promise<AttemptSummary> {
+  const mode = options?.mode ?? "study";
+  const minutes = options?.minutes;
+  return startGuestSession(course, null, "drill", title, questions, mode, minutes, undefined, drillType);
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
@@ -1253,8 +1292,9 @@ function applyReviewOutcome(
       || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
     current.missed = false;
     if (shouldAdvance) {
-      current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
-      current.streak = Math.min(current.streak + 1, 2);
+      const nextDays = current.streak <= 0 ? 3 : current.streak === 1 ? 7 : current.streak === 2 ? 14 : 30;
+      current.dueAt = submittedAt + nextDays * dayMs;
+      current.streak = Math.min(current.streak + 1, 4);
       current.dueFromFlag = false;
     } else if (current.dueAt === undefined && rowFlagged) {
       current.dueAt = submittedAt;
@@ -1815,6 +1855,37 @@ export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: s
     tx.oncomplete = () => { db.close(); resolve(acknowledged); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
+  });
+}
+export async function remapGuestTutorChats(attemptIdMap: Record<string, string>): Promise<string[]> {
+  const map = new Map(Object.entries(attemptIdMap).filter(([sourceId, targetId]) => sourceId && targetId && sourceId !== targetId));
+  if (!map.size) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(tutorStoreName, "readwrite");
+    const store = tx.objectStore(tutorStoreName);
+    const updated: string[] = [];
+    const request = store.getAll();
+    request.onsuccess = () => {
+      for (const chat of request.result as GuestTutorChat[]) {
+        let changed = false;
+        const messages = chat.messages.map((message) => {
+          const attemptId = message.explanation?.attemptId;
+          if (!attemptId) return message;
+          const mapped = map.get(attemptId);
+          if (!mapped || mapped === attemptId) return message;
+          changed = true;
+          return { ...message, explanation: { ...message.explanation!, attemptId: mapped } };
+        });
+        if (!changed) continue;
+        store.put({ ...chat, messages });
+        updated.push(chat.id);
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not update guest tutor chat links."));
+    tx.oncomplete = () => { db.close(); resolve(updated); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not update guest tutor chat links.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest tutor chat link update was interrupted.")); };
   });
 }
 export async function remapGuestReviewSources(attemptIdMap: Record<string, string>): Promise<string[]> {

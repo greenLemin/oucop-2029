@@ -98,7 +98,13 @@ const migration0014Sql = adaptForPglite(
 );
 const migration0028Sql = adaptForPglite(
   await readFile(
-    new URL("../supabase/migrations/202612180028_search_course_pages_semantic_similarity.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180028_bound_workspace_hybrid_page_match.sql", import.meta.url),
+    "utf8",
+  ),
+);
+const migration0029Sql = adaptForPglite(
+  await readFile(
+    new URL("../supabase/migrations/202612180029_search_course_pages_semantic_similarity.sql", import.meta.url),
     "utf8",
   ),
 );
@@ -1292,19 +1298,19 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
-  // 14. Migration 0028: expose semantic_similarity from search_course_pages and
+  // 14. Migration 0029: expose semantic_similarity from search_course_pages and
   // gate retrieveEvidence on real cosine similarity instead of RRF score * 140.
   await pg.exec("begin");
   try {
-    await pg.exec(migration0028Sql);
+    await pg.exec(migration0029Sql);
     await pg.exec("commit");
   } catch (error) {
     await pg.exec("rollback");
     throw error;
   }
-  await pg.exec(migration0028Sql);
+  await pg.exec(migration0029Sql);
 
-  // Re-verify service_role-only execution grants on search_course_pages after 0028.
+  // Re-verify service_role-only execution grants on search_course_pages after 0029.
   {
     const sig = "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean, boolean)";
     const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
@@ -1315,20 +1321,20 @@ try {
         has_function_privilege('public', $1, 'EXECUTE') as pub`,
       [sig],
     );
-    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0028`);
-    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0028`);
-    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0028`);
-    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0028`);
+    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0029`);
+    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0029`);
+    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0029`);
+    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0029`);
   }
 
-  // Verify 0028 preserves exact RRF score parity and populates semantic_similarity accurately.
+  // Verify 0029 preserves exact RRF score parity and populates semantic_similarity accurately.
   for (const tc of parityCases.filter((item) => item.rpc === "search_course_pages")) {
     const res = await executeRpc(tc.rpc, tc.args);
     const rows = res.data as Record<string, unknown>[];
     assert.deepEqual(
       normalizeParityRows(rows),
       baseline0010.get(tc.label),
-      `0028 parity mismatch for "${tc.label}"`,
+      `0029 parity mismatch for "${tc.label}"`,
     );
     if (tc.args.query_vector === null) {
       assert.ok(
@@ -1563,7 +1569,7 @@ try {
     assert.equal(lowSimRejected.length, 0, "low-similarity semantic candidates below cosine floor must be rejected without lexical hits");
     assert.equal(retrievalLogs.at(-1)?.strategy, "hybrid", "semantic search that returned non-null similarities logs strategy: 'hybrid'");
 
-    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0028.
+    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0029.
     const postWorkspace = await corpus.retrieveWorkspaceCourseEvidence(
       gatingCourse.scope,
       "nitric oxide guanylyl cyclase",
@@ -1573,7 +1579,7 @@ try {
       undefined,
       gatingCourse.revision,
     );
-    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0028 search_course_pages");
+    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0029 search_course_pages");
   } finally {
     console.info = originalConsoleInfo;
     globalThis.fetch = originalFetch;
@@ -1656,8 +1662,175 @@ try {
     "retrieveEvidence without opts.documentIds must preserve exact exam and key lookup",
   );
 
+  // 14. Migration 0028: gate workspace_hybrid_search page_match on non-empty
+  // doc_ids and bound page_match deterministically to clamped_limit.
+  await pg.exec("begin");
+  try {
+    await pg.exec(migration0028Sql);
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(migration0028Sql);
+
+  // Re-verify service_role-only execution grants on workspace_hybrid_search after 0028.
+  const wsSig = "public.workspace_hybrid_search(text[], text, extensions.halfvec, text[], int, text[], int)";
+  {
+    const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+      `select
+        has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+        has_function_privilege('anon', $1, 'EXECUTE') as anon,
+        has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+        has_function_privilege('public', $1, 'EXECUTE') as pub`,
+      [wsSig],
+    );
+    assert.equal(rows[0]?.svc, true, `${wsSig} must remain executable by service_role after 0028`);
+    assert.equal(rows[0]?.anon, false, `${wsSig} must remain revoked from anon after 0028`);
+    assert.equal(rows[0]?.auth, false, `${wsSig} must remain revoked from authenticated after 0028`);
+    assert.equal(rows[0]?.pub, false, `${wsSig} must remain revoked from public after 0028`);
+  }
+
+  // Seed a 50-document course where every document has page 3 without keyword
+  // overlap and 15 documents have keyword hits on page 1.
+  const boundDocIds = Array.from({ length: 50 }, (_, idx) => `bound-doc-${String(idx + 1).padStart(2, "0")}`);
+  const boundTeachingScope = Object.fromEntries(boundDocIds.map((id) => [id, true]));
+  await seedCourse(
+    "page-match-bound",
+    boundDocIds.map((id, idx) => ({
+      id,
+      title: `Bound Lecture ${idx + 1}`,
+      group: "renal",
+      kind: "slide",
+      pages: [
+        {
+          page: 1,
+          purpose: "teaching",
+          text: idx < 15
+            ? `Bound lecture ${idx + 1}: vancomycin trough monitoring and renal clearance.`
+            : `Bound lecture ${idx + 1}: general antimicrobial stewardship overview.`,
+        },
+        {
+          page: 2,
+          purpose: "teaching",
+          text: `Bound lecture ${idx + 1}: secondary clinical pharmacy review.`,
+        },
+        {
+          page: 3,
+          purpose: "teaching",
+          text: `Bound lecture ${idx + 1}: reference slide three with distinct appendix notes.`,
+        },
+      ],
+    })),
+    { teaching: boundTeachingScope, excludedObjectiveIds: [], topics: ["renal"] },
+  );
+
+  // Unscoped doc_ids = null with requested_page = 3 across 50 docs must return
+  // at most limit_count rows and zero score=0 page_match rows.
+  const unscopedRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: '"vancomycin"',
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.ok(unscopedRequested.length > 0 && unscopedRequested.length <= 10,
+    `doc_ids=null with requested_page must return at most 10 rows (got ${unscopedRequested.length})`);
+  assert.equal(unscopedRequested.filter((row) => row.score === 0).length, 0,
+    "doc_ids=null must not append zero-score page_match rows");
+
+  // Blank keywords + null query_vector + doc_ids = null + requested_page must
+  // hit the early return and produce 0 rows.
+  const unscopedBlankRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as unknown[];
+  assert.equal(unscopedBlankRequested.length, 0,
+    "blank keywords + null vector + doc_ids=null + requested_page must return 0 rows");
+
+  // Empty doc_ids array must also disable page_match cleanly.
+  const emptyDocIdsRequested = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: [],
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as unknown[];
+  assert.equal(emptyDocIdsRequested.length, 0,
+    "empty doc_ids array must disable page_match and return 0 rows");
+
+  // Non-null doc_ids larger than limit_count must cap page_match at clamped_limit
+  // with deterministic (course, document_id, page) ordering.
+  const boundedPageMatchOnly = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: boundDocIds,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.equal(boundedPageMatchOnly.length, 10,
+    "page_match with 50 doc_ids and limit_count=10 must cap at 10 rows");
+  assert.deepEqual(
+    boundedPageMatchOnly.map((row) => row.document_id),
+    boundDocIds.slice(0, 10),
+    "bounded page_match must order deterministically by course, document_id, page",
+  );
+  assert.ok(boundedPageMatchOnly.every((row) => row.course === "page-match-bound" && row.page === 3 && row.score === 0));
+
+  const boundedPageMatchWithKeywords = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["page-match-bound"],
+    keywords: '"vancomycin"',
+    query_vector: null,
+    doc_ids: boundDocIds,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 3,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  const rankedBoundHits = boundedPageMatchWithKeywords.filter((row) => row.score > 0);
+  const zeroScoreBoundHits = boundedPageMatchWithKeywords.filter((row) => row.score === 0);
+  assert.equal(rankedBoundHits.length, 10, "ranked_top must fill limit_count=10 positive hits");
+  assert.equal(zeroScoreBoundHits.length, 10, "page_match must cap zero-score rows at clamped_limit=10");
+  assert.deepEqual(
+    zeroScoreBoundHits.map((row) => row.document_id),
+    boundDocIds.slice(0, 10),
+    "zero-score page_match rows alongside ranked hits must preserve deterministic ordering",
+  );
+
+  // Scoped single-document calls must still return requested_page alongside ranked hits.
+  const scopedSingleDoc = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["requested-page-regression"],
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["requested-doc"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 12,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.equal(scopedSingleDoc.filter((row) => row.score > 0).length, 5,
+    "scoped single-document call must preserve ranked top hits after 0028");
+  assert.ok(
+    scopedSingleDoc.some((row) => row.course === "requested-page-regression" && row.document_id === "requested-doc" && row.page === 12),
+    "scoped single-document call must still include requested_page after 0028",
+  );
+  assert.equal(
+    new Set(scopedSingleDoc.map((row) => `${row.course}:${row.document_id}:${row.page}`)).size,
+    scopedSingleDoc.length,
+    "scoped single-document call must dedupe ranked and requested rows after 0028",
+  );
+
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, and 0028 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });

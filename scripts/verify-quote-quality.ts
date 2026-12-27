@@ -16,7 +16,10 @@ const mockGlobal = globalThis as Record<string, unknown> & {
 mockGlobal.__mockCorrections = [];
 
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
+const { isFinalsError } = await import("../lib/finals/db");
+const { jsonOutput } = await import("../lib/chat/context");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
+const { normalizeQuizChoiceKey, quizOutput } = await import("../lib/chat/runs");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
 assert.equal(quoteQualityIssue(normalizedQuote("causing cytokine storm | followed by T-cell depletion")), undefined);
@@ -53,6 +56,71 @@ assert.equal(quoteMatchesSource(compactedWrapped, "give as a 1-hour infusion"), 
 assert.equal(quoteMatchesSource(compactedWrapped, "vancomycin-mechanism-ofaction"), true);
 assert.equal(quoteMatchesSource(compactedWrapped, "vitamin-K-dependent factors"), true);
 
+// Per-boundary numeric ranges and suspended hyphens (raw and compacted)
+const numericRangeRaw = "Most patients (>90%) with Ctrough of 15-\n20mg/L will have AUC >400mg*hr/L.";
+const numericRangeCompacted = excerpt(numericRangeRaw, []);
+assert.equal(quoteMatchesSource(numericRangeRaw, "Ctrough of 1520mg/L"), false);
+assert.equal(quoteMatchesSource(numericRangeRaw, "Ctrough of 15-20mg/L"), true);
+assert.equal(quoteMatchesSource(numericRangeCompacted, "Ctrough of 1520mg/L"), false);
+assert.equal(quoteMatchesSource(numericRangeCompacted, "Ctrough of 15-20mg/L"), true);
+assert.equal(quoteMatchesSource(rawWrapped, "give as a 1hour infusion"), false);
+assert.equal(quoteMatchesSource(compactedWrapped, "give as a 1hour infusion"), false);
+
+const suspendedHyphenRaw = "Evaluate middle- to late-stage disease\nand both short- and long- acting varieties.";
+const suspendedHyphenCompacted = excerpt(suspendedHyphenRaw, []);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "middleto late-stage"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "middle- to late-stage"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "middleto late-stage"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "middle- to late-stage"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "shortand long-acting"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenRaw, "short- and long-acting"), true);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "shortand long-acting"), false);
+assert.equal(quoteMatchesSource(suspendedHyphenCompacted, "short- and long-acting"), true);
+
+// Mixed soft word wraps and compound hyphens (raw and compacted)
+const beersCriteriaRaw =
+  "Searches targeted controlled clinical trials, obser-\nvational studies, and systematic reviews and meta-\nanalyses, with filters for human participants.";
+const beersCriteriaCompacted = excerpt(beersCriteriaRaw, []);
+assert.equal(
+  quoteMatchesSource(
+    beersCriteriaRaw,
+    "controlled clinical trials, observational studies, and systematic reviews and meta-analyses",
+  ),
+  true,
+);
+assert.equal(
+  quoteMatchesSource(
+    beersCriteriaCompacted,
+    "controlled clinical trials, observational studies, and systematic reviews and meta-analyses",
+  ),
+  true,
+);
+
+const beersAlternativesRaw =
+  "Rather than using a benzodiazepine or a non-\nbenzodiazepine benzodiazepine receptor agonist hypnotic\n(i.e., “Z- drugs”) or a sedating agent with anticholinergic prop-\nerties (e.g., first- generation antihistamines).";
+const beersAlternativesCompacted = excerpt(beersAlternativesRaw, []);
+assert.equal(
+  quoteMatchesSource(
+    beersAlternativesRaw,
+    'non-benzodiazepine benzodiazepine receptor agonist hypnotic (i.e., "Z-drugs") or a sedating agent with anticholinergic properties (e.g., first-generation antihistamines)',
+  ),
+  true,
+);
+assert.equal(
+  quoteMatchesSource(
+    beersAlternativesCompacted,
+    'non-benzodiazepine benzodiazepine receptor agonist hypnotic (i.e., "Z-drugs") or a sedating agent with anticholinergic properties (e.g., first-generation antihistamines)',
+  ),
+  true,
+);
+
+// Regex metacharacters and pre-existing sentinel characters in inputs
+const metacharRaw = "Target [15-\n20mg/L] (AUC >400mg*hr/L) + $1.00? obser-\nvational^2.";
+assert.equal(quoteMatchesSource(metacharRaw, "Target [15-20mg/L] (AUC >400mg*hr/L) + $1.00? observational^2."), true);
+assert.equal(quoteMatchesSource(metacharRaw, "Target [1520mg/L] (AUC >400mg*hr/L) + $1.00? observational^2."), false);
+assert.equal(quoteMatchesSource("obser-\nvational\uE000 meta-\nanalyses", "observational meta-analyses"), true);
+assert.equal(quoteMatchesSource("obser-\nvational meta-\nanalyses", "observational\uE000 meta-analyses"), true);
+
 // Case sensitivity
 assert.equal(quoteMatchesSource(pipeSource, "vancomycin inhibits cell wall synthesis"), false);
 assert.equal(quoteMatchesSource(pipeSource, "vancomycin inhibits cell wall synthesis", { caseInsensitive: true }), true);
@@ -72,6 +140,11 @@ const tutorEvidence = new Map([
     text: overlappingPassages("Dose | 10 µL | Give as a 1-\nhour infusion of ½-strength solution.")[0],
     source: { documentId: "doc-1", page: 1, label: "Lecture 1 · p. 1" },
   }],
+  ["S2", {
+    id: "S2",
+    text: "Monitor renal function before repeating the dose.",
+    source: { documentId: "doc-1", page: 2, label: "Lecture 1 · p. 2" },
+  }],
 ]);
 const validated = validateTutorCitations(
   [{ id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" }],
@@ -79,6 +152,23 @@ const validated = validateTutorCitations(
   tutorEvidence,
 );
 assert.equal(validated.length, 1);
+const validatedGrouped = validateTutorCitations(
+  [
+    { id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" },
+    { id: "S2", quote: "Monitor renal function before repeating the dose." },
+  ],
+  "Use a 1-hour infusion and monitor renal function [S1, S2].",
+  tutorEvidence,
+);
+assert.deepEqual(validatedGrouped.map(({ id }) => id), ["S1", "S2"]);
+assert.throws(
+  () => validateTutorCitations(
+    [{ id: "S1", quote: "10 μL Give as a 1-hour infusion of 1⁄2-strength" }],
+    "Use a 1-hour infusion [S1, S99].",
+    tutorEvidence,
+  ),
+  { serviceCode: "uncited_reference" },
+);
 assert.throws(
   () => validateTutorCitations(
     [{ id: "S1", quote: "Give as a 2-hour infusion of full-strength" }],
@@ -101,21 +191,34 @@ const quizQuestions = [{
   answer: 0,
   rationale: "Give as a 1-hour infusion.",
 }];
+let capturedVerifierPayload: {
+  questions: { index: number; prompt: string; choices: string[]; rationale?: string; answer?: number }[];
+  evidence: { id: string; text: string }[];
+} | undefined;
 const verifiedQuiz = await verifyQuiz(
   quizQuestions,
   quizEvidence,
-  async () => JSON.stringify({
-    checks: [{
-      index: 0,
-      answer: 0,
-      unambiguous: true,
-      source: "S1",
-      quote: "vancomycin administer as a 1-hour infusion",
-    }],
-  }),
+  async (messages) => {
+    capturedVerifierPayload = JSON.parse(String(messages[1]?.content ?? "{}"));
+    return JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: "vancomycin administer as a 1-hour infusion",
+      }],
+    });
+  },
 );
 assert.equal(verifiedQuiz.length, 1);
 assert.equal(verifiedQuiz[0].source?.id, "S1");
+assert.equal(capturedVerifierPayload?.questions[0]?.rationale, quizQuestions[0].rationale);
+assert.equal(capturedVerifierPayload?.questions[0]?.answer, undefined);
+
+const isFinalsStatus = (status: number) => (error: unknown) =>
+  isFinalsError(error) && error.status === status;
 
 await assert.rejects(
   verifyQuiz(
@@ -126,13 +229,241 @@ await assert.rejects(
         index: 0,
         answer: 0,
         unambiguous: true,
+        rationaleAligned: true,
         source: "S1",
         quote: "vancomycin administer as a 4-hour infusion",
       }],
     }),
   ),
-  (error: unknown) => error instanceof Error && "status" in error && (error as { status: number }).status === 422,
+  isFinalsStatus(422),
 );
+
+// jsonOutput strips <think> blocks case-insensitively and throws FinalsError on malformed JSON
+assert.deepEqual(
+  jsonOutput('<think>\nreasoning step\n</think>\n```json\n{"ok":true}\n```'),
+  { ok: true },
+);
+assert.deepEqual(
+  jsonOutput('<THINK>draft</THINK>{"count":2}'),
+  { count: 2 },
+);
+assert.throws(
+  () => jsonOutput("<think>oops</think>not valid json", "Custom JSON failure", 503),
+  (error: unknown) =>
+    isFinalsError(error) &&
+    error.status === 503 &&
+    error.message === "Custom JSON failure",
+);
+assert.throws(
+  () => jsonOutput("{broken"),
+  isFinalsStatus(502),
+);
+
+// verifyQuiz accepts <think>-prefixed JSON and converts malformed verifier output into FinalsError 422
+const thinkVerified = await verifyQuiz(
+  quizQuestions,
+  quizEvidence,
+  async () =>
+    '<think>checking evidence</think>\n```json\n' +
+    JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: "vancomycin administer as a 1-hour infusion",
+      }],
+    }) +
+    "\n```",
+);
+assert.equal(thinkVerified.length, 1);
+
+await assert.rejects(
+  verifyQuiz(quizQuestions, quizEvidence, async () => "<think>broken</think>not-json"),
+  isFinalsStatus(422),
+);
+
+// verifyQuiz rejects contradictory rationales
+await assert.rejects(
+  verifyQuiz(
+    quizQuestions,
+    quizEvidence,
+    async () => JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: false,
+        source: "S1",
+        quote: "vancomycin administer as a 1-hour infusion",
+      }],
+    }),
+  ),
+  isFinalsStatus(422),
+);
+
+// verifyQuiz rejects fabricated [S99] citations (single, grouped, and ungrounded) while accepting known IDs
+const validCitedQuiz = await verifyQuiz(
+  [{ ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S1]." }],
+  quizEvidence,
+  async () => JSON.stringify({
+    checks: [{
+      index: 0,
+      answer: 0,
+      unambiguous: true,
+      rationaleAligned: true,
+      source: "S1",
+      quote: "vancomycin administer as a 1-hour infusion",
+    }],
+  }),
+);
+assert.equal(validCitedQuiz.length, 1);
+
+for (const badRationale of [
+  "Give as a 1-hour infusion [S99].",
+  "Give as a 1-hour infusion [S1, S99].",
+  "Give as a 1-hour infusion [s99].",
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      [{ ...quizQuestions[0], rationale: badRationale }],
+      quizEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: "vancomycin administer as a 1-hour infusion",
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Ungrounded quizzes skip quote checks but still reject fabricated [S#] citations in rationale
+const ungroundedVerified = await verifyQuiz(
+  quizQuestions,
+  [],
+  async () => JSON.stringify({
+    checks: [{
+      index: 0,
+      answer: 0,
+      unambiguous: true,
+      rationaleAligned: true,
+      source: "",
+      quote: "",
+    }],
+  }),
+);
+assert.equal(ungroundedVerified.length, 1);
+assert.equal(ungroundedVerified[0].source, undefined);
+
+await assert.rejects(
+  verifyQuiz(
+    [{ ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S99]." }],
+    [],
+    async () => JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "",
+        quote: "",
+      }],
+    }),
+  ),
+  isFinalsStatus(422),
+);
+
+// verifyQuiz rejects 20-hyphen divider quotes and pipe-separator quotes via quoteQualityIssue
+const dividerEvidence = [{
+  id: "S1",
+  href: "/finals/pharmacokinetics",
+  label: "PK · p. 5",
+  text: "Header -------------------- Vancomycin | Administer as a 1-hour infusion to reduce reactions.",
+}];
+await assert.rejects(
+  verifyQuiz(
+    quizQuestions,
+    dividerEvidence,
+    async () => JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: "--------------------",
+      }],
+    }),
+  ),
+  isFinalsStatus(422),
+);
+await assert.rejects(
+  verifyQuiz(
+    quizQuestions,
+    dividerEvidence,
+    async () => JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: "Vancomycin | Administer as a 1-hour infusion",
+      }],
+    }),
+  ),
+  isFinalsStatus(422),
+);
+
+// Choice deduplication rejects punctuation/whitespace-only duplicates while preserving semantic symbols & display strings
+assert.equal(normalizeQuizChoiceKey("  Over   1 hour. "), "over 1 hour");
+assert.equal(normalizeQuizChoiceKey("50%"), "50%");
+assert.equal(normalizeQuizChoiceKey("50"), "50");
+assert.equal(normalizeQuizChoiceKey("?"), "?");
+assert.equal(normalizeQuizChoiceKey("!"), "!");
+
+const duplicateChoicesCases = [
+  ["Over 1 hour", "Over 1 hour."],
+  ["Over  1 hour", "Over 1 hour!"],
+  ["Over 1 hour;", "over 1 hour?"],
+  ["50%", "50%."],
+];
+for (const choices of duplicateChoicesCases) {
+  const parsed = quizOutput.safeParse({
+    title: "PK Check",
+    questions: [{
+      prompt: "How should vancomycin be infused?",
+      choices,
+      answer: 0,
+      rationale: "Give as a 1-hour infusion.",
+    }],
+  });
+  assert.equal(parsed.success, false, `Expected duplicate choices to fail: ${JSON.stringify(choices)}`);
+}
+
+const distinctChoicesParsed = quizOutput.safeParse({
+  title: "PK Check",
+  questions: [{
+    prompt: "Which value represents the fraction?",
+    choices: ["50%", "50", "Over 1 hour.", "?", "!"],
+    answer: 0,
+    rationale: "50% is expressed as a percentage.",
+  }],
+});
+assert.equal(distinctChoicesParsed.success, true);
+if (distinctChoicesParsed.success) {
+  assert.deepEqual(
+    distinctChoicesParsed.data.questions[0].choices,
+    ["50%", "50", "Over 1 hour.", "?", "!"],
+  );
+}
 
 // Allowlisted 4-digit pharmacy dosages, plural decades, and uppercase course codes
 assert.equal(quoteQualityIssue("Acetaminophen 1000mg every 8 hours may be used."), undefined);

@@ -18,11 +18,15 @@ export async function POST(request: Request) {
     if (batch.version !== 1 || (batch.records === undefined && batch.chats === undefined) ||
       Object.keys(batch).some((key) => !["version", "records", "chats"].includes(key)))
       throw new FinalsError("This guest import is invalid.");
-    const records = batch.records === undefined ? { acknowledgedIds: [] as string[] }
+    const records = batch.records === undefined ? { acknowledgedIds: [] as string[], attemptIdMap: {} as Record<string, string> }
       : await importGuestRecords(user.userId, { version: batch.version, records: batch.records });
     const chats = batch.chats === undefined ? { acknowledgedIds: [] as string[] }
       : await importGuestTutorChats(user.userId, batch.chats);
-    return json({ acknowledgedIds: records.acknowledgedIds, acknowledgedChatIds: chats.acknowledgedIds });
+    return json({
+      acknowledgedIds: records.acknowledgedIds,
+      attemptIdMap: records.attemptIdMap,
+      acknowledgedChatIds: chats.acknowledgedIds,
+    });
   } catch (error) {
     return errorResponse(error);
   }

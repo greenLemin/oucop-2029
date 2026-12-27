@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { courseLink } from "@/lib/finals/links";
+import type { DrillPoolItem } from "@/lib/finals/drill-pool";
+import { courseApi, courseLink } from "@/lib/finals/links";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import type { VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat } from "@/lib/finals/types";
-import { attemptLink } from "./client";
+import { attemptLink, readData } from "./client";
 import { Notice, PracticeChoices } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
-import { QuickDrillsPanel } from "./QuickDrillsPanel";
+import { QuickDrillsPanel, type QuickDrillLaunchConfig } from "./QuickDrillsPanel";
 import { useStartAttempt } from "./useStartAttempt";
 
 export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, capabilities, format }: {
@@ -27,10 +28,55 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
-  const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  const [initialObjectiveId, setInitialObjectiveId] = useState<string | undefined>(undefined);
+  const [drillItems, setDrillItems] = useState<DrillPoolItem[] | undefined>(undefined);
+  const [drillPoolLoading, setDrillPoolLoading] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const id = new URLSearchParams(window.location.search).get("objective");
+      if (id && objectives.some((o) => o.id === id)) setInitialObjectiveId(id);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [objectives]);
+  useEffect(() => {
+    if (tool !== "drills" || !hasCatalogDrills || drillItems !== undefined) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setDrillPoolLoading(true);
+      void fetch(courseApi(course) + "?view=drill-pool", { cache: "no-store" })
+        .then(readData<{ items: DrillPoolItem[] }>)
+        .then((data) => {
+          if (active) setDrillItems(data.items);
+        })
+        .catch(() => {
+          // Allow launching drills even if live counts are temporarily unavailable.
+        })
+        .finally(() => {
+          if (active) setDrillPoolLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [course, drillItems, hasCatalogDrills, tool]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { start, busy, error } = useStartAttempt(course);
+
+  function startQuickDrill(config: QuickDrillLaunchConfig) {
+    void start({
+      mode: config.mode,
+      pool: config.pool,
+      count: config.count,
+      ...(config.objectiveId
+        ? { focus: config.objectiveId }
+        : config.topics.length > 0
+          ? { topics: config.topics }
+          : { focus: "mixed" }),
+      ...(config.mode === "exam" && config.minutes ? { minutes: config.minutes } : {}),
+    });
+  }
 
   useEffect(() => {
     const restore = () => {
@@ -54,8 +100,16 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 
   return <div className="workspace">
     <PracticeChoices selected={tool} onSelect={selectTool} hasPremade={hasPreset} hasDrills={hasDrills} />
-    {activityUnavailable && <Notice error>Couldn’t check for unfinished or timed practice.{" "}
-      <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a></Notice>}
+    {activityUnavailable && (
+      <Notice error>
+        <span className="notice-layout">
+          <span>Couldn’t check for unfinished or timed practice.</span>
+          <span className="notice-actions">
+            <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a>
+          </span>
+        </span>
+      </Notice>
+    )}
     {expired && <div className="resume">
       <div><strong>Time ended</strong><p>{expired.title}</p></div>
       <a className="button secondary" href={attemptLink(course, expired.id, { review: true })}>View results</a>
@@ -86,12 +140,14 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
         calculationTopics={calculationTopics}
-        focus={focus}
-        onFocusChange={setFocus}
+        drillItems={drillItems}
+        drillPoolLoading={drillPoolLoading}
+        initialObjectiveId={initialObjectiveId}
+        onClearInitialObjective={() => setInitialObjectiveId(undefined)}
         calculationFocus={calculationFocus}
         onCalculationFocusChange={setCalculationFocus}
         busy={busy}
-        onStartQuickDrill={() => void start({ mode: "study", focus })}
+        onStartQuickDrill={startQuickDrill}
         onStartCalculationDrill={() => void start({ mode: "study", calculationFocus })}
       />
     )}

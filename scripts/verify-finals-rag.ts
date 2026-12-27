@@ -79,6 +79,124 @@ const noisy = { ...grounded, blocks: [{ ...grounded.blocks[0], citations: [...gr
   id: unrelated.id, quote: unrelated.text,
 }] }] };
 assert.deepEqual(parseTutorReply(JSON.stringify(noisy), [...evidence, unrelated], "ask").blocks?.[0].citations.map(({ id }) => id), ["S1"]);
+const secondEvidence = {
+  id: "S2",
+  text: "Clearance relates dose to AUC in linear pharmacokinetics.",
+  source: { documentId: "l3-slides", page: 8, label: "Lecture 3 · p. 8" },
+};
+assert.throws(
+  () => parseTutorReply(JSON.stringify({
+    status: "grounded",
+    blocks: [{ text: "AUC is the zeroth moment [S1, S99].", citations: [{ id: "S1", quote: "AUC is the zeroth moment." }] }],
+  }), evidence, "ask"),
+  { serviceCode: "uncited_reference" },
+);
+assert.throws(
+  () => parseTutorReply(JSON.stringify({
+    status: "grounded",
+    blocks: [{
+      text: "[S1, S2]",
+      citations: [
+        { id: "S1", quote: "AUC is the zeroth moment." },
+        { id: "S2", quote: secondEvidence.text },
+      ],
+    }],
+  }), [...evidence, secondEvidence], "ask"),
+  { serviceCode: "empty_claim" },
+);
+const groupedBlockReply = parseTutorReply(JSON.stringify({
+  status: "grounded",
+  blocks: [{
+    text: "AUC is the zeroth moment and clearance relates dose to AUC [S1, S2].",
+    citations: [
+      { id: "S1", quote: "AUC is the zeroth moment." },
+      { id: "S2", quote: secondEvidence.text },
+    ],
+  }],
+}), [...evidence, secondEvidence], "ask");
+assert.equal(groupedBlockReply.blocks?.[0].text, "AUC is the zeroth moment and clearance relates dose to AUC.");
+assert.doesNotMatch(groupedBlockReply.blocks?.[0].text ?? "", /\[S\d+/i);
+
+const caseReply = parseTutorReply(JSON.stringify({
+  status: "grounded",
+  blocks: [{ text: "AUC is the zeroth moment [S1].", citations: [{ id: "S1", quote: "AUC is the zeroth moment." }] }],
+  items: [
+    {
+      prompt: "What is AUC [S1, S3]?",
+      reveal: "AUC is the zeroth moment [S3, S1].",
+      citations: [
+        { id: "S1", quote: "AUC is the zeroth moment." },
+        { id: "S3", quote: unrelated.text },
+      ],
+    },
+    {
+      prompt: "How does clearance relate to AUC [S2]?",
+      reveal: "Clearance relates dose to AUC [S2, S3].",
+      citations: [
+        { id: "S2", quote: secondEvidence.text },
+        { id: "S3", quote: unrelated.text },
+      ],
+    },
+  ],
+}), [...evidence, secondEvidence, { ...unrelated, id: "S3" }], "case");
+assert.equal(caseReply.items?.[0].prompt, "What is AUC [S1]?");
+assert.equal(caseReply.items?.[0].reveal, "AUC is the zeroth moment [S1].");
+assert.deepEqual(caseReply.items?.[0].citations?.map(({ id }) => id), ["S1"]);
+assert.equal(caseReply.items?.[1].prompt, "How does clearance relate to AUC [S2]?");
+assert.equal(caseReply.items?.[1].reveal, "Clearance relates dose to AUC [S2].");
+assert.deepEqual(caseReply.citations?.map(({ id }) => id), ["S1", "S2"]);
+assert.deepEqual(caseReply.sources?.map(({ page }) => page), [7, 8]);
+
+const flashcardReply = parseTutorReply(JSON.stringify({
+  status: "grounded",
+  blocks: [{ text: "AUC is the zeroth moment [S1].", citations: [{ id: "S1", quote: "AUC is the zeroth moment." }] }],
+  items: [
+    {
+      prompt: "Define AUC [S3]?",
+      reveal: "AUC is the zeroth moment [S1].",
+      citations: [
+        { id: "S1", quote: "AUC is the zeroth moment." },
+        { id: "S3", quote: unrelated.text },
+      ],
+    },
+    {
+      prompt: "What links dose and AUC?",
+      reveal: "Clearance relates dose to AUC [S2].",
+      citations: [{ id: "S2", quote: secondEvidence.text }],
+    },
+    {
+      prompt: "What moment is AUC?",
+      reveal: "AUC is the zeroth moment [S1].",
+      citations: [{ id: "S1", quote: "AUC is the zeroth moment." }],
+    },
+  ],
+}), [...evidence, secondEvidence, { ...unrelated, id: "S3" }], "flashcards");
+assert.equal(flashcardReply.items?.[0].prompt, "Define AUC?");
+assert.deepEqual(flashcardReply.citations?.map(({ id }) => id), ["S1", "S2"]);
+assert.deepEqual(flashcardReply.sources?.map(({ page }) => page), [7, 8]);
+
+assert.throws(
+  () => parseTutorReply(JSON.stringify({
+    status: "grounded",
+    blocks: [{ text: "AUC is the zeroth moment [S1].", citations: [{ id: "S1", quote: "AUC is the zeroth moment." }] }],
+    items: [
+      {
+        prompt: "[S2]",
+        reveal: "AUC is the zeroth moment [S1].",
+        citations: [
+          { id: "S1", quote: "AUC is the zeroth moment." },
+          { id: "S2", quote: unrelated.text },
+        ],
+      },
+      {
+        prompt: "What is AUC?",
+        reveal: "AUC is the zeroth moment [S1].",
+        citations: [{ id: "S1", quote: "AUC is the zeroth moment." }],
+      },
+    ],
+  }), [...evidence, unrelated], "case"),
+  { serviceCode: "empty_claim" },
+);
 assert.throws(() => parseTutorReply("An unstructured reply [S1]", evidence, "ask"));
 assert.throws(() => parseTutorReply(JSON.stringify({ ...grounded, blocks: [{ text: "Wrong source", citations: [{ id: "S9", quote: "AUC is the zeroth moment." }] }] }), evidence, "ask"));
 assert.throws(() => parseTutorReply(JSON.stringify({ ...grounded, items: Array(3).fill({ prompt: "Prompt", reveal: "Answer" }) }), evidence, "flashcards"));
