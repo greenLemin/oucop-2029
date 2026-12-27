@@ -67,7 +67,21 @@ sqlite.exec(`
     thread_skill_ids TEXT NOT NULL DEFAULT '[]',
     revision INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%:account:%' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%:guest:%' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%:account:%'
+          THEN substr(owner_id, instr(owner_id, ':account:') + 9)
+        ELSE owner_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_messages (
     id TEXT PRIMARY KEY NOT NULL,
@@ -109,7 +123,21 @@ sqlite.exec(`
     object_key TEXT NOT NULL,
     status TEXT NOT NULL,
     extracted_text TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%:account:%' THEN 'tutor-account'
+        WHEN user_id LIKE 'tutor:%:guest:%' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%:account:%'
+          THEN substr(user_id, instr(user_id, ':account:') + 9)
+        ELSE user_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_upload_sessions (
     attachment_id TEXT PRIMARY KEY NOT NULL,
@@ -1436,6 +1464,51 @@ for (const [idx, err] of missingErrors.entries()) {
         .get(rejectedOkId)?.n,
       0,
       "successful abort in cleanupRejectedCompletion deletes upload session immediately",
+    );
+    assert.equal(warnings.length, 0);
+
+    // 11e. cleanupRejectedCompletion deletes upload session immediately when R2 abort returns NoSuchUpload
+    warnings.length = 0;
+    resetBucketState();
+    const rejectedMissingId = "att-rejected-abort-nosuchupload";
+    const rejectedMissingKey = `guest-chat/g/${rejectedMissingId}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'over3.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(rejectedMissingId, guestThread, guestOwner, rejectedMissingKey, rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+      )
+      .run(rejectedMissingId, "up-rejected-abort-nosuchupload", rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_parts (attachment_id, part_number, etag) VALUES (?, 1, 'etag-1')",
+      )
+      .run(rejectedMissingId);
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(
+        new Error("The specified multipart upload does not exist."),
+        { name: "NoSuchUpload" },
+      ),
+    };
+
+    await expectStatus(
+      () => completeMultipart(guestThread, guestOwner, rejectedMissingId, "guest"),
+      429,
+    );
+    assert.equal(attachmentExists(rejectedMissingId), false);
+    assert.deepEqual(bucketState.aborted, [
+      { key: rejectedMissingKey, uploadId: "up-rejected-abort-nosuchupload" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(rejectedMissingId)?.n,
+      0,
+      "NoSuchUpload abort in cleanupRejectedCompletion deletes upload session immediately without reopening",
     );
     assert.equal(warnings.length, 0);
   } finally {
