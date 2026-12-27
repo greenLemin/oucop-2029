@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
+import {
+  runWithSubrequestBudget,
+  SUBREQUEST_TARGET,
+  subrequestCount,
+  trackSubrequest,
+} from "../lib/subrequest-budget";
 
 type AbortBehavior =
   | { kind: "ok" }
@@ -67,7 +73,21 @@ sqlite.exec(`
     thread_skill_ids TEXT NOT NULL DEFAULT '[]',
     revision INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
+        ELSE owner_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_messages (
     id TEXT PRIMARY KEY NOT NULL,
@@ -109,7 +129,21 @@ sqlite.exec(`
     object_key TEXT NOT NULL,
     status TEXT NOT NULL,
     extracted_text TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(user_id, instr(substr(user_id, 7), ':') + 15)
+        ELSE user_id
+      END
+    ) STORED NOT NULL
   );
   CREATE TABLE chat_upload_sessions (
     attachment_id TEXT PRIMARY KEY NOT NULL,
@@ -160,6 +194,29 @@ sqlite.exec(`
     id TEXT PRIMARY KEY NOT NULL,
     thread_id TEXT NOT NULL
   );
+  CREATE TABLE chat_skills (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    slug TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    quota_tier TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
+        ELSE 'private-chat'
+      END
+    ) STORED NOT NULL,
+    quota_account TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
+        ELSE owner_id
+      END
+    ) STORED NOT NULL
+  );
 `);
 
 class SqliteStatement {
@@ -192,15 +249,18 @@ class SqliteStatement {
     };
   }
 
-  async all<T = Record<string, unknown>>() {
+  async all<T = Record<string, unknown>>(metered = true) {
+    if (metered) trackSubrequest();
     return this.execute<T>();
   }
 
-  async run<T = Record<string, unknown>>() {
+  async run<T = Record<string, unknown>>(metered = true) {
+    if (metered) trackSubrequest();
     return this.execute<T>();
   }
 
   async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+    trackSubrequest();
     const row = this.execute<T>().results[0];
     return column
       ? ((row as Record<string, T>)?.[column] ?? null)
@@ -211,6 +271,7 @@ class SqliteStatement {
 const mockStudy = {
   prepare: (sql: string) => new SqliteStatement(sql),
   batch: async <T = Record<string, unknown>>(items: SqliteStatement[]) => {
+    trackSubrequest();
     if (bucketState.failNextDbBatch) {
       const err = bucketState.failNextDbBatch;
       bucketState.failNextDbBatch = null;
@@ -225,7 +286,7 @@ const mockStudy = {
               meta: { changes: 0 },
               success: true,
             })
-          : item.all<T>(),
+          : item.all<T>(false),
       ),
     );
   },
@@ -385,10 +446,14 @@ registerHooks({
   },
 });
 
-const { deleteThread } = await import("@/lib/chat/store");
-const { deleteAttachment, readAttachment, uploadAttachment } = await import(
-  "@/lib/chat/files"
-);
+const { createThread, deleteThread, purgeExpiredGuestChats } = await import("@/lib/chat/store");
+const {
+  deleteAttachment,
+  purgeExpiredUploads,
+  readAttachment,
+  reserveAttachmentSlot,
+  uploadAttachment,
+} = await import("@/lib/chat/files");
 const { abortMultipartUploadIfExists, completeMultipart, UPLOAD_LEASE_MS } = await import(
   "@/lib/chat/multipart"
 );
@@ -1441,6 +1506,162 @@ for (const [idx, err] of missingErrors.entries()) {
   } finally {
     console.warn = origWarn;
   }
+}
+
+// 12. Batched R2 deletes in purgeExpiredUploads & budgeted inline early exit
+{
+  const now = Date.now();
+  const staleUploadAt = now - UPLOAD_LEASE_MS - 60_000;
+  const expiredThreadAt = now - 8 * 24 * 60 * 60 * 1000;
+
+  // 12a. purgeExpiredUploads batches attachment + vector shard keys into one R2 delete call per stale upload
+  resetBucketState();
+  const batchOwner = "tutor:pda:guest:batch-r2";
+  const batchThread = "thread-batch-r2";
+  sqlite
+    .prepare("INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Batch R2', ?, ?)")
+    .run(batchThread, batchOwner, now, now);
+
+  // One direct stale upload (state === null) with 3 vector shards
+  const directId = "att-stale-direct-batch";
+  const directKey = `guest-chat/batch/${directId}`;
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'd.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+    )
+    .run(directId, batchThread, batchOwner, directKey, staleUploadAt);
+  bucketState.existingKeys.add(directKey);
+  for (let i = 0; i < 3; i++) {
+    const sk = `${directKey}/vectors/qwen/${i}`;
+    sqlite
+      .prepare("INSERT INTO chat_vector_shards (id, attachment_id, object_key) VALUES (?, ?, ?)")
+      .run(`sh-d-${i}`, directId, sk);
+    bucketState.existingKeys.add(sk);
+  }
+
+  // One multipart stale upload (state === 'open') with 3 vector shards
+  const mpId = "att-stale-mp-batch";
+  const mpKey = `guest-chat/batch/${mpId}`;
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'm.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+    )
+    .run(mpId, batchThread, batchOwner, mpKey, staleUploadAt + 1);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+    )
+    .run(mpId, "up-stale-mp-batch", staleUploadAt + 1);
+  for (let i = 0; i < 3; i++) {
+    const sk = `${mpKey}/vectors/qwen/${i}`;
+    sqlite
+      .prepare("INSERT INTO chat_vector_shards (id, attachment_id, object_key) VALUES (?, ?, ?)")
+      .run(`sh-m-${i}`, mpId, sk);
+    bucketState.existingKeys.add(sk);
+  }
+
+  const purged = await purgeExpiredUploads("guest", now, 5);
+  assert.equal(purged, 2);
+  assert.equal(
+    bucketState.deleteCalls.length,
+    2,
+    "each stale upload must batch its attachment and all vector shard keys into one R2 delete call",
+  );
+  assert.equal(bucketState.deleteCalls[0]?.length, 4, "direct stale upload deletes 1 attachment + 3 shards in 1 call");
+  assert.equal(bucketState.deleteCalls[1]?.length, 4, "multipart stale upload deletes 1 attachment + 3 shards in 1 call");
+
+  // 12b. purgeExpiredUploads exits early when remaining subrequest budget is tight
+  resetBucketState();
+  for (let i = 0; i < 6; i++) {
+    const id = `att-budget-stale-${i}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 's.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(id, batchThread, batchOwner, `guest-chat/budget/${id}`, staleUploadAt + i);
+  }
+  const earlyExitPurged = await runWithSubrequestBudget(async () => {
+    trackSubrequest(SUBREQUEST_TARGET - 12); // only 12 left; reserve=6 leaves 6 < UPLOAD_PURGE_ROW_BUDGET
+    const count = await purgeExpiredUploads("guest", now, 5);
+    assert.ok(subrequestCount() <= SUBREQUEST_TARGET);
+    return count;
+  });
+  assert.equal(earlyExitPurged, 0, "purgeExpiredUploads must exit early without querying when budget is below reserve + row cost");
+
+  // 12c. Guest createThread stays below SUBREQUEST_TARGET (48) even when 6 expired guest threads exist
+  resetBucketState();
+  for (let i = 0; i < 6; i++) {
+    const tid = `gt-backlog-${i}`;
+    const gOwner = `tutor:pda:guest:backlog-${i}`;
+    sqlite
+      .prepare("INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Old', ?, ?)")
+      .run(tid, gOwner, expiredThreadAt + i, expiredThreadAt + i);
+    const aid = `att-backlog-${i}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'old.pdf', 'application/pdf', 1024, ?, 'ready', ?)",
+      )
+      .run(aid, tid, gOwner, `guest-chat/backlog/${aid}`, expiredThreadAt + i);
+    sqlite
+      .prepare("INSERT INTO chat_vector_shards (id, attachment_id, object_key) VALUES (?, ?, ?)")
+      .run(`sh-bl-${i}`, aid, `guest-chat/backlog/${aid}/vectors/qwen/0`);
+  }
+  const createThreadSubrequests = await runWithSubrequestBudget(async () => {
+    const created = await createThread("tutor:pda:guest:fresh-creator", "Fresh chat", "guest");
+    assert.ok(created.id);
+    return subrequestCount();
+  });
+  assert.ok(
+    createThreadSubrequests < SUBREQUEST_TARGET,
+    `guest createThread must stay below ${SUBREQUEST_TARGET} subrequests under expiry backlog (got ${createThreadSubrequests})`,
+  );
+
+  // 12d. purgeExpiredGuestChats exits early under tight subrequest budget
+  const earlyGuestPurged = await runWithSubrequestBudget(async () => {
+    trackSubrequest(SUBREQUEST_TARGET - 10);
+    const count = await purgeExpiredGuestChats();
+    assert.ok(subrequestCount() <= SUBREQUEST_TARGET);
+    return count;
+  });
+  assert.equal(earlyGuestPurged, 0, "purgeExpiredGuestChats must exit early when budget cannot cover reserve + deleteThread");
+
+  // 12e. Guest reserveAttachmentSlot stays below SUBREQUEST_TARGET (48) when 5+ stale uploads & expired threads exist
+  resetBucketState();
+  const reserveOwner = "tutor:pda:guest:fresh-uploader";
+  const reserveThread = "thread-fresh-uploader";
+  sqlite
+    .prepare("INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Uploader', ?, ?)")
+    .run(reserveThread, reserveOwner, now, now);
+  for (let i = 0; i < 6; i++) {
+    const id = `att-reserve-stale-${i}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'stale.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(id, reserveThread, reserveOwner, `guest-chat/reserve/${id}`, staleUploadAt + i);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+      )
+      .run(id, `up-reserve-stale-${i}`, staleUploadAt + i);
+  }
+  const reserveSubrequests = await runWithSubrequestBudget(async () => {
+    const slot = await reserveAttachmentSlot({
+      thread: reserveThread,
+      user: reserveOwner,
+      name: "study.pdf",
+      mime: "application/pdf",
+      size: 2048,
+      tier: "guest",
+      signedInLimitMessage: "Limit reached.",
+    });
+    assert.ok(slot.id);
+    return subrequestCount();
+  });
+  assert.ok(
+    reserveSubrequests < SUBREQUEST_TARGET,
+    `guest reserveAttachmentSlot must stay below ${SUBREQUEST_TARGET} subrequests under stale upload backlog (got ${reserveSubrequests})`,
+  );
 }
 
 console.log("Chat upload deletion recovery verification passed.");

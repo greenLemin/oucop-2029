@@ -8,8 +8,10 @@ import {
   ALL_R2_GC_PREFIXES,
   buildActiveFinalsPdfAllowlist,
   CHAT_ATTACHMENT_R2_PREFIXES,
+  CHAT_RUN_LEASE_MS,
   CHAT_UPLOAD_LEASE_MS,
   FINALS_R2_PREFIX,
+  GUEST_CHAT_TTL_MS,
   GUEST_STEPS_R2_PREFIX,
   isCorpusSnapshotKey,
   DAILY_CRON,
@@ -28,6 +30,7 @@ import {
   runStorageGc,
   StorageGcBudget,
   sweepAbandonedChatUploads,
+  sweepExpiredGuestChats,
   type CatalogDocumentLoader,
   type StorageGcBucket,
   type StorageGcCursorRow,
@@ -77,6 +80,38 @@ type ChatUploadSessionRow = {
 };
 type ChatUploadPartRow = { attachment_id: string; part_number: number; etag: string };
 type ChatVectorShardRow = { attachment_id: string; model: string; ordinal: number; object_key: string };
+type ChatThreadRow = {
+  id: string;
+  owner_id: string;
+  quota_tier: "guest" | "tutor-account" | "private-chat";
+  updated_at: number;
+  active_run_id: string | null;
+  thread_skill_ids: string;
+};
+type ChatSkillRow = {
+  id: string;
+  owner_id: string;
+  quota_tier: "guest" | "tutor-account" | "private-chat";
+  updated_at: number;
+};
+type ChatRunRow = {
+  id: string;
+  thread_id: string;
+  owner_id: string;
+  assistant_id: string;
+  status: string;
+  updated_at: number;
+};
+type ChatMessageRow = {
+  id: string;
+  thread_id: string;
+  status: string;
+};
+type ChatMessageReasoningRow = { message_id: string };
+type ChatQuizRow = { id: string; thread_id: string };
+type ChatQuizAttemptRow = { id: string; quiz_id: string };
+type ChatHistoryVectorRow = { message_id: string; thread_id: string };
+type ChatCheckpointRow = { id: string; thread_id: string };
 type QuestionReportRow = { id: string; status: string; updated_at: number };
 type ReportSnapshotRow = { report_id: string; item: string };
 type ReportProposalRow = { report_id: string; proposal: string; created_at: number };
@@ -89,7 +124,6 @@ const PROTECTED_TABLES = [
   "finals_review_state",
   "finals_ai_calls",
   "finals_question_corrections",
-  "chat_history_vectors",
   "public.courses",
   "public.pages",
   "public.chunks",
@@ -135,6 +169,15 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   chatUploadParts: ChatUploadPartRow[] = [];
   chatAttachmentChunks: ChatAttachmentChunkRow[] = [];
   chatVectorShards: ChatVectorShardRow[] = [];
+  chatThreads: ChatThreadRow[] = [];
+  chatSkills: ChatSkillRow[] = [];
+  chatRuns: ChatRunRow[] = [];
+  chatMessages: ChatMessageRow[] = [];
+  chatMessageReasoning: ChatMessageReasoningRow[] = [];
+  chatQuizzes: ChatQuizRow[] = [];
+  chatQuizAttempts: ChatQuizAttemptRow[] = [];
+  chatHistoryVectors: ChatHistoryVectorRow[] = [];
+  chatCheckpoints: ChatCheckpointRow[] = [];
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
   finalsReportProposals: ReportProposalRow[] = [];
@@ -625,6 +668,324 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       const before = this.finalsReportProposals.length;
       this.finalsReportProposals = this.finalsReportProposals.filter((p) => !ids.has(p.report_id));
       const changes = before - this.finalsReportProposals.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+
+    // 5b. Expired guest chat threads & orphan skills
+    if (sql.startsWith("SELECT id, owner_id FROM chat_threads WHERE quota_tier = 'guest' AND updated_at < ? AND (")) {
+      const [ttlCutoff, runLeaseCutoff, uploadLeaseCutoff1, uploadLeaseCutoff2, limit] = args as [
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      const sessionByAttachment = new Map(this.chatUploadSessions.map((s) => [s.attachment_id, s]));
+      const runById = new Map(this.chatRuns.map((r) => [r.id, r]));
+      const rows = this.chatThreads
+        .filter((t) => {
+          if (t.quota_tier !== "guest" || t.updated_at >= ttlCutoff) return false;
+          if (t.active_run_id !== null) {
+            if (t.active_run_id === "deleting") return false;
+            const run = runById.get(t.active_run_id);
+            if (run && (run.status === "running" || run.status === "cancelling") && run.updated_at >= runLeaseCutoff) {
+              return false;
+            }
+          }
+          const hasActiveUpload = this.chatAttachments.some((a) => {
+            if (a.thread_id !== t.id || a.status !== "uploading") return false;
+            const s = sessionByAttachment.get(a.id);
+            if (!s) return a.created_at >= uploadLeaseCutoff1;
+            return s.state !== "open" && s.state !== "complete" && (s.lease_at ?? -Infinity) >= uploadLeaseCutoff2;
+          });
+          return !hasActiveUpload;
+        })
+        .sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id))
+        .slice(0, limit)
+        .map((t) => ({ id: t.id, owner_id: t.owner_id }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT id, owner_id FROM chat_threads WHERE quota_tier = 'guest' AND updated_at < ? ORDER BY")) {
+      const [ttlCutoff, limit] = args as [number, number];
+      const rows = this.chatThreads
+        .filter((t) => t.quota_tier === "guest" && t.updated_at < ttlCutoff)
+        .sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id))
+        .slice(0, limit)
+        .map((t) => ({ id: t.id, owner_id: t.owner_id }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_messages SET status = 'interrupted' WHERE thread_id IN (")) {
+      const count = (args.length - 1) / 2;
+      const threadIds = new Set(args.slice(0, count) as string[]);
+      const runLeaseCutoff = args[args.length - 1] as number;
+      const staleAssistantIds = new Set(
+        this.chatRuns
+          .filter(
+            (r) =>
+              threadIds.has(r.thread_id) &&
+              (r.status === "running" || r.status === "cancelling") &&
+              r.updated_at < runLeaseCutoff,
+          )
+          .map((r) => r.assistant_id),
+      );
+      let changes = 0;
+      for (const m of this.chatMessages) {
+        if (threadIds.has(m.thread_id) && m.status === "pending" && staleAssistantIds.has(m.id)) {
+          m.status = "interrupted";
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_runs SET status = 'interrupted' WHERE thread_id IN (")) {
+      const threadIds = new Set(args.slice(0, -1) as string[]);
+      const runLeaseCutoff = args[args.length - 1] as number;
+      let changes = 0;
+      for (const r of this.chatRuns) {
+        if (
+          threadIds.has(r.thread_id) &&
+          (r.status === "running" || r.status === "cancelling") &&
+          r.updated_at < runLeaseCutoff
+        ) {
+          r.status = "interrupted";
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_threads SET active_run_id = NULL WHERE id IN (") && sql.includes("AND active_run_id IN (")) {
+      const count = args.length / 2;
+      const threadIds = new Set(args.slice(0, count) as string[]);
+      const finishedRunIds = new Set(
+        this.chatRuns
+          .filter((r) => threadIds.has(r.thread_id) && r.status !== "running" && r.status !== "cancelling")
+          .map((r) => r.id),
+      );
+      let changes = 0;
+      for (const t of this.chatThreads) {
+        if (threadIds.has(t.id) && t.active_run_id && finishedRunIds.has(t.active_run_id)) {
+          t.active_run_id = null;
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_threads SET active_run_id = NULL WHERE id IN (") && sql.includes("AND active_run_id = 'deleting'")) {
+      const threadIds = new Set(args as string[]);
+      let changes = 0;
+      for (const t of this.chatThreads) {
+        if (threadIds.has(t.id) && t.active_run_id === "deleting") {
+          t.active_run_id = null;
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_threads SET active_run_id = 'deleting' WHERE id = ? AND owner_id = ? AND quota_tier = 'guest'")) {
+      const [id, ownerId, ttlCutoff, uploadLeaseCutoff1, uploadLeaseCutoff2] = args as [
+        string,
+        string,
+        number,
+        number,
+        number,
+      ];
+      const thread = this.chatThreads.find(
+        (t) =>
+          t.id === id &&
+          t.owner_id === ownerId &&
+          t.quota_tier === "guest" &&
+          t.updated_at < ttlCutoff &&
+          t.active_run_id === null,
+      );
+      if (!thread) return { results: [], meta: { changes: 0 }, success: true };
+      const sessionByAttachment = new Map(this.chatUploadSessions.map((s) => [s.attachment_id, s]));
+      const hasActiveUpload = this.chatAttachments.some((a) => {
+        if (a.thread_id !== thread.id || a.status !== "uploading") return false;
+        const s = sessionByAttachment.get(a.id);
+        if (!s) return a.created_at >= uploadLeaseCutoff1;
+        return s.state !== "open" && s.state !== "complete" && (s.lease_at ?? -Infinity) >= uploadLeaseCutoff2;
+      });
+      if (hasActiveUpload) return { results: [], meta: { changes: 0 }, success: true };
+      thread.active_run_id = "deleting";
+      this.mutations += 1;
+      return { results: [{ id: thread.id, owner_id: thread.owner_id }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("SELECT object_key FROM chat_attachments WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const rows = this.chatAttachments
+        .filter((a) => threadIds.has(a.thread_id))
+        .map((a) => ({ object_key: a.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT v.object_key FROM chat_vector_shards v JOIN chat_attachments a ON a.id = v.attachment_id WHERE a.thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => a.id));
+      const rows = this.chatVectorShards
+        .filter((v) => attIds.has(v.attachment_id))
+        .map((v) => ({ object_key: v.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT a.id AS attachment_id, a.object_key, s.upload_id FROM chat_upload_sessions s JOIN chat_attachments a ON a.id = s.attachment_id WHERE a.thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const attMap = new Map(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => [a.id, a]));
+      const rows = this.chatUploadSessions
+        .filter((s) => s.state !== "complete" && attMap.has(s.attachment_id))
+        .map((s) => ({
+          attachment_id: s.attachment_id,
+          object_key: attMap.get(s.attachment_id)!.object_key,
+          upload_id: s.upload_id,
+        }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql === "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ?") {
+      const [leaseToken, leaseAt, attachmentId, uploadId] = args as [string, number, string, string];
+      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId && s.upload_id === uploadId);
+      if (row) {
+        row.state = "deleting";
+        row.lease_token = leaseToken;
+        row.lease_at = leaseAt;
+        this.mutations += 1;
+        return { results: [], meta: { changes: 1 }, success: true };
+      }
+      return { results: [], meta: { changes: 0 }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const msgIds = new Set(this.chatMessages.filter((m) => threadIds.has(m.thread_id)).map((m) => m.id));
+      const before = this.chatMessageReasoning.length;
+      this.chatMessageReasoning = this.chatMessageReasoning.filter((r) => !msgIds.has(r.message_id));
+      const changes = before - this.chatMessageReasoning.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatUploadParts.length;
+      this.chatUploadParts = this.chatUploadParts.filter((p) => !attIds.has(p.attachment_id));
+      const changes = before - this.chatUploadParts.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (") && sql.includes("AND state = 'complete'")) {
+      const threadIds = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatUploadSessions.length;
+      this.chatUploadSessions = this.chatUploadSessions.filter((s) => !(attIds.has(s.attachment_id) && s.state === "complete"));
+      const changes = before - this.chatUploadSessions.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatVectorShards.length;
+      this.chatVectorShards = this.chatVectorShards.filter((v) => !attIds.has(v.attachment_id));
+      const changes = before - this.chatVectorShards.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => threadIds.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatAttachmentChunks.length;
+      this.chatAttachmentChunks = this.chatAttachmentChunks.filter((c) => !attIds.has(c.attachment_id));
+      const changes = before - this.chatAttachmentChunks.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const quizIds = new Set(this.chatQuizzes.filter((q) => threadIds.has(q.thread_id)).map((q) => q.id));
+      const before = this.chatQuizAttempts.length;
+      this.chatQuizAttempts = this.chatQuizAttempts.filter((qa) => !quizIds.has(qa.quiz_id));
+      const changes = before - this.chatQuizAttempts.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_history_vectors WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatHistoryVectors.length;
+      this.chatHistoryVectors = this.chatHistoryVectors.filter((v) => !threadIds.has(v.thread_id));
+      const changes = before - this.chatHistoryVectors.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_messages WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatMessages.length;
+      this.chatMessages = this.chatMessages.filter((m) => !threadIds.has(m.thread_id));
+      const changes = before - this.chatMessages.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_runs WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatRuns.length;
+      this.chatRuns = this.chatRuns.filter((r) => !threadIds.has(r.thread_id));
+      const changes = before - this.chatRuns.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_attachments WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatAttachments.length;
+      this.chatAttachments = this.chatAttachments.filter((a) => !threadIds.has(a.thread_id));
+      const changes = before - this.chatAttachments.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_quizzes WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatQuizzes.length;
+      this.chatQuizzes = this.chatQuizzes.filter((q) => !threadIds.has(q.thread_id));
+      const changes = before - this.chatQuizzes.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_checkpoints WHERE thread_id IN (")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatCheckpoints.length;
+      this.chatCheckpoints = this.chatCheckpoints.filter((c) => !threadIds.has(c.thread_id));
+      const changes = before - this.chatCheckpoints.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_threads WHERE id IN (") && sql.includes("AND active_run_id = 'deleting'")) {
+      const threadIds = new Set(args as string[]);
+      const before = this.chatThreads.length;
+      this.chatThreads = this.chatThreads.filter((t) => !(threadIds.has(t.id) && t.active_run_id === "deleting"));
+      const changes = before - this.chatThreads.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("SELECT COUNT(*) AS count FROM chat_skills WHERE quota_tier = 'guest' AND updated_at < ?")) {
+      const [ttlCutoff] = args as [number];
+      const count = this.chatSkills.filter(
+        (s) =>
+          s.quota_tier === "guest" &&
+          s.updated_at < ttlCutoff &&
+          !this.chatThreads.some((t) => t.owner_id === s.owner_id && t.thread_skill_ids.includes(s.id)),
+      ).length;
+      return { results: [{ count }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_skills WHERE quota_tier = 'guest' AND updated_at < ?")) {
+      const [ttlCutoff] = args as [number];
+      const before = this.chatSkills.length;
+      this.chatSkills = this.chatSkills.filter(
+        (s) =>
+          !(
+            s.quota_tier === "guest" &&
+            s.updated_at < ttlCutoff &&
+            !this.chatThreads.some((t) => t.owner_id === s.owner_id && t.thread_skill_ids.includes(s.id))
+          ),
+      );
+      const changes = before - this.chatSkills.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
@@ -3044,6 +3405,214 @@ async function main() {
       assert.ok(!bucket.objects.has(orphanKey) && !bucket.objects.has(orphanShard));
       assert.equal(db.chatAttachments.length, 0);
       assert.equal(db.chatVectorShards.length, 0);
+    }
+  }
+
+  // 26. Scheduled hourly GC sweeps expired guest chat threads, orphan skills, and R2 objects in batches
+  {
+    const gcNow = 1_800_000_000_000;
+    const expiredAt = gcNow - GUEST_CHAT_TTL_MS - 60_000;
+    const freshAt = gcNow - 60_000;
+    const oldUploaded = new Date(gcNow - CHAT_UPLOAD_LEASE_MS - 3600_000);
+
+    const buildGuestChatFixture = () => {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+
+      // 1. Expired guest thread with attachments, vector shards, history vectors, and a stale run
+      db.chatThreads.push({
+        id: "gt-expired-1",
+        owner_id: "tutor:pda:guest:g1",
+        quota_tier: "guest",
+        updated_at: expiredAt,
+        active_run_id: "run-stale-1",
+        thread_skill_ids: '["skill-orphan-1"]',
+      });
+      db.chatRuns.push({
+        id: "run-stale-1",
+        thread_id: "gt-expired-1",
+        owner_id: "tutor:pda:guest:g1",
+        assistant_id: "msg-stale-1",
+        status: "running",
+        updated_at: gcNow - CHAT_RUN_LEASE_MS - 10_000,
+      });
+      db.chatMessages.push({ id: "msg-stale-1", thread_id: "gt-expired-1", status: "pending" });
+      db.chatHistoryVectors.push({ message_id: "msg-stale-1", thread_id: "gt-expired-1" });
+      db.chatAttachments.push({
+        id: "att-gt-1",
+        thread_id: "gt-expired-1",
+        user_id: "tutor:pda:guest:g1",
+        object_key: "guest-chat/g1/att-gt-1",
+        status: "ready",
+        created_at: expiredAt,
+      });
+      db.chatVectorShards.push(
+        { attachment_id: "att-gt-1", model: "qwen", ordinal: 0, object_key: "guest-chat/g1/att-gt-1/vectors/qwen/0" },
+        { attachment_id: "att-gt-1", model: "qwen", ordinal: 1, object_key: "guest-chat/g1/att-gt-1/vectors/qwen/1" },
+      );
+      bucket.put("guest-chat/g1/att-gt-1", undefined, oldUploaded);
+      bucket.put("guest-chat/g1/att-gt-1/vectors/qwen/0", undefined, oldUploaded);
+      bucket.put("guest-chat/g1/att-gt-1/vectors/qwen/1", undefined, oldUploaded);
+
+      // 2. Expired guest thread with LIVE active run (must be skipped)
+      db.chatThreads.push({
+        id: "gt-active-run",
+        owner_id: "tutor:pda:guest:g2",
+        quota_tier: "guest",
+        updated_at: expiredAt,
+        active_run_id: "run-live-1",
+        thread_skill_ids: "[]",
+      });
+      db.chatRuns.push({
+        id: "run-live-1",
+        thread_id: "gt-active-run",
+        owner_id: "tutor:pda:guest:g2",
+        assistant_id: "msg-live-1",
+        status: "running",
+        updated_at: gcNow - 5_000,
+      });
+      db.chatHistoryVectors.push({ message_id: "msg-live-1", thread_id: "gt-active-run" });
+
+      // 3. Expired guest thread with ACTIVE upload lease (must be skipped)
+      db.chatThreads.push({
+        id: "gt-active-upload",
+        owner_id: "tutor:pda:guest:g3",
+        quota_tier: "guest",
+        updated_at: expiredAt,
+        active_run_id: null,
+        thread_skill_ids: "[]",
+      });
+      db.chatAttachments.push({
+        id: "att-gt-lease",
+        thread_id: "gt-active-upload",
+        user_id: "tutor:pda:guest:g3",
+        object_key: "guest-chat/g3/att-gt-lease",
+        status: "uploading",
+        created_at: freshAt,
+      });
+      bucket.put("guest-chat/g3/att-gt-lease", undefined, oldUploaded);
+
+      // 4. Fresh guest thread + old tutor-account thread (must both be preserved)
+      db.chatThreads.push(
+        {
+          id: "gt-fresh",
+          owner_id: "tutor:pda:guest:g4",
+          quota_tier: "guest",
+          updated_at: freshAt,
+          active_run_id: null,
+          thread_skill_ids: '["skill-referenced-1"]',
+        },
+        {
+          id: "tutor-old",
+          owner_id: "tutor:pda:account:u1",
+          quota_tier: "tutor-account",
+          updated_at: expiredAt,
+          active_run_id: null,
+          thread_skill_ids: "[]",
+        },
+      );
+      db.chatHistoryVectors.push({ message_id: "msg-tutor-1", thread_id: "tutor-old" });
+
+      // 5. Skills: one orphan expired guest skill, one referenced expired guest skill, one tutor-account skill
+      db.chatSkills.push(
+        { id: "skill-orphan-1", owner_id: "tutor:pda:guest:g1", quota_tier: "guest", updated_at: expiredAt },
+        { id: "skill-referenced-1", owner_id: "tutor:pda:guest:g4", quota_tier: "guest", updated_at: expiredAt },
+        { id: "skill-tutor-1", owner_id: "tutor:pda:account:u1", quota_tier: "tutor-account", updated_at: expiredAt },
+      );
+
+      return { db, bucket };
+    };
+
+    // 26a. Dry-run reports counts without mutating DB or R2
+    {
+      const { db, bucket } = buildGuestChatFixture();
+      const { logger } = makeSilentLogger();
+      const drySummary = await runStorageGc(
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+        { cron: HOURLY_CRON, dryRun: true, now: gcNow, logger },
+      );
+      assert.equal(drySummary.errors, 0);
+      assert.equal(drySummary.counts.guestChatThreadsDeleted, 1, "dry-run counts only unlocked expired guest threads");
+      assert.equal(drySummary.counts.guestChatR2ObjectsDeleted, 3, "dry-run counts attachment + 2 vector shard keys");
+      assert.equal(db.mutations, 0, "dry-run performs zero DB mutations");
+      assert.equal(bucket.deletedKeys.length, 0, "dry-run performs zero R2 deletions");
+    }
+
+    // 26b. Hourly live run sweeps expired guest thread, deletes orphan skill, batches R2 keys, preserves locked/fresh/account rows
+    {
+      const { db, bucket } = buildGuestChatFixture();
+      const { logger, summaries } = makeSilentLogger();
+      const summary = await runStorageGc(
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+        { cron: HOURLY_CRON, dryRun: false, now: gcNow, logger },
+      );
+      assert.equal(summary.errors, 0);
+      assert.ok(summary.subrequests <= SAFE_SUBREQUEST_BUDGET, "hourly GC stays within SAFE_SUBREQUEST_BUDGET");
+      assert.equal(summary.counts.guestChatThreadsDeleted, 1);
+      assert.equal(summary.counts.guestChatSkillsDeleted, 1);
+      assert.equal(summary.counts.guestChatR2ObjectsDeleted, 3);
+      assert.equal(summaries[0]?.counts.guestChatThreadsDeleted, 1, "summary log records guestChatThreadsDeleted");
+      assert.equal(summaries[0]?.counts.guestChatSkillsDeleted, 1, "summary log records guestChatSkillsDeleted");
+      assert.equal(summaries[0]?.counts.guestChatR2ObjectsDeleted, 3, "summary log records guestChatR2ObjectsDeleted");
+
+      assert.deepEqual(
+        db.chatThreads.map((t) => t.id).sort(),
+        ["gt-active-run", "gt-active-upload", "gt-fresh", "tutor-old"],
+        "only unlocked expired guest thread is deleted",
+      );
+      assert.deepEqual(
+        db.chatSkills.map((s) => s.id).sort(),
+        ["skill-referenced-1", "skill-tutor-1"],
+        "orphan expired guest skill deleted while referenced and tutor-account skills preserved",
+      );
+      assert.deepEqual(
+        db.chatHistoryVectors.map((v) => v.thread_id).sort(),
+        ["gt-active-run", "tutor-old"],
+        "active and non-guest chat_history_vectors preserved",
+      );
+      assert.equal(bucket.deleteCalls.length, 1, "attachment and vector shard R2 keys deleted in a single batched call");
+      assert.equal(bucket.deleteCalls[0]?.length, 3);
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1"));
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1/vectors/qwen/0"));
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1/vectors/qwen/1"));
+      assert.ok(bucket.objects.has("guest-chat/g3/att-gt-lease"), "active upload lease R2 object preserved");
+    }
+
+    // 26c. When hourly R2 delete fails, DB rows are already gone so daily reconcileChatAttachmentsR2 reclaims the objects
+    {
+      const { db, bucket } = buildGuestChatFixture();
+      bucket.failDeleteKeys.add("guest-chat/g1/att-gt-1");
+      const { logger } = makeSilentLogger();
+      const hourlySummary = await runStorageGc(
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+        { cron: HOURLY_CRON, dryRun: false, now: gcNow, logger },
+      );
+      assert.equal(hourlySummary.counts.guestChatThreadsDeleted, 1);
+      assert.equal(db.chatAttachments.filter((a) => a.thread_id === "gt-expired-1").length, 0);
+      assert.equal(db.chatVectorShards.filter((v) => v.attachment_id === "att-gt-1").length, 0);
+      assert.ok(bucket.objects.has("guest-chat/g1/att-gt-1"), "failed R2 delete left object behind temporarily");
+
+      bucket.failDeleteKeys.clear();
+      const dailySummary = await runStorageGc(
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+        { cron: DAILY_CRON, dryRun: false, now: gcNow, logger },
+      );
+      assert.equal(dailySummary.errors, 0);
+      assert.equal(dailySummary.counts.chatAttachmentR2OrphansDeleted, 3, "daily reconcile deletes all 3 unreferenced guest R2 objects");
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1"));
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1/vectors/qwen/0"));
+      assert.ok(!bucket.objects.has("guest-chat/g1/att-gt-1/vectors/qwen/1"));
+    }
+
+    // 26d. sweepExpiredGuestChats respects STEP_SUBREQUEST_CAPS.guestChats
+    {
+      const { db, bucket } = buildGuestChatFixture();
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.guestChats);
+      const result = await sweepExpiredGuestChats(db, bucket, gcNow, false, DEFAULT_STORAGE_GC_LIMITS, logger, budget);
+      assert.equal(result.errors, 0);
+      assert.equal(result.threadsDeleted, 1);
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.guestChats, "guestChats sweep respects STEP_SUBREQUEST_CAPS.guestChats");
     }
   }
 

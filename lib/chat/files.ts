@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { remainingSubrequests } from "@/lib/subrequest-budget";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
@@ -56,11 +57,24 @@ type StaleUpload = {
   state: string | null;
 };
 
+const UPLOAD_PURGE_RESERVE = 6;
+const UPLOAD_PURGE_ROW_BUDGET = 8;
+
+async function deleteR2ObjectKeysBatched(keys: string[]) {
+  const unique = [...new Set(keys.filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 1000) {
+    const chunk = unique.slice(i, i + 1000);
+    await bucket().delete(chunk).catch(() => {});
+  }
+}
+
 export async function purgeExpiredUploads(
   tier: "guest" | "tutor-account" = "guest",
   now = Date.now(),
   limit = 5,
+  reserve = UPLOAD_PURGE_RESERVE,
 ) {
+  if (remainingSubrequests(reserve) < 1 + UPLOAD_PURGE_ROW_BUDGET) return 0;
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const { results } = await db()
     .prepare(
@@ -78,6 +92,7 @@ export async function purgeExpiredUploads(
     .all<StaleUpload>();
   let removed = 0;
   for (const row of results) {
+    if (remainingSubrequests(reserve) < UPLOAD_PURGE_ROW_BUDGET) break;
     let claimedToken: string | undefined;
     try {
       if (row.state === null) {
@@ -95,9 +110,6 @@ export async function purgeExpiredUploads(
           .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
           .bind(row.id)
           .all<{ object_key: string }>();
-        for (const shard of shards.results)
-          await bucket().delete(shard.object_key).catch(() => {});
-        await bucket().delete(row.object_key).catch(() => {});
         await db().batch([
           db()
             .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -105,6 +117,10 @@ export async function purgeExpiredUploads(
           db()
             .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
             .bind(row.id),
+        ]);
+        await deleteR2ObjectKeysBatched([
+          row.object_key,
+          ...shards.results.map((shard) => shard.object_key),
         ]);
         removed++;
         continue;
@@ -134,9 +150,6 @@ export async function purgeExpiredUploads(
         .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
         .bind(row.id)
         .all<{ object_key: string }>();
-      for (const shard of shards.results)
-        await bucket().delete(shard.object_key).catch(() => {});
-      await bucket().delete(row.object_key).catch(() => {});
       await db().batch([
         db()
           .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -158,6 +171,10 @@ export async function purgeExpiredUploads(
             "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
           )
           .bind(row.id, claimedToken),
+      ]);
+      await deleteR2ObjectKeysBatched([
+        row.object_key,
+        ...shards.results.map((shard) => shard.object_key),
       ]);
       removed++;
     } catch {

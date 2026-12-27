@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { remainingSubrequests } from "@/lib/subrequest-budget";
 import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
@@ -198,33 +199,48 @@ export async function createThread(
   return getThread(owner, id);
 }
 
+const GUEST_CHAT_PURGE_RESERVE = 8;
+const GUEST_THREAD_DELETE_MIN_SUBREQUESTS = 12;
+
 export async function purgeExpiredGuestChats(
   maxAgeMs = GUEST_CHAT_TTL_MS,
   limit = 5,
+  reserve = GUEST_CHAT_PURGE_RESERVE,
 ) {
+  if (remainingSubrequests(reserve) < 2) return 0;
   const cutoff = Date.now() - maxAgeMs;
-  const { results } = await db()
-    .prepare(
-      "SELECT id, owner_id FROM chat_threads WHERE quota_tier=? AND updated_at<? ORDER BY updated_at LIMIT ?",
-    )
-    .bind("guest", cutoff, limit)
-    .all<{ id: string; owner_id: string }>();
-  for (const row of results) {
-    await deleteThread(row.owner_id, row.id).catch(() => {});
+  let removed = 0;
+  if (remainingSubrequests(reserve) >= GUEST_THREAD_DELETE_MIN_SUBREQUESTS + 1) {
+    const { results } = await db()
+      .prepare(
+        "SELECT id, owner_id FROM chat_threads WHERE quota_tier=? AND updated_at<? ORDER BY updated_at LIMIT ?",
+      )
+      .bind("guest", cutoff, limit)
+      .all<{ id: string; owner_id: string }>();
+    for (const row of results) {
+      if (remainingSubrequests(reserve) < GUEST_THREAD_DELETE_MIN_SUBREQUESTS)
+        break;
+      const deleted = await deleteThread(row.owner_id, row.id)
+        .then(() => true)
+        .catch(() => false);
+      if (deleted) removed++;
+    }
   }
-  await db()
-    .prepare(
-      `DELETE FROM chat_skills WHERE quota_tier=? AND updated_at<?
-       AND NOT EXISTS (
-         SELECT 1 FROM chat_threads t
-         WHERE t.owner_id=chat_skills.owner_id
-           AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
-       )`,
-    )
-    .bind("guest", cutoff)
-    .run()
-    .catch(() => {});
-  return results.length;
+  if (remainingSubrequests(reserve) >= 1) {
+    await db()
+      .prepare(
+        `DELETE FROM chat_skills WHERE quota_tier=? AND updated_at<?
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_threads t
+           WHERE t.owner_id=chat_skills.owner_id
+             AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
+         )`,
+      )
+      .bind("guest", cutoff)
+      .run()
+      .catch(() => {});
+  }
+  return removed;
 }
 
 export function fullTextQuery(query: string) {
