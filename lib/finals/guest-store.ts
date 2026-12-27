@@ -1253,8 +1253,9 @@ function applyReviewOutcome(
       || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
     current.missed = false;
     if (shouldAdvance) {
-      current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
-      current.streak = Math.min(current.streak + 1, 2);
+      const nextDays = current.streak <= 0 ? 3 : current.streak === 1 ? 7 : current.streak === 2 ? 14 : 30;
+      current.dueAt = submittedAt + nextDays * dayMs;
+      current.streak = Math.min(current.streak + 1, 4);
       current.dueFromFlag = false;
     } else if (current.dueAt === undefined && rowFlagged) {
       current.dueAt = submittedAt;

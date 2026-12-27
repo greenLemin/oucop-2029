@@ -14,6 +14,8 @@ const item=z.object({
   title:z.string().max(4000),body:z.string().max(65000),href:link.optional(),
   sources:z.array(z.object({label:z.string().max(800),href:link})).max(25).optional(),
   objectiveIds:z.array(z.string().max(120)).max(100).optional(),dueAt:stamp.optional(),streak:stamp.optional(),
+  ease:z.number().min(1.3).max(5).optional(),intervalDays:z.number().min(0).max(3650).optional(),
+  lapses:stamp.optional(),lastReviewedAt:stamp.optional(),
   suspended:z.boolean().optional(),category:z.string().max(100).optional(),confidence:z.number().min(1).max(5).optional(),
   completed:z.array(z.string().max(200)).max(50).optional(),examDate:z.string().max(10).optional(),
   minutes:z.number().int().min(1).max(240).optional(),updatedAt:stamp,deleted:z.boolean().optional(),

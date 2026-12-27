@@ -8,6 +8,7 @@ import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
+import { clampReviewBatchSize } from "./review-batch";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
   reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
@@ -33,7 +34,7 @@ type AttemptRow = {
 };
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
-  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
+  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string; batchSize?: number;
 };
 const FINAL_SYNC_MS = 2000;
 const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
@@ -785,6 +786,7 @@ export async function launcherSummary(user: string) {
       recent: null as { id: string; course: string; title: string } | null,
       readiness: {} as Record<string, CourseReadiness>,
       study: {} as Record<string, CourseStudySummary>,
+      readinessKnown: true,
     };
   }
   const now = Date.now();
@@ -810,6 +812,7 @@ export async function launcherSummary(user: string) {
       recent,
       readiness: formatLauncherReadiness(dueRows, latestRows),
       study: formatLauncherStudy(studyRows),
+      readinessKnown: true,
     };
   } catch (error) {
     // Readiness statements should not blank resume/recent if they fail (or the
@@ -833,6 +836,7 @@ export async function launcherSummary(user: string) {
         recent,
         readiness: {} as Record<string, CourseReadiness>,
         study: {} as Record<string, CourseStudySummary>,
+        readinessKnown: false,
       };
     } catch {
       return {
@@ -840,6 +844,7 @@ export async function launcherSummary(user: string) {
         recent: null as { id: string; course: string; title: string } | null,
         readiness: {} as Record<string, CourseReadiness>,
         study: {} as Record<string, CourseStudySummary>,
+        readinessKnown: false,
       };
     }
   }
@@ -1374,7 +1379,8 @@ export async function reviewQueue(scope: Scope) {
   const objectivePerformance = buildObjectivePerformance(scope, records, cachedReview);
   const pool = drillPool(await loader.ensureCourseData());
   const coverage = buildCoverage(scope, submittedAttempts, pool);
-  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount };
+  const submittedAttemptIds = submittedRows.map((row) => row.id);
+  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount, submittedAttemptIds };
 }
 
 export async function quizProgress(scope: Scope) {
@@ -1434,10 +1440,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     }
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
+    const dueLimit = clampReviewBatchSize(input.batchSize);
     const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, 5) : listReviewStateStatement(scope, now, filter, 15),
+      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));

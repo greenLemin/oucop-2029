@@ -9,6 +9,13 @@ import {
 } from "../lib/finals/mistake-notes";
 import { mergeReviewItemsWithLocalConfidence } from "../lib/finals/review-local";
 import type { StudyItem } from "../lib/finals/study-items";
+import {
+  DEFAULT_CARD_EASE,
+  MIN_CARD_EASE,
+  previewCardIntervals,
+  scheduleSm2Card,
+} from "../lib/finals/study-plan";
+import { clampReviewBatchSize } from "../lib/finals/review-batch";
 
 type StoredEntry = {
   key: string;
@@ -799,7 +806,7 @@ for (const fixture of fixtures) {
     assert.equal(retainedGuest.item.href, deferredNote.href, "deferred guest study item must keep original raw attempt UUID");
 
     // Unsure confidence overlay built by mergeReviewItemsWithLocalConfidence resolves to the remapped server attempt ID.
-    const overlay = mergeReviewItemsWithLocalConfidence([], byId, true, Date.now());
+    const overlay = mergeReviewItemsWithLocalConfidence([], byId, true, Date.now(), new Set([drillSrv]));
     assert.equal(overlay.length, 1);
     assert.equal(overlay[0]?.id, "pk-v1-q2");
     assert.equal(overlay[0]?.attemptId, drillSrv, "confidence review item must resolve to remapped server attempt ID");
@@ -807,6 +814,61 @@ for (const fixture of fixtures) {
     globalThis.fetch = prevFetch;
     Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
   }
+}
+
+// SM-2 flashcard scheduler, legacy card defaults, ease floor, and batch size clamping checks.
+{
+  const now = 1_760_000_000_000;
+  const freshPreviews = previewCardIntervals({}, now);
+  assert.equal(freshPreviews.again.preview, "10m");
+  assert.equal(freshPreviews.hard.preview, "12h");
+  assert.equal(freshPreviews.good.preview, "1d");
+  assert.equal(freshPreviews.easy.preview, "4d");
+  assert.equal(freshPreviews.good.ease, DEFAULT_CARD_EASE);
+  assert.equal(freshPreviews.easy.ease, 2.65);
+
+  const afterFirstGood = scheduleSm2Card({}, "good", now);
+  assert.equal(afterFirstGood.streak, 1);
+  assert.equal(afterFirstGood.intervalDays, 1);
+  assert.equal(afterFirstGood.lapses, 0);
+
+  const secondPreviews = previewCardIntervals(afterFirstGood, now);
+  assert.equal(secondPreviews.again.preview, "10m");
+  assert.equal(secondPreviews.hard.preview, "1d");
+  assert.equal(secondPreviews.good.preview, "4d");
+  assert.equal(secondPreviews.easy.preview, "7d");
+
+  // Legacy card without ease/intervalDays/lapses/lastReviewedAt uses safe defaults.
+  const legacyCard: StudyItem = {
+    id: "card-legacy",
+    kind: "card",
+    title: "Legacy prompt",
+    body: "Legacy answer",
+    streak: 2,
+    updatedAt: now,
+  };
+  const legacyGood = scheduleSm2Card(legacyCard, "good", now);
+  assert.equal(legacyGood.streak, 3);
+  assert.equal(legacyGood.ease, DEFAULT_CARD_EASE);
+  assert.equal(legacyGood.intervalDays, 8);
+  assert.equal(legacyGood.lapses, 0);
+
+  // Repeated Again ratings enforce MIN_CARD_EASE floor (1.3) and increment lapses.
+  let lapsed = scheduleSm2Card({ ease: 1.4, streak: 3, intervalDays: 10, lapses: 1 }, "again", now);
+  assert.equal(lapsed.streak, 0);
+  assert.equal(lapsed.ease, MIN_CARD_EASE);
+  assert.equal(lapsed.lapses, 2);
+  lapsed = scheduleSm2Card(lapsed, "again", now);
+  assert.equal(lapsed.ease, MIN_CARD_EASE);
+  assert.equal(lapsed.lapses, 3);
+
+  // Batch size clamping
+  assert.equal(clampReviewBatchSize(undefined), 5);
+  assert.equal(clampReviewBatchSize(0), 1);
+  assert.equal(clampReviewBatchSize(15), 15);
+  assert.equal(clampReviewBatchSize(25), 25);
+  assert.equal(clampReviewBatchSize(99), 25);
+  assert.equal(clampReviewBatchSize(12.5), 5);
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");

@@ -265,6 +265,7 @@ type BundleApi = {
     hasSubmissions: boolean;
     importingHistory: boolean;
     dueCount: number;
+    submittedAttemptIds: string[];
   }>;
   startAttempt: (
     scope: { user: string; course: string; data: CourseData },
@@ -822,10 +823,28 @@ try {
       JSON.stringify({ id: "confidence:" + confidentCorrectQ.id, kind: "note", confidence: 3, title: "Confident", body: "", objectiveIds: confidentCorrectQ.objectiveIds, updatedAt: now }),
     ],
   );
+  const unsureUnsubmittedId = crypto.randomUUID();
+  await seedAttempt({
+    id: unsureUnsubmittedId,
+    user: unsureUser,
+    version: "V1",
+    questions: [allV1[3]],
+    answers: {},
+    submittedAt: null,
+    reviewSynced: 0,
+  });
   // First call syncs review_synced=0 -> finals_review_state; second call tests steady-state RPC budget.
   await api.reviewQueue({ user: unsureUser, course, data: fullCourseData });
   const unsureQueueRun = await measure(() => api.reviewQueue({ user: unsureUser, course, data: fullCourseData }));
   assert.ok(unsureQueueRun.subrequests <= 3, `Expected unsure reviewQueue <= 3 RPCs, got ${unsureQueueRun.subrequests}`);
+  assert.ok(
+    unsureQueueRun.result.submittedAttemptIds.includes(unsureAttemptId),
+    "reviewQueue.submittedAttemptIds includes submitted attempts",
+  );
+  assert.ok(
+    !unsureQueueRun.result.submittedAttemptIds.includes(unsureUnsubmittedId),
+    "reviewQueue.submittedAttemptIds excludes unsubmitted attempts",
+  );
   assert.equal(unsureQueueRun.result.items.length, 2, "Unflagged correct Unsure + missed Unsure produce exactly 2 rows (no duplicates, Confident excluded)");
   assert.equal(unsureQueueRun.result.dueCount, 1, "Unsure-only question does not inflate dueCount");
   const unsureOnlyRow = unsureQueueRun.result.items.find((item) => item.id === unsureCorrectQ.id);

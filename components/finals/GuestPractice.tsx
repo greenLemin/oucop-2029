@@ -15,6 +15,7 @@ import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
+import { clampReviewBatchSize, DEFAULT_REVIEW_BATCH_SIZE } from "@/lib/finals/review-batch";
 import {
   guestDashboard, latestExpiredGuestAttempt, latestStaleExpiredGuestAttempt, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -37,7 +38,7 @@ type RetryAction =
   | { kind: "ai"; title: string; questions: Question[]; settings: CustomSettings; guestAIId: string }
   | { kind: "quick-drill"; topic: string }
   | { kind: "calculation-drill" }
-  | { kind: "spaced" }
+  | { kind: "spaced"; batchSize?: number }
   | { kind: "queued" }
   | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
 
@@ -344,7 +345,6 @@ export function GuestPractice({
   const dueItems = reviewItems
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
-  const dueBatch = dueItems.slice(0, 5);
   const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, unsure, dueAt }) => ({
@@ -359,17 +359,18 @@ export function GuestPractice({
     [reviewItems],
   );
 
-  const startSpacedReview = async () => {
+  const startSpacedReview = async (batchSize: number = DEFAULT_REVIEW_BATCH_SIZE) => {
     if (busy || !dueItems.length) return;
     setBusy(true);
     setError(undefined);
     try {
-      const sources = dueBatch.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      const limit = clampReviewBatchSize(batchSize);
+      const sources = dueItems.slice(0, limit).map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
       const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
       setError(undefined);
       openAttempt(item.id);
     } catch (cause) {
-      setError({ message: messageFrom(cause), retry: { kind: "spaced" } });
+      setError({ message: messageFrom(cause), retry: { kind: "spaced", batchSize } });
     } finally {
       setBusy(false);
     }
@@ -427,7 +428,7 @@ export function GuestPractice({
     else if (retry.kind === "ai") void launchAIExam(retry.title, retry.questions, retry.settings, retry.guestAIId);
     else if (retry.kind === "quick-drill") startQuickDrill(retry.topic);
     else if (retry.kind === "calculation-drill") startCalculationDrill();
-    else if (retry.kind === "spaced") void startSpacedReview();
+    else if (retry.kind === "spaced") void startSpacedReview(retry.batchSize);
     else if (retry.kind === "queued") void startQueuedReview();
     else {
       const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
@@ -647,7 +648,7 @@ export function GuestPractice({
         busy={busy}
         flagDisabled={loadingHistory || Boolean(flaggingId)}
         onStartQueuedReview={() => void startQueuedReview()}
-        onStartSpacedReview={() => void startSpacedReview()}
+        onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
         onToggleFlag={(row) => {
           const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
           if (match) void toggleGuestFlag(match);
@@ -688,7 +689,18 @@ export function GuestPractice({
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
         <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} initialSection={deskIntent} />
+        <StudyDesk
+          course={course}
+          coverage={objectiveCoverage}
+          misses={reviewSignals}
+          study={study}
+          hasDrills={hasDrills}
+          customOnly={customOnly}
+          initialSection={deskIntent}
+          dueQuestionCount={dueItems.length}
+          spacedReviewBusy={busy}
+          onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
+        />
       </>)}
       <div>
         {reviewSection === "objectives" && (

@@ -1,24 +1,38 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
-import { mergeReviewItemsWithLocalConfidence } from "@/lib/finals/review-local";
+import {
+  hasPendingLocalConfidenceForFilter,
+  mergeReviewItemsWithLocalConfidence,
+} from "@/lib/finals/review-local";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
-import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
+import { ReviewNavigation, useReviewNavigation, type ReviewFilter } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
-import { useStudy } from "./useStudy";
+import { syncStudyCourse, useStudy } from "./useStudy";
 import { useStartAttempt } from "./useStartAttempt";
 
 const currentTime = () => Date.now();
+function subscribeOnline(onStoreChange: () => void) {
+  window.addEventListener("online", onStoreChange);
+  window.addEventListener("offline", onStoreChange);
+  return () => {
+    window.removeEventListener("online", onStoreChange);
+    window.removeEventListener("offline", onStoreChange);
+  };
+}
+const getOnlineSnapshot = () => (typeof navigator === "undefined" ? true : navigator.onLine);
+const getOnlineServerSnapshot = () => true;
 
 type ReviewData = {
   items: ReviewItem[];
+  submittedAttemptIds?: string[];
   hasSubmissions: boolean;
   dueCount: number;
   importingHistory: boolean;
@@ -45,6 +59,9 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const [pagingError, setPagingError] = useState<{ course: string; message: string } | null>(null);
   const pagingControllerRef = useRef<AbortController | null>(null);
   const [reviewClock, setReviewClock] = useState(0);
+  const [syncingReview, setSyncingReview] = useState(false);
+  const [syncError, setSyncError] = useState<{ filter: ReviewFilter; message: string } | null>(null);
+  const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, getOnlineServerSnapshot);
   const study = useStudy(course);
   const start = useStartAttempt(course);
 
@@ -200,6 +217,17 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }
   const activePagingError = pagingError?.course === course ? pagingError.message : "";
 
+  const submittedAttemptIds = useMemo(() => {
+    const ids = new Set<string>(review?.submittedAttemptIds ?? []);
+    for (const item of review?.items ?? []) {
+      if (item.attemptId) ids.add(item.attemptId);
+    }
+    for (const entry of history?.attempts ?? []) {
+      if (entry.submittedAt) ids.add(entry.id);
+    }
+    return ids;
+  }, [history?.attempts, review?.items, review?.submittedAttemptIds]);
+
   const reviewItems = useMemo(
     () =>
       mergeReviewItemsWithLocalConfidence(
@@ -207,9 +235,92 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         study.itemsById,
         study.ready,
         reviewClock,
+        submittedAttemptIds,
       ),
-    [review?.items, reviewClock, study.itemsById, study.ready],
+    [review?.items, reviewClock, study.itemsById, study.ready, submittedAttemptIds],
   );
+  const studySyncFailed =
+    study.status === "Saved locally · retry when online" ||
+    study.status === "Could not save. Check device storage." ||
+    study.status === "Study storage unavailable. Reload to retry.";
+  const activeSyncError =
+    syncError && syncError.filter === filter && study.status !== "Synced"
+      ? syncError.message
+      : "";
+  const unsureSyncBlocked = !isOnline || studySyncFailed || Boolean(activeSyncError);
+
+  async function handleStartQueuedReview() {
+    if (start.busy || syncingReview) return;
+    setSyncError(null);
+    const needsSync = hasPendingLocalConfidenceForFilter(
+      review?.items ?? [],
+      study.itemsById,
+      study.ready,
+      reviewClock,
+      filter,
+      submittedAttemptIds,
+    );
+    if (needsSync) {
+      if (!isOnline) {
+        setSyncError({
+          filter,
+          message: "You’re offline. Reconnect and sync your Unsure ratings before starting this review drill.",
+        });
+        return;
+      }
+      setSyncingReview(true);
+      try {
+        const result = await syncStudyCourse(course);
+        if (!result.account || result.status !== "Synced") {
+          setSyncError({
+            filter,
+            message:
+              result.transientErrors[0] ??
+              result.errors[0] ??
+              "Could not sync your Unsure ratings yet. Retry sync before starting this review drill.",
+          });
+          return;
+        }
+      } catch (cause) {
+        setSyncError({
+          filter,
+          message: messageFrom(cause),
+        });
+        return;
+      } finally {
+        setSyncingReview(false);
+      }
+    }
+    await start.start({ mode: "study", focus: "review", reviewFilter: filter });
+  }
+
+  async function handleRetrySync() {
+    if (start.busy || syncingReview) return;
+    setSyncError(null);
+    setSyncingReview(true);
+    try {
+      const result = await syncStudyCourse(course);
+      if (result.account && result.status === "Synced") {
+        study.retry();
+        refreshReview();
+      } else {
+        setSyncError({
+          filter,
+          message:
+            result.transientErrors[0] ??
+            result.errors[0] ??
+            "Could not sync your Unsure ratings yet. Check your connection and try again.",
+        });
+      }
+    } catch (cause) {
+      setSyncError({
+        filter,
+        message: messageFrom(cause),
+      });
+    } finally {
+      setSyncingReview(false);
+    }
+  }
   const coverage = useMemo(() => {
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
@@ -231,13 +342,19 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         hasSubmissions={Boolean(review?.hasSubmissions)}
         objectives={objectives}
         filter={filter}
-        onFilterChange={(next) => navigate("queue", next)}
+        onFilterChange={(next) => {
+          setSyncError(null);
+          navigate("queue", next);
+        }}
         reviewClock={reviewClock}
-        busy={start.busy}
+        busy={start.busy || syncingReview}
         flagDisabled={reviewLoading || Boolean(flaggingId)}
-        onStartQueuedReview={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}
-        onStartSpacedReview={() => void start.start({ mode: "study", focus: "due" })}
+        onStartQueuedReview={() => void handleStartQueuedReview()}
+        onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
         onToggleFlag={(item) => void toggleFlag(item)}
+        unsureSyncBlocked={unsureSyncBlocked}
+        syncError={activeSyncError}
+        onRetrySync={() => void handleRetrySync()}
         reviewAnswerHref={(item) =>
           attemptLink(course, item.attemptId, { review: true }) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)
         }
@@ -268,7 +385,18 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
       <NextFocusRibbon coverage={coverage} misses={reviewItems} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk course={course} coverage={coverage} misses={reviewItems} study={study} hasDrills={canDrill} customOnly={customOnly} initialSection={deskIntent} />
+      <StudyDesk
+        course={course}
+        coverage={coverage}
+        misses={reviewItems}
+        study={study}
+        hasDrills={canDrill}
+        customOnly={customOnly}
+        initialSection={deskIntent}
+        dueQuestionCount={review.dueCount}
+        spacedReviewBusy={start.busy}
+        onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
+      />
     </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
