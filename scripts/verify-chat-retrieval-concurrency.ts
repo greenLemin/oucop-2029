@@ -282,7 +282,7 @@ const bundled = await build({
               if (normalized.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
                 return { results: [], meta: { changes: 0 }, success: true };
               }
-              if (normalized.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND (search @@")) {
+              if (normalized.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) {
                 return {
                   results: f.historyLexicalIds.map((id) => ({ id })),
                   meta: { changes: 0 },
