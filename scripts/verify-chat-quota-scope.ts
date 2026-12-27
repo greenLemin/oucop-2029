@@ -244,7 +244,7 @@ await pg.exec(`
   delete from study.chat_threads;
 `);
 
-const { env } = (await import("cloudflare:workers")) as {
+const { env } = (await import("cloudflare:workers")) as unknown as {
   env: Record<string, string>;
 };
 env.SUPABASE_URL = "https://fixture.supabase.co";
