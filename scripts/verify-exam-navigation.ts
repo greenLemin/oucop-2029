@@ -111,6 +111,11 @@ assert.match(
   /window\.history\.replaceState\(window\.history\.state, "", ensureReviewViewHref\(window\.location\.href\)\)/,
 );
 assert.match(examSource, /accuracyTone\(objPct\)/);
+assert.match(
+  examSource,
+  /!submitted && hasUnifiedHeader && createPortal\([\s\S]*?focus-mode-pill[\s\S]*?FEEDBACK_FIELD_LABEL[\s\S]*?feedbackModeLabel\(attempt\.mode\)[\s\S]*?metaSlot!/,
+  "unified focus metaSlot portal renders feedbackModeLabel(attempt.mode) with focus-mode-pill",
+);
 
 const shellSource = source("../components/finals/CourseShell.tsx");
 assert.match(shellSource, /resolveActiveCourseTab\(initialTab, attemptState\)/);

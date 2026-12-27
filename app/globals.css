@@ -913,6 +913,10 @@
     white-space: nowrap;
   }
 
+  .focus-mode-pill {
+    flex: none;
+  }
+
   .focus-status-slot {
     display: flex;
     align-items: center;
@@ -4559,6 +4563,13 @@
     .focus-masthead-left {
       width: 100%;
       flex: 1 1 100%;
+      flex-wrap: wrap;
+      row-gap: .25rem;
+    }
+
+    .focus-meta-slot {
+      flex: 1 1 auto;
+      max-width: 100%;
     }
 
     .focus-context {
@@ -4620,6 +4631,12 @@
 
     .focus-answered-pill {
       display: none;
+    }
+
+    .focus-mode-pill {
+      min-height: 1.5rem;
+      padding: .1rem .5rem;
+      font-size: .72rem;
     }
 
     .focus-formula-link span {
