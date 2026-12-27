@@ -372,7 +372,7 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.equal(afterFlagDue3d[0].dueAt, dueFlagCorrect.submittedAt! + 3 * day,
     "unflagging does not change the advanced due time");
 
-  // Readiness due count aligns with server launcherReadiness: only due_at <= now.
+  // Readiness due count aligns with server launcherSummary: only due_at <= now.
   const projection = guestReadinessProjection;
   const assertDueParity = (records: GuestRecord[], flags: Set<string>, now: number) => {
     const reviewDue = computeGuestReviewItems(records, flags, now)
