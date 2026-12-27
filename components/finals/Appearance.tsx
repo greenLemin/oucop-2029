@@ -94,6 +94,7 @@ export function AppearanceControl({
         type="button"
         className={variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"}
         popoverTarget={id}
+        aria-controls={id}
         aria-expanded={open}
         aria-label={variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"}
         title="Appearance"

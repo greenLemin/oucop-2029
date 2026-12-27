@@ -18,7 +18,7 @@ const mockGlobal = globalThis as Record<string, unknown> & {
 mockGlobal.__mockCorrections = [];
 
 const { OuError, parseOuJson } = await import("../lib/finals/ou-provider");
-const { manifestDigest, verifyTeachingQuote, verifyTeachingQuotes } = await import("../lib/finals/corpus");
+const { manifestDigest, verifyTeachingQuotes } = await import("../lib/finals/corpus");
 const { parseTutorReply, validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
 
@@ -238,7 +238,7 @@ assert.equal(
   "Vancomycin inhibits bacterial cell wall synthesis",
 );
 
-// verifyTeachingQuote & verifyTeachingQuotes reject padded/malformed/short quotes before DB page reads
+// verifyTeachingQuotes rejects padded/malformed/short quotes before DB page reads
 const teachingCourseData: Parameters<typeof manifestDigest>[0] = {
   documents: [{
     id: "lec-1",
@@ -267,29 +267,31 @@ mockGlobal.__mockKeyPages = [{
 }];
 
 mockGlobal.__mockPageReads = 0;
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, spacePadded24), false);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, spacePaddedThreeWords24), false);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, pipePadded25), false);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "Vancomycin | inhibits bacterial cell wall synthesis"), false);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "Give 10 mg IV"), false);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "   "), false);
-assert.equal(mockGlobal.__mockPageReads, 0, "verifyTeachingQuote must reject invalid quotes before querying pages");
-
 const batchRejected = await verifyTeachingQuotes(teachingScope, [
   { source: teachingSource, quote: spacePadded24 },
   { source: teachingSource, quote: spacePaddedThreeWords24 },
   { source: teachingSource, quote: pipePadded25 },
+  { source: teachingSource, quote: "Vancomycin | inhibits bacterial cell wall synthesis" },
   { source: teachingSource, quote: "Give 10 mg IV" },
+  { source: teachingSource, quote: "   " },
 ]);
-assert.deepEqual(batchRejected, [false, false, false, false]);
+assert.deepEqual(batchRejected, [false, false, false, false, false, false]);
 assert.equal(mockGlobal.__mockPageReads, 0, "verifyTeachingQuotes must reject invalid quotes before querying pages");
 
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "Give 10 mg IV q8h"), true);
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "Vancomycin inhibits bacterial cell wall synthesis"), true);
-assert.equal(mockGlobal.__mockPageReads, 2);
+assert.deepEqual(
+  await verifyTeachingQuotes(teachingScope, [
+    { source: teachingSource, quote: "Give 10 mg IV q8h" },
+    { source: teachingSource, quote: "Vancomycin inhibits bacterial cell wall synthesis" },
+  ]),
+  [true, true],
+);
+assert.equal(mockGlobal.__mockPageReads, 1);
 
-assert.equal(await verifyTeachingQuote(teachingScope, teachingSource, "Give 10 mg IV q8h", undefined, 24), false);
-assert.equal(mockGlobal.__mockPageReads, 2, "verifyTeachingQuote must enforce custom minQuoteLength before querying pages");
+assert.deepEqual(
+  await verifyTeachingQuotes(teachingScope, [{ source: teachingSource, quote: "Give 10 mg IV q8h" }], undefined, 24),
+  [false],
+);
+assert.equal(mockGlobal.__mockPageReads, 1, "verifyTeachingQuotes must enforce custom minQuoteLength before querying pages");
 
 const batchMixed = await verifyTeachingQuotes(teachingScope, [
   { source: teachingSource, quote: spacePadded24 },
@@ -297,6 +299,6 @@ const batchMixed = await verifyTeachingQuotes(teachingScope, [
   { source: teachingSource, quote: pipePadded25 },
 ]);
 assert.deepEqual(batchMixed, [false, true, false]);
-assert.equal(mockGlobal.__mockPageReads, 3);
+assert.equal(mockGlobal.__mockPageReads, 2);
 
 console.log("Quote quality checks passed.");
