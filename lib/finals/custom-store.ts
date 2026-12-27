@@ -1,6 +1,7 @@
 import { encodeLeaseToken } from "./build-progress";
 import {
   applyUserPause,
+  assertShortenableDraft,
   buildSummaryCoreFromStored,
   isRetryBlocked,
   resetPausedBuildState,
@@ -365,8 +366,7 @@ export async function finalizeSavedPartial(scope: SavedScope, id: string, revisi
   if (row.revision !== revision)
     throw new FinalsError("This exam changed. Refresh and try again.", 409);
   const original = buildState(row);
-  if (row.status === "ready" || original.questions.length >= original.settings.total || !original.questions.length)
-    throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.", 409);
+  assertShortenableDraft(original, row.status);
   const state = copyExam(original.settings, original.questions);
   const json = JSON.stringify(state);
   if (new TextEncoder().encode(json).byteLength > 900_000)
