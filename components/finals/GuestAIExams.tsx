@@ -479,7 +479,8 @@ export function GuestAIExams({
   };
 
   const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number, rethrow = false) => {
-    if (busy || activeId) {
+    const blocked = operation === "shorten" ? Boolean(busy || activeId === row.id) : Boolean(busy || activeId);
+    if (blocked) {
       const message = "Another action is in progress. Try again once it finishes.";
       if (rethrow) throw new Error(message);
       return false;
@@ -487,15 +488,34 @@ export function GuestAIExams({
     setBusy(row.id); setListError("");
     try {
       const result = await post(course, operation === "shorten" ? { action: operation, continuation: row.continuation } : { action: operation, artifact: row.artifact, number });
-      if (!result.id) throw new Error("The new exam did not return an ID.");
       const now = currentTimestamp();
+      if (operation === "shorten") {
+        if (!result.artifact) throw new Error("The finalized exam did not return an artifact.");
+        const finalTitle = row.title.trim() || result.build.title;
+        const finalized: GuestAIRecord = {
+          id: row.id,
+          course: row.course,
+          title: finalTitle,
+          createdAt: row.createdAt,
+          updatedAt: now,
+          status: "ready",
+          settings: result.build.settings,
+          build: { ...result.build, title: finalTitle },
+          artifact: result.artifact,
+        };
+        await putGuestAI(finalized);
+        setRows((previous) => [finalized, ...previous.filter((item) => item.id !== finalized.id)].sort((a, b) => b.updatedAt - a.updatedAt));
+        setRecentId(finalized.id);
+        setStalled((before) => (before?.id === row.id ? null : before));
+        return true;
+      }
+      if (!result.id) throw new Error("The new exam did not return an ID.");
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
-      if (operation === "shorten") setStalled((before) => (before?.id === row.id ? null : before));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
       return true;
     } catch (cause) {
-      setListError(cause instanceof Error ? cause.message : "Could not create a copy.");
+      setListError(cause instanceof Error ? cause.message : operation === "shorten" ? "Could not keep the generated questions." : "Could not create a copy.");
       if (rethrow) throw cause;
       return false;
     } finally { setBusy(""); }
@@ -751,7 +771,7 @@ export function GuestAIExams({
               <button
                 type="button"
                 className="button secondary"
-                disabled={Boolean(busy || activeId)}
+                disabled={Boolean(busy) || activeId === stalledRow.id}
                 onClick={() => {
                   void copyAction(stalledRow, "shorten");
                 }}
@@ -827,7 +847,7 @@ export function GuestAIExams({
                   running ? (
                     <span className="status-tag building"><span className="status-dot" aria-hidden="true" />Building</span>
                   ) : (
-                    <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{build.status === "paused" ? "Paused" : "Draft"}</span>
+                    <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{build.status === "paused" ? (pause?.kind === "evidence" ? "Verification paused" : "Paused") : "Draft"}</span>
                   )
                 ) : null}
               </div>
@@ -868,7 +888,7 @@ export function GuestAIExams({
                 <button
                   className="button secondary small"
                   type="button"
-                  disabled={Boolean(busy || activeId)}
+                  disabled={Boolean(busy) || running}
                   onClick={() => void copyAction(row, "shorten")}
                 >
                   Keep {count} generated {count === 1 ? "question" : "questions"}
