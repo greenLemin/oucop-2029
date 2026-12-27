@@ -986,7 +986,7 @@ async function main() {
     "GC migration indexes finals_guest_steps(expires_at)",
   );
   const aiSweepMigrationSource = readFileSync(
-    new URL("../supabase/migrations/202612180014_sweep_expired_ai_admissions.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180016_sweep_expired_ai_admissions.sql", import.meta.url),
     "utf8",
   );
   assert.match(aiSweepMigrationSource, /create or replace function public\.sweep_expired_ai_admissions/i);
