@@ -209,6 +209,67 @@ const phField = textField("pH 7.4");
 assert.ok(fieldCorrect(phField, "pH7.4"));
 assert.ok(!fieldCorrect(phField, "pH 74"), 'Expected "pH 74" not to match "pH 7.4"');
 
+// Additional PR #328 intent: ion exchangers, chemical names, digit-prefixed & cytokine names
+for (const variant of ["Na⁺-K⁺", "Na+ K+", "Na+–K+", "na+k+"]) {
+  assert.ok(fieldCorrect(textField("Na+-K+"), variant), `Expected ion pair variant "${variant}" to pass`);
+}
+for (const variant of ["N acetyl L cysteine", "N-acetyl L-cysteine", "N–acetyl–L–cysteine", "nacetylLcysteine"]) {
+  assert.ok(fieldCorrect(textField("N-acetyl-L-cysteine"), variant), `Expected NAC variant "${variant}" to pass`);
+}
+for (const variant of ["5 HT3", "5HT3", "5–HT3", "5-HT₃"]) {
+  assert.ok(fieldCorrect(textField("5-HT3"), variant), `Expected 5-HT3 variant "${variant}" to pass`);
+}
+for (const variant of ["IL 6", "IL6", "IL–6", "il—6"]) {
+  assert.ok(fieldCorrect(textField("IL-6"), variant), `Expected IL-6 variant "${variant}" to pass`);
+}
+assert.ok(fieldCorrect(textField("IBW (kg)"), "I.B.W. (kg)"));
+
+// Scientific notation: preserve negative exponent signs
+assert.ok(fieldCorrect(textField("1e-5"), "1e-5"));
+assert.ok(!fieldCorrect(textField("1e-5"), "1e5"), 'Expected "1e5" not to match "1e-5"');
+assert.ok(fieldCorrect(textField("1.5e-3"), "1.5e-3"));
+assert.ok(!fieldCorrect(textField("1.5e-3"), "1.5e3"), 'Expected "1.5e3" not to match "1.5e-3"');
+assert.ok(fieldCorrect(textField("2.5E-04"), "2.5e-04"));
+assert.ok(!fieldCorrect(textField("2.5E-04"), "2.5e04"), 'Expected "2.5e04" not to match "2.5E-04"');
+assert.ok(fieldCorrect(textField("1.2e-4 mg/L"), "1.2e-4mg/L"));
+assert.ok(!fieldCorrect(textField("1.2e-4 mg/L"), "1.2e4 mg/L"), 'Expected "1.2e4 mg/L" not to match "1.2e-4 mg/L"');
+assert.ok(!fieldCorrect(textField(".5e-3"), ".5e3"), 'Expected ".5e3" not to match ".5e-3"');
+
+// Numeric ranges and dosages: preserve hyphens between numbers
+assert.ok(fieldCorrect(textField("5-10 mg"), "5 - 10 mg"));
+assert.ok(fieldCorrect(textField("5-10 mg"), "5–10 mg"));
+assert.ok(!fieldCorrect(textField("5-10 mg"), "510 mg"), 'Expected "510 mg" not to match "5-10 mg"');
+assert.ok(!fieldCorrect(textField("1-2 tablets"), "12 tablets"), 'Expected "12 tablets" not to match "1-2 tablets"');
+assert.ok(fieldCorrect(textField("pH 7.35-7.45"), "pH 7.35–7.45"));
+assert.ok(!fieldCorrect(textField("pH 7.35-7.45"), "pH 7.357.45"), 'Expected "pH 7.357.45" not to match "pH 7.35-7.45"');
+
+// Exponents: match origin/main equivalence for caret/Unicode/numeric forms without collapsing to unsigned digits
+assert.ok(fieldCorrect(textField("10^-3"), "10⁻³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10-3"));
+assert.ok(!fieldCorrect(textField("10^-3"), "103"), 'Expected "103" not to match "10^-3"');
+assert.ok(!fieldCorrect(textField("10-3"), "103"), 'Expected "103" not to match "10-3"');
+assert.ok(!fieldCorrect(textField("10⁻³"), "103"), 'Expected "103" not to match "10⁻³"');
+assert.ok(fieldCorrect(textField("L^-1"), "L⁻¹"));
+assert.ok(!fieldCorrect(textField("L^-1"), "L1"), 'Expected "L1" not to match "L^-1"');
+assert.ok(!fieldCorrect(textField("L⁻¹"), "L1"), 'Expected "L1" not to match "L⁻¹"');
+
+// Signed percentages and double negatives
+assert.ok(fieldCorrect(textField("change-5%"), "change -5%"));
+assert.ok(fieldCorrect(textField("change-5%"), "change - 5%"));
+assert.ok(!fieldCorrect(textField("change-5%"), "change5%"), 'Expected "change5%" not to match "change-5%"');
+assert.ok(!fieldCorrect(textField("change-5.2%"), "change5.2%"), 'Expected "change5.2%" not to match "change-5.2%"');
+assert.ok(!fieldCorrect(textField("change-.5%"), "change.5%"), 'Expected "change.5%" not to match "change-.5%"');
+assert.ok(fieldCorrect(textField("--5"), "- -5"));
+assert.ok(!fieldCorrect(textField("--5"), "-5"), 'Expected "-5" not to match "--5"');
+assert.ok(!fieldCorrect(textField("- -5"), "-5"), 'Expected "-5" not to match "- -5"');
+assert.ok(!fieldCorrect(textField("x - -5"), "x-5"), 'Expected "x-5" not to match "x - -5"');
+assert.ok(!fieldCorrect(textField("1--2"), "1-2"), 'Expected "1-2" not to match "1--2"');
+
+// Period preservation edge cases
+assert.ok(!fieldCorrect(textField("v.5"), "v5"), 'Expected "v5" not to match "v.5"');
+assert.ok(!fieldCorrect(textField("p.05"), "p05"), 'Expected "p05" not to match "p.05"');
+assert.ok(!fieldCorrect(textField("1..5"), "1.5"), 'Expected "1.5" not to match "1..5"');
+
 // 7. Microgram and second aliases
 const mcgField = numericField("mcg", "50", 0);
 for (const variant of ["50 mcg", "50 ug", "50 µg", "50 μg", "50ug", "50µg", "50μg"]) {
