@@ -1,6 +1,7 @@
+import Decimal from "decimal.js";
 import { z } from "zod";
 import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
-import { calculationQuestion, calculationSignature, eligibleTemplates } from "./calculation-templates";
+import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
@@ -20,8 +21,8 @@ import { choices } from "./types";
 import type { CourseData, Objective, Question } from "./types";
 import type { Evidence } from "./evidence";
 import {
-  BuilderOutputError, itemIndex, knowledgeDecision, knowledgeMcq, knowledgeVerificationDefinition, mcq,
-  parseKnowledgeDecisionItems, parseProposalItems, parseSolvedItems, proposalDefinition, solved, verificationDefinition,
+  BuilderOutputError, calculationDecision, calculationVerificationDefinition, itemIndex, knowledgeDecision, knowledgeMcq, knowledgeVerificationDefinition, mcq,
+  parseCalculationDecisionItems, parseKnowledgeDecisionItems, parseProposalItems, parseSolvedItems, proposalDefinition, solved, verificationDefinition,
 } from "./builder-schemas";
 
 type Scope = SavedScope & { data: CourseData; courseTitle: string; customOnly?: boolean; anonymous?: boolean; clientIp?: string };
@@ -53,7 +54,7 @@ type BuilderBudget = {
   deadline: number; calls: number; maxCalls: number; providerTimeoutMs: number; profiles: BuilderProfile[];
 };
 
-function builderBudget(
+export function builderBudget(
   workMs = stepWorkMs, maxCalls = maxProviderCallsPerStep, providerMs = providerTimeoutMs,
   profiles = builderModelProfiles(),
 ): BuilderBudget {
@@ -96,7 +97,7 @@ function referenceStrategy(attempt: number) {
 function publicServiceCode(code?: string) {
   if (code === "output_limit" || code === "empty_completion" || code === "stream_incomplete" ||
       code === "completion_json" || code === "completion_shape" || code === "step_budget") return code;
-  if (code?.startsWith("proposal_") || code?.startsWith("verification_") || code?.startsWith("knowledge_")) return "validation";
+  if (code?.startsWith("proposal_") || code?.startsWith("verification_") || code?.startsWith("knowledge_") || code?.startsWith("calculation_")) return "validation";
   return code ? "provider_other" : undefined;
 }
 
@@ -415,6 +416,67 @@ function lectureInput(pages: Evidence[]) {
   return pages.map(({ id, text, source }) => [id, text, source.label]);
 }
 
+function parseDecimalOrNull(raw: string): Decimal | null {
+  try {
+    const value = new Decimal(raw);
+    return value.isFinite() ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractStemNumbers(stem: string): Decimal[] {
+  const normalized = stem.replace(/(?<=\d),(?=\d{3}(?:\b|\D))/g, "");
+  const matches = normalized.match(/(?<![a-zA-Z0-9.])(?:(?<![a-zA-Z0-9])-)?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/g) ?? [];
+  const numbers: Decimal[] = [];
+  for (const token of matches) {
+    const parsed = parseDecimalOrNull(token);
+    if (parsed) numbers.push(parsed);
+  }
+  return numbers;
+}
+
+export function deterministicCalculationQuestion(question: Question): Question {
+  const parts = question.stem.split("\n\n");
+  const givens = parts.at(-1) ?? "";
+  const meta = question.calculationSource ? calculationTemplateMetadata(question.calculationSource.templateId) : null;
+  const baselinePrompt = meta?.baselinePrompt ?? parts.slice(0, -1).join("\n\n");
+  return {
+    ...question,
+    stem: baselinePrompt + "\n\n" + givens,
+  };
+}
+
+export type CalculationStemValidationResult =
+  | { ok: true; stem: string }
+  | { ok: false; reason: "length" | "duplicate" | "answer_leak" | "conflicting_number" };
+
+export function validateCalculationStemCandidate(
+  candidate: unknown,
+  question: Question,
+  priorStems: Set<string>[],
+): CalculationStemValidationResult {
+  const stem = typeof candidate === "string" ? candidate.trim() : "";
+  if (stem.length < 25 || stem.length > 500) return { ok: false, reason: "length" };
+  if (!newStem(stem, priorStems)) return { ok: false, reason: "duplicate" };
+
+  const numbers = extractStemNumbers(stem);
+  const expectedRaw = question.fields?.[0]?.expected;
+  const expectedDecimal = typeof expectedRaw === "string" ? parseDecimalOrNull(expectedRaw) : null;
+  if (expectedDecimal && numbers.some((num) => num.equals(expectedDecimal))) {
+    return { ok: false, reason: "answer_leak" };
+  }
+
+  const meta = question.calculationSource ? calculationTemplateMetadata(question.calculationSource.templateId) : null;
+  const allowed = (meta?.allowedConstants ?? []).map((value) => new Decimal(value));
+  for (const num of numbers) {
+    if (!allowed.some((constant) => constant.equals(num))) {
+      return { ok: false, reason: "conflicting_number" };
+    }
+  }
+  return { ok: true, stem };
+}
+
 type SeenQuestion = DedupEntry | Pick<Question, "stem" | "fields">;
 
 function seenCalcLabel(question: SeenQuestion): string | undefined {
@@ -423,34 +485,56 @@ function seenCalcLabel(question: SeenQuestion): string | undefined {
   return undefined;
 }
 
-async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext,
-  seen: SeenQuestion[], signal: AbortSignal, budget: BuilderBudget) {
-  const problems = questions.map(q => ({
-    target: q.fields![0].label, unit: q.fields![0].unit, givens: q.stem.split("\n\n").at(-1),
-    method: q.rationale.split(". Substituting")[0],
-  }));
-  const result = await ask(scope, {
-    task: "Author one original fictional classroom calculation vignette per problem in order. Vary the setting and phrasing across items, even when the targets match. Ask explicitly for the target using the stated method. Include necessary assumptions. Do not supply values, solutions, or additional facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
-    problems, evidence: lectureInput(context.evidence), notes: context.notes,
-  }, state.providerFailure?.attempts ?? 0, 2200, signal, "course-proposal", budget,
-  { name: "calculation_stems", definition: { type: "object", required: ["stems"], additionalProperties: false,
-    properties: { stems: { type: "array", items: { type: "string" }, minItems: problems.length, maxItems: problems.length } } } },
-  value => {
-    const parsed = z.object({ stems: z.array(z.unknown()).length(problems.length) }).safeParse(value);
-    if (!parsed.success) throw new BuilderOutputError("proposal_shape");
-    const prior = seen.map(q => stemWords(q.stem.split("\n\n")[0]));
-    // Keep valid items at their original indices so a rejected vignette
-    // never shifts another problem's givens, answer or source.
-    const accepted = parsed.data.stems.flatMap((candidate, i) => {
-      const stem = typeof candidate === "string" ? candidate.trim() : "";
-      if (stem.length < 25 || stem.length > 500 || !newStem(stem, prior)) return [];
-      prior.push(stemWords(stem));
-      return [{ ...questions[i], stem: stem + "\n\n" + problems[i].givens }];
-    });
-    if (!accepted.length) throw new BuilderOutputError("proposal_item_shape");
-    return accepted;
+export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext,
+  seen: SeenQuestion[], signal: AbortSignal, budget: BuilderBudget): Promise<{ pending: Question[]; fallback: Question[] }> {
+  const problems = questions.map((q) => {
+    const parts = q.stem.split("\n\n");
+    const givens = parts.at(-1) ?? "";
+    const meta = q.calculationSource ? calculationTemplateMetadata(q.calculationSource.templateId) : null;
+    return {
+      target: q.fields![0].label,
+      unit: q.fields![0].unit,
+      givens,
+      method: q.rationale.split(". Substituting")[0],
+      stemGuidance: meta?.stemGuidance ?? "",
+      baselinePrompt: meta?.baselinePrompt ?? parts.slice(0, -1).join("\n\n"),
+    };
   });
-  return result.data;
+  let stems: unknown[];
+  try {
+    const result = await ask(scope, {
+      task: "Author one original fictional classroom calculation vignette per problem in order. Vary the setting and phrasing across items, even when the targets match. Follow every rule in stemGuidance and preserve all clinical assumptions from baselinePrompt. Ask explicitly for the target and unit using the stated method. Do not supply numeric values, solutions, or additional clinical facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
+      problems, evidence: lectureInput(context.evidence), notes: context.notes,
+    }, state.providerFailure?.attempts ?? 0, 2200, signal, "course-proposal", budget,
+    { name: "calculation_stems", definition: { type: "object", required: ["stems"], additionalProperties: false,
+      properties: { stems: { type: "array", items: { type: "string" }, minItems: 0, maxItems: problems.length } } } },
+    value => {
+      const parsed = z.object({ stems: z.array(z.unknown()) }).safeParse(value);
+      if (!parsed.success) throw new BuilderOutputError("proposal_shape");
+      return parsed.data.stems;
+    });
+    stems = result.data;
+  } catch (cause) {
+    if (cause instanceof OuError && cause.kind === "invalid_output") {
+      return { pending: [], fallback: questions.map(deterministicCalculationQuestion) };
+    }
+    throw cause;
+  }
+  const prior = seen.map((q) => stemWords(q.stem.split("\n\n").slice(0, -1).join("\n\n") || q.stem));
+  const pending: Question[] = [];
+  const fallback: Question[] = [];
+  // Keep valid items paired with their original problem so a rejected or omitted vignette
+  // never shifts another problem's givens, answer, or source.
+  for (let i = 0; i < questions.length; i++) {
+    const checked = validateCalculationStemCandidate(stems[i], questions[i], prior);
+    if (!checked.ok) {
+      fallback.push(deterministicCalculationQuestion(questions[i]));
+      continue;
+    }
+    prior.push(stemWords(checked.stem));
+    pending.push({ ...questions[i], stem: checked.stem + "\n\n" + problems[i].givens });
+  }
+  return { pending, fallback };
 }
 
 function evidenceInput(evidence: Evidence[]) {
@@ -620,10 +704,76 @@ async function verifyKnowledge(scope: Scope, state: BuildState, signal: AbortSig
   return verified;
 }
 
+async function verifyCalculations(scope: Scope, state: BuildState, signal: AbortSignal, budget: BuilderBudget): Promise<Question[]> {
+  const pending = state.pending;
+  if (!pending || pending.provenance !== "calculation") return [];
+  if (!pending.items.length) {
+    delete state.pending;
+    return [];
+  }
+  const task = "Independently verify each pharmacy calculation vignette against its template requirements. Confirm that (1) every rule in stemGuidance is satisfied, (2) the requested target quantity and answer unit match the template, (3) no extra clinical facts, renal/hepatic conditions, or conflicting numbers alter the stated formula, and (4) no expected answer or intermediate solution is leaked. Return {items:[{i,decision:'verified',guidanceSatisfied:true,targetAndUnitMatch:true,noExtraFacts:true,noAnswerLeak:true}]} for valid stems or {items:[{i,decision:'reject',reason}]} for any stem that fails any check.";
+  const attempt = state.providerFailure?.attempts ?? 0;
+  let batchCount = Math.min(pending.items.length, attemptItemLimit(attempt, state.providerFailure?.serviceCode));
+  const makeContent = (count: number) => ({
+    task,
+    items: pending.items.slice(0, count).map((question, i) => {
+      const parts = question.stem.split("\n\n");
+      const vignette = parts.slice(0, -1).join("\n\n");
+      const givens = parts.at(-1) ?? "";
+      const meta = question.calculationSource ? calculationTemplateMetadata(question.calculationSource.templateId) : null;
+      return {
+        i,
+        stem: vignette,
+        givens,
+        target: question.fields?.[0]?.label ?? meta?.title ?? "",
+        unit: question.fields?.[0]?.unit ?? meta?.answerUnit ?? "",
+        method: (question.rationale ?? "").split(". Substituting")[0],
+        stemGuidance: meta?.stemGuidance ?? "",
+        baselinePrompt: meta?.baselinePrompt ?? "",
+        expected: question.fields?.[0]?.expected ?? "",
+      };
+    }),
+  });
+  let content = makeContent(batchCount);
+  while (batchCount > 1 && ouBytes(JSON.stringify(content)) > batchBytes) content = makeContent(--batchCount);
+  const batchItems = pending.items.slice(0, batchCount) as Question[];
+  let rawDecisions: unknown[] = [];
+  try {
+    const result = await ask(scope, content, attempt, 1200, signal, "course-verification", budget,
+      { name: "finals_calculation_verification", definition: calculationVerificationDefinition(batchCount) },
+      (value) => parseCalculationDecisionItems(value, batchCount));
+    rawDecisions = result.data;
+  } catch (cause) {
+    if (!(cause instanceof OuError && cause.kind === "invalid_output")) throw cause;
+    rawDecisions = [];
+  }
+  const byIndex = new Map<number, z.infer<typeof calculationDecision>[]>();
+  for (const candidate of rawDecisions) {
+    const entry = calculationDecision.safeParse(candidate);
+    if (!entry.success) continue;
+    const list = byIndex.get(entry.data.i) ?? [];
+    list.push(entry.data);
+    byIndex.set(entry.data.i, list);
+  }
+  const resolved = batchItems.map((question, i) => {
+    const decisions = byIndex.get(i);
+    const verified = decisions?.length === 1 && decisions[0].decision === "verified";
+    return verified ? question : deterministicCalculationQuestion(question);
+  });
+  const rest = pending.items.slice(batchCount);
+  if (rest.length) {
+    state.pending = { ...pending, items: rest, verifiedCount: (pending.verifiedCount ?? 0) + resolved.length };
+  } else {
+    delete state.pending;
+  }
+  return resolved;
+}
+
 async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budget: BuilderBudget) {
   const pending = state.pending;
   if (!pending) return [];
   if (pending.provenance === "general-knowledge") return verifyKnowledge(scope, state, signal, budget);
+  if (pending.provenance === "calculation") return verifyCalculations(scope, state, signal, budget);
   const { evidence } = pending;
   const candidates = pending.items.flatMap((question) => {
     const source = question.sources[0];
@@ -1110,7 +1260,7 @@ function preferredFinalObjectives(scope: Scope, state: BuildState, allowed: Obje
   }
 }
 
-async function runBuildStep(
+export async function runBuildStep(
   scope: Scope, state: BuildState, signal: AbortSignal, budget: BuilderBudget,
   loadPriorQuestions: () => Promise<DedupEntry[]>,
 ): Promise<BuildStepResult> {
@@ -1188,7 +1338,18 @@ async function runBuildStep(
         const objective = allowed.find(o => problems[0].objectiveIds.includes(o.id)) ?? allowed[0];
         const context = await readLectures(scope, state, allowed, objective, signal, budget);
         if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
-        added = await authorCalculations(scope, state, problems, context, seen, signal, budget);
+        const authored = await authorCalculations(scope, state, problems, context, seen, signal, budget);
+        added = authored.fallback;
+        if (authored.pending.length) {
+          state.pending = {
+            items: authored.pending,
+            evidence: [],
+            batchId: "calculation:" + objective.id + ":" + state.questions.length,
+            provenance: "calculation",
+            requestedCount: authored.pending.length,
+          };
+          advancedPending = true;
+        }
       }
     }
   } catch (error) {

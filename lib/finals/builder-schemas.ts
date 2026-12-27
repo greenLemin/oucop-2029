@@ -36,6 +36,21 @@ export const knowledgeDecision = z.discriminatedUnion("decision", [
   }),
   z.strictObject({ i: z.number().int().min(0).max(4), decision: z.literal("reject") }),
 ]);
+export const calculationDecision = z.discriminatedUnion("decision", [
+  z.strictObject({
+    i: z.number().int().min(0).max(4),
+    decision: z.literal("verified"),
+    guidanceSatisfied: z.literal(true),
+    targetAndUnitMatch: z.literal(true),
+    noExtraFacts: z.literal(true),
+    noAnswerLeak: z.literal(true),
+  }),
+  z.strictObject({
+    i: z.number().int().min(0).max(4),
+    decision: z.literal("reject"),
+    reason: z.string().trim().min(1).max(240).optional(),
+  }),
+]);
 
 function questionDefinition(citation: boolean, width:number) {
   return {
@@ -108,6 +123,45 @@ export function knowledgeVerificationDefinition(count: number) {
     properties: {
       i: { type: "integer", minimum: 0, maximum: 4 },
       decision: { type: "string", enum: ["reject"] },
+    },
+  };
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["items"],
+    properties: {
+      items: {
+        type: "array",
+        minItems: 0,
+        maxItems: Math.max(1, count),
+        items: { oneOf: [verified, rejected] },
+      },
+    },
+  };
+}
+
+export function calculationVerificationDefinition(count: number) {
+  const verified = {
+    type: "object",
+    additionalProperties: false,
+    required: ["i", "decision", "guidanceSatisfied", "targetAndUnitMatch", "noExtraFacts", "noAnswerLeak"],
+    properties: {
+      i: { type: "integer", minimum: 0, maximum: 4 },
+      decision: { type: "string", enum: ["verified"] },
+      guidanceSatisfied: { type: "boolean", enum: [true] },
+      targetAndUnitMatch: { type: "boolean", enum: [true] },
+      noExtraFacts: { type: "boolean", enum: [true] },
+      noAnswerLeak: { type: "boolean", enum: [true] },
+    },
+  };
+  const rejected = {
+    type: "object",
+    additionalProperties: false,
+    required: ["i", "decision"],
+    properties: {
+      i: { type: "integer", minimum: 0, maximum: 4 },
+      decision: { type: "string", enum: ["reject"] },
+      reason: { type: "string", minLength: 1, maxLength: 240 },
     },
   };
   return {
@@ -225,5 +279,21 @@ export function parseKnowledgeDecisionItems(value: unknown) {
   const checked = parsed.data.items.map((candidate) => knowledgeDecision.safeParse(candidate));
   if (checked.length && checked.every((entry) => !entry.success))
     throw new BuilderOutputError("knowledge_verification_item_shape", validationPath(checked[0].error));
+  return parsed.data.items;
+}
+
+export function parseCalculationDecisionItems(value: unknown, count: number) {
+  const parsed = modelBatch.safeParse(normalizeBatch(value));
+  if (!parsed.success) throw new BuilderOutputError("calculation_verification_shape", validationPath(parsed.error));
+  const checked = parsed.data.items.map((candidate) => ({
+    index: itemIndex.safeParse(candidate),
+    item: calculationDecision.safeParse(candidate),
+  }));
+  const invalid = checked.find(({ index, item }) => !index.success || !item.success || index.data.i >= count);
+  if (parsed.data.items.length && checked.every(({ index, item }) => !index.success || !item.success || index.data.i >= count) && invalid) {
+    const path = !invalid.index.success ? validationPath(invalid.index.error)
+      : !invalid.item.success ? validationPath(invalid.item.error) : "i";
+    throw new BuilderOutputError("calculation_verification_item_shape", path);
+  }
   return parsed.data.items;
 }

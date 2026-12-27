@@ -714,8 +714,24 @@ try {
       });
       capturedBatches.length = 0;
       const res = await advanceBuild(generatorScope, id, new AbortController().signal);
-      assert.equal(res.status, "ready");
+      assert.equal(res.status, "building");
       assert.equal(countPreviousQuestionsQueries(), 1, "calculations/authorCalculations step must execute exactly 1 previousQuestions query");
+
+      // Verification step for pending calculations must execute 0 previousQuestions queries and reach ready
+      mockOuHandler = () => sseJsonResponse({
+        items: [{
+          i: 0,
+          decision: "verified",
+          guidanceSatisfied: true,
+          targetAndUnitMatch: true,
+          noExtraFacts: true,
+          noAnswerLeak: true,
+        }],
+      });
+      capturedBatches.length = 0;
+      const verifiedRes = await advanceBuild(generatorScope, id, new AbortController().signal);
+      assert.equal(verifiedRes.status, "ready");
+      assert.equal(countPreviousQuestionsQueries(), 0, "calculation verification step must execute 0 previousQuestions queries");
     }
   }
 
