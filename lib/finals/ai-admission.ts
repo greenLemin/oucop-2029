@@ -216,3 +216,65 @@ export async function admitTutorAccountWrite(input: { user: string; clientIp?: s
     deniedMessage: "Too many Tutor Chat write requests. Try again in a moment.",
   });
 }
+
+const guestStepDayWindowMs = 24 * 60 * 60 * 1000;
+
+export async function admitGuestStepClaim(input: { clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const minuteWindowStart = Math.floor(now / windowMs) * windowMs;
+  const minuteExpiresAt = minuteWindowStart + windowMs * 2;
+  const dayWindowStart = Math.floor(now / guestStepDayWindowMs) * guestStepDayWindowMs;
+  const dayExpiresAt = dayWindowStart + guestStepDayWindowMs * 2;
+  const ipPerMinute = positiveLimit(config.FINALS_GUEST_STEPS_IP_PER_MINUTE, 30);
+  const ipPerDay = positiveLimit(config.FINALS_GUEST_STEPS_IP_PER_DAY, 120);
+  const trimmedIp = input.clientIp?.trim();
+  const ipKey = trimmedIp ? await rateLimitDigest("guest-step-ip", trimmedIp, true) : undefined;
+  const minuteKey = ipKey ? `guest-step-min:ip:${ipKey}` : "guest-step-min:ip:missing";
+  const dayKey = ipKey ? `guest-step-day:ip:${ipKey}` : "guest-step-day:ip:missing";
+  const minuteLimit = ipKey ? ipPerMinute : Math.min(10, ipPerMinute);
+  const dayLimit = ipKey ? ipPerDay : Math.min(20, ipPerDay);
+
+  const { data, error } = await database().rpc("admit_rate_scopes", {
+    p_call_id: callId,
+    p_scopes: [
+      {
+        scope_key: minuteKey,
+        limit: minuteLimit,
+        window_start: minuteWindowStart,
+        expires_at: minuteExpiresAt,
+      },
+      {
+        scope_key: dayKey,
+        limit: dayLimit,
+        window_start: dayWindowStart,
+        expires_at: dayExpiresAt,
+      },
+    ],
+    p_now: now,
+    p_window_start: minuteWindowStart,
+    p_expires_at: minuteExpiresAt,
+  });
+  if (error) {
+    console.error("admit_rate_scopes", error.code);
+    throw Error(error.message);
+  }
+  const outcome = data as { admitted?: boolean; scope?: string } | null;
+  if (!outcome?.admitted) {
+    const hitDay = outcome?.scope === dayKey;
+    const retryAfter = hitDay
+      ? Math.max(1, Math.ceil((dayWindowStart + guestStepDayWindowMs - now) / 1000))
+      : Math.max(1, Math.ceil((minuteWindowStart + windowMs - now) / 1000));
+    console.warn("finals_guest_step_claim_denied", {
+      scope: ipKey ? "ip" : "ip-missing",
+      window: hitDay ? "day" : "minute",
+    });
+    throw new FinalsError(
+      hitDay
+        ? "Daily guest AI exam step limit reached for this network. Try again tomorrow or sign in."
+        : "Too many guest AI exam step requests. Try again in a moment.",
+      429,
+      { "Retry-After": String(retryAfter) },
+    );
+  }
+}

@@ -18,6 +18,7 @@ import {
   countUnimportableGuestAIRecords,
   exportGuestBrowserData,
   exportGuestMergeSnapshot,
+  getGuestAI,
   getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
@@ -26,19 +27,23 @@ import {
   listGuestStudyEntries,
   putGuestAI,
   reconcileGuestPreset,
+  renameGuestAI,
   reviewItems,
+  saveGuestAIResponse,
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
   startGuestReview,
+  summarizeGuestAIAttempts,
   updateGuestAttempt,
   verifyGuestAttempt,
 } from "../lib/finals/guest-store";
-import type { GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Question } from "../lib/finals/types";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 import { planRetryDrillWaves } from "../components/finals/GuestMerge";
+import { readData, type RetryableRequestError } from "../components/finals/client";
 import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 
 const course = findCourse("pharmacokinetics");
@@ -2237,6 +2242,299 @@ function pause() {
     assert.throws(() => planRetryDrillWaves(independent20, invalidBatchSize), RangeError,
       `non-positive/invalid maxBatchSize ${invalidBatchSize} is rejected instead of looping`);
   }
+}
+
+// 12. Guest AI attempt summary guestAIId, lifecycle state derivation, and local rename.
+{
+  const now = Date.now();
+  const baseSummary = (overrides: Partial<GuestAttemptSummary>): GuestAttemptSummary => ({
+    id: "att-1",
+    version: null,
+    kind: "ai",
+    guestAIId: "ai-1",
+    title: "PK Practice",
+    mode: "study",
+    createdAt: now - 5_000,
+    updatedAt: now - 4_000,
+    deadline: null,
+    submittedAt: null,
+    score: null,
+    total: 5,
+    answered: 1,
+    ...overrides,
+  });
+
+  assert.deepEqual(
+    summarizeGuestAIAttempts([], "ai-1", now),
+    { hasAttempts: false },
+    "summarizeGuestAIAttempts reports no attempts when empty",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "expired", deadline: now - 1, submittedAt: null }),
+      baseSummary({ id: "expired-exact", deadline: now, submittedAt: null }),
+    ], "ai-1", now),
+    { hasAttempts: true },
+    "expired timed attempts (deadline <= now) are non-resumable",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "sub-old", submittedAt: now - 2_000, updatedAt: now - 2_000 }),
+      baseSummary({ id: "sub-new", submittedAt: now - 1_000, updatedAt: now - 1_000 }),
+      baseSummary({ id: "open-older", submittedAt: null, updatedAt: now - 3_000, deadline: now + 60_000 }),
+      baseSummary({ id: "open-newer", submittedAt: null, updatedAt: now - 500, deadline: null }),
+      baseSummary({ id: "other-exam", guestAIId: "ai-2", submittedAt: null, updatedAt: now }),
+    ], "ai-1", now),
+    { openAttemptId: "open-newer", latestSubmittedAttemptId: "sub-new", hasAttempts: true },
+    "summarizeGuestAIAttempts selects latest open unexpired attempt and latest submitted attempt for matching guestAIId",
+  );
+
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const aiId = "guest-ai-rename-1";
+    const otherAiId = "guest-ai-rename-2";
+    const artifact = "signed-token-payload.signature";
+    await putGuestAI({
+      id: aiId,
+      course: course.id,
+      title: "Original AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact,
+      build: {
+        title: "Original AI Exam",
+        status: "ready",
+        readyCount: 1,
+        calculationsReady: 0,
+        multipleChoiceReady: 1,
+        issue: null,
+        settings: { total: 1, multipleChoice: 1, calculations: 0, focus: { kind: "all" }, mode: "study" },
+      },
+    });
+    await putGuestAI({
+      id: otherAiId,
+      course: course.id,
+      title: "Other AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact: "other-token.sig",
+    });
+
+    const started = await startGuestAIExam(course.id, "Original AI Exam", [first], "study", undefined, aiId);
+    assert.equal(started.guestAIId, aiId, "startGuestAIExam summary includes guestAIId");
+    const otherStarted = await startGuestAIExam(course.id, "Other AI Exam", [first], "study", undefined, otherAiId);
+    const drill = await startGuestDrill(course.id, "Quick drill", [first], "catalog");
+
+    await assert.rejects(() => renameGuestAI(aiId, "   "), /1 and 80 characters/, "blank title rejected");
+    await assert.rejects(() => renameGuestAI(aiId, "x".repeat(81)), /1 and 80 characters/, "overlong title rejected");
+    await assert.rejects(() => renameGuestAI("missing-id", "Valid Title"), /could not be found/, "missing record rejected");
+
+    const renamed = await renameGuestAI(aiId, "  Clearance & Half-Life Practice  ");
+    assert.equal(renamed.title, "Clearance & Half-Life Practice", "renameGuestAI trims and updates record title");
+    assert.equal((renamed.build as { title: string }).title, "Clearance & Half-Life Practice", "renameGuestAI updates build.title");
+    assert.equal(renamed.artifact, artifact, "renameGuestAI preserves signed artifact untouched");
+
+    const persistedAI = await getGuestAI(aiId);
+    assert.equal(persistedAI?.title, "Clearance & Half-Life Practice");
+    assert.equal((persistedAI?.build as { title: string }).title, "Clearance & Half-Life Practice");
+    const renamedSnapshot = await exportGuestMergeSnapshot();
+    assert.equal(
+      renamedSnapshot.aiBatches.find(({ id }) => id === aiId)?.title,
+      "Clearance & Half-Life Practice",
+      "guest merge snapshot carries the local renamed AI exam title",
+    );
+
+    const dashboard = await guestDashboard(course.id, course.data.objectives, { revisions: {}, load: async () => { throw new Error("unused"); } });
+    const linkedSummary = dashboard.attempts.find((a) => a.id === started.id);
+    const otherSummary = dashboard.attempts.find((a) => a.id === otherStarted.id);
+    const drillSummary = dashboard.attempts.find((a) => a.id === drill.id);
+    assert.equal(drillSummary?.guestAIId, undefined, "non-AI attempts omit guestAIId");
+    assert.equal(linkedSummary?.guestAIId, aiId, "guestDashboard includes guestAIId on AI attempt summaries");
+    assert.equal(linkedSummary?.title, "Clearance & Half-Life Practice", "renameGuestAI updates linked attempt title in IndexedDB");
+    assert.equal(linkedSummary?.updatedAt, started.updatedAt, "renameGuestAI preserves linked attempt updatedAt");
+    assert.equal(otherSummary?.title, "Other AI Exam", "renameGuestAI leaves unrelated attempts untouched");
+
+    // saveGuestAIResponse preserves a concurrent local rename.
+    const draftId = "guest-ai-draft-rename";
+    const draftRecord = {
+      id: draftId,
+      course: course.id,
+      title: "Draft Before Rename",
+      createdAt: now,
+      updatedAt: now,
+      status: "building",
+      continuation: "cont-1",
+      build: { title: "Draft Before Rename", status: "building" },
+    };
+    await putGuestAI(draftRecord);
+    await renameGuestAI(draftId, "Draft After Rename");
+    const savedStep = await saveGuestAIResponse(draftRecord, {
+      ...draftRecord,
+      continuation: "cont-2",
+      build: { title: "Draft Before Rename", status: "building" },
+      updatedAt: now + 100,
+    });
+    assert.equal(savedStep?.title, "Draft After Rename", "saveGuestAIResponse preserves concurrent local rename");
+    assert.equal((savedStep?.build as { title: string }).title, "Draft After Rename", "saveGuestAIResponse preserves renamed build.title");
+
+    // A rename made before the next server-signed step also survives a stale server build.title.
+    const renamedBeforeStep = await saveGuestAIResponse(
+      { ...savedStep!, updatedAt: savedStep!.updatedAt },
+      {
+        ...savedStep!,
+        continuation: "cont-3",
+        build: { title: "Draft Before Rename", status: "building" },
+        updatedAt: now + 200,
+      },
+    );
+    assert.equal(renamedBeforeStep?.title, "Draft After Rename", "renamed draft keeps its top-level title across advance");
+    assert.equal(
+      (renamedBeforeStep?.build as { title: string }).title,
+      "Draft After Rename",
+      "renamed draft keeps its build.title when the server response has the old signed title",
+    );
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 13. readData guards non-JSON/malformed responses and supports custom guest fallback copy.
+{
+  const guestMessages = {
+    unreadable: "The AI service returned an unreadable response. Try again.",
+    nonJsonError: "Could not connect to the AI service. Reload and try again.",
+    fallback: "AI exam generation is unavailable.",
+  };
+
+  // Valid 200 JSON response passes through unchanged.
+  const okData = await readData<{ available: boolean }>(
+    new Response(JSON.stringify({ available: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+    guestMessages,
+  );
+  assert.deepEqual(okData, { available: true }, "readData returns parsed JSON for valid 200 responses");
+
+  // Non-JSON 502 HTML response uses default copy when messages omitted, and guest copy when provided.
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "Sign in or reload the page to continue.");
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses default non-JSON error message for 502 HTML when messages omitted",
+  );
+
+  await assert.rejects(
+    () => readData(new Response("<html><body>502 Bad Gateway</body></html>", {
+      status: 502,
+      headers: { "Content-Type": "text/html" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.nonJsonError);
+      assert.equal(reqErr.status, 502);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest nonJsonError message for 502 HTML",
+  );
+
+  // Malformed 200 JSON response uses unreadable fallback instead of throwing SyntaxError.
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, "The app returned an unreadable response. Try again.");
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default unreadable message for malformed 200 JSON",
+  );
+
+  await assert.rejects(
+    () => readData(new Response('{"available": true', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.notEqual(reqErr.name, "SyntaxError");
+      assert.equal(reqErr.message, guestMessages.unreadable);
+      assert.equal(reqErr.status, 200);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses custom guest unreadable message for malformed 200 JSON",
+  );
+
+  // Structured JSON { error } preserves the server-provided message even with custom fallbacks.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "AI quota reached for today." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "AI quota reached for today.");
+      assert.equal(reqErr.status, 429);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData preserves structured JSON error message from server",
+  );
+
+  // Structured JSON error body without an error string uses default or custom fallback copy.
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ ok: false }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    })),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, "This request couldn’t be completed. Try again.");
+      assert.equal(reqErr.status, 400);
+      assert.equal(reqErr.retryable, false);
+      return true;
+    },
+    "readData uses default fallback for structured JSON error without error string",
+  );
+
+  await assert.rejects(
+    () => readData(new Response(JSON.stringify({ error: "" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    }), guestMessages),
+    (err: unknown) => {
+      const reqErr = err as RetryableRequestError;
+      assert.ok(reqErr instanceof Error);
+      assert.equal(reqErr.message, guestMessages.fallback);
+      assert.equal(reqErr.status, 503);
+      assert.equal(reqErr.retryable, true);
+      return true;
+    },
+    "readData uses custom guest fallback for structured JSON error with empty error string",
+  );
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

@@ -20,6 +20,7 @@ import {
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
+  upsertThread,
 } from "../components/chat/reconciliation";
 import {
   shouldCaptureCitationEscape,
@@ -45,9 +46,12 @@ import {
 import {
   ChatRequestError,
   chatErrorFromResponse,
+  isAbortError,
   isAuthExpiredError,
   parseChatResponse,
 } from "../components/chat/chat-errors";
+import { SkillsDialog, SourcesDialog } from "../components/chat/ChatDialogs";
+import { ChatSidebar } from "../components/chat/ChatSidebar";
 import {
   classifyStudySyncStatus,
   resolveFollowUpAction,
@@ -76,6 +80,10 @@ import {
   type ThreadDraft,
 } from "../components/chat/drafts";
 import { remarkCitationLinks } from "../components/chat/citations";
+import {
+  decideOlderMessagesPage,
+  resolvePrependScrollAnchor,
+} from "../components/chat/scroll-anchor";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -335,6 +343,56 @@ assert.deepEqual(patchThreadAfterDirect(thread, "new-assistant"), {
   ...thread,
   headId: "new-assistant",
 });
+
+// 2b. Sidebar thread upsert preserves pinned order and avoids duplicates.
+const pinnedThread = {
+  id: "thread-pinned",
+  title: "Pinned chat",
+  updatedAt: "2",
+  pinned: 1,
+};
+const existingRecent = {
+  id: "thread-recent",
+  title: "Older chat",
+  updatedAt: "1",
+};
+const createdThread = {
+  id: "thread-new",
+  title: "New chat",
+  updatedAt: "3",
+};
+assert.deepEqual(upsertThread([], createdThread), [createdThread]);
+assert.deepEqual(
+  upsertThread([existingRecent], createdThread).map((t) => t.id),
+  ["thread-new", "thread-recent"],
+  "new unpinned thread is prepended when no threads are pinned",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new", "thread-recent"],
+  "new unpinned thread is inserted after pinned threads",
+);
+assert.deepEqual(
+  upsertThread([pinnedThread], createdThread).map((t) => t.id),
+  ["thread-pinned", "thread-new"],
+  "new unpinned thread is appended when all existing threads are pinned",
+);
+const updatedRecent = upsertThread(
+  [pinnedThread, existingRecent],
+  { id: "thread-recent", title: "Renamed chat", updatedAt: "4" },
+);
+assert.equal(updatedRecent.length, 2, "upserting an existing thread does not duplicate it");
+assert.equal(updatedRecent[1].title, "Renamed chat");
+assert.deepEqual(
+  upsertThread([pinnedThread, existingRecent], {
+    id: "thread-pinned-2",
+    title: "Newest pinned",
+    updatedAt: "5",
+    pinned: 1,
+  }).map((t) => t.id),
+  ["thread-pinned-2", "thread-pinned", "thread-recent"],
+  "pinned thread upsert stays at the top",
+);
 
 // 3. Edit/regenerate branches become switchable immediately after open refreshes them.
 const regeneratedBranches: BranchRef[] = [
@@ -1423,7 +1481,52 @@ assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame
 assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
 assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
 assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.match(
+  stopBody,
+  /\.finally\(\(\) => \{\s*if \(mountedRef\.current\) void refresh\(\);\s*\}\)/,
+  "stop() refreshes sidebar history after DELETE settles when mounted",
+);
+assert.match(
+  stopBody,
+  /else if \(threadId && mountedRef\.current\) \{\s*void refresh\(\);\s*\}/,
+  "stop() refreshes sidebar history directly when runId is absent",
+);
 assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+// 9b. executeSend inserts newly created threads into sidebar state when search is empty.
+const createThreadStart = desk.indexOf('api<CreateThreadResponse>("/threads"');
+const createThreadEnd = desk.indexOf("const threadId = pending.threadId;", createThreadStart);
+assert.ok(createThreadStart > 0 && createThreadEnd > createThreadStart);
+const createThreadBody = desk.slice(createThreadStart, createThreadEnd);
+assert.match(
+  createThreadBody,
+  /if \(!searchRef\.current\.trim\(\)\) \{\s*setThreads\(\(prev\) => upsertThread\(prev, created\)\);\s*\}/,
+  "executeSend upserts newly created thread into sidebar state when search filter is empty",
+);
+
+// 9c. onCancelEdit clears only edit state and preserves active filters, skills, and attachments.
+const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
+const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
+assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
+const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
+assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
+assert.match(cancelEditBody, /markDraftEdited\(\);/);
+assert.match(cancelEditBody, /setEditing\(null\);/);
+assert.match(cancelEditBody, /setStudyContext\(undefined\);/);
+assert.match(cancelEditBody, /setText\(""\);/);
+for (const forbidden of [
+  "clearDraftFor",
+  "setFiles",
+  "setSelectedAttachments",
+  "setSkillIds",
+  "setSourceIds",
+  "setEvidenceOnly",
+]) {
+  assert.ok(
+    !cancelEditBody.includes(forbidden),
+    `onCancelEdit must not call ${forbidden}`,
+  );
+}
 
 const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
 const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
@@ -1498,6 +1601,375 @@ assert.match(
   /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
   "virtual ChatMarkdown SSR module uses the shared fallback stub code",
 );
+
+// 10. Thread-fetch cancellation guards, loading states, and dialog retry states.
+assert.equal(
+  isAbortError(new DOMException("Aborted", "AbortError")),
+  true,
+  "DOMException AbortError is detected",
+);
+assert.equal(
+  isAbortError(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+  true,
+  "Error with name AbortError is detected",
+);
+assert.equal(isAbortError(new Error("Network failed")), false);
+assert.equal(isAbortError(null), false);
+
+const noop = () => {};
+const noopAsync = async () => {};
+
+const skillsLoadingMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "loading",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsLoadingMarkup, /Loading custom skills…/);
+assert.match(skillsLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  skillsLoadingMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy while loading",
+);
+
+const skillsErrorMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "error",
+    error: "Could not reach skills service.",
+    onRetry: noop,
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsErrorMarkup, /role="alert"/);
+assert.match(skillsErrorMarkup, /Could not reach skills service\./);
+assert.match(skillsErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  skillsErrorMarkup,
+  /No custom skills yet\./,
+  "SkillsDialog does not show empty-library copy on error",
+);
+
+const skillsEmptyMarkup = renderToStaticMarkup(
+  createElement(SkillsDialog, {
+    open: true,
+    onClose: noop,
+    skills: [],
+    status: "ready",
+    skillIds: [],
+    threadSkillIds: [],
+    onToggleSkill: noop,
+    onToggleThreadSkill: noop,
+    onSaveSkill: noopAsync,
+    onDeleteSkill: noop,
+  }),
+);
+assert.match(skillsEmptyMarkup, /No custom skills yet\./);
+
+const sourcesLoadingMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "loading",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesLoadingMarkup, /Loading course materials…/);
+assert.match(sourcesLoadingMarkup, /role="status"/);
+assert.doesNotMatch(
+  sourcesLoadingMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy while loading",
+);
+
+const sourcesErrorMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "error",
+    error: "Could not reach course materials.",
+    onRetry: noop,
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesErrorMarkup, /role="alert"/);
+assert.match(sourcesErrorMarkup, /Could not reach course materials\./);
+assert.match(sourcesErrorMarkup, />Retry</);
+assert.doesNotMatch(
+  sourcesErrorMarkup,
+  /No course materials available\./,
+  "SourcesDialog does not show empty-library copy on error",
+);
+
+const sourcesEmptyMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: [],
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesEmptyMarkup, /No course materials available\./);
+
+const sidebarLoadingMarkup = renderToStaticMarkup(
+  createElement(ChatSidebar, {
+    busy: false,
+    loadingThreads: false,
+    loadingThreadId: "t2",
+    open: true,
+    mobileOpen: false,
+    onClose: noop,
+    threads: [
+      { id: "t1", title: "Thread A", updatedAt: "1" },
+      { id: "t2", title: "Thread B", updatedAt: "2" },
+    ],
+    currentId: "t1",
+    search: "",
+    onSearchChange: noop,
+    onNewChat: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onRequestRename: noop,
+    onRequestDelete: noop,
+    owner: false,
+    models: [],
+    onOpenModelStatus: noop,
+  }),
+);
+assert.match(sidebarLoadingMarkup, /chat-thread-row is-loading/);
+assert.match(sidebarLoadingMarkup, /aria-busy="true"/);
+assert.match(sidebarLoadingMarkup, /Loading chat…/);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-new-btn"[^>]*disabled/,
+  "New chat remains clickable while a thread fetch is loading",
+);
+assert.doesNotMatch(
+  sidebarLoadingMarkup,
+  /class="chat-thread-open"[^>]*disabled/,
+  "Thread buttons remain clickable while a thread fetch is loading",
+);
+
+const openStart = desk.indexOf("const open = async (");
+const openEnd = desk.indexOf("useEffect(() => {\n    openRef.current = open;", openStart);
+assert.ok(openStart > 0 && openEnd > openStart);
+const openBody = desk.slice(openStart, openEnd);
+assert.match(openBody, /threadLoadAbortRef\.current\?\.abort\(\)/);
+assert.match(openBody, /const controller = new AbortController\(\)/);
+assert.match(openBody, /const seq = \+\+threadLoadSeqRef\.current/);
+assert.match(openBody, /signal:\s*controller\.signal/);
+assert.match(openBody, /seq !== threadLoadSeqRef\.current/);
+assert.match(openBody, /isAbortError\(e\)/);
+assert.match(openBody, /setLoadingThreadId\(switching \? id : null\)/);
+
+const createStart = desk.indexOf("const create = (archived?: string) => {");
+const createEnd = desk.indexOf("const executeSend = async", createStart);
+assert.ok(createStart > 0 && createEnd > createStart);
+const createBody = desk.slice(createStart, createEnd);
+assert.match(
+  createBody,
+  /invalidateThreadLoad\(\)/,
+  "create() cancels any pending thread fetch",
+);
+
+const retryInitialStart = desk.indexOf("const retryInitial = async () => {");
+const retryInitialEnd = desk.indexOf("useEffect(() => {\n    retryInitialRef.current = retryInitial;", retryInitialStart);
+assert.ok(retryInitialStart > 0 && retryInitialEnd > retryInitialStart);
+const retryInitialBody = desk.slice(retryInitialStart, retryInitialEnd);
+assert.match(
+  retryInitialBody,
+  /sourcesStatusRef\.current === "error"[\s\S]*?loadSources\(\)/,
+  "retryInitial() retries failed /sources loads",
+);
+assert.match(
+  retryInitialBody,
+  /skillsStatusRef\.current === "error"[\s\S]*?loadSkills\(\)/,
+  "retryInitial() retries failed /skills loads",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SourcesResponse>\("\/sources"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /sources errors",
+);
+assert.doesNotMatch(
+  desk,
+  /readInitial<SkillsResponse>\("\/skills"\)[\s\S]{0,120}\.catch\(\(\) => \{\}\)/,
+  "ChatDesk no longer silently swallows /skills errors",
+);
+assert.match(
+  messageList,
+  /props\.loadingThread \?[\s\S]*?chat-thread-loading[\s\S]*?role="status"[\s\S]*?Loading chat…/,
+  "ChatMessageList renders an accessible loading state while switching threads",
+);
+// 10. Prepend scroll anchor restoration and stale/empty older-page guards.
+const anchor = {
+  scrollHeight: 1200,
+  scrollTop: 48,
+  firstId: "m10",
+  lastId: "m20",
+};
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: true,
+  }),
+  { action: "keep" },
+  "in-flight load keeps pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 1448 },
+  "prepended messages shift scrollTop by scrollHeight delta",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: { scrollHeight: 400, scrollTop: 0, firstId: "m10", lastId: "m20" },
+    firstId: "m9",
+    lastId: "m20",
+    scrollHeight: 360,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 0 },
+  "short byte-capped prepend clamps restored scrollTop at 0",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: false,
+  }),
+  { action: "clear" },
+  "empty or failed older-page load clears pending anchor without scrolling",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "t2-m1",
+    lastId: "t2-m5",
+    scrollHeight: 900,
+    loadingOlder: true,
+  }),
+  { action: "clear" },
+  "thread switch or appended message discards pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: null,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "keep" },
+  "no-op when no prepend anchor is pending",
+);
+
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 12,
+  }),
+  "prepend",
+  "matching thread with older messages prepends",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 0,
+  }),
+  "metadata-only",
+  "empty older page skips setMessages while updating older metadata",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-b",
+    incomingCount: 12,
+  }),
+  "ignore",
+  "stale older page after thread switch is ignored",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: undefined,
+    incomingCount: 5,
+  }),
+  "ignore",
+  "stale older page after clearing active thread is ignored",
+);
+
+const chatCss = read("components/chat/chat.css");
+assert.match(
+  chatCss,
+  /\.chat-scroll-region\s*\{[^}]*overflow-anchor:\s*none;/,
+  ".chat-scroll-region disables native browser scroll anchoring",
+);
+assert.match(
+  messageList,
+  /useLayoutEffect/,
+  "ChatMessageList imports useLayoutEffect for synchronous scroll restoration",
+);
+assert.match(
+  messageList,
+  /resolvePrependScrollAnchor\(/,
+  "ChatMessageList restores prepend scroll offset via resolvePrependScrollAnchor",
+);
+assert.match(
+  messageList,
+  /following\.current = false;/,
+  "ChatMessageList disables auto-follow when loading earlier messages",
+);
+assert.match(
+  desk,
+  /decideOlderMessagesPage\(/,
+  "ChatDesk guards older-message prepends against stale threads and empty pages",
+);
+
 console.log(
   "All chat streaming, reconciliation, citation popover, flashcard, tutor status, and auth recovery assertions passed.",
 );

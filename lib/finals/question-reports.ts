@@ -13,7 +13,7 @@ import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
-import { settleCleanup } from "../worker-context";
+import { settleCleanup, waitUntil } from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
@@ -396,7 +396,18 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 }
 
+function scheduleReportReview(report: Report, admission?: { user?: string; clientIp?: string }) {
+  const task = processReport(report, admission).catch((cause) => {
+    console.warn("finals_question_report_background_failed", {
+      course: report.course,
+      type: cause instanceof Error ? cause.name : "unknown",
+    });
+  });
+  waitUntil(task);
+}
+
 export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   await gradedQuestion(scope, input.attemptId, input.qid);
   const subject = (await isCourseSharedQuestion(scope.course, input.qid, scope.data)) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
@@ -414,7 +425,10 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
       WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn),
   ]);
   const inserted = insertedRes.results[0] as unknown as Report | undefined;
-  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp }, signal);
+  if (inserted) {
+    scheduleReportReview(inserted, { user: scope.user, clientIp: scope.clientIp });
+    return publicReport(inserted);
+  }
   const prior = priorRes.results[0] as unknown as Report | undefined;
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
   if (prior.subject === "" && prior.reporter_id.startsWith("p2guest:") && prior.status === "needs_owner") {
@@ -430,7 +444,10 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
       db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?").bind(prior.id),
     ]);
     const promoted = promotedRes.results[0] as unknown as Report | undefined;
-    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp }, signal);
+    if (promoted) {
+      scheduleReportReview(promoted, { user: scope.user, clientIp: scope.clientIp });
+      return publicReport(promoted);
+    }
     const latest = latestRes.results[0] as unknown as Report | undefined;
     if (!latest) throw new FinalsError("That question report is unavailable.", 404);
     if (latest.subject === "" && latest.reporter_id.startsWith("p2guest:") && latest.status === "needs_owner") {
@@ -457,7 +474,20 @@ export async function listQuestionReports() {
 }
 
 export async function retryQuestionReport(id: string, signal?: AbortSignal) {
-  return processReport(await findReport(id), undefined, signal);
+  signal?.throwIfAborted();
+  const report = await findReport(id);
+  const now = Date.now();
+  const queued = await db().prepare(`UPDATE finals_question_reports
+    SET status='pending',detail=NULL,lease=NULL,lease_until=0,updated_at=?
+    WHERE id=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?))
+    RETURNING *`)
+    .bind(now, report.id, now)
+    .first<Report>();
+  if (queued) {
+    scheduleReportReview(queued);
+    return publicReport(queued);
+  }
+  return publicReport(await findReport(report.id));
 }
 
 
