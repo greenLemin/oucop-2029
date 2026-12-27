@@ -457,7 +457,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     }
     return ok(state.chunks);
   }
-  if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND (search @@")) return ok([]);
+  if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
   if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) return ok([]);
   if (sql.startsWith("UPDATE chat_messages SET status='interrupted'")) return ok([], 0);
@@ -1370,6 +1370,7 @@ try {
       threadId: "thread-attachment-heavy",
       attachments,
       chunks,
+      lookupChunks: chunks,
       shards,
     });
     attachmentTotal = total;
@@ -1384,8 +1385,16 @@ try {
     const shardBatch = state.batchLog.find((batch) =>
       batch.some((sql) => sql.includes("SELECT attachment_id AS attachmentId,ordinal,object_key")),
     );
-    assert.ok(shardBatch?.some((sql) => sql.includes("FROM chat_attachment_chunks c JOIN")), "preload chunk lookup shares retrieval batch");
-    assert.equal(state.lookupChunkQueries, 0, "preloaded semantic hit should not need exact lookup");
+    assert.ok(shardBatch, "vector shard metadata query ran in initial retrieval batch");
+    assert.ok(
+      !shardBatch.some((sql) => sql.includes("LIMIT 240")),
+      "initial retrieval batch must not execute speculative LIMIT 240 chunk preload",
+    );
+    assert.equal(state.lookupChunkQueries, 1, "semantic hit absent from lexical FTS fetched by exact hit ID");
+    assert.ok(
+      state.lastBody.includes("unique evidence marker semantic attachment chunk content"),
+      "exact-ID semantic hit reached evidence/citations",
+    );
     assert.ok(total <= 45, `attachment-heavy cold 6-course turn used ${total} subrequests`);
     assert.ok(courses.length === 6);
     // Run again with reversed shard input order to assert exact same R2 read subset.
@@ -1395,6 +1404,7 @@ try {
       threadId: "thread-attachment-heavy-2",
       attachments: attachments.map((attachment) => ({ ...attachment, thread_id: "thread-attachment-heavy-2" })),
       chunks,
+      lookupChunks: chunks,
       shards: shards.slice().reverse(),
     });
     const repeatReads = state.r2Gets.filter((key) => key.startsWith("shard-"));
@@ -1450,9 +1460,85 @@ try {
       lookupChunks,
       shards,
     });
-    assert.ok(state.lookupChunkQueries > 0, "vector hit outside 240-row preload fetched by exact hit IDs");
+    assert.ok(
+      !state.batchLog.flat().some((sql) => sql.includes("LIMIT 240")),
+      "retrieval must never execute a speculative LIMIT 240 chunk preload",
+    );
+    assert.equal(state.lookupChunkQueries, 1, "semantic vector hit fetched by exact hit ID");
     assert.ok(state.lastBody.includes("outside preload semantic content"), "exact hit chunk reached evidence/citations");
     assert.ok(total < SUBREQUEST_LIMIT);
+  }
+
+  // 3b. Post-R2 exact-ID chunk lookup degrades safely when remaining subrequests are at MAIN_TURN_RESERVE.
+  {
+    state.courses.length = 0;
+    const threadId = "thread-exact-id-budget-guard";
+    const attachments: AttachmentState[] = [{
+      id: "att-budget-guard",
+      thread_id: threadId,
+      user_id: "owner-private",
+      name: "guarded.pdf",
+      mime_type: "application/pdf",
+      object_key: "guarded-key",
+      size: 100,
+      status: "complete",
+    }];
+    state.attachments = attachments;
+    state.chunks = [];
+    state.lookupChunks = [{
+      id: "chunk-budget-hit",
+      attachment_id: "att-budget-guard",
+      content: "semantic hit that must be skipped when budget is at MAIN_TURN_RESERVE",
+      locator: null,
+    }];
+    state.shards = [{
+      attachment_id: "att-budget-guard",
+      ordinal: 0,
+      object_key: "shard-budget-guard",
+    }];
+    state.bucket.set("shard-budget-guard", {
+      size: 100,
+      async json() {
+        return [{ id: "chunk-budget-hit", values: Array.from({ length: 256 }, () => 0.1) }];
+      },
+    });
+    resetCounters();
+    let countAfter = 0;
+    await runWithSubrequestBudget(async () => {
+      // Leave exactly 3 subrequests above MAIN_TURN_RESERVE:
+      // 1 embed + 1 initial study_batch + 1 R2 shard read = 3, leaving 0 for post-R2 chunk lookup.
+      trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 3);
+      await retrieveContext({
+        owner: "owner-private",
+        thread: threadId,
+        query: "Explain the unique evidence marker",
+        history: [],
+        attachments: [],
+        preloadedAttachments: attachments,
+        sourceIds: [],
+        evidenceOnly: true,
+        credential: String(state.env.OU_LITELLM_API_KEY),
+        embedding: { alias: "Qwen3.8 VL Embedding 8B", media: [] },
+        model: {
+          key: "deepseek",
+          label: "DeepSeek",
+          alias: "DeepSeek V4 Flash 1017",
+          status: "verified",
+          media: ["image"],
+          efforts: ["low"],
+          includeUsage: true,
+        },
+        models: [],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+      countAfter = subrequestCount();
+    });
+    assert.equal(state.lookupChunkQueries, 0, "post-R2 exact-ID lookup must be skipped when budget hits MAIN_TURN_RESERVE");
+    assert.ok(
+      countAfter <= SUBREQUEST_TARGET - MAIN_TURN_RESERVE,
+      `budget guard must preserve MAIN_TURN_RESERVE (count=${countAfter})`,
+    );
   }
 
   // 4. Warm 6-course private chat and warm single-course tutor turn stay well below cap.
@@ -2216,11 +2302,21 @@ try {
   const corpusSource = await readFile(new URL("../lib/finals/corpus.ts", import.meta.url), "utf8");
   const storageGcSource = await readFile(new URL("../lib/storage-gc.ts", import.meta.url), "utf8");
   const runsSource = await readFile(new URL("../lib/chat/runs.ts", import.meta.url), "utf8");
-  assert.match(retrievalSource, /search @@ websearch_to_tsquery\('english'[\s\S]*search @@ websearch_to_tsquery\('simple'/);
+  assert.match(retrievalSource, /search @@ \(websearch_to_tsquery\('english',\s*\?\)\s*\|\|\s*websearch_to_tsquery\('simple',\s*\?\)\)/);
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/);
   assert.match(retrievalSource, /maxVectorShardReads\s*=\s*10/);
   assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
   assert.match(retrievalSource, /chunkLookupStatements/);
+  assert.doesNotMatch(
+    retrievalSource,
+    /chunkLookupLimit|LIMIT\s+240/,
+    "speculative LIMIT 240 chunk preload must not be reintroduced",
+  );
+  assert.match(
+    retrievalSource,
+    /v\.message_id IN \(SELECT jsonb_array_elements_text\(\?\)\)/,
+    "historySemanticIdx must filter active ancestor IDs in SQL",
+  );
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
 
   // 12. Same-tab abort via request.signal stops immediately, awaits in-flight checkpoint, and saves cancelled.

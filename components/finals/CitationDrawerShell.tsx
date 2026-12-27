@@ -1,68 +1,11 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { CircleAlert, ExternalLink, FileText, RotateCw, X } from "lucide-react";
-import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
-import { useNativeDialog } from "@/hooks/use-native-dialog";
-import { isDrawerEscapeFocus } from "@/lib/finals/citation-navigation";
 import { sourceLink } from "@/lib/finals/links";
 import type { CitationRequest } from "./citation-drawer-context";
+import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
 import styles from "./CitationDrawer.module.css";
-
-function hasOpenTopLayer() {
-  if (typeof document === "undefined") return false;
-  if (document.querySelector("dialog[open]")) return true;
-  try {
-    return Boolean(document.querySelector(":popover-open"));
-  } catch {
-    return false;
-  }
-}
-
-function MobileCitationShellDialog({
-  onClose,
-  initialFocusRef,
-  children,
-}: {
-  onClose: () => void;
-  initialFocusRef: RefObject<HTMLButtonElement | null>;
-  children: ReactNode;
-}) {
-  const { dialogRef, dialogHandlers } = useNativeDialog({
-    open: true,
-    onClose,
-    preventCancel: true,
-  });
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const initial = initialFocusRef.current;
-    if (dialog && initial && dialog.contains(initial)) initial.focus();
-  }, [dialogRef, initialFocusRef]);
-
-  return (
-    <dialog
-      ref={dialogRef}
-      className={styles.mobileDialog}
-      aria-modal="true"
-      aria-labelledby="citation-drawer-title"
-      closedby="any"
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        wrapModalTabFocus(event, dialogRef.current);
-      }}
-      {...dialogHandlers}
-    >
-      {children}
-    </dialog>
-  );
-}
 
 export type CitationDrawerShellProps = {
   mode: "loading" | "error";
@@ -107,26 +50,11 @@ export function CitationDrawerShell({
   }, [activeCitation, openNonce, isDesktop, mode, onRetry]);
 
   // Desktop split view is non-modal; Escape closes it only when focus is inside the drawer shell.
-  useEffect(() => {
-    if (!isDesktop) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
-      if (
-        !isDrawerEscapeFocus(
-          event.target,
-          document.activeElement,
-          desktopAsideRef.current,
-          null,
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isDesktop, onClose]);
+  useDesktopDrawerEscape({
+    isDesktop,
+    onClose,
+    asideRef: desktopAsideRef,
+  });
 
   const shellContent = (
     <div
@@ -260,11 +188,11 @@ export function CitationDrawerShell({
   }
 
   return (
-    <MobileCitationShellDialog
+    <MobileCitationDialog
       onClose={onClose}
       initialFocusRef={mode === "error" && onRetry ? retryButtonRef : closeButtonRef}
     >
       {shellContent}
-    </MobileCitationShellDialog>
+    </MobileCitationDialog>
   );
 }

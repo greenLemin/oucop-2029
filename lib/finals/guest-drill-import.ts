@@ -1,4 +1,4 @@
-import { submittedQuestions } from "./attempts";
+import { submittedQuestionsBatch, type ReviewSourceLookup } from "./attempts";
 import { z } from "zod";
 import { findCourse, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
 import { applyQuestionCorrections, correctionsMap, questionCorrectionsStatement } from "./question-grading";
@@ -6,10 +6,10 @@ import type { ActiveCorrection, Corrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema, isSameGuestDrill } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
-import { db, FinalsError, isFinalsError } from "./db";
+import { db, FinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
 import { buildLegacyAttemptMigrationStatements } from "./guest-legacy-migration";
-import type { AttemptState, CourseData, Question } from "./types";
+import type { AttemptState, Question } from "./types";
 
 const answerSchema = z.union([
   z.enum(["A", "B", "C", "D", "E"]),
@@ -34,21 +34,12 @@ const reviewRecordSchema = common.extend({
 });
 const batchSchema = z.strictObject({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) });
 type RecordInput = z.infer<typeof batchSchema>["records"][number];
+type CourseCatalog = NonNullable<ReturnType<typeof findCourse>>;
 
 type StoredAttempt = {
   id: string; user_id: string; course: string; version: string | null; custom_exam_id: string | null; title: string; mode: string;
   created_at: number; updated_at: number; deadline: number | null; submitted_at: number | null; score: number | null; revision: number; state: string; review_synced: number;
 };
-
-async function resolveReviewSource(scope: { course: string; user: string; data: CourseData }, sourceId: string) {
-  const derivedId = await guestAttemptId(scope.user, sourceId);
-  try {
-    return await submittedQuestions(scope, derivedId);
-  } catch (error) {
-    if (derivedId === sourceId || !isFinalsError(error) || error.status !== 404) throw error;
-    return submittedQuestions(scope, sourceId);
-  }
-}
 
 function parseBody(value: unknown): RecordInput[] {
   const parsed = batchSchema.safeParse(value);
@@ -58,30 +49,47 @@ function parseBody(value: unknown): RecordInput[] {
   return records;
 }
 
-async function validateRecord(record: RecordInput, userId: string) {
+function prevalidateRecord(record: RecordInput, now: number) {
   const catalog = findCourse(record.course);
   if (!catalog) throw new FinalsError("A guest drill refers to an unavailable course.", 422);
+  let uniqueReviewSources: string[] = [];
+  if (record.kind === "review") {
+    uniqueReviewSources = [...new Set(record.reviewSources)];
+    if (record.reviewSources.length !== record.questionIds.length || uniqueReviewSources.length > 15 || (uniqueReviewSources.length > 1 && record.questionIds.length > 15))
+      throw new FinalsError("Invalid review session sources.", 422);
+  } else if (record.kind === "catalog") {
+    if (new Set(record.questionIds).size !== record.questionIds.length) throw new FinalsError("A guest drill contains duplicate questions.", 422);
+  } else {
+    if (new Set(record.calculations.map(({ id }) => id)).size !== record.calculations.length)
+      throw new FinalsError("A calculation drill contains duplicate questions.", 422);
+  }
+  if (record.createdAt > record.updatedAt || record.createdAt > now + 5 * 60_000 || record.updatedAt > now + 5 * 60_000 ||
+      record.submittedAt !== null && (record.submittedAt < record.createdAt || record.submittedAt > record.updatedAt || record.submittedAt > now + 5 * 60_000) ||
+      record.deadline !== null && record.deadline <= record.createdAt)
+    throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
+  return { record, catalog, uniqueReviewSources };
+}
+
+async function validateRecord(
+  prevalidated: { record: RecordInput; catalog: CourseCatalog; uniqueReviewSources: string[] },
+  userId: string,
+  reviewSourcesByCourse: ReadonlyMap<string, ReadonlyMap<string, Question[]>>,
+) {
+  const { record, catalog } = prevalidated;
   let questions: Question[];
   if (record.kind === "review") {
-    const ids = [...new Set(record.reviewSources)];
-    if (record.reviewSources.length !== record.questionIds.length || ids.length > 15 || (ids.length > 1 && record.questionIds.length > 15))
-      throw new FinalsError("Invalid review session sources.", 422);
-    const scope = { course: catalog.id, user: userId, data: catalog.data };
-    const sources = new Map(await Promise.all(ids.map(async id => [id, await resolveReviewSource(scope, id)] as const)));
+    const sources = reviewSourcesByCourse.get(catalog.id);
     questions = record.questionIds.map((qid, index) => {
-      const question = sources.get(record.reviewSources[index])?.find(q => q.id === qid);
+      const question = sources?.get(record.reviewSources[index])?.find(q => q.id === qid);
       if (!question) throw new FinalsError("Review question missing from the original session.", 422);
       return { ...question, number: index + 1 };
     });
   } else if (record.kind === "catalog") {
-    if (new Set(record.questionIds).size !== record.questionIds.length) throw new FinalsError("A guest drill contains duplicate questions.", 422);
     const bank = new Map((await loadDrillPool(catalog.id, catalog.data)).map((question) => [question.id, question]));
     const originals = record.questionIds.map((id) => bank.get(id));
     if (originals.some((question) => !question)) throw new FinalsError("A guest drill contains an unavailable question.", 422);
     questions = originals as Question[];
   } else {
-    if (new Set(record.calculations.map(({ id }) => id)).size !== record.calculations.length)
-      throw new FinalsError("A calculation drill contains duplicate questions.", 422);
     try {
       questions = record.calculations.map((item, index) => reconstructCalculationQuestion(record.course, item, catalog.data, index + 1));
     } catch (error) {
@@ -95,10 +103,6 @@ async function validateRecord(record: RecordInput, userId: string) {
   if (Object.keys(record.answers).some((id) => !allowed.has(id)) || [...record.flags, ...record.checked].some((id) => !allowed.has(id)) ||
       new Set(record.flags).size !== record.flags.length || new Set(record.checked).size !== record.checked.length)
     throw new FinalsError("A guest drill refers to an unavailable question.", 422);
-  if (record.createdAt > record.updatedAt || record.createdAt > Date.now() + 5 * 60_000 || record.updatedAt > Date.now() + 5 * 60_000 ||
-      record.submittedAt !== null && (record.submittedAt < record.createdAt || record.submittedAt > record.updatedAt || record.submittedAt > Date.now() + 5 * 60_000) ||
-      record.deadline !== null && record.deadline <= record.createdAt)
-    throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
   const targetId = await guestAttemptId(userId, record.id);
   return { targetId, record, catalog, questions, questionIds };
 }
@@ -132,22 +136,48 @@ async function prepareRecord(
 
 export async function importGuestDrillRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const validated = await runWithCatalogRequestScope(() => Promise.all(records.map((record) => validateRecord(record, userId))));
-  const database = db();
   const now = Date.now();
-  if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))
-    throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
+  const prevalidated = records.map((record) => prevalidateRecord(record, now));
+
+  const validated = await runWithCatalogRequestScope(async () => {
+    const reviewLookupEntries = new Map<string, { course: string; data: CourseCatalog["data"]; sourceId: string }>();
+    for (const { catalog, uniqueReviewSources } of prevalidated) {
+      for (const sourceId of uniqueReviewSources) {
+        const key = `${catalog.id}\0${sourceId}`;
+        if (!reviewLookupEntries.has(key)) {
+          reviewLookupEntries.set(key, { course: catalog.id, data: catalog.data, sourceId });
+        }
+      }
+    }
+    const reviewLookups: ReviewSourceLookup[] = await Promise.all(
+      [...reviewLookupEntries.values()].map(async (entry) => ({
+        ...entry,
+        derivedId: await guestAttemptId(userId, entry.sourceId),
+      })),
+    );
+    const reviewSourcesByCourse = reviewLookups.length
+      ? await submittedQuestionsBatch(userId, reviewLookups)
+      : new Map<string, Map<string, Question[]>>();
+    return Promise.all(prevalidated.map((entry) => validateRecord(entry, userId, reviewSourcesByCourse)));
+  });
+
+  const database = db();
 
   // Preload question corrections once per distinct course alongside the legacy row lookup in one RPC.
   const distinctCourses = [...new Set(validated.map(({ catalog }) => catalog.id))];
   const legacyIds = validated.filter(({ targetId, record }) => targetId !== record.id).map(({ record }) => record.id);
+  const legacyStatements: import("@/db").Statement[] = [];
+  for (let offset = 0; offset < legacyIds.length; offset += 50) {
+    const chunk = legacyIds.slice(offset, offset + 50);
+    legacyStatements.push(
+      database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced
+        FROM finals_attempts WHERE user_id=? AND id IN (${chunk.map(() => "?").join(",")})`)
+        .bind(userId, ...chunk),
+    );
+  }
   const readStatements = [
     ...distinctCourses.map((course) => questionCorrectionsStatement({ user: userId, course })),
-    ...(legacyIds.length
-      ? [database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced
-          FROM finals_attempts WHERE user_id=? AND id IN (${legacyIds.map(() => "?").join(",")})`)
-          .bind(userId, ...legacyIds)]
-      : []),
+    ...legacyStatements,
   ];
   const readResults = await database.batch(readStatements);
   const correctionsByCourse = new Map<string, Corrections>(
@@ -159,9 +189,10 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   // Legacy imports stored rows under the raw browser UUID. Only migrate rows owned by this user
   // that still match the incoming drill; guard every write with the selected row version so a
   // concurrent save, submit, or expiry finalization is never overwritten.
-  const legacyRows = legacyIds.length
-    ? (readResults[distinctCourses.length].results as unknown as StoredAttempt[])
-    : [];
+  const legacyRows: StoredAttempt[] = [];
+  for (let index = distinctCourses.length; index < readResults.length; index++) {
+    legacyRows.push(...(readResults[index].results as unknown as StoredAttempt[]));
+  }
   const legacyById = new Map(legacyRows.map((row) => [row.id, row]));
 
   const prepared = await Promise.all(
@@ -205,11 +236,20 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   const verifyIds = prepared
     .filter(({ targetId }) => !conflictedLegacyIds.has(targetId))
     .map(({ targetId }) => targetId);
-  const storedRows = verifyIds.length
-    ? (await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
-        submitted_at,score,revision,state,review_synced FROM finals_attempts WHERE user_id=? AND id IN (${verifyIds.map(() => "?").join(",")})`)
-        .bind(userId, ...verifyIds).all<StoredAttempt>()).results
-    : [];
+  const storedRows: StoredAttempt[] = [];
+  if (verifyIds.length) {
+    const verifyStatements: import("@/db").Statement[] = [];
+    for (let offset = 0; offset < verifyIds.length; offset += 50) {
+      const chunk = verifyIds.slice(offset, offset + 50);
+      verifyStatements.push(
+        database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
+          submitted_at,score,revision,state,review_synced FROM finals_attempts WHERE user_id=? AND id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(userId, ...chunk),
+      );
+    }
+    const verifyResults = await database.batch<StoredAttempt>(verifyStatements);
+    for (const { results } of verifyResults) storedRows.push(...results);
+  }
   const storedById = new Map(storedRows.map((row) => [row.id, row]));
 
   const acknowledgedIds: string[] = [];
