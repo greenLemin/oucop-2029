@@ -3,8 +3,21 @@ import { ftsWordPattern, normalizeFtsText } from "../fts-query";
 import type { CourseData, CoursePage, Document, Source } from "./types";
 
 const ignored = new Set("about again also and are ask been can could course describe explain for from have how identify into like more of on please some than that the their them then there these they this those use very was what when where which who why will with would you your".split(" "));
-const shortTerms = new Set("bp c0 cl cp er gi h1 h2 hf im ir iv ka ke km mi pd pe ph pk po sc sq v1 v2 vd xr".split(" "));
+const fallbackStopwords = new Set([
+  ...ignored,
+  ..."a am an as at be by do go he hi if in is it me my no of oh ok on or so to up us we".split(" "),
+]);
+const shortTerms = new Set("af bp c0 ca cl co cp cu dl dr dx ec er fe gi h1 h2 hf hr hs im ir iu iv ka ke kg km la m2 mg mi ml ms na o2 pd pe ph pk po pr qd qt ra rr rx sc sl sq sr t3 t4 tb tx v1 v2 vd vf vt xl xr zn".split(" "));
 const wordPattern = ftsWordPattern;
+
+export function hasFallbackQueryContent(query: string) {
+  const cleaned = query.trim().replace(/^\s*(?:state|list|compare)\s+/i, "");
+  if (!cleaned) return false;
+  return (cleaned.match(wordPattern) ?? []).some((raw) => {
+    const word = normalizeFtsText(raw).toLowerCase().replace(/⁄/g, "/");
+    return Boolean(word && !fallbackStopwords.has(word));
+  });
+}
 
 function normalizeWord(raw: string) {
   const word = normalizeFtsText(raw).toLowerCase().replace(/⁄/g, "/");

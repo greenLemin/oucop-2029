@@ -2,6 +2,63 @@ export const RETRY_BASE_MS = 250;
 export const RETRY_MAX_MS = 2_000;
 export const MAX_RETRIES = 3;
 
+// POST /chat/completions is not idempotent. A 5xx or a network failure after
+// the request was dispatched may already have generated (and billed) a
+// completion, so only 429s (rejected before dispatch) and transport failures
+// known to happen while connecting are retried automatically.
+export function isRetryableStatus(status: number): boolean {
+  return status === 429;
+}
+
+const connectFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EADDRNOTAVAIL",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+export function connectFailureCode(cause: unknown, depth = 0): string | undefined {
+  if (!cause || typeof cause !== "object" || depth > 4) return undefined;
+  const record = cause as {
+    code?: unknown;
+    message?: unknown;
+    errors?: unknown;
+    cause?: unknown;
+  };
+  if (typeof record.code === "string")
+    return connectFailureCodes.has(record.code) ? record.code : undefined;
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    let matched: string | undefined;
+    for (const nested of record.errors) {
+      const code = connectFailureCode(nested, depth + 1);
+      if (!code) return undefined;
+      matched = code;
+    }
+    return matched;
+  }
+  if (typeof record.message === "string") {
+    const match =
+      /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)\b/.exec(
+        record.message,
+      );
+    if (match) return match[1];
+  }
+  return connectFailureCode(record.cause, depth + 1);
+}
+
+export function isRetryableTransportError(
+  cause: unknown,
+  ...signals: (AbortSignal | undefined)[]
+): boolean {
+  if (signals.some((signal) => signal?.aborted)) return false;
+  if (cause instanceof Error && cause.name === "TimeoutError") return false;
+  return connectFailureCode(cause) !== undefined;
+}
+
 export function jitteredBackoffMs(
   attempt: number,
   baseMs = RETRY_BASE_MS,
