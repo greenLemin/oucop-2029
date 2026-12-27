@@ -28,7 +28,17 @@ export function CourseWorkspace({ customOnly, course, format, view, documents, o
   const kind = resolveCourseWorkspaceKind(view, attempt);
   if (kind === "materials") return <Materials course={course} documents={documents} />;
   if (kind === "exam" && attempt) {
-    return <Exam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />;
+    return (
+      <Exam
+        customOnly={customOnly}
+        course={course}
+        id={attempt}
+        initialQuestion={question}
+        formulaPages={format.formulaPages}
+        pointsPerQuestion={format.pointsPerQuestion}
+        hasCatalogDrills={capabilities.hasCatalogDrills}
+      />
+    );
   }
   if (kind === "review") return <Review customOnly={customOnly} hasPreset={capabilities.hasPremade} hasDrills={capabilities.hasDrills} course={course} objectives={objectives} />;
   return <Practice customOnly={customOnly} documents={documents} course={course} objectives={objectives} versions={versions} versionActivity={versionActivity} open={open} expired={expired}
