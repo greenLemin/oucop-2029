@@ -574,7 +574,7 @@ export function GuestMerge() {
 
   if (!pending && !status && !error) return null;
   return <>
-    <section className="import-status" aria-live="polite">
+    <section className="import-status">
       {error ? (
         <div className="import-error-banner" role="alert">
           <div className="import-error-copy">
@@ -584,7 +584,7 @@ export function GuestMerge() {
                 : "Guest progress could not sync yet"}
             </h2>
             <p className="import-error-body">{error}</p>
-            {status && <p role="status" className="import-partial-status">{status}</p>}
+            {status && <p className="import-partial-status">{status}</p>}
           </div>
           <div className="import-error-actions">
             <button
