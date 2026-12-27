@@ -267,7 +267,9 @@
 .filters button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); border-color: transparent; }
 .filters button:disabled { opacity: 1; color: var(--muted); background: transparent; border-color: var(--line); }
 @media (max-width: 54rem) {
-  .exam :global(.question-controls) { position: sticky; bottom: 0; z-index: 5; padding-bottom: calc(0.75rem + env(safe-area-inset-bottom)); background: var(--surface); }
+  .exam { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  .exam :global(.question-controls) { position: sticky; bottom: 0; z-index: 15; flex-wrap: nowrap; padding-top: 0.5rem; padding-bottom: calc(0.5rem + env(safe-area-inset-bottom)); background: var(--surface); }
+  .exam :global(.check-button) { margin-bottom: calc(0.75rem + env(safe-area-inset-bottom)); }
   .exam :global(.navigator > .button.full) { display: none; }
 }
 @media (max-width: 40rem) {
@@ -829,8 +831,9 @@
   margin-top: .5rem;
 }
 
-@media (max-width: 54rem) {
-  .shortcutHint {
+@media (max-width: 54rem), (pointer: coarse) {
+  .shortcutControls,
+  .keycap {
     display: none;
   }
 }
