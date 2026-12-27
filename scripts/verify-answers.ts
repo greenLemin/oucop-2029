@@ -163,14 +163,49 @@ for (const variant of [
 }
 
 const comboDrugField = textField("Nirmatrelvir/ritonavir");
-for (const variant of ["Nirmatrelvir-ritonavir", "Nirmatrelvir ritonavir", "Nirmatrelvir–ritonavir", "nirmatrelvir/ritonavir"]) {
+for (const variant of [
+  "Nirmatrelvir-ritonavir",
+  "Nirmatrelvir ritonavir",
+  "Nirmatrelvir–ritonavir",
+  "nirmatrelvir/ritonavir",
+  "Nirmatrelvir + ritonavir",
+  "nirmatrelvir + ritonavir",
+  "Nirmatrelvir  +  ritonavir",
+]) {
   assert.ok(fieldCorrect(comboDrugField, variant), `Expected combo drug variant "${variant}" to pass`);
 }
+assert.ok(
+  fieldCorrect(textField("Tenofovir/emtricitabine/dolutegravir"), "Tenofovir + emtricitabine + dolutegravir"),
+  'Expected 3-drug "+" combo to match slash-delimited canonical form',
+);
 
 const receptorField = textField("beta-2");
-for (const variant of ["beta 2", "beta2", "beta–2", "beta—2"]) {
+for (const variant of ["beta 2", "beta2", "beta–2", "beta—2", "β-2", "β2", "β 2", "Β-2"]) {
   assert.ok(fieldCorrect(receptorField, variant), `Expected receptor variant "${variant}" to pass`);
 }
+
+// Greek receptor letter folding (α, β, γ, δ, κ, μ / µ)
+assert.ok(fieldCorrect(textField("alpha-1 blocker"), "α-1 blocker"));
+assert.ok(fieldCorrect(textField("alpha-1 blocker"), "Α-1 blocker"));
+assert.ok(fieldCorrect(textField("α-1 blocker"), "alpha-1 blocker"));
+assert.ok(fieldCorrect(textField("alpha-1 blocker"), "α1 blocker"));
+assert.ok(fieldCorrect(textField("gamma-aminobutyric acid"), "γ-aminobutyric acid"));
+assert.ok(fieldCorrect(textField("delta-opioid"), "δ-opioid"));
+assert.ok(fieldCorrect(textField("kappa-opioid"), "κ-opioid"));
+assert.ok(fieldCorrect(textField("mu-opioid"), "μ-opioid"));
+assert.ok(fieldCorrect(textField("mu-opioid"), "µ-opioid"));
+assert.ok(fieldCorrect(textField("mu-opioid"), "Μ-opioid"));
+
+// Attached ion charges and numeric signs remain distinct while spaced ion-pair '+' separators fold
+assert.ok(!fieldCorrect(textField("Na+"), "Na"), 'Expected "Na" not to match "Na+"');
+assert.ok(!fieldCorrect(textField("Ca2+"), "Ca2"), 'Expected "Ca2" not to match "Ca2+"');
+assert.ok(!fieldCorrect(textField("K+"), "K"), 'Expected "K" not to match "K+"');
+assert.ok(!fieldCorrect(textField("CD4+"), "CD4"), 'Expected "CD4" not to match "CD4+"');
+assert.ok(fieldCorrect(textField("Na+-K+"), "Na+ + K+"));
+assert.ok(fieldCorrect(textField("Na+-K+"), "Na⁺ + K⁺"));
+assert.ok(fieldCorrect(textField("Ca2+/Mg2+"), "Ca2+ + Mg2+"));
+assert.ok(!fieldCorrect(textField("+5"), "5"), 'Expected "5" not to match "+5"');
+assert.ok(!fieldCorrect(textField("change + 5%"), "change 5%"), 'Expected "change 5%" not to match "change + 5%"');
 
 const acronymField = textField("IBW", ["ideal body weight"]);
 for (const variant of ["I.B.W.", "I.B.W", "i.b.w.", "I. B. W.", "IBW"]) {

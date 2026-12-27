@@ -986,14 +986,18 @@ try {
 
     const poolResponse = await request("?pool=drills");
     assert.equal(poolResponse.status, 200);
-    const poolBody = await poolResponse.json() as { questions: Question[] };
+    const poolBody = await poolResponse.json() as { revision: string; questions: Question[] };
     const expectedPool = guestDrillPool(pk, Object.keys(pk.exams)).map(({ id }: Question) => id);
     assert.deepEqual(poolBody.questions.map(({ id }: Question) => id), expectedPool, "guest drill pool matches hydrated Supabase bank");
+    assert.match(poolBody.revision, /^[0-9a-f]{64}$/, "guest drill pool returns a SHA-256 revision digest");
+    const pkRevisions = await guestRevisions("pharmacokinetics", slim, Object.keys(pk.exams));
+    assert.equal(pkRevisions.drills, poolBody.revision, "guestRevisions.drills matches ?pool=drills revision digest");
     assert.equal(fixture.rpcCalls.length, 2, "drill pool hydrates the full course bank once");
     assert.deepEqual(fixture.rpcCalls[1].args, { course_id: "pharmacokinetics", exam_version: null });
 
     const warmPool = await request("?pool=drills");
     assert.equal(warmPool.status, 200);
+    assert.equal(((await warmPool.json()) as { revision: string }).revision, poolBody.revision, "warm drill pool preserves revision digest");
     assert.ok(fixture.rpcCalls.length === 2, "warm drill pool uses cached full bank");
 
     for (const query of ["?version=invalid", "?version=constructor", "?pool=unknown", "?pool=drills&version=V6"]) {

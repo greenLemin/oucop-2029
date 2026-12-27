@@ -167,7 +167,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     needsGuestBank
       ? hydrateCourseData(course, catalog.data).catch(() => null)
       : Promise.resolve(null),
-    needsGuestBank && examVersions.length > 0
+    needsGuestBank
       ? loadQuestionCorrections({ course, user: "" }).then(
           (value) => ({ ok: true as const, value }),
           () => ({ ok: false as const, value: null }),
@@ -211,11 +211,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
   const guestBankUnavailable = needsGuestBank && !guestBankReady;
   const revisions = guestData && guestBankReady
-    ? !versions.length
-      ? {}
-      : guestCorrections?.ok
-        ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
-        : null
+    ? guestCorrections?.ok
+      ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
+      : null
     : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];

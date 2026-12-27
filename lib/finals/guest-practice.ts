@@ -129,7 +129,9 @@ export function selectGuestDrillQuestions(
     .map(({ question }) => question);
 }
 
+export const guestDrillRevisionKey = "drills";
 export type GuestBank = { version: string; revision: string; questions: Question[] };
+export type GuestDrillBank = { revision: string; questions: Question[] };
 
 export async function guestBankDigest(questions: Question[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(questions));

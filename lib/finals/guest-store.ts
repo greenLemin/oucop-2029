@@ -3,7 +3,7 @@ import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Quest
 import type { CalculationImportItem } from "./calculation-templates";
 import type { DrillQuestionProgress } from "./drill-pool";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
-import { guestBankDigest, type GuestBank } from "./guest-practice";
+import { guestBankDigest, guestDrillRevisionKey, type GuestBank, type GuestDrillBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
 import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
@@ -694,6 +694,22 @@ function archivePreset(item: GuestRecord): GuestRecord {
     title: item.title || "Practice exam" + version,
   };
 }
+function reconcilableDrill(item: GuestRecord): boolean {
+  return !preset(item) && item.kind !== "ai" && item.version === null && item.drillType !== "calculation";
+}
+export function reconcileGuestDrill(item: GuestRecord, pool: Question[]): GuestRecord {
+  if (!reconcilableDrill(item)) return item;
+  const byId = new Map(pool.map((question) => [question.id, question]));
+  let changed = false;
+  const questions = item.questions.map((question) => {
+    if (question.calculationSource) return question;
+    const current = byId.get(question.id);
+    if (!current) return question;
+    changed = true;
+    return { ...current, number: question.number };
+  });
+  return changed ? { ...item, questions } : item;
+}
 export function reconcileGuestPreset(item: GuestRecord, banks?: Record<string, Question[]>): GuestRecord | undefined {
   if (!preset(item) || !item.version || !banks) return item;
   const current = banks[item.version];
@@ -782,6 +798,7 @@ export async function guestCourseReadiness(courses: string[]): Promise<Record<st
 export type GuestBanks = {
   revisions: Record<string, string> | null;
   load: (version: string) => Promise<GuestBank>;
+  loadDrills?: () => Promise<GuestDrillBank>;
 };
 
 // A fetch can overlap another tab's save or an account import. Apply only the
@@ -796,15 +813,23 @@ async function persistBank(item: GuestRecord, revision: string, questions?: Ques
     let result: GuestRecord | undefined;
     request.onsuccess = () => {
       const latest = request.result as GuestRecord | undefined;
-      if (!latest || latest.course !== item.course || latest.version !== item.version || !latest.version) return;
+      if (!latest || latest.course !== item.course || latest.version !== item.version) return;
       if (latest.bankRevision === revision) { result = latest; return; }
       if (latest.bankRevision !== item.bankRevision) return;
-      const next = questions ? reconcileGuestPreset(latest, { [latest.version]: questions }) : latest;
-      if (next) {
-        result = { ...next, bankRevision: next.version ? revision : undefined };
-        store.put(result);
-        syncReadiness(readinessStore, result);
+      if (latest.version) {
+        const next = questions ? reconcileGuestPreset(latest, { [latest.version]: questions }) : latest;
+        if (next) {
+          result = { ...next, bankRevision: next.version ? revision : undefined };
+          store.put(result);
+          syncReadiness(readinessStore, result);
+        }
+        return;
       }
+      if (!reconcilableDrill(latest)) return;
+      const next = questions ? reconcileGuestDrill(latest, questions) : latest;
+      result = { ...next, bankRevision: revision };
+      store.put(result);
+      syncReadiness(readinessStore, result);
     };
     tx.oncomplete = () => { db.close(); resolve(result); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not refresh the saved questions.")); };
@@ -812,14 +837,23 @@ async function persistBank(item: GuestRecord, revision: string, questions?: Ques
 }
 
 async function currentRecord(item: GuestRecord, banks: GuestBanks) {
-  if (!preset(item) || !item.version) return item;
-  const revision = banks.revisions?.[item.version];
-  if (!revision) return;
+  if (preset(item) && item.version) {
+    const revision = banks.revisions?.[item.version];
+    if (!revision) return;
+    if (item.bankRevision === revision) return item;
+    // Existing v124 attempts have a full snapshot but no fingerprint.
+    if (!item.bankRevision && await guestBankDigest(item.questions) === revision)
+      return persistBank(item, revision);
+    const bank = await banks.load(item.version).catch(() => undefined);
+    if (!bank) return;
+    return persistBank(item, bank.revision, bank.questions);
+  }
+  if (!reconcilableDrill(item)) return item;
+  const revision = banks.revisions?.[guestDrillRevisionKey];
+  if (!revision) return item;
   if (item.bankRevision === revision) return item;
-  // Existing v124 attempts have a full snapshot but no fingerprint.
-  if (!item.bankRevision && await guestBankDigest(item.questions) === revision)
-    return persistBank(item, revision);
-  const bank = await banks.load(item.version).catch(() => undefined);
+  if (!banks.loadDrills) return item;
+  const bank = await banks.loadDrills().catch(() => undefined);
   if (!bank) return;
   return persistBank(item, bank.revision, bank.questions);
 }
@@ -1050,8 +1084,14 @@ export async function verifyGuestAttempt(course: string, id: string, objectives:
   if (!saved || saved.course !== course) return;
   const overrides = saved.submittedAt !== null ? await readReviewFlags(course) : undefined;
   const overlay = (item: GuestRecord) => (overrides ? overlayAttemptFlags(item, overrides) : item);
-  if (!preset(saved) || !saved.version) return toAttempt(overlay(saved), objectives, false);
-  const bank = await banks.load(saved.version);
+  if (preset(saved) && saved.version) {
+    const bank = await banks.load(saved.version);
+    if (saved.bankRevision === bank.revision) return toAttempt(overlay(saved), objectives, false);
+    const updated = await persistBank(saved, bank.revision, bank.questions);
+    return toAttempt(overlay(updated ?? saved), objectives, !updated);
+  }
+  if (!reconcilableDrill(saved) || !banks.loadDrills) return toAttempt(overlay(saved), objectives, false);
+  const bank = await banks.loadDrills();
   if (saved.bankRevision === bank.revision) return toAttempt(overlay(saved), objectives, false);
   const updated = await persistBank(saved, bank.revision, bank.questions);
   return toAttempt(overlay(updated ?? saved), objectives, !updated);
@@ -1114,11 +1154,14 @@ export async function startGuestDrill(
   title: string,
   questions: Question[],
   drillType: "catalog" | "calculation" = "catalog",
-  options?: { mode?: "exam" | "study"; minutes?: number },
+  options?: { mode?: "exam" | "study"; minutes?: number; bankRevision?: string },
 ): Promise<AttemptSummary> {
   const mode = options?.mode ?? "study";
   const minutes = options?.minutes;
-  return startGuestSession(course, null, "drill", title, questions, mode, minutes, undefined, drillType);
+  const item = newGuestRecord(course, null, "drill", title, questions, mode, minutes, undefined, drillType);
+  if (drillType !== "calculation" && options?.bankRevision) item.bankRevision = options.bankRevision;
+  await transact("readwrite", (store) => store.add(item));
+  return summary(item);
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
@@ -1146,6 +1189,8 @@ export async function startGuestReview(course: string, sources: { attemptId: str
     options.dueDrill ? dueDrillTitle : sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
   if (options.dueDrill) item.dueDrill = true;
   item.reviewSources = reviewSources;
+  const drillRevision = banks.revisions?.[guestDrillRevisionKey];
+  if (drillRevision && banks.loadDrills) item.bankRevision = drillRevision;
   await transact("readwrite", store => store.add(item));
   return summary(item);
 }
@@ -1193,7 +1238,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       const item = request.result as GuestRecord | undefined;
       if (!item || item.course !== course) return;
       if (item.submittedAt !== null) {
-        const gradingDeferred = correctionsUnavailable && preset(item);
+        const gradingDeferred = correctionsUnavailable && (preset(item) || reconcilableDrill(item));
         if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
           const override: GuestReviewFlagRecord = {
             key: reviewFlagKey(course, changes.qid),

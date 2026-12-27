@@ -503,6 +503,15 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
   return hasDigits && (sciCursor < 0 || !/\p{L}/u.test(text[sciCursor]));
 }
 
+const greekLetterMap: Record<string, string> = {
+  "α": "alpha",
+  "β": "beta",
+  "γ": "gamma",
+  "δ": "delta",
+  "κ": "kappa",
+  "μ": "mu",
+};
+
 function comparableText(value: string) {
   // Insert "^" before superscript-minus exponents (e.g. "L⁻¹", "L⁻1", "10⁻³", "x-²", "1e-⁵")
   // before NFKC folds superscripts to plain digits/hyphens, avoiding full replaceSuperscripts()
@@ -513,7 +522,9 @@ function comparableText(value: string) {
   // still matches "Cl-", though both collide with "Cl").
   let text = normalized(
     value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d]|\s+[⁰¹²³⁴⁵⁶⁷⁸⁹])|[-−](?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
-  );
+  )
+    .replace(/[αβγδκμ]/g, (letter) => greekLetterMap[letter]!)
+    .replace(/(?<=[\p{L}\p{N}]|[\p{L}\p{N}]\+)\s+\+\s+(?=\p{L})/gu, " ");
   let end = text.length;
   while (end > 0 && ".!?".includes(text[end - 1])) end -= 1;
   text = text.slice(0, end);

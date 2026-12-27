@@ -11,7 +11,7 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/fin
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
-import { guestDrillPoolItems, selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import { guestDrillPoolItems, selectGuestDrillQuestions, type GuestBank, type GuestDrillBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
@@ -65,6 +65,7 @@ function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
   const pending = new Map<string, Promise<GuestBank>>();
+  let pendingDrills: Promise<GuestDrillBank> | undefined;
   return {
     revisions,
     load(version) {
@@ -78,6 +79,18 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
           return bank;
         }).finally(() => pending.delete(version));
       pending.set(version, request);
+      return request;
+    },
+    loadDrills() {
+      if (pendingDrills) return pendingDrills;
+      const request = fetch(courseApi(course) + "/guest-bank?pool=drills",
+        { cache: "no-store", signal: AbortSignal.timeout(15000) })
+        .then(readData<GuestDrillBank>).then(bank => {
+          if (!Array.isArray(bank.questions) || !bank.revision)
+            throw new Error("Could not load quick drills. Try again.");
+          return bank;
+        }).finally(() => { pendingDrills = undefined; });
+      pendingDrills = request;
       return request;
     },
   };
@@ -285,11 +298,7 @@ export function GuestPractice({
     const timer = window.setTimeout(() => {
       if (!active) return;
       setDrillPoolLoading(true);
-      void fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store",
-        signal: AbortSignal.timeout(15000),
-      })
-        .then(readData<{ questions: Question[] }>)
+      void currentBanks.loadDrills!()
         .then(({ questions }) => {
           if (active) setDrillBankQuestions(questions);
         })
@@ -304,7 +313,7 @@ export function GuestPractice({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [course, drillBankQuestions, hasCatalogDrills, section]);
+  }, [currentBanks, drillBankQuestions, hasCatalogDrills, section]);
 
   const drillItems = useMemo(
     () =>
@@ -317,16 +326,16 @@ export function GuestPractice({
   const makeDrill = async (
     title: string,
     drillType: "catalog" | "calculation",
-    loadQuestions: () => Question[] | Promise<Question[]>,
+    loadQuestions: () => { questions: Question[]; bankRevision?: string } | Promise<{ questions: Question[]; bankRevision?: string }>,
     retry: RetryAction,
     options?: { mode?: "exam" | "study"; minutes?: number },
   ) => {
     if (busy) return;
     setBusy(true); setError(undefined);
     try {
-      const questions = await loadQuestions();
+      const { questions, bankRevision } = await loadQuestions();
       if (!questions.length) throw new Error("No questions are available for this selection.");
-      const item = await startGuestDrill(course, title, questions, drillType, options);
+      const item = await startGuestDrill(course, title, questions, drillType, { ...options, bankRevision });
       setError(undefined);
       openAttempt(item.id);
     } catch (cause) {
@@ -362,23 +371,23 @@ export function GuestPractice({
       title,
       "catalog",
       async () => {
-        const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-          cache: "no-store", signal: AbortSignal.timeout(15000),
-        });
-        const { questions } = await readData<{ questions: Question[] }>(response);
-        return selectGuestDrillQuestions(
-          {},
-          questions,
-          objectives,
-          config.objectiveId ?? "mixed",
-          reviewItems,
-          {
-            pool: config.pool,
-            topics: config.objectiveId ? undefined : config.topics,
-            count: config.count,
-            progress: drillProgress,
-          },
-        );
+        const bank = await currentBanks.loadDrills!();
+        return {
+          questions: selectGuestDrillQuestions(
+            {},
+            bank.questions,
+            objectives,
+            config.objectiveId ?? "mixed",
+            reviewItems,
+            {
+              pool: config.pool,
+              topics: config.objectiveId ? undefined : config.topics,
+              count: config.count,
+              progress: drillProgress,
+            },
+          ),
+          bankRevision: bank.revision,
+        };
       },
       { kind: "quick-drill", config },
       {
@@ -390,9 +399,11 @@ export function GuestPractice({
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", async () => {
-        if (import.meta.env.SSR) return [];
+        if (import.meta.env.SSR) return { questions: [] };
         const { calculationDrill } = await import("@/lib/finals/calculation-templates");
-        return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
+        return {
+          questions: calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+        };
       },
       { kind: "calculation-drill" });
   };
