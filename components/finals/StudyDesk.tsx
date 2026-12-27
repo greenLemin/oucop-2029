@@ -18,7 +18,7 @@ import {
   sanitizeStudySources,
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
-import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { daysUntilExam, nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -527,10 +527,7 @@ export default function StudyDesk({
     });
   };
   const deleteItemType = deleteTarget?.kind === 'guide' ? 'study guide' : 'quiz';
-  const examDays =
-    plan?.examDate && clock
-      ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
-      : null;
+  const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = (id: string) => {
     setPrintId(id);
     window.setTimeout(() => {
