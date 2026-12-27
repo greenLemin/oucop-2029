@@ -1650,6 +1650,10 @@ const shellSource = readFileSync(
   new URL("../components/finals/CitationDrawerShell.tsx", import.meta.url),
   "utf8",
 );
+const dialogSource = readFileSync(
+  new URL("../components/finals/citation-drawer-dialog.tsx", import.meta.url),
+  "utf8",
+);
 assert.ok(
   providerSource.includes("<CitationDrawerErrorBoundary") &&
     providerSource.includes('resetKey={`${openNonce}:${retryNonce}`}') &&
@@ -1672,10 +1676,13 @@ assert.ok(
   "CitationDrawerProvider preserves focus restoration when closing from loading, error, or loaded states",
 );
 assert.ok(
-  shellSource.includes("isDrawerEscapeFocus") &&
-    shellSource.includes("useNativeDialog") &&
-    shellSource.includes("wrapModalTabFocus"),
-  "CitationDrawerShell preserves desktop Escape containment and mobile dialog dismissal/focus trap",
+  shellSource.includes("MobileCitationDialog") &&
+    shellSource.includes("useDesktopDrawerEscape") &&
+    shellSource.includes("./citation-drawer-dialog") &&
+    dialogSource.includes("isDrawerEscapeFocus") &&
+    dialogSource.includes("useNativeDialog") &&
+    dialogSource.includes("wrapModalTabFocus"),
+  "CitationDrawerShell reuses shared citation-drawer-dialog primitives for desktop Escape containment and mobile dialog dismissal/focus trap",
 );
 assert.ok(
   providerSource.includes("import.meta.env.SSR") &&
@@ -1686,6 +1693,7 @@ for (const [fileName, source] of [
   ["CitationDrawerProvider.tsx", providerSource],
   ["CitationDrawerErrorBoundary.tsx", boundarySource],
   ["CitationDrawerShell.tsx", shellSource],
+  ["citation-drawer-dialog.tsx", dialogSource],
 ] as const) {
   assert.doesNotMatch(
     source,

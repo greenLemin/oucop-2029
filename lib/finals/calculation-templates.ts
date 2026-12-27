@@ -149,7 +149,7 @@ export function calculationQuestion(
   return null;
 }
 
-export function calculationSignature(templateId: string, question: Question) {
+export function calculationSignature(templateId: string, question: Pick<Question, "stem">) {
   return templateId + "\n" + question.stem.split("\n\n").at(-1);
 }
 
