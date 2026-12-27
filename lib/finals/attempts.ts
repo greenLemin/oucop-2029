@@ -35,6 +35,7 @@ type Start = {
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
 };
 const FINAL_SYNC_MS = 2000;
+const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
 
 type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
 
@@ -42,8 +43,8 @@ function parse(row: AttemptRow): AttemptState {
   return JSON.parse(row.state) as AttemptState;
 }
 
-async function summary(row: AttemptRow, course: string, data: CourseData): Promise<AttemptSummary> {
-  const state = parse(row);
+async function summary(row: AttemptRow, course: string, data: CourseData, parsedState?: AttemptState): Promise<AttemptSummary> {
+  const state = parsedState ?? parse(row);
   return {
     id: row.id, version: row.version, customExamId: row.custom_exam_id,
     kind: row.custom_exam_id ? "ai" : row.version ? "premade" : "drill",
@@ -236,7 +237,7 @@ export async function getAttempt(scope: Scope, id: string) {
 }
 
 function listAttemptsStatement(scope: Scope, offset: number) {
-  return db().prepare("SELECT * FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?")
+  return db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
     .bind(scope.user, scope.course, offset);
 }
 
@@ -275,59 +276,81 @@ export async function listAttempts(scope: Scope, offset = 0) {
     records = (await listAttemptsStatement(scope, offset).all<AttemptRow>()).results;
   }
   const page = records.slice(0, 30);
-  const parsedAffected: Array<{ index: number; row: AttemptRow; state: AttemptState }> = [];
-  const customIds: string[] = [];
+  const rows: Array<{ row: AttemptRow; state?: AttemptState }> = [];
+  const affectedEntries: Array<{ index: number; id: string }> = [];
   for (let index = 0; index < page.length; index++) {
     const row = page[index];
-    if (row.submitted_at === null) continue;
+    if (row.submitted_at === null) {
+      rows.push({ row });
+      continue;
+    }
     const state = parse(row);
+    rows.push({ row, state });
     const affected = state.questionIds.some((id) => corrections.has(id) ||
       (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (!affected && row.score !== null) continue;
-    parsedAffected.push({ index, row, state });
-    if (!state.snapshot && row.custom_exam_id) customIds.push(row.custom_exam_id);
+    if (affected || row.score === null) {
+      affectedEntries.push({ index, id: row.id });
+    }
   }
-  const customExams = customIds.length ? await readySets(scope, customIds) : undefined;
-  const ctx: QuestionContext = { corrections, customExams };
-  const rows = [...page];
-  const pendingUpdates: Array<{ index: number; row: AttemptRow; statement: import("@/db").Statement }> = [];
-  for (const { index, row, state } of parsedAffected) {
-    const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), corrections);
-    const statement = prepareReconcileUpdate(scope, row, state, grading);
-    if (statement) pendingUpdates.push({ index, row, statement });
-  }
-  if (pendingUpdates.length) {
-    const updateResults = await db().batch<AttemptRow>(pendingUpdates.map(({ statement }) => statement));
-    const conflicted: Array<{ index: number; id: string }> = [];
-    for (let i = 0; i < pendingUpdates.length; i++) {
-      const updated = updateResults[i]?.results[0];
-      if (updated) {
-        rows[pendingUpdates[i].index] = updated;
+  if (affectedEntries.length) {
+    const fullRows = await fetchAttemptsByIds(scope, affectedEntries.map(({ id }) => id));
+    const parsedAffected: Array<{ index: number; row: AttemptRow; state: AttemptState }> = [];
+    const customIds: string[] = [];
+    for (const { index, id } of affectedEntries) {
+      const fullRow = fullRows.get(id);
+      if (!fullRow) continue;
+      const fullState = parse(fullRow);
+      parsedAffected.push({ index, row: fullRow, state: fullState });
+      if (!fullState.snapshot && fullRow.custom_exam_id) customIds.push(fullRow.custom_exam_id);
+    }
+    const customExams = customIds.length ? await readySets(scope, customIds) : undefined;
+    const ctx: QuestionContext = { corrections, customExams };
+    const pendingUpdates: Array<{ index: number; row: AttemptRow; state: AttemptState; statement: import("@/db").Statement }> = [];
+    for (const { index, row, state } of parsedAffected) {
+      const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), corrections);
+      const statement = prepareReconcileUpdate(scope, row, state, grading);
+      if (statement) {
+        pendingUpdates.push({ index, row, state, statement });
       } else {
-        conflicted.push({ index: pendingUpdates[i].index, id: pendingUpdates[i].row.id });
+        rows[index] = { row, state };
       }
     }
-    if (conflicted.length) {
-      const refetched = await fetchAttemptsByIds(scope, conflicted.map(({ id }) => id));
-      for (const { index, id } of conflicted) {
-        const latest = refetched.get(id);
-        if (!latest) throw new FinalsError("This attempt could not be found.", 404);
-        rows[index] = latest;
+    if (pendingUpdates.length) {
+      const updateResults = await db().batch<AttemptRow>(pendingUpdates.map(({ statement }) => statement));
+      const conflicted: Array<{ index: number; id: string }> = [];
+      for (let i = 0; i < pendingUpdates.length; i++) {
+        const updated = updateResults[i]?.results[0];
+        if (updated) {
+          rows[pendingUpdates[i].index] = { row: updated, state: pendingUpdates[i].state };
+        } else {
+          conflicted.push({ index: pendingUpdates[i].index, id: pendingUpdates[i].row.id });
+        }
+      }
+      if (conflicted.length) {
+        const refetched = await fetchAttemptsByIds(scope, conflicted.map(({ id }) => id));
+        for (const { index, id } of conflicted) {
+          const latest = refetched.get(id);
+          if (!latest) throw new FinalsError("This attempt could not be found.", 404);
+          rows[index] = { row: latest };
+        }
       }
     }
   }
-  return { attempts: await Promise.all(rows.map((row) => summary(row, scope.course, scope.data))), more: records.length > 30 };
+  return {
+    attempts: await Promise.all(rows.map(({ row, state }) => summary(row, scope.course, scope.data, state))),
+    more: records.length > 30,
+  };
 }
 
 function latestOpenStatement(scope: Scope, now = Date.now()) {
   return db().prepare(`
-    SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NULL
+    SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NULL
     AND (deadline IS NULL OR deadline>?) ORDER BY updated_at DESC, id DESC LIMIT 1
   `).bind(scope.user, scope.course, now);
 }
 
 function latestSubmittedStatement(scope: Scope) {
-  return db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+  return db().prepare(`SELECT id, deadline, submitted_at FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
     ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course);
 }
 
@@ -377,7 +400,7 @@ async function fetchCoursePracticeSnapshot(scope: Scope, includeExpired: boolean
     return {
       expiredRows: includeExpired ? (results[0].results as unknown as AttemptRow[]) : [],
       openRow: (results[offset].results[0] as unknown as AttemptRow | undefined) ?? null,
-      latestSubmitted: (results[offset + 1].results[0] as unknown as AttemptRow | undefined) ?? null,
+      latestSubmitted: (results[offset + 1].results[0] as unknown as Pick<AttemptRow, "id" | "deadline" | "submitted_at"> | undefined) ?? null,
       versions: results[offset + 2].results as unknown as VersionActivity[],
     };
   } catch (error) {
@@ -395,7 +418,7 @@ async function fetchCoursePracticeSnapshot(scope: Scope, includeExpired: boolean
     return {
       expiredRows: includeExpired ? (results[0].results as unknown as AttemptRow[]) : [],
       openRow: (results[offset].results[0] as unknown as AttemptRow | undefined) ?? null,
-      latestSubmitted: (results[offset + 1].results[0] as unknown as AttemptRow | undefined) ?? null,
+      latestSubmitted: (results[offset + 1].results[0] as unknown as Pick<AttemptRow, "id" | "deadline" | "submitted_at"> | undefined) ?? null,
       versions: [] as VersionActivity[],
     };
   }
@@ -407,13 +430,22 @@ export async function latestCoursePractice(scope: Scope) {
     await finalizeExpiredRows(scope, snapshot.expiredRows);
     snapshot = await fetchCoursePracticeSnapshot(scope, false);
   }
-  const [open, expired] = await Promise.all([
-    snapshot.openRow ? summary(snapshot.openRow, scope.course, scope.data) : Promise.resolve(null),
-    snapshot.latestSubmitted?.deadline != null && snapshot.latestSubmitted.submitted_at != null &&
-      snapshot.latestSubmitted.submitted_at >= snapshot.latestSubmitted.deadline
-      ? summary(await reconcileScore(scope, snapshot.latestSubmitted), scope.course, scope.data)
-      : Promise.resolve(null),
-  ]);
+  const open = snapshot.openRow ? await summary(snapshot.openRow, scope.course, scope.data) : null;
+  let expired: AttemptSummary | null = null;
+  const latestSubmitted = snapshot.latestSubmitted;
+  if (latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
+    latestSubmitted.submitted_at >= latestSubmitted.deadline) {
+    const [expiredRowRes, correctionsRes] = await db().batch([
+      findAttemptStatement(scope, latestSubmitted.id),
+      questionCorrectionsStatement(scope),
+    ]);
+    const expiredRow = (expiredRowRes.results[0] as unknown as AttemptRow | undefined) ?? null;
+    if (expiredRow) {
+      const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
+      const grading = await questionsFor(scope, expiredRow, parse(expiredRow), { corrections });
+      expired = await summary(await reconcileScore(scope, expiredRow, grading), scope.course, scope.data);
+    }
+  }
   return { open, expired, versions: snapshot.versions };
 }
 
@@ -425,7 +457,7 @@ function latestLauncherResultStatement(user: string, ids: string[]) {
 
 function latestLauncherPracticeStatement(user: string, ids: string[], now = Date.now()) {
   const placeholders = ids.map(() => "?").join(", ");
-  return db().prepare(`SELECT *, course FROM finals_attempts WHERE user_id=? AND submitted_at IS NULL
+  return db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS}, course FROM finals_attempts WHERE user_id=? AND submitted_at IS NULL
     AND (deadline IS NULL OR deadline>?) AND course IN (${placeholders}) ORDER BY updated_at DESC, id DESC LIMIT 1`)
     .bind(user, now, ...ids);
 }
@@ -440,12 +472,18 @@ function launcherDueReviewStatement(user: string, ids: string[], now = Date.now(
 
 function launcherLatestScoresStatement(user: string, ids: string[]) {
   const placeholders = ids.map(() => "?").join(", ");
-  return db().prepare(`SELECT course, score, state FROM (
-    SELECT course, score, state, ROW_NUMBER() OVER (
-      PARTITION BY course ORDER BY submitted_at DESC, id DESC
-    ) AS rank FROM finals_attempts
-    WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
-  ) AS latest WHERE rank=1`)
+  return db().prepare(`SELECT course, score,
+    CASE WHEN pg_input_is_valid(state, 'jsonb') THEN
+      CASE WHEN jsonb_typeof(state::jsonb -> 'questionIds') = 'array'
+        THEN jsonb_array_length(state::jsonb -> 'questionIds')
+        ELSE 0 END
+    ELSE 0 END AS total
+    FROM (
+      SELECT course, score, state, ROW_NUMBER() OVER (
+        PARTITION BY course ORDER BY submitted_at DESC, id DESC
+      ) AS rank FROM finals_attempts
+      WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
+    ) AS latest WHERE rank=1`)
     .bind(user, ...ids);
 }
 
@@ -457,7 +495,7 @@ async function formatLauncherPractice(row: (AttemptRow & { course: string }) | n
 
 function formatLauncherReadiness(
   dueRows: { course: string; due: number | string }[],
-  latestRows: { course: string; score: number | string; state: string }[],
+  latestRows: { course: string; score: number | string; total: number | string }[],
 ): Record<string, CourseReadiness> {
   const readiness: Record<string, CourseReadiness> = {};
   for (const row of dueRows) {
@@ -465,13 +503,7 @@ function formatLauncherReadiness(
     if (due > 0) readiness[row.course] = { due, latestPercent: null };
   }
   for (const row of latestRows) {
-    let total = 0;
-    try {
-      const state = JSON.parse(row.state) as Partial<AttemptState>;
-      total = Array.isArray(state.questionIds) ? state.questionIds.length : 0;
-    } catch {
-      total = 0;
-    }
+    const total = Number(row.total) || 0;
     if (total <= 0) continue;
     const latestPercent = Math.round((Number(row.score) / total) * 100);
     readiness[row.course] = { due: readiness[row.course]?.due ?? 0, latestPercent };
@@ -499,7 +531,7 @@ export async function launcherSummary(user: string) {
     const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
     const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
     const dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
-    const latestRows = latestRes.results as unknown as { course: string; score: number | string; state: string }[];
+    const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
     return {
       resume: await formatLauncherPractice(practiceRow),
       recent,
@@ -560,7 +592,7 @@ export async function launcherReadiness(user: string): Promise<Record<string, Co
   ]);
   return formatLauncherReadiness(
     dueRes.results as unknown as { course: string; due: number | string }[],
-    latestRes.results as unknown as { course: string; score: number | string; state: string }[],
+    latestRes.results as unknown as { course: string; score: number | string; total: number | string }[],
   );
 }
 
