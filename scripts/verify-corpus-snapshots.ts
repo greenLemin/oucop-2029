@@ -16,6 +16,8 @@ type Fixture = {
   courses: Map<string, { id: string; manifest: string; revision: string }>;
   documents: Map<string, { id: string; sha256: string; pages: number }[]>;
   pages: Map<string, { documentId: string; page: number; purpose: string; text: string }[]>;
+  courseQueries: number;
+  pageRanges: [number, number][];
   rpc: (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: { message?: string; code?: string } | null }>;
 };
 
@@ -31,12 +33,14 @@ globalFixture.__corpusFixture = {
   courses: new Map(),
   documents: new Map(),
   pages: new Map(),
+  courseQueries: 0,
+  pageRanges: [],
   rpc: async () => ({ data: null, error: null }),
 };
 
 const bundled = await build({
   stdin: {
-    contents: `export { lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
+    contents: `export { fetchDocumentPages, lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -80,14 +84,16 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__corpusFixture;
             function query(table, columns) {
-              const spec = { table, columns, equals: [], in: null, range: null };
+              const spec = { table, columns, options: null, equals: [], inFilters: [], notFilters: [], range: null };
               const builder = {
-                select(value) { spec.columns = value; return builder; },
+                select(value, options) { spec.columns = value; spec.options = options ?? null; return builder; },
                 eq(column, value) { spec.equals.push([column, value]); return builder; },
-                in(column, values) { spec.in = [column, values]; return builder; },
+                in(column, values) { spec.inFilters.push([column, values]); return builder; },
+                not(column, op, value) { spec.notFilters.push([column, op, value]); return builder; },
                 order() { return builder; },
                 range(from, to) {
-                  const docFiltered = spec.in?.[0] === "document_id" || spec.equals.some(([column]) => column === "document_id");
+                  const docFiltered = spec.inFilters.some(([column]) => column === "document_id") ||
+                    spec.equals.some(([column]) => column === "document_id");
                   if (spec.table !== "pages" || !docFiltered) {
                     throw new Error("Hot path must not issue unfiltered .range() full-corpus pagination");
                   }
@@ -105,8 +111,11 @@ const bundled = await build({
               function resolve() {
                 const current = fixture();
                 if (spec.table === "courses") {
+                  current.courseQueries++;
                   let rows = [...current.courses.values()];
-                  if (spec.in) rows = rows.filter((row) => spec.in[1].includes(row.id));
+                  for (const [column, values] of spec.inFilters) {
+                    if (column === "id") rows = rows.filter((row) => values.includes(row.id));
+                  }
                   for (const [column, value] of spec.equals) if (column === "id") rows = rows.filter((row) => row.id === value);
                   return { data: rows.map(({ id, manifest, revision }) => ({ id, manifest, revision })), error: null };
                 }
@@ -117,8 +126,27 @@ const bundled = await build({
                 if (spec.table === "pages") {
                   const course = spec.equals.find(([column]) => column === "course")?.[1];
                   let rows = current.pages.get(String(course)) ?? [];
-                  if (spec.in) rows = rows.filter(row => spec.in[1].includes(row.documentId));
-                  if (spec.range) rows = rows.slice(spec.range[0], spec.range[1] + 1);
+                  for (const [column, value] of spec.equals) {
+                    if (column === "document_id") rows = rows.filter((row) => row.documentId === value);
+                    if (column === "purpose") rows = rows.filter((row) => row.purpose === value);
+                  }
+                  for (const [column, values] of spec.inFilters) {
+                    if (column === "document_id") rows = rows.filter((row) => values.includes(row.documentId));
+                    if (column === "purpose") rows = rows.filter((row) => values.includes(row.purpose));
+                  }
+                  for (const [column, op, value] of spec.notFilters) {
+                    if (column === "purpose" && op === "in") {
+                      const excluded = String(value).replace(/^\(|\)$/g, "").split(",").filter(Boolean);
+                      rows = rows.filter((row) => !excluded.includes(row.purpose));
+                    }
+                  }
+                  if (spec.options?.head && spec.options?.count === "exact") {
+                    return { data: null, count: rows.length, error: null };
+                  }
+                  if (spec.range) {
+                    current.pageRanges.push(spec.range);
+                    rows = rows.slice(spec.range[0], spec.range[1] + 1);
+                  }
                   return { data: rows, error: null };
                 }
                 return { data: [], error: null };
@@ -268,12 +296,39 @@ try {
     rows.unshift({ documentId: "other", page: 1, purpose: "teaching", text: "Not selected" });
     rows[10].purpose = "key";
     const read = () => corpusModule.lecturePages({ course, data }, [], ["doc-1"], new AbortController().signal);
+    globalFixture.__corpusFixture.courseQueries = 0;
     const result = await read();
     assert.equal(result.pages.length, 500);
     assert.equal(result.pages.at(-1).text, "Lecture 501");
     assert.equal(result.revision, "fixture-revision");
+    assert.equal(globalFixture.__corpusFixture.courseQueries, 1, "lecturePages checks corpus revision once");
     rows.pop();
     await assert.rejects(read(), /Full lecture text/);
+  }
+
+  // fetchDocumentPages paginates past PostgREST's 1,000-row cap without silent truncation.
+  {
+    const course = "paginated-doc-pages";
+    const total = 1005;
+    globalFixture.__corpusFixture.pages.set(
+      course,
+      Array.from({ length: total }, (_, index) => ({
+        documentId: "big-doc",
+        page: index + 1,
+        purpose: "teaching",
+        text: `Page ${index + 1}`,
+      })),
+    );
+    globalFixture.__corpusFixture.pageRanges = [];
+    const fetched = await corpusModule.fetchDocumentPages(course, ["big-doc"], ["teaching"], new AbortController().signal);
+    assert.equal(fetched.length, total, "fetchDocumentPages returns all rows past 1,000");
+    assert.equal(fetched[0].page, 1);
+    assert.equal(fetched.at(-1).page, total);
+    assert.deepEqual(
+      globalFixture.__corpusFixture.pageRanges,
+      [[0, 999], [1000, 1999]],
+      "fetchDocumentPages issues explicit 1,000-row .range() batches",
+    );
   }
 
   // 1. Hot retrieval paths query narrow Postgres RPCs directly with zero R2 snapshot reads.
@@ -489,7 +544,7 @@ try {
     new URL("../lib/chat/store.ts", import.meta.url),
     "utf8",
   );
-  assert.match(retrievalSource, /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/, "batched retrieval must use dual FTS");
+  assert.match(retrievalSource, /search @@ websearch_to_tsquery\('english'[\s\S]*search @@ websearch_to_tsquery\('simple'/, "batched retrieval must use dual FTS");
   assert.match(corpusSource, /selectedSearchPurposes\(selectedDocs/, "purpose filtering must stay wired to selected docs");
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/, "search RPC must pass purpose allowlist");
   assert.doesNotMatch(corpusSource, /\bgetIndex\b|\breadCorpus\b|\bfetchCorpusFromDatabase\b|\bmaxCacheBytes\b/, "hot paths must not retain in-Worker corpus cache or full-table pagination");

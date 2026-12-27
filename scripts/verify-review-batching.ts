@@ -111,7 +111,7 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { reviewQueue, startAttempt, objectiveCoverage, resultBrief, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { reviewQueue, startAttempt, objectiveCoverage, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
       export { readySets } from "./lib/finals/custom-store";
       export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
       export { GET as finalsGET } from "./app/api/finals/[course]/route";
@@ -182,9 +182,6 @@ type BundleApi = {
     coverage: { id: string; answered: number; correct: number; drillAvailable: boolean }[];
     hasSubmissions: boolean;
   }>;
-  resultBrief: (scope: { user: string; course: string; data: CourseData }, attemptId?: string) => Promise<
-    { id: string; correct: number; total: number }[]
-  >;
   readySets: (scope: { user: string; course: string }, ids: string[]) => Promise<Map<string, Question[]>>;
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
@@ -301,7 +298,7 @@ try {
   const day = 86_400_000;
 
   // =========================================================================
-  // 1. Steady-state reviewQueue, startAttempt (review & due), view=coverage, resultBrief
+  // 1. Steady-state reviewQueue, startAttempt (review & due), view=coverage
   // =========================================================================
   const steadyUser = "user-steady";
   const steadyAttemptId = crypto.randomUUID();
@@ -367,7 +364,7 @@ try {
   assert.ok(sd.subrequests <= 4, `Expected startAttempt(due) steady-state <= 4 RPCs, got ${sd.subrequests}`);
   assert.equal(sd.result.questions.length, 4, "due drill selects due questions in due_at order");
 
-  // 1e. Coverage-only callers: objectiveCoverage, GET ?view=coverage, and resultBrief
+  // 1e. Coverage-only callers: objectiveCoverage and GET ?view=coverage
   const cov = await measure(() => api.objectiveCoverage(steadyScope));
   assert.ok(cov.subrequests <= 2, `Expected objectiveCoverage <= 2 RPCs, got ${cov.subrequests}`);
   assert.deepEqual(cov.result.objectives, rq.result.objectives, "objectiveCoverage.objectives must match reviewQueue.objectives");
@@ -391,15 +388,6 @@ try {
   });
   assert.ok(httpCov.subrequests <= 2, `Expected GET ?view=coverage <= 2 RPCs, got ${httpCov.subrequests}`);
   assert.deepEqual(httpCov.result.coverage, rq.result.coverage);
-
-  const brief = await measure(() => api.resultBrief(steadyScope));
-  assert.ok(brief.subrequests <= 2, `Expected resultBrief <= 2 RPCs, got ${brief.subrequests}`);
-  assert.deepEqual(brief.result, rq.result.objectives, "resultBrief must match reviewQueue.objectives");
-  assert.equal(
-    brief.allQueries.some((q) => q.includes("finals_review_state") || q.includes("review_synced")),
-    false,
-    "resultBrief must not query finals_review_state or review_synced",
-  );
 
   // =========================================================================
   // 2. Edge case: Unsynced attempts (review_synced IN (0, 2)) without per-attempt required()
@@ -665,7 +653,6 @@ try {
   console.log(`  startAttempt (due):    ${sd.subrequests} RPCs (baseline: 12+, target: <= 4)`);
   console.log(`  objectiveCoverage:     ${cov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
-  console.log(`  resultBrief:           ${brief.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
   console.log("All review batching and coverage verification checks passed.");
 } finally {

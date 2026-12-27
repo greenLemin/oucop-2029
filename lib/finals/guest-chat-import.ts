@@ -4,31 +4,31 @@ import { db, FinalsError } from "./db";
 import { canonicalJson, stableUuidV5 } from "./guest-import-utils";
 import { tutorModes } from "./types";
 
-const uuid = z.string().uuid();
-const source = z.object({ documentId: z.string().min(1).max(100), page: z.number().int().positive().nullable(), label: z.string().min(1).max(180) }).strict();
-const citation = z.object({ id: z.string().regex(/^S[1-7]$/), text: z.string().max(1800), source, quote: z.string().max(450).optional() }).strict();
-const item = z.object({ prompt: z.string().min(1).max(1500), questionId: z.string().max(100).optional(), options: z.array(z.string().max(500)).max(6).optional(),
+const uuid = z.uuid();
+const source = z.strictObject({ documentId: z.string().min(1).max(100), page: z.number().int().positive().nullable(), label: z.string().min(1).max(180) });
+const citation = z.strictObject({ id: z.string().regex(/^S[1-7]$/), text: z.string().max(1800), source, quote: z.string().max(450).optional() });
+const item = z.strictObject({ prompt: z.string().min(1).max(1500), questionId: z.string().max(100).optional(), options: z.array(z.string().max(500)).max(6).optional(),
   answer: z.number().int().nonnegative().max(5).optional(), explanation: z.string().max(2200).optional(), reveal: z.string().max(2200).optional(),
-  selected: z.number().int().nonnegative().max(5).optional(), sources: z.array(source).max(10), citations: z.array(citation).max(10).optional() }).strict();
-const questionView = z.object({ id: z.string().min(1).max(100), number: z.number().int().positive(), stem: z.string().min(1).max(4000), options: z.array(z.string().max(1000)).max(6),
+  selected: z.number().int().nonnegative().max(5).optional(), sources: z.array(source).max(10), citations: z.array(citation).max(10).optional() });
+const questionView = z.strictObject({ id: z.string().min(1).max(100), number: z.number().int().positive(), stem: z.string().min(1).max(4000), options: z.array(z.string().max(1000)).max(6),
   provenance: z.enum(["course-evidence", "general-knowledge"]).optional(),
-  fields: z.array(z.object({ id: z.string().max(40), label: z.string().max(200), unit: z.string().max(60).optional(), decimals: z.number().int().min(0).max(8).optional() }).strict()).max(20).optional(),
-  figures: z.array(z.object({ id: z.string().max(100), alt: z.string().max(400), documentId: z.string().max(100), page: z.number().int().positive() }).strict()).max(10).optional() }).strict();
+  fields: z.array(z.strictObject({ id: z.string().max(40), label: z.string().max(200), unit: z.string().max(60).optional(), decimals: z.number().int().min(0).max(8).optional() })).max(20).optional(),
+  figures: z.array(z.strictObject({ id: z.string().max(100), alt: z.string().max(400), documentId: z.string().max(100), page: z.number().int().positive() })).max(10).optional() });
 const answer = z.union([z.enum(["A", "B", "C", "D", "E"]), z.record(z.string().min(1).max(40), z.string().max(140))]);
-const review = z.object({ id: z.string().min(1).max(100), answer: z.enum(["A", "B", "C", "D", "E"]).optional(), answerText: z.string().max(3000).optional(), response: answer.nullable(),
-  fieldResults: z.array(z.object({ id: z.string().max(40), label: z.string().max(200), unit: z.string().max(60).optional(), decimals: z.number().int().min(0).max(8).optional(), expected: z.string().max(140), response: z.string().max(140), correct: z.boolean() }).strict()).max(20).optional(),
+const review = z.strictObject({ id: z.string().min(1).max(100), answer: z.enum(["A", "B", "C", "D", "E"]).optional(), answerText: z.string().max(3000).optional(), response: answer.nullable(),
+  fieldResults: z.array(z.strictObject({ id: z.string().max(40), label: z.string().max(200), unit: z.string().max(60).optional(), decimals: z.number().int().min(0).max(8).optional(), expected: z.string().max(140), response: z.string().max(140), correct: z.boolean() })).max(20).optional(),
   correct: z.boolean(), rationale: z.string().max(3000), rationaleSource: source.optional(), objectiveIds: z.array(z.string().max(115)).max(90), sources: z.array(source).max(10),
-  provenance: z.enum(["course-evidence", "general-knowledge"]).optional() }).strict();
-const graded = z.object({ question: questionView, feedback: review }).strict();
-const message = z.object({ id: uuid, role: z.enum(["student", "tutor"]), text: z.string().max(2200), mode: z.enum(tutorModes), title: z.string().max(180).optional(),
+  provenance: z.enum(["course-evidence", "general-knowledge"]).optional() });
+const graded = z.strictObject({ question: questionView, feedback: review });
+const message = z.strictObject({ id: uuid, role: z.enum(["student", "tutor"]), text: z.string().max(2200), mode: z.enum(tutorModes), title: z.string().max(180).optional(),
   items: z.array(item).max(10).optional(), sources: z.array(source).max(10).optional(), citations: z.array(citation).max(10).optional(),
   status: z.enum(["grounded", "clarify", "unsupported", "unavailable"]).optional(),
-  blocks: z.array(z.object({ text: z.string().max(2200), citations: z.array(z.object({ id: z.string().regex(/^S[1-7]$/), quote: z.string().max(450).optional() }).strict()).max(10) }).strict()).max(20).optional(),
+  blocks: z.array(z.strictObject({ text: z.string().max(2200), citations: z.array(z.strictObject({ id: z.string().regex(/^S[1-7]$/), quote: z.string().max(450).optional() })).max(10) })).max(20).optional(),
   unanswered: z.string().max(1200).optional(), retryable: z.boolean().optional(), retryAt: z.number().int().positive().optional(), graded: graded.optional(),
-  topic: z.string().max(115).optional(), practiceReference: z.object({ version: z.string().regex(/^V[1-9][0-9]?$/), question: z.string().max(2000).optional(), wantsKey: z.boolean().optional() }).strict().optional(),
-  explanation: z.object({ attemptId: uuid, qid: z.string().max(100) }).strict().optional() }).strict();
-const chatSchema = z.object({ id: uuid, course: z.string().min(1).max(100), title: z.string().min(1).max(80), createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
-  messages: z.array(message).min(1).max(60) }).strict();
+  topic: z.string().max(115).optional(), practiceReference: z.strictObject({ version: z.string().regex(/^V[1-9][0-9]?$/), question: z.string().max(2000).optional(), wantsKey: z.boolean().optional() }).optional(),
+  explanation: z.strictObject({ attemptId: uuid, qid: z.string().max(100) }).optional() });
+const chatSchema = z.strictObject({ id: uuid, course: z.string().min(1).max(100), title: z.string().min(1).max(80), createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
+  messages: z.array(message).min(1).max(60) });
 const batchSchema = z.array(chatSchema).max(20);
 type Chat = z.infer<typeof chatSchema>;
 type ChatRow = { id: string; user_id: string; course: string; title: string; updated_at: number; messages: string };

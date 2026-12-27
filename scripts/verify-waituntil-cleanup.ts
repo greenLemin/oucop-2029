@@ -740,6 +740,12 @@ export default {
           if (body.p_call_id) store.releaseAiCall(String(body.p_call_id));
           return Response.json(null);
         }
+        if (url.pathname === "/rest/v1/rpc/admit_rate_scopes") {
+          return Response.json({ admitted: true });
+        }
+        if (url.pathname === "/rest/v1/rpc/refund_rate_scopes") {
+          return Response.json(null);
+        }
         if (url.pathname === "/rest/v1/rpc/course_question_bank") {
           const body = (await request.json()) as { course_id?: string; exam_version?: string | null };
           let data: { exams?: Record<string, unknown>; drills?: unknown[] } = {};

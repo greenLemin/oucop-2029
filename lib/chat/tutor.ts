@@ -6,6 +6,7 @@ import {
   activeGuestAttachmentSql,
   guestQuotaLock,
   quotaPolicyForTier,
+  transcriptCharsSql,
   tutorAccountOwnerLike,
   type ChatQuotaTier,
 } from "./guest-limits";
@@ -57,30 +58,56 @@ export async function importTutorThreads(guestId: string, account: string) {
   const active = activeGuestAttachmentSql("a");
   // The union of {account} and {guest} rows is invariant across every UPDATE
   // in the serialized batch, so every statement sees the same post-import totals.
-  const quotaWhere =
-    `(SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?` +
-    ` AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?` +
-    ` AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?` +
-    ` AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?` +
-    ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE (a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots})) AND ${active}) <= ?` +
-    ` AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE (a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots})) AND ${active}) <= ?` +
-    ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE (a.user_id LIKE ? OR a.user_id IN (${slots})) AND ${active}) <= ?` +
-    ` AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE (a.user_id LIKE ? OR a.user_id IN (${slots})) AND ${active}) <= ?`;
-  const quotaArgs: unknown[] = [
-    accountLike, ...owners, policy.maxThreads,
-    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalThreads,
-    accountLike, ...owners, policy.maxSkills,
-    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalSkills,
-    accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxFiles,
-    accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxOwnerBytes,
-    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalFiles!,
-    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalBytes,
-  ];
+  const accountThreadPredicate = `(t.owner_id LIKE ? ESCAPE '\\' OR t.owner_id IN (${slots}))`;
+  const globalThreadPredicate = `(t.owner_id LIKE ? OR t.owner_id IN (${slots}))`;
+  const accountAttachmentPredicate = `(a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots}))`;
+  const globalAttachmentPredicate = `(a.user_id LIKE ? OR a.user_id IN (${slots}))`;
+  const quotaClauses: string[] = [];
+  const quotaArgs: unknown[] = [];
+
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?`);
+  quotaArgs.push(accountLike, ...owners, policy.maxThreads);
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalThreads);
+
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?`);
+  quotaArgs.push(accountLike, ...owners, policy.maxSkills);
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalSkills);
+
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachments a WHERE ${accountAttachmentPredicate} AND ${active}) <= ?`);
+  quotaArgs.push(accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxFiles);
+  quotaClauses.push(`(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${accountAttachmentPredicate} AND ${active}) <= ?`);
+  quotaArgs.push(accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxOwnerBytes);
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachments a WHERE ${globalAttachmentPredicate} AND ${active}) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalFiles!);
+  quotaClauses.push(`(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${globalAttachmentPredicate} AND ${active}) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalBytes);
+
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${accountThreadPredicate}) <= ?`);
+  quotaArgs.push(accountLike, ...owners, policy.maxMessages);
+  quotaClauses.push(`(${transcriptCharsSql(accountThreadPredicate, [accountLike, ...owners], undefined, quotaArgs)}) <= ?`);
+  quotaArgs.push(policy.maxTranscriptChars);
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globalThreadPredicate}) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalMessages);
+  quotaClauses.push(`(${transcriptCharsSql(globalThreadPredicate, [TUTOR_ACCOUNT_OWNER_LIKE, ...owners], undefined, quotaArgs)}) <= ?`);
+  quotaArgs.push(policy.maxGlobalTranscriptChars);
+
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttachmentPredicate}) <= ?`);
+  quotaArgs.push(accountLike, ...owners, policy.maxChunks);
+  quotaClauses.push(`(SELECT COALESCE(SUM(length(c.content)),0) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttachmentPredicate}) <= ?`);
+  quotaArgs.push(accountLike, ...owners, policy.maxChunkChars);
+  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttachmentPredicate}) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalChunks);
+  quotaClauses.push(`(SELECT COALESCE(SUM(length(c.content)),0) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttachmentPredicate}) <= ?`);
+  quotaArgs.push(TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalChunkChars);
+
+  const quotaWhere = quotaClauses.join(" AND ");
 
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.
   const statements = [
-    guestQuotaLock(),
+    guestQuotaLock("quota:tutor-account"),
     ...transfers.map(({ from, to }) => database.prepare(`
       UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
         (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
@@ -104,7 +131,7 @@ export async function importTutorThreads(guestId: string, account: string) {
     if (remaining) {
       throw new FinalsError(
         "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.",
-        429,
+        409,
       );
     }
   }

@@ -7,30 +7,31 @@ import { calculationImportItemSchema, isSameGuestDrill } from "./guest-drill-con
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
+import { buildLegacyAttemptMigrationStatements } from "./guest-legacy-migration";
 import type { AttemptState, CourseData, Question } from "./types";
 
 const answerSchema = z.union([
   z.enum(["A", "B", "C", "D", "E"]),
   z.record(z.string().min(1).max(40), z.string().max(140)),
 ]);
-const common = z.object({
-  id: z.string().uuid(), course: z.string().min(1).max(100), kind: z.enum(["catalog", "calculation"]),
+const common = z.strictObject({
+  id: z.uuid(), course: z.string().min(1).max(100), kind: z.enum(["catalog", "calculation"]),
   title: z.string().min(1).max(100), dueDrill: z.boolean().optional(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(), deadline: z.number().int().positive().nullable(),
   submittedAt: z.number().int().positive().nullable(), answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(20), checked: z.array(z.string().min(1).max(100)).max(20),
   cursor: z.number().int().nonnegative().max(9),
-}).strict();
-const catalogRecordSchema = common.extend({ kind: z.literal("catalog"), questionIds: z.array(z.string().min(1).max(100)).min(1).max(10) }).strict();
-const calculationRecordSchema = common.extend({ kind: z.literal("calculation"), calculations: z.array(calculationImportItemSchema).min(1).max(10) }).strict();
+});
+const catalogRecordSchema = common.extend({ kind: z.literal("catalog"), questionIds: z.array(z.string().min(1).max(100)).min(1).max(10) });
+const calculationRecordSchema = common.extend({ kind: z.literal("calculation"), calculations: z.array(calculationImportItemSchema).min(1).max(10) });
 const reviewRecordSchema = common.extend({
   kind: z.literal("review"), mode: z.literal("study"), deadline: z.null(),
   questionIds: z.array(z.string().min(1).max(100)).min(1).max(200),
-  reviewSources: z.array(z.string().uuid()).min(1).max(200),
+  reviewSources: z.array(z.uuid()).min(1).max(200),
   cursor: z.number().int().nonnegative().max(199),
   flags: z.array(z.string().min(1).max(100)).max(200), checked: z.array(z.string().min(1).max(100)).max(200),
-}).strict();
-const batchSchema = z.object({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) }).strict();
+});
+const batchSchema = z.strictObject({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) });
 type RecordInput = z.infer<typeof batchSchema>["records"][number];
 
 type StoredAttempt = {
@@ -146,30 +147,18 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
     const legacy = targetId === record.id ? undefined : legacyById.get(record.id);
     if (legacy) {
       if (legacy.user_id === userId && isSameGuestDrill(legacy, { ...record, course: catalog.id }, state, record.id)) {
-        const reviewSynced = record.submittedAt === null ? 0 : 2;
-        const migratedRevision = legacy.revision + 1;
-        const submittedCondition = legacy.submitted_at === null ? "submitted_at IS NULL" : "submitted_at=?";
-        const submittedBind = legacy.submitted_at === null ? [] : [legacy.submitted_at];
-        const scoreCondition = score === null ? "score IS NULL" : "score=?";
-        const scoreBind = score === null ? [] : [score];
-        const migratedRowGuard = `EXISTS (SELECT 1 FROM finals_attempts
-            WHERE id=? AND user_id=? AND course=? AND revision=? AND state=? AND ${submittedCondition} AND ${scoreCondition})`;
-        const legacyGoneGuard = "NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=? AND course=?)";
-        const migratedRowBind = [targetId, userId, catalog.id, migratedRevision, serializedState, ...submittedBind, ...scoreBind];
-        writes.push(
-          database.prepare(`UPDATE finals_attempts
-            SET id=?,score=?,state=?,review_synced=CASE WHEN review_synced=1 THEN 1 ELSE ? END,revision=revision+1
-            WHERE id=? AND user_id=? AND course=? AND revision=? AND state=? AND ${submittedCondition}
-              AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=?)`)
-            .bind(targetId, score, serializedState, reviewSynced, record.id, userId, catalog.id,
-              legacy.revision, legacy.state, ...submittedBind, targetId),
-          database.prepare(`UPDATE finals_review_state SET attempt_id=?
-            WHERE user_id=? AND course=? AND attempt_id=? AND ${migratedRowGuard} AND ${legacyGoneGuard}`)
-            .bind(targetId, userId, catalog.id, record.id, ...migratedRowBind, record.id, userId, catalog.id),
-          database.prepare(`UPDATE finals_review_state SET last_submission_id=?
-            WHERE user_id=? AND course=? AND last_submission_id=? AND ${migratedRowGuard} AND ${legacyGoneGuard}`)
-            .bind(targetId, userId, catalog.id, record.id, ...migratedRowBind, record.id, userId, catalog.id),
-        );
+        writes.push(...buildLegacyAttemptMigrationStatements(database, {
+          userId,
+          course: catalog.id,
+          legacyId: record.id,
+          targetId,
+          legacyRevision: legacy.revision,
+          legacyState: legacy.state,
+          legacySubmittedAt: legacy.submitted_at,
+          recordSubmittedAt: record.submittedAt,
+          score,
+          serializedState,
+        }));
       } else {
         conflictedLegacyIds.add(targetId);
       }

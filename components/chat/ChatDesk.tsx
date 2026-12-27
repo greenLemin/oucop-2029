@@ -29,7 +29,6 @@ import {
 } from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
-import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
@@ -75,6 +74,7 @@ import {
   restoreThreadDrafts,
   type ThreadDraft,
 } from "./drafts";
+import { decideOlderMessagesPage } from "./scroll-anchor";
 import "./chat.css";
 
 const useIsomorphicLayoutEffect =
@@ -1075,6 +1075,8 @@ export function ChatDesk({
       for (const upload of pending.uploads) {
         if (upload.extracted) continue;
         ensureActive();
+        const { uploadExtraction, videoDuration } = await import("./extract");
+        ensureActive();
         if (!upload.attachmentId) {
           setStatus("Uploading files…");
           const duration = await videoDuration(upload.file);
@@ -1736,7 +1738,7 @@ export function ChatDesk({
             retry: () => deskRef.current.retry(),
             href:
               courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
-            review: courseHref + "?view=review",
+            review: courseHref + "?view=review&section=desk",
           }
         : undefined,
     [tutor, currentId, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
@@ -1814,20 +1816,30 @@ export function ChatDesk({
       onLoadOlder: async () => {
         const thread = currentRef.current;
         if (!thread || !messages.length) return;
+        const threadId = thread.id;
         try {
           const d = await api<ThreadMessagesResponse>(
             "/threads/" +
-              thread.id +
+              threadId +
               "?before=" +
               encodeURIComponent(messages[0].id),
           );
-          setMessages((existing) => [
-            ...applyThinkingSeconds(d.messages),
-            ...existing,
-          ]);
+          const decision = decideOlderMessagesPage({
+            requestedThreadId: threadId,
+            activeThreadId: currentRef.current?.id,
+            incomingCount: d.messages.length,
+          });
+          if (decision === "ignore") return;
+          if (decision === "prepend") {
+            setMessages((existing) => [
+              ...applyThinkingSeconds(d.messages),
+              ...existing,
+            ]);
+          }
           setOlder(Boolean(d.older));
           clearErrorFor("load-older");
         } catch (e) {
+          if (currentRef.current?.id !== threadId) return;
           reportCaughtError(e, undefined, "load-older");
         }
       },
@@ -2441,6 +2453,8 @@ export function ChatDesk({
               );
             }
             const blob = await response.blob();
+            controller.signal.throwIfAborted();
+            const { uploadExtraction } = await import("./extract");
             controller.signal.throwIfAborted();
             await uploadExtraction(
               threadId,

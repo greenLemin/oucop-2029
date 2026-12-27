@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const distDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repoRoot, "dist");
+const clientDir = path.join(distDir, "client");
+const serverDir = path.join(distDir, "server");
+const assetsPath = path.join(serverDir, "vinext-client-assets.js");
+const manifestPath = path.join(clientDir, ".vite/manifest.json");
+
+assert.ok(existsSync(assetsPath), `Missing ${assetsPath}. Run "npm run build" first.`);
+assert.ok(existsSync(manifestPath), `Missing ${manifestPath}. Run "npm run build" first.`);
+
+const { default: assets } = await import(pathToFileURL(assetsPath).href);
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+
+const sizeCache = new Map();
+function fileSizes(relPath) {
+  const normalized = relPath.replace(/^\//, "");
+  if (sizeCache.has(normalized)) return sizeCache.get(normalized);
+  const fullPath = path.join(clientDir, normalized);
+  assert.ok(existsSync(fullPath), `Referenced client chunk does not exist: ${fullPath}`);
+  const bytes = readFileSync(fullPath);
+  const info = { raw: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length };
+  sizeCache.set(normalized, info);
+  return info;
+}
+
+function formatKiB(bytes) {
+  return `${(bytes / 1024).toFixed(2)} KiB`;
+}
+
+const manifestByFile = new Map();
+for (const [key, entry] of Object.entries(manifest)) {
+  if (entry?.file) {
+    manifestByFile.set("/" + entry.file, { key, ...entry });
+  }
+}
+
+// 1. Locate the guest-store chunk
+const guestStoreManifestEntry = manifest["lib/finals/guest-store.ts"];
+assert.ok(
+  guestStoreManifestEntry?.file,
+  "Expected lib/finals/guest-store.ts to emit its own async chunk in dist/client/.vite/manifest.json",
+);
+const guestStoreFile = "/" + guestStoreManifestEntry.file;
+const guestStoreSizes = fileSizes(guestStoreFile);
+
+// 2. Locate client reference modules in vinext-client-assets.js
+const bootstrapSet = new Set(assets.appBootstrapPreinitModules ?? []);
+assert.ok(
+  !bootstrapSet.has(guestStoreFile),
+  `Bootstrap preinit modules must not statically preload guest-store (${guestStoreFile})`,
+);
+
+function findRefModule(predicate, label) {
+  const found = (assets.appClientReferenceChunks?.modules ?? []).find((mod) => {
+    const info = manifestByFile.get(mod.file);
+    return predicate(mod, info);
+  });
+  assert.ok(found, `Could not locate client reference module for ${label} in vinext-client-assets.js`);
+  return found;
+}
+
+const bookshelfMod = findRefModule((_, info) => info?.name === "Bookshelf", "Bookshelf");
+const guestMergeMod = findRefModule((_, info) => info?.name === "GuestMerge", "GuestMerge");
+const chatDeskMod = findRefModule((_, info) => info?.name === "ChatDesk", "ChatDesk");
+const courseGroupMod = findRefModule((_, info) => {
+  const dyn = new Set(info?.dynamicImports ?? []);
+  return (
+    dyn.has("components/finals/Materials.tsx") &&
+    dyn.has("components/finals/Practice.tsx") &&
+    dyn.has("components/finals/Review.tsx") &&
+    dyn.has("components/finals/Exam.tsx") &&
+    dyn.has("components/finals/GuestPractice.tsx")
+  );
+}, "CourseWorkspace/CourseShell client reference group");
+
+// 3. Assert guest-store is absent from signed-in preload manifests
+for (const [label, mod] of [
+  ["Bookshelf", bookshelfMod],
+  ["GuestMerge", guestMergeMod],
+  ["ChatDesk", chatDeskMod],
+  ["CourseWorkspace/CourseShell group", courseGroupMod],
+]) {
+  const staticFiles = new Set([mod.file, ...(mod.imports ?? [])]);
+  assert.ok(
+    !staticFiles.has(guestStoreFile),
+    `${label} (${mod.file}) must not statically preload guest-store (${guestStoreFile})`,
+  );
+}
+
+// 4. Assert each course view and GuestPractice emits its own distinct chunk
+const viewKeys = [
+  ["Materials", "components/finals/Materials.tsx"],
+  ["Practice", "components/finals/Practice.tsx"],
+  ["Review", "components/finals/Review.tsx"],
+  ["Exam", "components/finals/Exam.tsx"],
+  ["GuestPractice", "components/finals/GuestPractice.tsx"],
+];
+const viewFiles = new Map();
+for (const [label, key] of viewKeys) {
+  const entry = manifest[key];
+  assert.ok(entry?.file, `Expected ${label} (${key}) to emit its own chunk in Vite manifest`);
+  const file = "/" + entry.file;
+  assert.notEqual(
+    file,
+    courseGroupMod.file,
+    `${label} must not be merged into the CourseWorkspace client reference group (${courseGroupMod.file})`,
+  );
+  viewFiles.set(label, { key, file, entry });
+}
+assert.equal(
+  new Set([...viewFiles.values()].map((v) => v.file)).size,
+  viewKeys.length,
+  "Materials, Practice, Review, Exam, and GuestPractice must each emit a distinct chunk",
+);
+
+// 5. Assert calculation-templates is dynamically imported by GuestPractice (not statically bundled)
+const guestPracticeEntry = viewFiles.get("GuestPractice").entry;
+const guestPracticeDynamic = guestPracticeEntry.dynamicImports ?? [];
+assert.ok(
+  guestPracticeDynamic.length > 0,
+  "Expected GuestPractice to dynamically import calculation-templates",
+);
+const calcChunkKey = guestPracticeDynamic.find((key) => {
+  const entry = manifest[key];
+  if (!entry?.file) return false;
+  const text = readFileSync(path.join(clientDir, entry.file), "utf8");
+  return /DecimalError|calculation/i.test(text);
+});
+assert.ok(
+  calcChunkKey,
+  "Expected GuestPractice dynamicImports to contain the calculation-templates / decimal.js chunk",
+);
+const calcChunkFile = "/" + manifest[calcChunkKey].file;
+const calcChunkSizes = fileSizes(calcChunkFile);
+
+// Helper: collect all transitive static JS imports for manifest keys (excluding app bootstrap modules)
+function collectStaticClosure(manifestKeys, extraFiles = []) {
+  const visitedKeys = new Set();
+  const files = new Set(extraFiles);
+  const queue = [...manifestKeys];
+  while (queue.length > 0) {
+    const key = queue.shift();
+    if (visitedKeys.has(key)) continue;
+    visitedKeys.add(key);
+    const entry = manifest[key];
+    if (!entry) continue;
+    if (entry.file) files.add("/" + entry.file);
+    for (const imp of entry.imports ?? []) queue.push(imp);
+  }
+  const nonBootstrap = [...files].filter((file) => !bootstrapSet.has(file));
+  let raw = 0;
+  let gzip = 0;
+  for (const file of nonBootstrap) {
+    const sz = fileSizes(file);
+    raw += sz.raw;
+    gzip += sz.gzip;
+  }
+  return { raw, gzip, files: nonBootstrap };
+}
+
+function refModuleClosure(mods, extraManifestKeys = []) {
+  const files = new Set();
+  for (const mod of mods) {
+    files.add(mod.file);
+    for (const imp of mod.imports ?? []) files.add(imp);
+  }
+  return collectStaticClosure(extraManifestKeys, [...files]);
+}
+
+// Baseline measurements (before lazy-loading & view splitting, non-bootstrap route JS)
+const BASELINE = {
+  homeSignedIn: { raw: 147.85 * 1024, gzip: 52.35 * 1024 }, // Bookshelf + GuestMerge + BLJi4HCL.js
+  chatSignedIn: { raw: 224.98 * 1024, gzip: 77.87 * 1024 }, // ChatDesk + BLJi4HCL.js
+  courseClosure: { raw: 327.35 * 1024, gzip: 104.35 * 1024 }, // CKxX2fIj.js + BLJi4HCL.js + static imports
+  courseSpecBaselineRaw: 278.96 * 1024, // CKxX2fIj.js (202.88 KiB) + BLJi4HCL.js (76.08 KiB)
+};
+
+const homeSignedIn = refModuleClosure([bookshelfMod, guestMergeMod]);
+const chatSignedIn = refModuleClosure([chatDeskMod]);
+const courseMaterials = refModuleClosure([courseGroupMod], ["components/finals/Materials.tsx"]);
+const coursePractice = refModuleClosure([courseGroupMod], ["components/finals/Practice.tsx"]);
+const courseReview = refModuleClosure([courseGroupMod], ["components/finals/Review.tsx"]);
+const courseAttempt = refModuleClosure([courseGroupMod], ["components/finals/Exam.tsx"]);
+const courseGuest = refModuleClosure([courseGroupMod], ["components/finals/GuestPractice.tsx"]);
+
+// 6. Assert >= 60% reduction for signed-in /courses/[course]?view=materials vs 278.96 KiB raw baseline
+const materialsDropPct = (1 - courseMaterials.raw / BASELINE.courseSpecBaselineRaw) * 100;
+assert.ok(
+  materialsDropPct >= 60,
+  `Signed-in ?view=materials initial JS (${formatKiB(courseMaterials.raw)}) dropped ${materialsDropPct.toFixed(1)}% vs 278.96 KiB baseline (expected >= 60%)`,
+);
+
+// Ensure signed-in course views never pull guest-store, and Practice/GuestPractice never statically bundle calculation-templates
+for (const [label, bundle] of [
+  ["/courses/[course]?view=materials", courseMaterials],
+  ["/courses/[course]?view=practice", coursePractice],
+  ["/courses/[course]?view=review", courseReview],
+  ["/courses/[course]?attempt=...", courseAttempt],
+]) {
+  assert.ok(
+    !bundle.files.includes(guestStoreFile),
+    `Signed-in ${label} unexpectedly includes guest-store (${guestStoreFile})`,
+  );
+  assert.ok(
+    !bundle.files.includes(calcChunkFile),
+    `Signed-in ${label} unexpectedly bundles calculation-templates (${calcChunkFile})`,
+  );
+}
+assert.ok(
+  !courseGuest.files.includes(calcChunkFile),
+  `Guest course initial bundle unexpectedly statically imports calculation-templates (${calcChunkFile})`,
+);
+
+console.log("Client bundle verification (non-bootstrap route JS):");
+const rows = [
+  ["/ (signed-in: Bookshelf + GuestMerge)", BASELINE.homeSignedIn, homeSignedIn],
+  ["/chat (signed-in: ChatDesk)", BASELINE.chatSignedIn, chatSignedIn],
+  ["/courses/[course]?view=materials", BASELINE.courseClosure, courseMaterials],
+  ["/courses/[course]?view=practice", BASELINE.courseClosure, coursePractice],
+  ["/courses/[course]?view=review", BASELINE.courseClosure, courseReview],
+  ["/courses/[course]?attempt=...", BASELINE.courseClosure, courseAttempt],
+  ["/courses/[course] (guest)", BASELINE.courseClosure, courseGuest],
+];
+
+for (const [label, before, after] of rows) {
+  const deltaPct = ((after.raw - before.raw) / before.raw) * 100;
+  console.log(
+    `  ${label.padEnd(38)} before: ${formatKiB(before.raw).padStart(10)} (${formatKiB(before.gzip).padStart(9)} gz)  ->  after: ${formatKiB(after.raw).padStart(10)} (${formatKiB(after.gzip).padStart(9)} gz)  [${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}% raw]`,
+  );
+}
+console.log(
+  `  Deferred chunks: guest-store=${formatKiB(guestStoreSizes.raw)} (${formatKiB(guestStoreSizes.gzip)} gz), calculation-templates=${formatKiB(calcChunkSizes.raw)} (${formatKiB(calcChunkSizes.gzip)} gz)`,
+);
+console.log("Client bundle preload and code-splitting invariants passed.");
