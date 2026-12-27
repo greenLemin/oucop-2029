@@ -295,4 +295,126 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-console.log("All finals disclosure ARIA and exam card label checks passed.");
+// 5. WCAG 2.2 SC 2.5.8 target sizing (44px / 2.75rem) on chat disclosures and /signin guest link
+const chatCss = read("components/chat/chat.css");
+
+const quizRationaleSummaryMatch =
+  /\.chat-quiz-rationale\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  quizRationaleSummaryMatch,
+  "components/chat/chat.css must define a .chat-quiz-rationale summary rule",
+);
+const quizRationaleSummaryRule = quizRationaleSummaryMatch[1];
+assert.match(
+  quizRationaleSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-quiz-rationale summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-quiz-rationale summary must use display: inline-flex",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-quiz-rationale summary must align items center",
+);
+assert.match(
+  quizRationaleSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-quiz-rationale summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-quiz-rationale summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-quiz-rationale\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-quiz-rationale open details must rotate the disclosure chevron",
+);
+
+const archiveTurnSummaryMatch =
+  /\.chat-archive-turn\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+assert.ok(
+  archiveTurnSummaryMatch,
+  "components/chat/chat.css must define a .chat-archive-turn summary rule",
+);
+const archiveTurnSummaryRule = archiveTurnSummaryMatch[1];
+assert.match(
+  archiveTurnSummaryRule,
+  /min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  ".chat-archive-turn summary must enforce min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /display:\s*inline-flex\b/,
+  ".chat-archive-turn summary must use display: inline-flex",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /align-items:\s*center\b/,
+  ".chat-archive-turn summary must align items center",
+);
+assert.match(
+  archiveTurnSummaryRule,
+  /cursor:\s*pointer\b/,
+  ".chat-archive-turn summary must set cursor: pointer",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\s*\{[^}]*(?:margin|padding)/,
+  ".chat-archive-turn details must add vertical spacing between consecutive citations",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+summary::before\s*\{[\s\S]*?\}/,
+  ".chat-archive-turn summary must render a CSS disclosure chevron pseudo-element",
+);
+assert.match(
+  chatCss,
+  /\.chat-archive-turn\s+details\[open\]\s*>\s*summary::before\s*\{[\s\S]*?rotate\(/,
+  ".chat-archive-turn open details must rotate the disclosure chevron",
+);
+
+const workerSource = read("worker/index.ts");
+const loginFormMatch = /function loginForm\([\s\S]*?\n\}/.exec(workerSource);
+assert.ok(loginFormMatch, "worker/index.ts must define loginForm");
+const loginFormBody = loginFormMatch[0];
+const loginAnchorMatch = /\ba\{([^}]*)\}/.exec(loginFormBody);
+assert.ok(loginAnchorMatch, "loginForm inline style must define an anchor rule");
+const loginAnchorRule = loginAnchorMatch[1];
+assert.match(
+  loginAnchorRule,
+  /color:\s*#782c37\b/i,
+  "loginForm anchor must keep #782c37 link color",
+);
+assert.match(
+  loginAnchorRule,
+  /display:\s*inline-flex\b/,
+  "loginForm anchor must use display: inline-flex",
+);
+assert.match(
+  loginAnchorRule,
+  /align-items:\s*center\b/,
+  "loginForm anchor must align items center",
+);
+assert.match(
+  loginAnchorRule,
+  /min-height:\s*2\.75rem\b/,
+  "loginForm anchor must enforce min-height: 2.75rem (44px)",
+);
+assert.ok(
+  loginFormBody.includes('<a href="/">Continue as guest</a>'),
+  "loginForm must preserve Continue as guest anchor markup",
+);
+assert.ok(
+  loginFormBody.includes(
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  ),
+  "loginForm must preserve Content-Security-Policy header",
+);
+
+console.log("All finals disclosure ARIA, exam card label, and 44px target size checks passed.");

@@ -1307,6 +1307,38 @@
   line-height: 1.5;
 }
 
+.chat-quiz-rationale summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: var(--target-min, 2.75rem);
+  max-width: 100%;
+  padding: 0.25rem 0;
+  box-sizing: border-box;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-quiz-rationale summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-quiz-rationale summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-left: 0.1rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-state-change, 120ms ease);
+  flex-shrink: 0;
+}
+
+.chat-quiz-rationale details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
 .chat-quiz-rationale.is-correct {
   background: var(--good-bg);
   color: var(--ink);
@@ -2753,6 +2785,33 @@
 .chat-study-context details > div, .chat-archive-turn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .chat-saved-context { margin-top: .4rem; font-size: .88rem; color: var(--muted); }
 .chat-archive-turn { margin: 1.25rem 0; }
+.chat-archive-turn details { margin: 0.35rem 0; }
+.chat-archive-turn summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: var(--target-min, 2.75rem);
+  max-width: 100%;
+  padding: 0.35rem 0;
+  box-sizing: border-box;
+  line-height: 1.45;
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.chat-archive-turn summary::-webkit-details-marker { display: none; }
+.chat-archive-turn summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-left: 0.1rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-state-change, 120ms ease);
+  flex-shrink: 0;
+}
+.chat-archive-turn details[open] > summary::before { transform: rotate(45deg); }
 .chat-status-btn { text-decoration: none; }
 
 .chat-study-sync-banner,
