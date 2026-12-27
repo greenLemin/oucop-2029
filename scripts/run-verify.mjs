@@ -349,6 +349,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-clarity-desk.ts"],
   },
   {
+    name: "verify:mistake-notes",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-mistake-notes.ts"],
+  },
+  {
     name: "verify:guest-ai-observer",
     phase: "Phase 1 (offline)",
     bin: "tsx",
