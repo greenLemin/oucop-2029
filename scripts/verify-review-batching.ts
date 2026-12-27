@@ -50,6 +50,14 @@ const batchMigration = await readFile(
   path.join(root, "supabase/migrations/202612180007_ai_admission_and_study_batch.sql"),
   "utf8",
 );
+const summaryJsonMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql"),
+  "utf8",
+);
+const scopedBatchMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql"),
+  "utf8",
+);
 await pg.exec(`
   CREATE ROLE anon;
   CREATE ROLE authenticated;
@@ -57,6 +65,8 @@ await pg.exec(`
 `);
 await pg.exec(studyMigration);
 await pg.exec(batchMigration);
+await pg.exec(summaryJsonMigration);
+await pg.exec(scopedBatchMigration);
 
 // Wire global fetch so @supabase/supabase-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
@@ -65,6 +75,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/study_batch")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       statements: { query: string; args: unknown[] }[];
+      lock_keys?: string[];
     };
     rpcLog.push({
       kind: "study_batch",
@@ -78,8 +89,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       });
     }
     const res = await pg.query<{ out: unknown }>(
-      "select public.study_batch($1::jsonb) as out",
-      [JSON.stringify(body.statements)],
+      "select public.study_batch($1::jsonb, $2::text[]) as out",
+      [JSON.stringify(body.statements), body.lock_keys ?? null],
     );
     return new Response(JSON.stringify(res.rows[0]?.out ?? []), {
       status: 200,

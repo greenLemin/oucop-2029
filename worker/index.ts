@@ -2,6 +2,11 @@ import handler from "vinext/server/fetch-handler";
 import { AuthClient, type Session } from "@supabase/auth-js";
 import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import {
+  AUTH_OUTAGE_HEADER,
+  isAuthOutageError,
+  readAuthCookie,
+} from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
@@ -9,20 +14,6 @@ import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
-const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
-
-function isTransientAuthError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return true;
-  const candidate = error as { status?: unknown; name?: unknown };
-  if (candidate.name === "AuthRetryableFetchError") return true;
-  if (typeof candidate.status !== "number") return true;
-  return (
-    candidate.status === 0 ||
-    candidate.status === 408 ||
-    candidate.status === 429 ||
-    candidate.status >= 500
-  );
-}
 
 const APP_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -94,7 +85,7 @@ const worker = {
     return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
-    const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
+    const refresh = readAuthCookie(cookie, "oucop_refresh");
     const auth = () => {
       const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
       const key = env.SUPABASE_PUBLISHABLE_KEY;
@@ -134,7 +125,7 @@ const worker = {
             headers: { "Cache-Control": "no-store" },
           });
         }
-        const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
+        const access = readAuthCookie(cookie, "oucop_access");
         if (access || refresh) {
           try {
             const client = auth();
@@ -229,10 +220,10 @@ const worker = {
           return loginForm(
             error.status === 429
               ? "Too many attempts. Try again later."
-              : isTransientAuthError(error)
+              : isAuthOutageError(error)
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            isTransientAuthError(error) ? 503 : 400,
+            isAuthOutageError(error) ? 503 : 400,
           );
         if (!data.session)
           return loginForm(
@@ -248,11 +239,11 @@ const worker = {
       request = new Request(request, { headers: sanitized });
     }
     let session: Session | null = null;
-    if (refresh && !cookie.includes("oucop_access=")) {
+    if (refresh && !readAuthCookie(cookie, "oucop_access")) {
       try {
         const result = await auth().refreshSession({ refresh_token: refresh });
         if (result.error) {
-          const outage = isTransientAuthError(result.error);
+          const outage = isAuthOutageError(result.error);
           console.error("worker_refresh_error", {
             code: result.error.code ?? result.error.status ?? "unknown",
             outage,
@@ -298,6 +289,23 @@ const worker = {
       {
         db: study,
         bucket: env.COURSE_PDFS,
+        sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+          const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+            p_now: now,
+            p_batch_size: batchSize,
+            p_dry_run: dryRun,
+            p_calls_cutoff_day: callsCutoffDay,
+          });
+          if (error) throw new Error(error.message);
+          const row = (data ?? {}) as Record<string, unknown>;
+          return {
+            finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+            finalsAiActive: Number(row.finals_ai_active ?? 0),
+            finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+            finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+            hasMore: Boolean(row.has_more),
+          };
+        },
         loadCatalogDocumentKeys: async (courseIds) => {
           if (!courseIds.length) return { documents: [], manifests: {} };
           const client = database();
