@@ -122,6 +122,7 @@ export const finalsCustomExams = sqliteTable("finals_custom_exams", {
   title: text("title").notNull(),
   status: text("status").notNull(),
   state: text("state").notNull(),
+  summaryJson: text("summary_json"),
   updatedAt: integer("updated_at").notNull(),
   revision: integer("revision").notNull().default(0),
   lease: text("lease"),
