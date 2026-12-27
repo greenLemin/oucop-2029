@@ -42,7 +42,7 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
@@ -1371,11 +1371,12 @@ export async function saveGuestAIResponse(expected: GuestAIRecord, next: GuestAI
       const nextBuild = next.build && typeof next.build === "object" ? next.build as Record<string, unknown> : undefined;
       const nextPause = nextBuild?.pause && typeof nextBuild.pause === "object" ? nextBuild.pause as Record<string, unknown> : undefined;
       if (current.manualPause && nextPause?.kind !== "user") { saved = current; return; }
-      const titlePreserved = current.title !== expected.title;
-      const mergedBuild = titlePreserved && nextBuild ? { ...nextBuild, title: current.title } : next.build;
+      const localTitle = current.title.trim() || next.title;
+      const mergedBuild = nextBuild ? { ...nextBuild, title: localTitle } : next.build;
       saved = {
         ...next,
-        ...(titlePreserved ? { title: current.title, build: mergedBuild } : {}),
+        title: localTitle,
+        build: mergedBuild,
         manualPause: current.manualPause,
         lease: current.lease,
         pendingStep: undefined,
@@ -1512,7 +1513,7 @@ function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
     });
-    return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
 function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {

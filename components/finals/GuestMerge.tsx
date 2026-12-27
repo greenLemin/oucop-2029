@@ -223,7 +223,7 @@ export function GuestMerge() {
         const importAIBatch = async (batch: GuestAIImportAttempt[]): Promise<void> => {
           const res = await postMergeJson<{ acknowledgedIds?: unknown; acknowledgedArtifactIds?: unknown; attemptIdMap?: unknown }>(
             "/api/guest/import-exam",
-            { artifact: group.artifact, attempts: batch },
+            { artifact: group.artifact, title: group.title, attempts: batch },
             {
               networkError: "Generated exam sync was interrupted. Unimported attempts remain in this browser.",
               unreadableJson: "The generated exam import service returned an unreadable response. Those attempts remain in this browser.",
@@ -287,7 +287,7 @@ export function GuestMerge() {
       for (const draft of aiDrafts) {
         const res = await postMergeJson<{ acknowledgedIds?: unknown }>(
           "/api/guest/import-draft",
-          { course: draft.course, continuation: draft.continuation },
+          { course: draft.course, continuation: draft.continuation, title: draft.title },
           {
             networkError: "Guest AI draft sync was interrupted. The local draft remains in this browser.",
             unreadableJson: "The guest draft import service returned an unreadable response. The draft remains in this browser.",

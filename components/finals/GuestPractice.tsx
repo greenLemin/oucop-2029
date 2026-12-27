@@ -167,6 +167,7 @@ export function GuestPractice({
   const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
     setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
     setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
+    setContexts((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
   }, []);
 
   const chooseSection = useCallback((next: Section) => {
