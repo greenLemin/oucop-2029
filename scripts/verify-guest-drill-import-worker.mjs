@@ -8,9 +8,18 @@ const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== 'index.js' && /\.[cm]?js$/.test(file));
 const fixture = await createGuestStudyFixture();
 const database = fixture.database;
+let outboundSubrequests = 0;
+let studyBatchSubrequests = 0;
+const countedOutboundService = async (request) => {
+  outboundSubrequests += 1;
+  if (new URL(request.url).pathname === '/rest/v1/rpc/study_batch') {
+    studyBatchSubrequests += 1;
+  }
+  return fixture.outboundService(request);
+};
 const worker = new Miniflare(convertV4MiniflareOptions({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'],
-  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService }));
+  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: countedOutboundService }));
 try {
   const courseData = JSON.parse(await readFile(new URL('../data/pharmacokinetics.json', import.meta.url), 'utf8'));
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));
@@ -448,5 +457,261 @@ try {
   assert.deepEqual((await conflictingCalcRes.json()).acknowledgedIds, [],
     'conflicting calculation drill retry with altered inputs must not be acknowledged');
 
-  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy raw-ID migration, due-drill scheduling, legacy review fallback, correction-tolerant retries, and conflict rejection passed.');
+  // Subrequest-budget verification: 20-record catalog/calculation and 20-record review batches stay well below SUBREQUEST_TARGET (48).
+  const SUBREQUEST_TARGET = 48;
+  const budgetUser = 'erin';
+  const pkPool = courseData.exams.V6.filter((q) => q.answer && !q.fields?.length);
+  assert.ok(pkPool.length >= 20, 'need at least 20 MC questions for 20-record batch tests');
+
+  const batchCorrQ = pkPool[0];
+  const batchCorrAnswer = wrongChoice(batchCorrQ);
+  const batchCorrId = crypto.randomUUID();
+  await database.prepare(`INSERT INTO finals_question_corrections
+    (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+    VALUES (?,'pharmacokinetics',?,?,'original',NULL,?,?, '[]',?)`)
+    .bind(
+      batchCorrId,
+      budgetUser,
+      batchCorrQ.id,
+      JSON.stringify({ answer: batchCorrQ.answer, rationale: batchCorrQ.rationale, sources: batchCorrQ.sources }),
+      JSON.stringify({ answer: batchCorrAnswer, rationale: 'Batched correction rationale', sources: [] }),
+      now,
+    ).run();
+
+  // 20-record mixed catalog + calculation batch
+  const batchCatalogCalc = [];
+  for (let i = 0; i < 20; i++) {
+    if (i < 15) {
+      const q = pkPool[i];
+      batchCatalogCalc.push({
+        id: crypto.randomUUID(),
+        course: 'pharmacokinetics',
+        kind: 'catalog',
+        title: `Budget catalog ${i}`,
+        mode: 'study',
+        createdAt: now - 20_000 + i,
+        updatedAt: now - 19_000 + i,
+        deadline: null,
+        submittedAt: i % 2 === 0 ? now - 19_000 + i : null,
+        questionIds: [q.id],
+        answers: { [q.id]: i === 0 ? batchCorrAnswer : q.answer },
+        flags: [],
+        checked: [q.id],
+        cursor: 0,
+      });
+    } else {
+      const calcQId = 'custom-' + crypto.randomUUID();
+      batchCatalogCalc.push({
+        id: crypto.randomUUID(),
+        course: 'pharmacokinetics',
+        kind: 'calculation',
+        title: `Budget calc ${i}`,
+        mode: 'study',
+        createdAt: now - 20_000 + i,
+        updatedAt: now - 19_000 + i,
+        deadline: null,
+        submittedAt: now - 19_000 + i,
+        calculations: [{ id: calcQId, templateId: template.id, inputs: { steadyConc: 16 }, objectiveIds: template.objectiveIds }],
+        answers: { [calcQId]: { result: '384.0' } },
+        flags: [],
+        checked: [calcQId],
+        cursor: 0,
+      });
+    }
+  }
+  outboundSubrequests = 0;
+  studyBatchSubrequests = 0;
+  const batchCatalogRes = await request({ version: 1, records: batchCatalogCalc }, budgetUser);
+  assert.equal(batchCatalogRes.status, 200, await batchCatalogRes.clone().text());
+  assert.equal((await batchCatalogRes.json()).acknowledgedIds.length, 20);
+  assert.ok(
+    studyBatchSubrequests <= 4 && outboundSubrequests < SUBREQUEST_TARGET,
+    `20-record catalog/calculation batch used ${studyBatchSubrequests} study_batch / ${outboundSubrequests} total subrequests`,
+  );
+
+  // 20-record review batch with 15 unique sources per drill (derivedId, raw fallback, derivedId precedence, and custom exam)
+  const reviewSourceIds = [];
+  const reviewQuestionIds = [];
+  for (let s = 0; s < 15; s++) {
+    const sourceId = crypto.randomUUID();
+    const derivedId = await guestAttemptId(budgetUser, sourceId);
+    const q = pkPool[s];
+    reviewSourceIds.push(sourceId);
+    reviewQuestionIds.push(q.id);
+    const snapState = {
+      questionIds: [q.id],
+      answers: { [q.id]: q.answer },
+      flags: [],
+      checked: [q.id],
+      cursor: 0,
+      requiredFields: { [q.id]: [] },
+      snapshot: [{ ...q, number: 1 }],
+    };
+    if (s < 12) {
+      await database.prepare(`INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+        VALUES (?,?,'pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,1,0,?,1)`)
+        .bind(derivedId, budgetUser, `Review src ${s}`, now - 30_000, now - 29_000, now - 29_000, JSON.stringify(snapState)).run();
+    } else if (s === 12) {
+      await database.prepare(`INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+        VALUES (?,?,'pharmacokinetics',NULL,NULL,'Raw fallback src','study',?,?,NULL,?,1,0,?,1)`)
+        .bind(sourceId, budgetUser, now - 30_000, now - 29_000, now - 29_000, JSON.stringify(snapState)).run();
+    } else if (s === 13) {
+      const derivedWinnerState = { ...snapState, snapshot: [{ ...q, number: 1, stem: 'WORKER-DERIVED-WINS' }] };
+      const rawLoserState = { ...snapState, snapshot: [{ ...q, number: 1, stem: 'WORKER-RAW-LOSES' }] };
+      await database.prepare(`INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+        VALUES (?,?,'pharmacokinetics',NULL,NULL,'Derived wins','study',?,?,NULL,?,1,0,?,1)`)
+        .bind(derivedId, budgetUser, now - 30_000, now - 29_000, now - 29_000, JSON.stringify(derivedWinnerState)).run();
+      await database.prepare(`INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+        VALUES (?,?,'pharmacokinetics',NULL,NULL,'Raw loses','study',?,?,NULL,?,1,0,?,1)`)
+        .bind(sourceId, budgetUser, now - 30_000, now - 29_000, now - 29_000, JSON.stringify(rawLoserState)).run();
+    } else {
+      const customExamId = crypto.randomUUID();
+      const customQ = {
+        id: 'custom-' + crypto.randomUUID(),
+        number: 1,
+        stem: 'Worker custom exam review question',
+        options: ['A opt', 'B opt', 'C opt', 'D opt'],
+        answer: 'C',
+        rationale: 'Custom exam rationale',
+        objectiveIds: [],
+        sources: [],
+      };
+      reviewQuestionIds[s] = customQ.id;
+      await database.prepare(`INSERT INTO finals_custom_exams
+        (id,user_id,course,title,status,state,updated_at,revision,lease,lease_until)
+        VALUES (?,?,'pharmacokinetics','Worker custom exam','ready',?,?,0,NULL,0)`)
+        .bind(customExamId, budgetUser, JSON.stringify({ settings: {}, questions: [customQ], stalls: 0, issue: null }), now - 34_000).run();
+      const customAttemptState = {
+        questionIds: [customQ.id],
+        answers: { [customQ.id]: 'C' },
+        flags: [],
+        checked: [customQ.id],
+        cursor: 0,
+        requiredFields: { [customQ.id]: [] },
+      };
+      await database.prepare(`INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+        VALUES (?,?,'pharmacokinetics',NULL,?,'Custom exam src','study',?,?,NULL,?,1,0,?,1)`)
+        .bind(derivedId, budgetUser, customExamId, now - 30_000, now - 29_000, now - 29_000, JSON.stringify(customAttemptState)).run();
+    }
+  }
+
+  const batchReviews = Array.from({ length: 20 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    course: 'pharmacokinetics',
+    kind: 'review',
+    title: `Budget review ${i}`,
+    mode: 'study',
+    createdAt: now - 10_000 + i,
+    updatedAt: now - 9_000 + i,
+    deadline: null,
+    submittedAt: i % 2 === 0 ? now - 9_000 + i : null,
+    questionIds: reviewQuestionIds,
+    reviewSources: reviewSourceIds,
+    answers: { [reviewQuestionIds[0]]: batchCorrAnswer, [reviewQuestionIds[14]]: 'C' },
+    flags: [],
+    checked: [reviewQuestionIds[0]],
+    cursor: 0,
+  }));
+  outboundSubrequests = 0;
+  studyBatchSubrequests = 0;
+  const batchReviewRes = await request({ version: 1, records: batchReviews }, budgetUser);
+  assert.equal(batchReviewRes.status, 200, await batchReviewRes.clone().text());
+  assert.equal((await batchReviewRes.json()).acknowledgedIds.length, 20);
+  assert.ok(
+    studyBatchSubrequests <= 6 && outboundSubrequests < SUBREQUEST_TARGET,
+    `20-record review batch (15 sources/drill) used ${studyBatchSubrequests} study_batch / ${outboundSubrequests} total subrequests`,
+  );
+  const firstReviewTarget = await guestAttemptId(budgetUser, batchReviews[0].id);
+  const firstReviewRow = await database.prepare('SELECT score, state FROM finals_attempts WHERE id=?').bind(firstReviewTarget).first();
+  assert.equal(firstReviewRow.score, 2);
+  assert.equal(JSON.parse(firstReviewRow.state).snapshot[13].stem, 'WORKER-DERIVED-WINS');
+
+  // Unsubmitted derivedId returns 422 even when a submitted raw sourceId exists.
+  const openSourceId = crypto.randomUUID();
+  const openDerivedId = await guestAttemptId(budgetUser, openSourceId);
+  const openState = {
+    questionIds: [pkPool[1].id],
+    answers: { [pkPool[1].id]: pkPool[1].answer },
+    flags: [],
+    checked: [],
+    cursor: 0,
+    requiredFields: { [pkPool[1].id]: [] },
+    snapshot: [{ ...pkPool[1], number: 1 }],
+  };
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,'pharmacokinetics',NULL,NULL,'Open derived','study',?,?,NULL,NULL,NULL,0,?,0)`)
+    .bind(openDerivedId, budgetUser, now - 25_000, now - 24_000, JSON.stringify(openState)).run();
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,'pharmacokinetics',NULL,NULL,'Submitted raw','study',?,?,NULL,?,1,0,?,1)`)
+    .bind(openSourceId, budgetUser, now - 25_000, now - 24_000, now - 24_000, JSON.stringify(openState)).run();
+  const unsubRes = await request({
+    version: 1,
+    records: [{
+      id: crypto.randomUUID(),
+      course: 'pharmacokinetics',
+      kind: 'review',
+      title: 'Unsubmitted review',
+      mode: 'study',
+      createdAt: now - 5_000,
+      updatedAt: now - 4_000,
+      deadline: null,
+      submittedAt: now - 4_000,
+      questionIds: [pkPool[1].id],
+      reviewSources: [openSourceId],
+      answers: { [pkPool[1].id]: pkPool[1].answer },
+      flags: [],
+      checked: [],
+      cursor: 0,
+    }],
+  }, budgetUser);
+  assert.equal(unsubRes.status, 422, 'unsubmitted derivedId must return 422 instead of falling back to raw sourceId');
+
+  // Partial acknowledgment in a multi-record batch with one legacy conflict.
+  const partialOkId = crypto.randomUUID();
+  const partialConflictId = crypto.randomUUID();
+  const partialQ = pkPool[2];
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,'pharmacokinetics',NULL,NULL,'Partial conflict','study',?,?,NULL,?,0,1,?,1)`)
+    .bind(
+      partialConflictId,
+      budgetUser,
+      now - 8_000,
+      now - 7_000,
+      now - 7_000,
+      JSON.stringify({
+        questionIds: [partialQ.id],
+        answers: { [partialQ.id]: wrongChoice(partialQ) },
+        flags: [],
+        checked: [],
+        cursor: 0,
+        requiredFields: { [partialQ.id]: [] },
+      }),
+    ).run();
+  const partialBatchRes = await request({
+    version: 1,
+    records: [
+      {
+        id: partialOkId, course: 'pharmacokinetics', kind: 'catalog', title: 'Partial OK', mode: 'study',
+        createdAt: now - 8_000, updatedAt: now - 7_000, deadline: null, submittedAt: now - 7_000,
+        questionIds: [partialQ.id], answers: { [partialQ.id]: partialQ.answer }, flags: [], checked: [], cursor: 0,
+      },
+      {
+        id: partialConflictId, course: 'pharmacokinetics', kind: 'catalog', title: 'Partial conflict', mode: 'study',
+        createdAt: now - 8_000, updatedAt: now - 7_000, deadline: null, submittedAt: now - 7_000,
+        questionIds: [partialQ.id], answers: { [partialQ.id]: partialQ.answer }, flags: [], checked: [], cursor: 0,
+      },
+    ],
+  }, budgetUser);
+  assert.equal(partialBatchRes.status, 200, await partialBatchRes.clone().text());
+  assert.deepEqual((await partialBatchRes.json()).acknowledgedIds, [partialOkId]);
+
+  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy raw-ID migration, due-drill scheduling, legacy review fallback, correction-tolerant retries, conflict rejection, and 20-record subrequest-budget checks passed.');
 } finally { await worker.dispose(); }

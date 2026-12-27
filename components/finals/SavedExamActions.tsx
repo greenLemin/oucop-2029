@@ -102,6 +102,7 @@ export function SavedExamMenu({
         type="button"
         ref={triggerRef}
         popoverTarget={id}
+        aria-controls={id}
         className="icon-button saved-exam-menu-trigger"
         aria-label={label}
         aria-haspopup="menu"
