@@ -9,6 +9,10 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
+const migration0021Sql = await readFile(
+  new URL("../supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql", import.meta.url),
+  "utf8",
+);
 const migration0018Sql = await readFile(
   new URL("../supabase/migrations/202612180018_sweep_expired_ai_admissions.sql", import.meta.url),
   "utf8",
@@ -298,6 +302,66 @@ assert.match(
   /grant execute on function public\.release_ai_call\(text\) to service_role;/,
 );
 
+// Static migration 0021 contract checks (regression guard against global lock 290010
+// and legacy fallback lock, plus storage_gc_* allowlist and per-scope window bounds).
+const studyBatch0021Start = migration0021Sql.indexOf("create or replace function public.study_batch");
+assert.ok(studyBatch0021Start > 0, "migration 0021 must redefine public.study_batch");
+const studyBatch0021Sql = migration0021Sql.slice(studyBatch0021Start);
+assert.ok(
+  !studyBatch0021Sql.includes("290010"),
+  "migration 0021 public.study_batch must not reintroduce global advisory lock 290010",
+);
+assert.ok(
+  !studyBatch0021Sql.includes("quota:legacy-admissions"),
+  "migration 0021 public.study_batch must not acquire quota:legacy-admissions fallback lock",
+);
+assert.ok(
+  studyBatch0021Sql.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+  "migration 0021 public.study_batch must acquire domain-scoped advisory locks via hashtextextended",
+);
+assert.ok(
+  studyBatch0021Sql.includes("\\m(finals_[a-z_]+|chat_[a-z_]+|storage_gc_[a-z_]+)\\M"),
+  "migration 0021 public.study_batch allowlist must preserve storage_gc_* tables",
+);
+assert.match(
+  migration0021Sql,
+  /create or replace function public\.admit_rate_scopes\(/,
+  "migration 0021 must define public.admit_rate_scopes",
+);
+assert.ok(
+  migration0021Sql.includes("^-?[0-9]{1,9}$") && migration0021Sql.includes("^-?[0-9]{1,18}$"),
+  "migration 0021 admit_rate_scopes must validate integer string bounds safely",
+);
+assert.match(
+  migration0021Sql,
+  /create or replace function public\.refund_rate_scopes\(/,
+  "migration 0021 must define public.refund_rate_scopes",
+);
+assert.match(
+  migration0021Sql,
+  /revoke all on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+from public, anon, authenticated;/,
+);
+assert.match(
+  migration0021Sql,
+  /grant execute on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+to service_role;/,
+);
+assert.match(
+  migration0021Sql,
+  /revoke all on function public\.refund_rate_scopes\(text\[\], bigint\)\s+from public, anon, authenticated;/,
+);
+assert.match(
+  migration0021Sql,
+  /grant execute on function public\.refund_rate_scopes\(text\[\], bigint\)\s+to service_role;/,
+);
+assert.match(
+  migration0021Sql,
+  /revoke all on function public\.study_batch\(jsonb, text\[\]\) from public, anon, authenticated;/,
+);
+assert.match(
+  migration0021Sql,
+  /grant execute on function public\.study_batch\(jsonb, text\[\]\) to service_role;/,
+);
+
 // Static migration 0018 contract checks.
 assert.match(
   migration0018Sql,
@@ -374,6 +438,11 @@ if (!PGlite) {
       );
       create table study.finals_probe (id bigint primary key, value text);
       insert into study.finals_probe(id, value) values (1, 'one'), (2, 'two');
+      create table study.storage_gc_cursors (
+        cursor_key text primary key,
+        cursor_value text,
+        updated_at bigint not null default 0
+      );
     `);
 
     // Baseline benchmark using migration 0004 style study_batch (global lock 290010 + COUNT(*) inserts).
@@ -983,6 +1052,495 @@ if (!PGlite) {
         `unexpected AiOverview global count (user/expired rows excluded) for ${query}`,
       );
     }
+
+    // 9. Apply migration 0021 (twice for idempotency) and verify scoped study_batch locks,
+    //    zero references to global lock 290010 or quota:legacy-admissions, storage_gc_* allowlist,
+    //    admit_rate_scopes (with per-scope windows), and refund_rate_scopes.
+    await pg.exec(migration0021Sql);
+    await pg.exec(migration0021Sql);
+    await pg.exec("set search_path = study");
+
+    // Live regression check: public.study_batch(jsonb, text[]) must not reference 290010
+    // or quota:legacy-admissions, and old 1-arg overload must be dropped.
+    const { rows: overloadRows } = await pg.query(
+      "select oid::regprocedure::text as sig from pg_proc where pronamespace = 'public'::regnamespace and proname = 'study_batch'",
+    );
+    assert.deepEqual(
+      overloadRows.map((r) => r.sig),
+      ["public.study_batch(jsonb,text[])"],
+      "public.study_batch must have only the (jsonb, text[]) overload with default null",
+    );
+    const { rows: batch0021DefRows } = await pg.query(
+      "select pg_get_functiondef('public.study_batch(jsonb,text[])'::regprocedure) as def",
+    );
+    assert.ok(
+      !batch0021DefRows[0].def.includes("290010"),
+      "live public.study_batch must not contain global lock 290010",
+    );
+    assert.ok(
+      !batch0021DefRows[0].def.includes("quota:legacy-admissions"),
+      "live public.study_batch must not contain quota:legacy-admissions fallback lock",
+    );
+    assert.ok(
+      batch0021DefRows[0].def.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+      "live public.study_batch must use hashtextextended scoped advisory locks",
+    );
+    assert.ok(
+      batch0021DefRows[0].def.includes("\\m(finals_[a-z_]+|chat_[a-z_]+|storage_gc_[a-z_]+)\\M"),
+      "live public.study_batch allowlist must include storage_gc_* tables",
+    );
+
+    // Verify execute privileges on 0021 RPCs are strictly service_role only.
+    const { rows: rpcPrivRows } = await pg.query(`
+      select
+        has_function_privilege('service_role', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as svc_admit_rate,
+        has_function_privilege('anon', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as anon_admit_rate,
+        has_function_privilege('authenticated', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as auth_admit_rate,
+        has_function_privilege('service_role', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as svc_refund_rate,
+        has_function_privilege('anon', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as anon_refund_rate,
+        has_function_privilege('authenticated', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as auth_refund_rate,
+        has_function_privilege('service_role', 'public.study_batch(jsonb,text[])', 'EXECUTE') as svc_study_batch,
+        has_function_privilege('anon', 'public.study_batch(jsonb,text[])', 'EXECUTE') as anon_study_batch,
+        has_function_privilege('authenticated', 'public.study_batch(jsonb,text[])', 'EXECUTE') as auth_study_batch
+    `);
+    for (const [col, val] of Object.entries(rpcPrivRows[0])) {
+      assert.equal(val, col.startsWith("svc_"), `unexpected RPC privilege ${col}=${val}`);
+    }
+
+    // Verify 1-arg backward-compatible study_batch call still works and holds zero advisory locks.
+    await pg.exec("begin");
+    const oneArgRes = await pg.query("select public.study_batch($1::jsonb) as out", [
+      JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+    ]);
+    assert.equal(oneArgRes.rows[0].out[0].results.length, 1, "1-arg study_batch must remain backward compatible");
+    const { rows: unlockedRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(unlockedRows.length, 0, "unlocked study_batch must hold zero advisory locks");
+
+    // Verify ZERO advisory locks are acquired when lock_keys is omitted or empty,
+    // even when SQL text contains 'INSERT INTO finals_ai_admissions'.
+    const legacyMarkerStmt = [
+      {
+        query:
+          "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint,($1->>'3')::bigint WHERE FALSE",
+        args: { 0: "legacy-marker-check", 1: "legacy-marker-check", 2: 0, 3: 0 },
+      },
+    ];
+    await pg.exec("begin");
+    await pg.query("select public.study_batch($1::jsonb)", [JSON.stringify(legacyMarkerStmt)]);
+    const { rows: omittedLockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(
+      omittedLockRows.length,
+      0,
+      "omitted lock_keys must hold zero advisory locks even for INSERT INTO finals_ai_admissions",
+    );
+
+    await pg.exec("begin");
+    await pg.query("select public.study_batch($1::jsonb, $2::text[])", [
+      JSON.stringify(legacyMarkerStmt),
+      [],
+    ]);
+    const { rows: emptyLockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(
+      emptyLockRows.length,
+      0,
+      "empty lock_keys must hold zero advisory locks even for INSERT INTO finals_ai_admissions",
+    );
+
+    // Verify storage_gc_cursors passes the study_batch allowlist scanner for SELECT/INSERT/UPDATE.
+    const gcBatchRes = await pg.query("select public.study_batch($1::jsonb) as out", [
+      JSON.stringify([
+        {
+          query: "INSERT INTO storage_gc_cursors(cursor_key, cursor_value, updated_at) VALUES (($1->>'0'), ($1->>'1'), ($1->>'2')::bigint)",
+          args: { 0: "gc-test", 1: "page-1", 2: nowMs },
+        },
+        {
+          query: "UPDATE storage_gc_cursors SET cursor_value = ($1->>'0'), updated_at = ($1->>'1')::bigint WHERE cursor_key = ($1->>'2')",
+          args: { 0: "page-2", 1: nowMs + 1, 2: "gc-test" },
+        },
+        {
+          query: "SELECT cursor_key, cursor_value, updated_at FROM storage_gc_cursors WHERE cursor_key = ($1->>'0')",
+          args: { 0: "gc-test" },
+        },
+      ]),
+    ]);
+    assert.equal(gcBatchRes.rows[0].out[0].meta.changes, 1, "INSERT into storage_gc_cursors must pass allowlist");
+    assert.equal(gcBatchRes.rows[0].out[1].meta.changes, 1, "UPDATE on storage_gc_cursors must pass allowlist");
+    assert.equal(gcBatchRes.rows[0].out[2].results.length, 1, "SELECT from storage_gc_cursors must pass allowlist");
+    assert.equal(gcBatchRes.rows[0].out[2].results[0].cursor_value, "page-2");
+    await assert.rejects(
+      pg.query("select public.study_batch($1::jsonb)", [
+        JSON.stringify([{ query: "SELECT 1 FROM pg_tables LIMIT 1", args: [] }]),
+      ]),
+      /Invalid study operation/,
+      "non-allowlisted table must still be rejected by study_batch",
+    );
+
+    // Verify scoped lock_keys acquire distinct hashtextextended locks and never 290010.
+    const lockHashes = new Map();
+    for (const domainKey of ["quota:tutor-account", "quota:guest-chat", "quota:guest-steps"]) {
+      await pg.exec("begin");
+      await pg.query("select public.study_batch($1::jsonb, $2::text[])", [
+        JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+        [domainKey],
+      ]);
+      const { rows: domainLocks } = await pg.query(
+        "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+      );
+      const { rows: expectedHash } = await pg.query(
+        "select ((hashtextextended($1, 0) >> 32) & 4294967295)::bigint as hi, (hashtextextended($1, 0) & 4294967295)::bigint as lo",
+        [domainKey],
+      );
+      await pg.exec("rollback");
+      assert.equal(domainLocks.length, 1, `study_batch(${domainKey}) must hold exactly 1 advisory lock`);
+      assert.notEqual(Number(domainLocks[0].objid), 290010, `study_batch(${domainKey}) must never lock 290010`);
+      const lockPair = `${Number(domainLocks[0].classid)}:${Number(domainLocks[0].objid)}`;
+      const expectedPair = `${Number(expectedHash[0].hi)}:${Number(expectedHash[0].lo)}`;
+      assert.equal(lockPair, expectedPair, `study_batch(${domainKey}) must lock hashtextextended('${domainKey}', 0)`);
+      lockHashes.set(domainKey, lockPair);
+    }
+    assert.equal(new Set(lockHashes.values()).size, 3, "all 3 quota domains must map to distinct advisory lock keys");
+
+    // Verify multi-key deduplication and sorting.
+    await pg.exec("begin");
+    await pg.query("select public.study_batch($1::jsonb, $2::text[])", [
+      JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+      ["quota:guest-steps", "quota:guest-chat", "quota:guest-steps"],
+    ]);
+    const { rows: multiLocks } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(multiLocks.length, 2, "duplicate lock_keys must deduplicate to 2 distinct advisory locks");
+
+    // Verify public.admit_rate_scopes: per-user, per-IP, global enforcement, atomic rollback on
+    // partial denial, zero advisory locks, bounded 1-in-16 cleanup, and refund_rate_scopes.
+    await pg.exec("truncate study.finals_ai_rate_counters");
+    async function callAdmitRateScopes(callId, scopes, opts = {}) {
+      const { rows } = await pg.query(
+        "select public.admit_rate_scopes($1, $2::jsonb, $3, $4, $5) as out",
+        [
+          callId,
+          JSON.stringify(scopes),
+          opts.now ?? nowMs,
+          opts.windowStart ?? windowStartMs,
+          opts.expiresAt ?? admissionExpMs,
+        ],
+      );
+      return rows[0].out;
+    }
+
+    // Holds zero advisory locks.
+    await pg.exec("begin");
+    const rateOut1 = await callAdmitRateScopes("rate-1", [
+      { scope_key: "chat-write:user:u1", limit: 2 },
+      { scope_key: "chat-write:ip:ip1", limit: 3 },
+      { scope_key: "chat-write:global", limit: 5 },
+    ]);
+    const { rows: rateLockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("commit");
+    assert.deepEqual(rateOut1, { admitted: true });
+    assert.equal(rateLockRows.length, 0, "admit_rate_scopes must acquire zero advisory locks");
+
+    // Second call succeeds (user=2/2, ip=2/3, global=2/5).
+    assert.deepEqual(
+      await callAdmitRateScopes("rate-2", [
+        { scope_key: "chat-write:user:u1", limit: 2 },
+        { scope_key: "chat-write:ip:ip1", limit: 3 },
+        { scope_key: "chat-write:global", limit: 5 },
+      ]),
+      { admitted: true },
+    );
+
+    // Third call hits user limit (2/2) and MUST roll back global and ip increments atomically!
+    const rateDeniedUser = await callAdmitRateScopes("rate-3", [
+      { scope_key: "chat-write:user:u1", limit: 2 },
+      { scope_key: "chat-write:ip:ip1", limit: 3 },
+      { scope_key: "chat-write:global", limit: 5 },
+    ]);
+    assert.deepEqual(rateDeniedUser, { admitted: false, scope: "chat-write:user:u1" });
+    const { rows: afterUserDenyCounts } = await pg.query(
+      "select scope_key, count from study.finals_ai_rate_counters where window_start = $1 order by scope_key",
+      [windowStartMs],
+    );
+    assert.deepEqual(
+      afterUserDenyCounts.map((r) => [r.scope_key, Number(r.count)]),
+      [
+        ["chat-write:global", 2],
+        ["chat-write:ip:ip1", 2],
+        ["chat-write:user:u1", 2],
+      ],
+      "partial denial on user scope must roll back global and IP counter increments",
+    );
+
+    // Global denial rolls back new user and IP inserts completely.
+    const rateDeniedGlobal = await callAdmitRateScopes("rate-4", [
+      { scope_key: "chat-write:user:u-fresh", limit: 10 },
+      { scope_key: "chat-write:ip:ip-fresh", limit: 10 },
+      { scope_key: "chat-write:global", limit: 2 },
+    ]);
+    assert.deepEqual(rateDeniedGlobal, { admitted: false, scope: "chat-write:global" });
+    const { rows: freshAfterGlobalDeny } = await pg.query(
+      "select scope_key from study.finals_ai_rate_counters where scope_key in ('chat-write:user:u-fresh', 'chat-write:ip:ip-fresh')",
+    );
+    assert.equal(freshAfterGlobalDeny.length, 0, "global denial must leave zero rows for fresh user/ip scopes");
+
+    // Refund semantics: guest-report admission + refund restores counts and clamps at 0.
+    const reportWindow = Math.floor(nowMs / 86_400_000) * 86_400_000;
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-1",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: true },
+    );
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-2",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: false, scope: "guest-report-ip:r1" },
+    );
+    await pg.query("select public.refund_rate_scopes($1::text[], $2)", [
+      ["guest-report-ip:r1", "guest-report-global"],
+      reportWindow,
+    ]);
+    // Second refund clamps safely at 0.
+    await pg.query("select public.refund_rate_scopes($1::text[], $2)", [
+      ["guest-report-ip:r1", "guest-report-global"],
+      reportWindow,
+    ]);
+    const { rows: refundedRows } = await pg.query(
+      "select scope_key, count from study.finals_ai_rate_counters where window_start = $1 order by scope_key",
+      [reportWindow],
+    );
+    assert.deepEqual(
+      refundedRows.map((r) => [r.scope_key, Number(r.count)]),
+      [
+        ["guest-report-global", 0],
+        ["guest-report-ip:r1", 0],
+      ],
+      "refund_rate_scopes must decrement counts and clamp at 0",
+    );
+    // After refund, the next report admission succeeds.
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-3",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: true },
+    );
+
+    // Bounded 1-in-16 cleanup in admit_rate_scopes deletes at most 200 expired rows per call.
+    await pg.exec("truncate study.finals_ai_rate_counters");
+    await pg.exec(`
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at)
+      select 'expired-rate-' || g, 1, 1, ${nowMs - 1000}
+      from generate_series(1, 250) as g;
+    `);
+    assert.deepEqual(
+      await callAdmitRateScopes(cleanupCallId, [{ scope_key: "chat-write:global", limit: 100 }]),
+      { admitted: true },
+    );
+    const { rows: remainingExpiredRate } = await pg.query(
+      "select count(*)::integer as n from study.finals_ai_rate_counters where expires_at <= $1",
+      [nowMs],
+    );
+    assert.equal(
+      Number(remainingExpiredRate[0].n),
+      50,
+      "admit_rate_scopes 1-in-16 cleanup must be bounded to 200 expired rows per call",
+    );
+
+    // Per-scope windows: single admit_rate_scopes call enforces both 1-minute and 24-hour windows atomically.
+    await pg.exec("truncate study.finals_ai_rate_counters");
+    const minWindow = Math.floor(nowMs / 60_000) * 60_000;
+    const minExpires = minWindow + 120_000;
+    const dayWindow = Math.floor(nowMs / 86_400_000) * 86_400_000;
+    const dayExpires = dayWindow + 172_800_000;
+
+    // 1. Both 1-minute and 24-hour succeed, storing per-scope window_start and expires_at.
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-1",
+        [
+          { scope_key: "multi:user:u1", limit: 2, window_start: minWindow, expires_at: minExpires },
+          { scope_key: "multi:user:u1", limit: 2, window_start: dayWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: true },
+    );
+    const { rows: pwRows1 } = await pg.query(
+      "select scope_key, window_start, count, expires_at from study.finals_ai_rate_counters order by scope_key, window_start",
+    );
+    assert.deepEqual(
+      pwRows1.map((r) => [r.scope_key, Number(r.window_start), Number(r.count), Number(r.expires_at)]),
+      [
+        ["multi:user:u1", dayWindow, 1, dayExpires],
+        ["multi:user:u1", minWindow, 1, minExpires],
+      ],
+      "admit_rate_scopes must store distinct per-scope window_start and expires_at values",
+    );
+
+    // 2. 24-hour cap denies (1/1) and MUST roll back the 1-minute increment (even when 1-min sorts first).
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-deny-day",
+        [
+          { scope_key: "a-min:user:u1", limit: 5, window_start: minWindow, expires_at: minExpires },
+          { scope_key: "z-day:user:u1", limit: 1, window_start: dayWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: true },
+    );
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-deny-day-2",
+        [
+          { scope_key: "a-min:user:u1", limit: 5, window_start: minWindow, expires_at: minExpires },
+          { scope_key: "z-day:user:u1", limit: 1, window_start: dayWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: false, scope: "z-day:user:u1" },
+    );
+    const { rows: afterDayDenyRows } = await pg.query(
+      "select scope_key, count from study.finals_ai_rate_counters where scope_key in ('a-min:user:u1', 'z-day:user:u1') order by scope_key",
+    );
+    assert.deepEqual(
+      afterDayDenyRows.map((r) => [r.scope_key, Number(r.count)]),
+      [
+        ["a-min:user:u1", 1],
+        ["z-day:user:u1", 1],
+      ],
+      "24-hour window denial must atomically roll back the 1-minute window increment",
+    );
+
+    // 3. 1-minute cap denies (1/1) and MUST roll back the 24-hour increment (same scope_key: dayWindow < minWindow).
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-deny-min-1",
+        [
+          { scope_key: "same:user:u2", limit: 1, window_start: minWindow, expires_at: minExpires },
+          { scope_key: "same:user:u2", limit: 5, window_start: dayWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: true },
+    );
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-deny-min-2",
+        [
+          { scope_key: "same:user:u2", limit: 1, window_start: minWindow, expires_at: minExpires },
+          { scope_key: "same:user:u2", limit: 5, window_start: dayWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: false, scope: "same:user:u2" },
+    );
+    const { rows: afterMinDenyRows } = await pg.query(
+      "select window_start, count from study.finals_ai_rate_counters where scope_key = 'same:user:u2' order by window_start",
+    );
+    assert.deepEqual(
+      afterMinDenyRows.map((r) => [Number(r.window_start), Number(r.count)]),
+      [
+        [dayWindow, 1],
+        [minWindow, 1],
+      ],
+      "1-minute window denial must atomically roll back the 24-hour window increment",
+    );
+
+    // 4. Deduplication on (scope_key, window_start) keeps min(limit) and max(expires_at),
+    //    including when one entry omits window_start/expires_at and falls back to defaults.
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-dedup-1",
+        [
+          { scope_key: "dedup:user:u3", limit: 5 },
+          { scope_key: "dedup:user:u3", limit: 1, window_start: minWindow, expires_at: dayExpires },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: true },
+    );
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-dedup-2",
+        [{ scope_key: "dedup:user:u3", limit: 5, window_start: minWindow, expires_at: minExpires }],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: true },
+    );
+    // Re-running with duplicate (limit 5 + limit 2) must enforce min(limit)=2 and preserve max(expires_at).
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "pw-dedup-3",
+        [
+          { scope_key: "dedup:user:u3", limit: 5 },
+          { scope_key: "dedup:user:u3", limit: 2, window_start: minWindow, expires_at: dayExpires + 1000 },
+        ],
+        { windowStart: minWindow, expiresAt: minExpires },
+      ),
+      { admitted: false, scope: "dedup:user:u3" },
+    );
+    const { rows: dedupRows } = await pg.query(
+      "select count, expires_at from study.finals_ai_rate_counters where scope_key = 'dedup:user:u3' and window_start = $1",
+      [minWindow],
+    );
+    assert.deepEqual(
+      [Number(dedupRows[0].count), Number(dedupRows[0].expires_at)],
+      [2, dayExpires],
+      "duplicate (scope_key, window_start) must enforce min(limit) and retain max(expires_at)",
+    );
+
+    // 5. Safe integer validation rejects huge digit strings and non-integers cleanly.
+    const invalidScopeCases = [
+      [{ scope_key: "bad:limit-overflow", limit: "9999999999" }],
+      [{ scope_key: "bad:limit-float", limit: "1.5" }],
+      [{ scope_key: "bad:limit-str", limit: "abc" }],
+      [{ scope_key: "bad:ws-overflow", limit: 1, window_start: "9999999999999999999" }],
+      [{ scope_key: "bad:ws-empty", limit: 1, window_start: "" }],
+      [{ scope_key: "bad:ws-bool", limit: 1, window_start: true }],
+      [{ scope_key: "bad:exp-overflow", limit: 1, expires_at: "9999999999999999999" }],
+      [{ scope_key: "bad:exp-float", limit: 1, expires_at: "123.45" }],
+      [{ scope_key: "bad:exp-array", limit: 1, expires_at: [] }],
+    ];
+    for (const invalidScopes of invalidScopeCases) {
+      await assert.rejects(
+        callAdmitRateScopes("pw-invalid", invalidScopes),
+        /Invalid rate scope entry/,
+        `expected Invalid rate scope entry for ${JSON.stringify(invalidScopes)}`,
+      );
+    }
+
+    console.log(
+      `Verified ${classifierCases.length} study_batch scanner cases, scoped study_batch locks (zero 290010/legacy-admissions), storage_gc_cursors allowlist, admit_ai_call, release_ai_call, admit_rate_scopes (with per-scope windows), refund_rate_scopes, and AiOverview SQL against PGlite.`,
+    );
 
     // 9. Atomic public.sweep_expired_ai_admissions verification (dry-run, counter reconciliation, release safety, bounded batching, 30-day calls cutoff)
     await pg.exec("truncate study.finals_ai_admissions, study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");

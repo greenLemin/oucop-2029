@@ -107,7 +107,7 @@ export async function importTutorThreads(guestId: string, account: string) {
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.
   const statements = [
-    guestQuotaLock(),
+    guestQuotaLock("quota:tutor-account"),
     ...transfers.map(({ from, to }) => database.prepare(`
       UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
         (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
