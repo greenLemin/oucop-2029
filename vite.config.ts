@@ -46,12 +46,12 @@ function ssrChatRendererStubs(): Plugin {
     apply: "build",
     resolveId: {
       filter: {
-        id: /^(?:\.\/ChatMarkdown|react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)$/,
+        id: /^(?:\.\/ChatMarkdown|\.\/QuizText|react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)$/,
       },
       handler(source, importer) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
         if (
-          source === "./ChatMarkdown" &&
+          (source === "./ChatMarkdown" || source === "./QuizText") &&
           importer?.replace(/\\/g, "/").endsWith("/components/chat/LazyChatMarkdown.tsx")
         ) {
           return VIRTUAL_CHAT_MARKDOWN_MODULE_ID;
