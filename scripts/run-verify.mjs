@@ -218,6 +218,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-ai-admission-sql.mjs"],
   },
   {
+    name: "verify:chat-quota-scope",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-chat-quota-scope.ts"],
+  },
+  {
     name: "verify:course-indexes",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -414,6 +420,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
+  },
+  {
+    name: "verify:custom-exams-dedup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-dedup.ts"],
   },
   {
     name: "verify:run-verify",
