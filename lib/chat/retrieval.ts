@@ -139,7 +139,7 @@ function chunksAtStatement(
         .prepare(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE (c.search @@ websearch_to_tsquery('english',?) OR c.search @@ websearch_to_tsquery('simple',?)) AND a.thread_id=? AND a.user_id=? AND c.attachment_id IN (${param})
+      WHERE c.search @@ (websearch_to_tsquery('english',?) || websearch_to_tsquery('simple',?)) AND a.thread_id=? AND a.user_id=? AND c.attachment_id IN (${param})
       ORDER BY c.id LIMIT 36`,
         )
         .bind(match, match, thread, owner, ...ids)
@@ -679,7 +679,7 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT id FROM chat_messages WHERE thread_id=? AND (search @@ websearch_to_tsquery('english',?) OR search @@ websearch_to_tsquery('simple',?))
+              `SELECT id FROM chat_messages WHERE thread_id=? AND search @@ (websearch_to_tsquery('english',?) || websearch_to_tsquery('simple',?))
             ORDER BY id LIMIT 30`,
             )
             .bind(thread, fts, fts),
@@ -719,7 +719,7 @@ export async function retrieveContext(input: {
         })),
       );
       signal.throwIfAborted();
-      revisions = await withAbort(currentCorpusRevisions(manifests), signal);
+      revisions = await withAbort(currentCorpusRevisions(manifests, signal), signal);
       signal.throwIfAborted();
     } catch {
       signal.throwIfAborted();
