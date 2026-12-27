@@ -22,8 +22,8 @@ export const CATALOG_LOADER_SUBREQUESTS = 2;
 
 export const STEP_SUBREQUEST_CAPS = {
   ai: 3,
-  guestSteps: 6,
-  chatUploads: 10,
+  guestSteps: 5,
+  chatUploads: 11,
   guestChats: 6,
   reports: 2,
   finalsR2: 6,
@@ -823,7 +823,7 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
 
   const sessionBatchLimit = Math.min(
     limits.chatUploadLimit,
-    Math.max(0, budget.remaining - 4),
+    Math.max(0, budget.remaining - 5),
   );
   let abandonedCount = 0;
   if (sessionBatchLimit > 0 && budget.tryConsume(1)) {
@@ -861,27 +861,7 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             cutoff,
           ),
       );
-      const shardPlaceholders = candidates.map(() => "?").join(", ");
-      const shardSelectStmt = db
-        .prepare(
-          `SELECT attachment_id, object_key FROM chat_vector_shards WHERE attachment_id IN (${shardPlaceholders})`,
-        )
-        .bind(...candidates.map((row) => row.attachment_id));
-      const lockedResults = await db.batch<Record<string, unknown>>([
-        ...claimStatements,
-        shardSelectStmt,
-      ]);
-      const shardsByAttachment = new Map<string, string[]>();
-      const shardRows = (lockedResults[candidates.length]?.results ?? []) as Array<{
-        attachment_id: string;
-        object_key: string;
-      }>;
-      for (const shard of shardRows) {
-        if (!shard.object_key) continue;
-        const list = shardsByAttachment.get(shard.attachment_id) ?? [];
-        list.push(shard.object_key);
-        shardsByAttachment.set(shard.attachment_id, list);
-      }
+      const lockedResults = await db.batch<{ attachment_id: string }>(claimStatements);
       const lockedRows: Array<{
         row: AbandonedUploadSessionRow;
         leaseToken: string;
@@ -901,17 +881,6 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         row: AbandonedUploadSessionRow;
         leaseToken: string;
       }> = [];
-      const keysForSessionRow = (row: AbandonedUploadSessionRow): string[] => {
-        if (row.attachment_status !== "uploading") return [];
-        return [
-          ...new Set(
-            [row.object_key, ...(shardsByAttachment.get(row.attachment_id) ?? [])].filter(
-              (key): key is string => Boolean(key),
-            ),
-          ),
-        ];
-      };
-      const objectKeysToDeleteSet = new Set<string>();
       for (const entry of lockedRows) {
         const { row } = entry;
         const objectKey = abortObjectKey(row);
@@ -934,19 +903,54 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
           }
         }
         readyRows.push(entry);
-        for (const key of keysForSessionRow(row)) {
-          objectKeysToDeleteSet.add(key);
+      }
+
+      const shardsByAttachment = new Map<string, string[]>();
+      if (readyRows.length > 0) {
+        if (budget.remaining >= 2 && budget.tryConsume(1)) {
+          const attachmentIds = [...new Set(readyRows.map(({ row }) => row.attachment_id))];
+          const placeholders = attachmentIds.map(() => "?").join(", ");
+          const { results: shardRows } = await db
+            .prepare(
+              `SELECT attachment_id, object_key FROM chat_vector_shards WHERE attachment_id IN (${placeholders})`,
+            )
+            .bind(...attachmentIds)
+            .all<{ attachment_id: string; object_key: string | null }>();
+          for (const shard of shardRows) {
+            if (!shard.object_key) continue;
+            const existing = shardsByAttachment.get(shard.attachment_id);
+            if (existing) existing.push(shard.object_key);
+            else shardsByAttachment.set(shard.attachment_id, [shard.object_key]);
+          }
+        } else {
+          for (const entry of readyRows) failedRows.push(entry);
+          readyRows.length = 0;
         }
       }
 
-      const objectKeysToDelete = [...objectKeysToDeleteSet];
+      const rowKeysMap = new Map<string, string[]>();
+      const objectKeysToDelete = new Set<string>();
+      for (const { row } of readyRows) {
+        const keys: string[] = [];
+        if (row.object_key && row.attachment_status === "uploading") {
+          keys.push(row.object_key);
+        }
+        const shardKeys = shardsByAttachment.get(row.attachment_id);
+        if (shardKeys) {
+          for (const key of shardKeys) keys.push(key);
+        }
+        const uniqueKeys = [...new Set(keys)];
+        rowKeysMap.set(row.attachment_id, uniqueKeys);
+        for (const key of uniqueKeys) objectKeysToDelete.add(key);
+      }
+
       const deletedObjectKeys = new Set<string>();
-      if (objectKeysToDelete.length) {
+      if (objectKeysToDelete.size > 0) {
         const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
         if (reserveForDb) {
           const outcome = await deleteR2KeysInChunks(
             bucket,
-            objectKeysToDelete,
+            [...objectKeysToDelete],
             limits.r2DeleteChunkSize,
             reserveForDb,
             (chunk, error) => {
@@ -961,9 +965,10 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         }
       }
 
-      const successfulRows = readyRows.filter(({ row }) =>
-        keysForSessionRow(row).every((key) => deletedObjectKeys.has(key)),
-      );
+      const successfulRows = readyRows.filter(({ row }) => {
+        const keys = rowKeysMap.get(row.attachment_id) ?? [];
+        return keys.every((key) => deletedObjectKeys.has(key));
+      });
       for (const entry of readyRows) {
         if (!successfulRows.includes(entry)) failedRows.push(entry);
       }
@@ -1036,11 +1041,12 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
 
   const remaining = Math.max(0, limits.chatUploadLimit - abandonedCount);
   if (remaining > 0 && budget.remaining >= 4) {
+    const r2DeleteBudget = budget.remaining - 3;
     const maxOrphans = Math.max(
       0,
       Math.min(
         remaining,
-        Math.max(1, Math.floor(limits.r2DeleteChunkSize)),
+        r2DeleteBudget * Math.max(1, Math.floor(limits.r2DeleteChunkSize)),
       ),
     );
     if (maxOrphans > 0 && budget.tryConsume(1)) {
@@ -1048,37 +1054,43 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         .prepare(orphanSelectSql)
         .bind(cutoff, maxOrphans)
         .all<OrphanUploadingAttachmentRow>();
-      if (orphanAttachments.length && budget.tryConsume(1)) {
-        const orphanShardPlaceholders = orphanAttachments.map(() => "?").join(", ");
-        const { results: orphanShards } = await db
+      if (orphanAttachments.length && budget.remaining >= 2 && budget.tryConsume(1)) {
+        const orphanIds = [...new Set(orphanAttachments.map((row) => row.id))];
+        const placeholders = orphanIds.map(() => "?").join(", ");
+        const { results: shardRows } = await db
           .prepare(
-            `SELECT attachment_id, object_key FROM chat_vector_shards WHERE attachment_id IN (${orphanShardPlaceholders})`,
+            `SELECT attachment_id, object_key FROM chat_vector_shards WHERE attachment_id IN (${placeholders})`,
           )
-          .bind(...orphanAttachments.map((row) => row.id))
-          .all<{ attachment_id: string; object_key: string }>();
-        const orphanShardsByAttachment = new Map<string, string[]>();
-        for (const shard of orphanShards) {
+          .bind(...orphanIds)
+          .all<{ attachment_id: string; object_key: string | null }>();
+        const shardsByAttachment = new Map<string, string[]>();
+        for (const shard of shardRows) {
           if (!shard.object_key) continue;
-          const list = orphanShardsByAttachment.get(shard.attachment_id) ?? [];
-          list.push(shard.object_key);
-          orphanShardsByAttachment.set(shard.attachment_id, list);
+          const existing = shardsByAttachment.get(shard.attachment_id);
+          if (existing) existing.push(shard.object_key);
+          else shardsByAttachment.set(shard.attachment_id, [shard.object_key]);
         }
-        const keysForOrphan = (row: OrphanUploadingAttachmentRow): string[] => [
-          ...new Set(
-            [row.object_key, ...(orphanShardsByAttachment.get(row.id) ?? [])].filter(
-              (key): key is string => Boolean(key),
-            ),
-          ),
-        ];
-        const allOrphanKeys = [
-          ...new Set(orphanAttachments.flatMap((row) => keysForOrphan(row))),
-        ];
+
+        const rowKeysMap = new Map<string, string[]>();
+        const allKeysToDelete = new Set<string>();
+        for (const row of orphanAttachments) {
+          const keys: string[] = [];
+          if (row.object_key) keys.push(row.object_key);
+          const shardKeys = shardsByAttachment.get(row.id);
+          if (shardKeys) {
+            for (const key of shardKeys) keys.push(key);
+          }
+          const uniqueKeys = [...new Set(keys)];
+          rowKeysMap.set(row.id, uniqueKeys);
+          for (const key of uniqueKeys) allKeysToDelete.add(key);
+        }
+
         const deletedKeys = new Set<string>();
         const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
-        if (allOrphanKeys.length && reserveForDb) {
+        if (allKeysToDelete.size > 0 && reserveForDb) {
           const outcome = await deleteR2KeysInChunks(
             bucket,
-            allOrphanKeys,
+            [...allKeysToDelete],
             limits.r2DeleteChunkSize,
             reserveForDb,
             (chunk, error) => {
@@ -1091,9 +1103,10 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
           for (const key of outcome.deletedKeys) deletedKeys.add(key);
           errors += outcome.errors;
         }
-        const ready = orphanAttachments.filter((row) =>
-          keysForOrphan(row).every((key) => deletedKeys.has(key)),
-        );
+        const ready = orphanAttachments.filter((row) => {
+          const keys = rowKeysMap.get(row.id) ?? [];
+          return keys.every((key) => deletedKeys.has(key));
+        });
         if (ready.length && budget.tryConsume(1)) {
           const statements: S[] = [];
           const order: Array<"attachment" | "parts" | "session" | "dependent"> = [];

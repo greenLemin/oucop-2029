@@ -1,6 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
-  GUEST_OWNER_LIKE,
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
   guestQuotaLock,
@@ -71,7 +70,7 @@ async function deleteAttachmentR2Keys(
 }
 
 export async function purgeExpiredUploads(
-  ownerLike = GUEST_OWNER_LIKE,
+  tier: "guest" | "tutor-account" = "guest",
   now = Date.now(),
   limit = 5,
 ) {
@@ -81,14 +80,14 @@ export async function purgeExpiredUploads(
       `SELECT a.id,a.thread_id,a.user_id,a.object_key,s.upload_id,s.state
        FROM chat_attachments a
        LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
-       WHERE a.user_id LIKE ? AND a.status='uploading' AND (
+       WHERE a.quota_tier=? AND a.status='uploading' AND (
          (s.attachment_id IS NULL AND a.created_at < ?)
          OR (s.state='open' AND s.created_at < ?)
          OR (s.state IN ('part','completing','deleting') AND (s.lease_at IS NULL OR s.lease_at < ?))
        )
        ORDER BY a.created_at LIMIT ?`,
     )
-    .bind(ownerLike, cutoff, cutoff, cutoff, limit)
+    .bind(tier, cutoff, cutoff, cutoff, limit)
     .all<StaleUpload>();
   let removed = 0;
   for (const row of results) {
@@ -233,14 +232,14 @@ export async function reserveAttachmentSlot({
   const active = activeGuestAttachmentSql("a");
   let reservation;
   if (policy) {
-    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
+    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a");
     const globalFileClause =
       policy.maxGlobalFiles !== null
-        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) < ?`
+        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.quota_tier = ? AND ${active}) < ?`
         : "";
     const globalFileArgs =
       policy.maxGlobalFiles !== null
-        ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
+        ? [policy.tier, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
         : [];
     reservation = (
       await db().batch([
@@ -252,7 +251,7 @@ export async function reserveAttachmentSlot({
              WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
                AND (SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) < ?
                AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) + ? <= ?${globalFileClause}
-               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) + ? <= ?`,
+               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.quota_tier = ? AND ${active}) + ? <= ?`,
           )
           .bind(
             id,
@@ -265,19 +264,19 @@ export async function reserveAttachmentSlot({
             created,
             thread,
             user,
-            ownerMatch.value,
+            ...ownerMatch.values,
             cutoff,
             cutoff,
             cutoff,
             policy.maxFiles,
-            ownerMatch.value,
+            ...ownerMatch.values,
             cutoff,
             cutoff,
             cutoff,
             size,
             policy.maxOwnerBytes,
             ...globalFileArgs,
-            policy.globalOwnerLike,
+            policy.tier,
             cutoff,
             cutoff,
             cutoff,
@@ -791,7 +790,7 @@ function chunkQuotaSql(
   incomingChars: number,
 ): QuotaSql {
   const policy = quotaPolicyForTier(tier)!;
-  const ownerMatch = ownerMatcherForTier(tier, owner, "a.user_id");
+  const ownerMatch = ownerMatcherForTier(tier, owner, "a");
   const args: unknown[] = [];
   const exclusion = () => {
     if (
@@ -810,13 +809,13 @@ function chunkQuotaSql(
   };
   const ownerClause = (metric: string) => {
     let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${ownerMatch.sql}`;
-    args.push(ownerMatch.value);
+    args.push(...ownerMatch.values);
     sql += exclusion() + ")";
     return sql;
   };
   const globalClause = (metric: string) => {
-    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE t.owner_id LIKE ?`;
-    args.push(policy.globalOwnerLike);
+    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.quota_tier = ?`;
+    args.push(policy.tier);
     sql += exclusion() + ")";
     return sql;
   };
