@@ -11,6 +11,8 @@ export const EXAM_SHORTCUT_BLOCK_SELECTOR = [
   "dialog[open]",
   "[data-citation-drawer]",
   "[data-exam-calculator]",
+  "[data-lab-drawer]",
+  "[data-highlight-popover]",
   "input",
   "textarea",
   "select",

@@ -22,6 +22,7 @@ const VIRTUAL_REACT_MARKDOWN_ID = "\0ssr-stub:chat-react-markdown";
 const VIRTUAL_CHAT_MARKDOWN_MODULE_ID = "\0ssr-stub:chat-markdown-module";
 const VIRTUAL_CHAT_PLUGIN_NOOP_ID = "\0ssr-stub:chat-plugin-noop";
 const VIRTUAL_CHAT_CSS_NOOP_ID = "\0ssr-stub:chat-css-noop";
+const VIRTUAL_EXAM_CALCULATOR_ID = "\0ssr-stub:exam-calculator";
 
 const CHAT_PLUGIN_STUB_IDS = new Set([
   "remark-gfm",
@@ -228,6 +229,43 @@ export function getDocument() {
   };
 }
 
+function ssrExamCalculatorStub(): Plugin {
+  return {
+    name: "ssr-exam-calculator-stub",
+    enforce: "pre",
+    apply: "build",
+    resolveId: {
+      filter: {
+        id: /^\.\/ExamCalculator(?:\.tsx)?$/,
+      },
+      handler(source, importer) {
+        if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (
+          (source === "./ExamCalculator" || source === "./ExamCalculator.tsx") &&
+          importer?.replace(/\\/g, "/").endsWith("/components/finals/Exam.tsx")
+        ) {
+          return VIRTUAL_EXAM_CALCULATOR_ID;
+        }
+      },
+    },
+    load: {
+      filter: { id: /^\0ssr-stub:exam-calculator$/ },
+      handler(id) {
+        if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (id === VIRTUAL_EXAM_CALCULATOR_ID) {
+          return {
+            code: `export default function ExamCalculator() {
+  return null;
+}
+`,
+            map: null,
+          };
+        }
+      },
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     // Public Health is hidden only in the chooser. Existing links, attempts,
@@ -235,6 +273,7 @@ export default defineConfig({
     courseData({ includeInactiveCourses: true }),
     ssrExtractionStubs(),
     ssrChatRendererStubs(),
+    ssrExamCalculatorStub(),
     vinext(),
     cloudflare({
       viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
