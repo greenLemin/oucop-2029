@@ -11,6 +11,8 @@ import {
 export const HOURLY_CRON = "0 * * * *";
 export const DAILY_CRON = "15 3 * * *";
 export const CHAT_UPLOAD_LEASE_MS = UPLOAD_LEASE_MS;
+export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const GUEST_CHAT_OWNER_LIKE = "tutor:%:guest:%";
 export const REPORT_RETENTION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 // Keep each cron invocation safely below Cloudflare's 50 subrequest free-tier cap.
 export const SAFE_SUBREQUEST_BUDGET = 45;
@@ -21,6 +23,7 @@ export const STEP_SUBREQUEST_CAPS = {
   ai: 3,
   guestSteps: 8,
   chatUploads: 11,
+  guestChats: 10,
   reports: 2,
   finalsR2: 6,
   guestR2: 6,
@@ -79,6 +82,7 @@ export interface StorageGcLimits {
   guestStepBatchSize: number;
   maxGuestStepBatches: number;
   chatUploadLimit: number;
+  guestChatLimit?: number;
   r2ListPageSize: number;
   maxR2ListPages: number;
   maxR2Deletes: number;
@@ -92,6 +96,7 @@ export const DEFAULT_STORAGE_GC_LIMITS: Readonly<StorageGcLimits> = {
   guestStepBatchSize: 50,
   maxGuestStepBatches: 2,
   chatUploadLimit: 8,
+  guestChatLimit: 10,
   r2ListPageSize: 250,
   maxR2ListPages: 20,
   maxR2Deletes: 500,
@@ -183,6 +188,10 @@ export interface StorageGcCounts {
   chatUploadPartsDeleted: number;
   chatUploadSessionsDeleted: number;
   chatAttachmentsDeleted: number;
+  guestChatThreadsDeleted: number;
+  guestChatSkillsDeleted: number;
+  guestChatUploadSessionsAborted: number;
+  guestChatR2ObjectsDeleted: number;
   finalsReportSnapshotsDeleted: number;
   finalsReportProposalsDeleted: number;
   finalsR2ObjectsDeleted: number;
@@ -1080,6 +1089,392 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
   return { sessionsAborted, partsDeleted, sessionsDeleted, attachmentsDeleted, errors };
 }
 
+type ExpiredGuestThreadRow = {
+  id: string;
+  owner_id: string;
+};
+
+type ExpiredGuestThreadUploadRow = {
+  attachment_id: string;
+  object_key: string;
+  upload_id: string;
+};
+
+export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  bucket: StorageGcBucket,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  logger: StorageGcLogger,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+): Promise<{
+  threadsDeleted: number;
+  skillsDeleted: number;
+  sessionsAborted: number;
+  r2ObjectsDeleted: number;
+  errors: number;
+}> {
+  const threadCutoff = now - GUEST_CHAT_TTL_MS;
+  const uploadCutoff = now - CHAT_UPLOAD_LEASE_MS;
+  const threadLimit = Math.max(
+    0,
+    Math.floor(limits.guestChatLimit ?? DEFAULT_STORAGE_GC_LIMITS.guestChatLimit ?? 10),
+  );
+  const candidateSelectSql = `SELECT id, owner_id
+       FROM chat_threads
+       WHERE owner_id LIKE ?
+         AND updated_at < ?
+         AND active_run_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_attachments a
+           LEFT JOIN chat_upload_sessions s ON s.attachment_id = a.id
+           WHERE a.thread_id = chat_threads.id
+             AND a.status = 'uploading'
+             AND (
+               (s.state IS NULL AND a.created_at >= ?)
+               OR (s.state NOT IN ('open', 'complete') AND s.lease_at >= ?)
+             )
+         )
+       ORDER BY updated_at ASC, id ASC
+       LIMIT ?`;
+  const orphanSkillCountSql = `SELECT COUNT(*) AS count
+       FROM chat_skills
+       WHERE owner_id LIKE ?
+         AND updated_at < ?
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_threads t
+           WHERE t.owner_id = chat_skills.owner_id
+             AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
+         )`;
+  const orphanSkillDeleteSql = `DELETE FROM chat_skills
+       WHERE owner_id LIKE ?
+         AND updated_at < ?
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_threads t
+           WHERE t.owner_id = chat_skills.owner_id
+             AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
+         )`;
+
+  let threadsDeleted = 0;
+  let skillsDeleted = 0;
+  let sessionsAborted = 0;
+  let r2ObjectsDeleted = 0;
+  let errors = 0;
+
+  if (dryRun) {
+    if (!budget.tryConsume(1)) {
+      return { threadsDeleted, skillsDeleted, sessionsAborted, r2ObjectsDeleted, errors };
+    }
+    const [threadResult, skillResult] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(candidateSelectSql)
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, uploadCutoff, uploadCutoff, threadLimit),
+      db
+        .prepare(orphanSkillCountSql)
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff),
+    ]);
+    const candidates = (threadResult?.results ?? []) as ExpiredGuestThreadRow[];
+    threadsDeleted = candidates.length;
+    skillsDeleted = Number(
+      (skillResult?.results?.[0] as { count?: number | string } | undefined)?.count ?? 0,
+    );
+    if (candidates.length && budget.tryConsume(1)) {
+      const ids = candidates.map((row) => row.id);
+      const placeholders = ids.map(() => "?").join(", ");
+      const [keysResult, uploadsResult] = await db.batch<Record<string, unknown>>([
+        db
+          .prepare(
+            `SELECT object_key FROM chat_attachments WHERE thread_id IN (${placeholders})
+             UNION ALL
+             SELECT v.object_key FROM chat_vector_shards v JOIN chat_attachments a ON a.id = v.attachment_id WHERE a.thread_id IN (${placeholders})`,
+          )
+          .bind(...ids, ...ids),
+        db
+          .prepare(
+            `SELECT a.id AS attachment_id, a.object_key, s.upload_id
+             FROM chat_upload_sessions s
+             JOIN chat_attachments a ON a.id = s.attachment_id
+             WHERE a.thread_id IN (${placeholders}) AND s.state != 'complete'`,
+          )
+          .bind(...ids),
+      ]);
+      const uniqueKeys = new Set(
+        ((keysResult?.results ?? []) as Array<{ object_key: string | null }>)
+          .map((row) => row.object_key)
+          .filter((key): key is string => Boolean(key)),
+      );
+      r2ObjectsDeleted = uniqueKeys.size;
+      sessionsAborted = (
+        (uploadsResult?.results ?? []) as ExpiredGuestThreadUploadRow[]
+      ).filter((row) => Boolean(row.object_key && row.upload_id)).length;
+    }
+    return { threadsDeleted, skillsDeleted, sessionsAborted, r2ObjectsDeleted, errors };
+  }
+
+  let candidates: ExpiredGuestThreadRow[] = [];
+  if (threadLimit > 0 && budget.remaining >= 4 && budget.tryConsume(1)) {
+    candidates = (
+      await db
+        .prepare(candidateSelectSql)
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, uploadCutoff, uploadCutoff, threadLimit)
+        .all<ExpiredGuestThreadRow>()
+    ).results;
+  }
+
+  const reservedThreads: ExpiredGuestThreadRow[] = [];
+  if (candidates.length && budget.remaining >= 3 && budget.tryConsume(1)) {
+    const reserveStatements = candidates.map((row) =>
+      db
+        .prepare(
+          `UPDATE chat_threads
+           SET active_run_id = 'deleting'
+           WHERE id = ?
+             AND owner_id = ?
+             AND active_run_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM chat_attachments a
+               LEFT JOIN chat_upload_sessions s ON s.attachment_id = a.id
+               WHERE a.thread_id = chat_threads.id
+                 AND a.status = 'uploading'
+                 AND (
+                   (s.state IS NULL AND a.created_at >= ?)
+                   OR (s.state NOT IN ('open', 'complete') AND s.lease_at >= ?)
+                 )
+             )
+           RETURNING id, owner_id`,
+        )
+        .bind(row.id, row.owner_id, uploadCutoff, uploadCutoff),
+    );
+    const reserveResults = await db.batch<ExpiredGuestThreadRow>(reserveStatements);
+    for (let index = 0; index < candidates.length; index++) {
+      const reserved = reserveResults[index]?.results?.[0];
+      if (reserved) reservedThreads.push(reserved);
+    }
+  }
+
+  if (!reservedThreads.length) {
+    if (budget.tryConsume(1)) {
+      const skillRes = await db
+        .prepare(orphanSkillDeleteSql)
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff)
+        .run();
+      skillsDeleted += Number(skillRes.meta.changes ?? 0);
+    }
+    return { threadsDeleted, skillsDeleted, sessionsAborted, r2ObjectsDeleted, errors };
+  }
+
+  const threadIds = reservedThreads.map((row) => row.id);
+  const placeholders = threadIds.map(() => "?").join(", ");
+  let r2Keys: string[] = [];
+  let uploads: Array<ExpiredGuestThreadUploadRow & { lease_token: string }> = [];
+
+  try {
+    if (!budget.tryConsume(1)) {
+      throw new Error("Insufficient subrequest budget to inspect reserved guest threads");
+    }
+    const [keysResult, uploadsResult] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(
+          `SELECT object_key FROM chat_attachments WHERE thread_id IN (${placeholders})
+           UNION ALL
+           SELECT v.object_key FROM chat_vector_shards v JOIN chat_attachments a ON a.id = v.attachment_id WHERE a.thread_id IN (${placeholders})`,
+        )
+        .bind(...threadIds, ...threadIds),
+      db
+        .prepare(
+          `SELECT a.id AS attachment_id, a.object_key, s.upload_id
+           FROM chat_upload_sessions s
+           JOIN chat_attachments a ON a.id = s.attachment_id
+           WHERE a.thread_id IN (${placeholders}) AND s.state != 'complete'`,
+        )
+        .bind(...threadIds),
+    ]);
+    r2Keys = [
+      ...new Set(
+        ((keysResult?.results ?? []) as Array<{ object_key: string | null }>)
+          .map((row) => row.object_key)
+          .filter((key): key is string => Boolean(key)),
+      ),
+    ];
+    uploads = (
+      (uploadsResult?.results ?? []) as ExpiredGuestThreadUploadRow[]
+    ).map((upload) => ({
+      ...upload,
+      lease_token: encodeUploadLeaseToken(crypto.randomUUID(), upload.object_key),
+    }));
+
+    const deleteStatements: S[] = [];
+    const statementKinds: Array<"thread" | "skill" | "other"> = [];
+    for (const upload of uploads) {
+      deleteStatements.push(
+        db
+          .prepare(
+            "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ?",
+          )
+          .bind(upload.lease_token, now, upload.attachment_id, upload.upload_id),
+      );
+      statementKinds.push("other");
+    }
+    for (const thread of reservedThreads) {
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?)",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete'",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?)",
+          )
+          .bind(thread.id),
+      );
+      statementKinds.push("other");
+      for (const table of [
+        "chat_history_vectors",
+        "chat_messages",
+        "chat_runs",
+        "chat_attachments",
+        "chat_quizzes",
+        "chat_checkpoints",
+      ]) {
+        deleteStatements.push(
+          db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).bind(thread.id),
+        );
+        statementKinds.push("other");
+      }
+      deleteStatements.push(
+        db
+          .prepare(
+            "DELETE FROM chat_threads WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting'",
+          )
+          .bind(thread.id, thread.owner_id),
+      );
+      statementKinds.push("thread");
+    }
+    deleteStatements.push(
+      db.prepare(orphanSkillDeleteSql).bind(GUEST_CHAT_OWNER_LIKE, threadCutoff),
+    );
+    statementKinds.push("skill");
+
+    if (!budget.tryConsume(1)) {
+      throw new Error("Insufficient subrequest budget to delete reserved guest threads");
+    }
+    const deleteResults = await db.batch(deleteStatements);
+    for (let index = 0; index < deleteResults.length; index++) {
+      const changes = Number(deleteResults[index]?.meta.changes ?? 0);
+      if (statementKinds[index] === "thread") threadsDeleted += changes;
+      else if (statementKinds[index] === "skill") skillsDeleted += changes;
+    }
+  } catch (error) {
+    if (budget.tryConsume(1)) {
+      await db
+        .batch(
+          reservedThreads.map((thread) =>
+            db
+              .prepare(
+                "UPDATE chat_threads SET active_run_id = NULL WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting'",
+              )
+              .bind(thread.id, thread.owner_id),
+          ),
+        )
+        .catch(() => {});
+    }
+    throw error;
+  }
+
+  const abortedUploads: Array<ExpiredGuestThreadUploadRow & { lease_token: string }> = [];
+  for (const upload of uploads) {
+    if (!upload.object_key || !upload.upload_id) continue;
+    if (!budget.tryConsume(1)) break;
+    try {
+      await abortMultipartUploadIdempotent(bucket, upload.object_key, upload.upload_id);
+      sessionsAborted += 1;
+      abortedUploads.push(upload);
+    } catch (error) {
+      errors += 1;
+      logger.warn("storage_gc_guest_chat_multipart_abort_failed", {
+        attachmentId: upload.attachment_id,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+  }
+
+  if (abortedUploads.length && budget.tryConsume(1)) {
+    try {
+      await db.batch(
+        abortedUploads.map((upload) =>
+          db
+            .prepare(
+              "DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?",
+            )
+            .bind(upload.attachment_id, upload.lease_token),
+        ),
+      );
+    } catch (error) {
+      errors += 1;
+      logger.warn("storage_gc_guest_chat_session_cleanup_failed", {
+        count: abortedUploads.length,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+  }
+
+  if (r2Keys.length) {
+    const outcome = await deleteR2KeysInChunks(
+      bucket,
+      r2Keys,
+      limits.r2DeleteChunkSize,
+      budget,
+      (chunk, error) => {
+        logger.warn("storage_gc_guest_chat_r2_delete_failed", {
+          keys: chunk,
+          name: error instanceof Error ? error.name : "Unknown",
+        });
+      },
+    );
+    r2ObjectsDeleted += outcome.deletedCount;
+    errors += outcome.errors;
+  }
+
+  return { threadsDeleted, skillsDeleted, sessionsAborted, r2ObjectsDeleted, errors };
+}
+
 export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatement>(
   db: StorageGcDb<S>,
   now: number,
@@ -1963,6 +2358,10 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     chatUploadPartsDeleted: 0,
     chatUploadSessionsDeleted: 0,
     chatAttachmentsDeleted: 0,
+    guestChatThreadsDeleted: 0,
+    guestChatSkillsDeleted: 0,
+    guestChatUploadSessionsAborted: 0,
+    guestChatR2ObjectsDeleted: 0,
     finalsReportSnapshotsDeleted: 0,
     finalsReportProposalsDeleted: 0,
     finalsR2ObjectsDeleted: 0,
@@ -2036,6 +2435,29 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       errors += 1;
       logger.error("storage_gc_step_error", {
         step: "chat_uploads",
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+
+    try {
+      const guestChatResult = await sweepExpiredGuestChats(
+        deps.db,
+        deps.bucket,
+        startedAt,
+        dryRun,
+        limits,
+        logger,
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestChats),
+      );
+      counts.guestChatThreadsDeleted = guestChatResult.threadsDeleted;
+      counts.guestChatSkillsDeleted = guestChatResult.skillsDeleted;
+      counts.guestChatUploadSessionsAborted = guestChatResult.sessionsAborted;
+      counts.guestChatR2ObjectsDeleted = guestChatResult.r2ObjectsDeleted;
+      errors += guestChatResult.errors;
+    } catch (error) {
+      errors += 1;
+      logger.error("storage_gc_step_error", {
+        step: "guest_chats",
         name: error instanceof Error ? error.name : "Unknown",
       });
     }

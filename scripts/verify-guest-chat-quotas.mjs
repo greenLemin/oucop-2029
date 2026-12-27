@@ -830,20 +830,78 @@ try {
   assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
   console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
 
-  // 6. Expired guest thread cleanup (> 7 days old)
+  // 6. Normal guest createThread skips synchronous expiry purges; quota fallback reaps expired threads on cap hit
   const expiredTs = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fileThreadId);
-  const triggerCleanup = await mf.dispatchFetch(`${base}/threads`, {
+  const seededExpiredIds = [];
+  for (let i = 0; i < 4; i++) {
+    const seededId = crypto.randomUUID();
+    seededExpiredIds.push(seededId);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+      )
+      .run(seededId, `tutor:pharmacokinetics:guest:seeded-exp-${i}`, `seeded-exp-${i}`, expiredTs, expiredTs);
+  }
+  const normalCreateLogStart = studyBatchLog.length;
+  const normalCreate = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
     headers: jsonHeaders("198.51.100.18"),
-    body: JSON.stringify({ title: "trigger-cleanup" }),
+    body: JSON.stringify({ title: "normal-no-purge" }),
   });
-  assert.equal(triggerCleanup.status, 201);
-  const expiredRow = sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId);
-  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
-  const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
-  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
-  console.log("PASS 6: expired guest threads and attachments purged cleanly");
+  assert.equal(normalCreate.status, 201);
+  const normalCreateQueries = studyBatchLog.slice(normalCreateLogStart).flat();
+  assert.ok(
+    !normalCreateQueries.some((q) => /DELETE FROM chat_threads\b/i.test(q)),
+    "normal guest createThread with 5 expired threads must execute zero deleteThread queries",
+  );
+  assert.ok(
+    !normalCreateQueries.some((q) => /DELETE FROM chat_skills\b/i.test(q)),
+    "normal guest createThread with 5 expired threads must execute zero chat_skills purge queries",
+  );
+  assert.ok(
+    sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId),
+    "normal guest createThread must leave expired threads for hourly GC",
+  );
+  // Per-owner cap fallback: guest at GUEST_MAX_THREADS (3) with an expired thread succeeds via fallback retry
+  const fallbackIp = "198.51.100.188";
+  let fallbackCookie = "";
+  const fallbackThreadIds = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(fallbackIp, fallbackCookie),
+      body: JSON.stringify({ title: `fallback-owner-${i}` }),
+    });
+    assert.equal(r.status, 201);
+    if (!fallbackCookie) fallbackCookie = r.headers.get("set-cookie")?.split(";")[0] || "";
+    fallbackThreadIds.push((await r.json()).thread.id);
+  }
+  sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fallbackThreadIds[0]);
+  const fallbackCreate = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(fallbackIp, fallbackCookie),
+    body: JSON.stringify({ title: "fallback-owner-4th" }),
+  });
+  assert.equal(
+    fallbackCreate.status,
+    201,
+    "guest createThread at GUEST_MAX_THREADS must succeed via fallback purge when an expired thread exists",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fallbackThreadIds[0]),
+    undefined,
+    "fallback purge must delete the owner's expired guest thread",
+  );
+  // Clean up seeded expired threads and expired fileThreadId attachments so downstream quota tests have exact baselines
+  for (const sid of seededExpiredIds) {
+    sqlite.prepare("DELETE FROM chat_threads WHERE id = ?").run(sid);
+  }
+  sqlite.prepare("DELETE FROM chat_attachments WHERE thread_id = ?").run(fileThreadId);
+  sqlite.prepare("DELETE FROM chat_threads WHERE id = ?").run(fileThreadId);
+  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:global%'").run();
+  sqlite.prepare("DELETE FROM finals_ai_rate_counters WHERE scope_key LIKE 'chat-write:global%'").run();
+  console.log("PASS 6: normal guest createThread skips sync purges and per-owner cap succeeds on fallback retry");
 
   // 7. Signed-in student tutor chat uses tutor-chat/ prefix & higher limits; admin private chat keeps private-chat/ prefix
   let studentThreadId = "";
@@ -1072,21 +1130,31 @@ try {
   assert.equal(staleThreadRes.status, 201);
   const staleCookie = staleThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
   const staleThreadId = (await staleThreadRes.json()).thread.id;
+  const staleUploadLogStart = studyBatchLog.length;
   const staleUpload = await mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
     method: "POST",
     headers: jsonHeaders(staleIp, staleCookie),
     body: JSON.stringify({ name: "fresh.pdf", mimeType: "application/pdf", size: 5 * 1024 * 1024 }),
   });
   assert.equal(staleUpload.status, 200, "stale reservations must not lock out global guest byte quota");
+  const staleUploadQueries = studyBatchLog.slice(staleUploadLogStart).flat();
+  assert.ok(
+    !staleUploadQueries.some((q) => /DELETE FROM chat_attachments\b/i.test(q)),
+    "guest startMultipart with stale uploads must execute zero purgeExpiredUploads queries on the normal path",
+  );
+  assert.ok(
+    !staleUploadQueries.some((q) => /DELETE FROM chat_threads\b|DELETE FROM chat_skills\b/i.test(q)),
+    "guest startMultipart must execute zero purgeExpiredGuestChats queries on the normal path",
+  );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
-    0,
-    "expired direct/old upload reservation should be purged",
+    1,
+    "stale upload reservation is excluded from quota counts and deferred to hourly GC instead of sync purge",
   );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
     1,
-    "cleanup is bounded to 5 rows; quota must still ignore the remaining expired reservation",
+    "quota must ignore stale upload reservations without running synchronous purges",
   );
   const concurrentUploads = await Promise.all(
     Array.from({ length: 4 }, (_, i) =>
@@ -1100,11 +1168,11 @@ try {
   const uploadStatuses = concurrentUploads.map((r) => r.status).sort();
   assert.deepEqual(uploadStatuses, [200, 200, 429, 429], "concurrent guest file byte quota must hold at 15 MiB");
   const activeGuestFiles = sqlite
-    .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%' AND status='uploading'")
-    .get();
+    .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE thread_id=? AND status='uploading'")
+    .get(staleThreadId);
   assert.equal(Number(activeGuestFiles.c), 3);
   assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
-  console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
+  console.log("PASS 11: stale upload reservations are excluded without sync purge and concurrent byte quota stays atomic");
 
   // 11b. Expired guest multipart sessions cannot resume, upload parts, or complete, and completion re-checks quotas atomically
   const r2Bucket = await mf.getR2Bucket("COURSE_PDFS");
@@ -1466,9 +1534,36 @@ try {
   const skillExpired = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_skills SET updated_at=? WHERE owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)").run(skillExpired, skillThreadId);
   sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(Date.now(), skillThreadId);
-  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
+  // Normal createThread must NOT run chat_skills purge queries
+  const skillNormalLogStart = studyBatchLog.length;
+  const skillNormalCreate = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
     headers: jsonHeaders("198.51.100.25"),
+    body: JSON.stringify({ title: "skill-normal-no-purge" }),
+  });
+  assert.equal(skillNormalCreate.status, 201);
+  assert.ok(
+    !studyBatchLog.slice(skillNormalLogStart).flat().some((q) => /DELETE FROM chat_skills\b/i.test(q)),
+    "normal guest createThread must not run chat_skills purge query",
+  );
+  // Trigger fallback purge on cap hit (fill skillIp to 3 threads, age one extra thread, then create a 4th)
+  const extraT2 = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(skillIp, skillCookie),
+    body: JSON.stringify({ title: "skill-extra-2" }),
+  });
+  assert.equal(extraT2.status, 201);
+  const extraT3 = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(skillIp, skillCookie),
+    body: JSON.stringify({ title: "skill-extra-3" }),
+  });
+  assert.equal(extraT3.status, 201);
+  const extraT3Id = (await extraT3.json()).thread.id;
+  sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(skillExpired, extraT3Id);
+  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(skillIp, skillCookie),
     body: JSON.stringify({ title: "skill-purge-trigger" }),
   });
   assert.equal(purgeTrigger.status, 201);
@@ -1480,9 +1575,11 @@ try {
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(unreferencedSkill).c,
     0,
-    "unreferenced expired guest skill should be purged",
+    "unreferenced expired guest skill should be purged on fallback purge",
   );
-  console.log("PASS 12: expired guest skill purge preserves active thread references");
+  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:global%'").run();
+  sqlite.prepare("DELETE FROM finals_ai_rate_counters WHERE scope_key LIKE 'chat-write:global%'").run();
+  console.log("PASS 12: normal createThread skips skill purge and fallback purge preserves active thread references");
 
   // 13. Per-owner and global extracted chunk text caps
   const chunkLogStart = studyBatchLog.length;
@@ -2203,10 +2300,11 @@ try {
     );
     assert.equal(s2GlobalByteOver.status, 429, "tutor-account global byte cap must reject overflow");
 
-    // Stale 'uploading' reservations (>1h) for tutor:%:account:% are excluded & purged automatically
+    // Stale 'uploading' reservations (>1h) for tutor:%:account:% are excluded from quota counts without sync purge
     const staleTutorAt = Date.now() - 2 * 60 * 60 * 1000;
     sqlite.prepare("UPDATE chat_attachments SET created_at=? WHERE status='uploading'").run(staleTutorAt);
     sqlite.prepare("UPDATE chat_upload_sessions SET created_at=? WHERE state='open'").run(staleTutorAt);
+    const tutorStaleLogStart = studyBatchLog.length;
     const s2AfterStale = await tutorWorker.dispatchFetch(
       `${base}/threads/${s2Thread}/attachments/multipart`,
       {
@@ -2215,12 +2313,17 @@ try {
         body: JSON.stringify({ name: "s2-after-stale.pdf", mimeType: "application/pdf", size: 1500 * 1024 }),
       },
     );
-    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be reclaimed");
+    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be excluded from quota");
+    const tutorStaleQueries = studyBatchLog.slice(tutorStaleLogStart).flat();
+    assert.ok(
+      !tutorStaleQueries.some((q) => /DELETE FROM chat_attachments\b|DELETE FROM chat_threads\b/i.test(q)),
+      "tutor-account startMultipart must execute zero synchronous purge queries",
+    );
     const staleRemaining = sqlite
       .prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE user_id LIKE 'tutor:%:account:student-1' AND status='uploading'")
       .get().c;
-    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged automatically");
-    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and stale reservation purge");
+    assert.ok(staleRemaining > 0, "stale tutor-account uploading rows are deferred to hourly GC");
+    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and non-blocking stale exclusion");
 
     // PASS 20b: tutor-account multipart sessions reject aged resumes/parts/completions with 410,
     // keep completed retries idempotent, and re-check tier quotas atomically on completion.
@@ -3089,6 +3192,200 @@ try {
     "guest-ai GET with Sec-Fetch-Site: cross-site must return 403",
   );
   console.log("PASS 25: strict same-origin CSRF checks enforced on tutor-chat, guest-ai, and import routes");
+
+  // PASS 26: Regression checks for deferred expiry purges (direct upload zero-purge, global thread cap fallback,
+  // guest attachment cap fallback, and static source guards)
+  {
+    sqlite.prepare("DELETE FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:global%'").run();
+    sqlite.prepare("DELETE FROM finals_ai_rate_counters WHERE scope_key LIKE 'chat-write:global%'").run();
+    const staleAt26 = Date.now() - 2 * 60 * 60 * 1000;
+    const expiredAt26 = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    const directIp = "198.51.100.226";
+    const directThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(directIp),
+      body: JSON.stringify({ title: "direct-upload-zero-purge" }),
+    });
+    assert.equal(directThreadRes.status, 201);
+    const directCookie = directThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+    const directThreadId = (await directThreadRes.json()).thread.id;
+    const directOwner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(directThreadId).owner_id;
+    // Seed 5 stale uploading attachments
+    for (let i = 0; i < 5; i++) {
+      sqlite
+        .prepare(
+          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploading',NULL,?)",
+        )
+        .run(
+          crypto.randomUUID(),
+          directThreadId,
+          directOwner,
+          `stale-direct-${i}.txt`,
+          "text/plain",
+          100,
+          `guest-chat/stale26/direct-${i}`,
+          staleAt26,
+        );
+    }
+    const directLogStart = studyBatchLog.length;
+    const directUploadRes = await mf.dispatchFetch(
+      `${base}/threads/${directThreadId}/attachments?name=notes.txt`,
+      {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost",
+          Cookie: directCookie,
+          "CF-Connecting-IP": directIp,
+          "Content-Type": "text/plain",
+          "Content-Length": "11",
+        },
+        body: "hello world",
+      },
+    );
+    assert.equal(directUploadRes.status, 201, "direct guest upload must succeed with 5 stale uploads present");
+    const directQueries = studyBatchLog.slice(directLogStart).flat();
+    assert.ok(
+      !directQueries.some((q) => /DELETE FROM chat_attachments\b/i.test(q)),
+      "guest uploadAttachment must execute zero purgeExpiredUploads queries on the normal path",
+    );
+    assert.ok(
+      !directQueries.some((q) => /DELETE FROM chat_threads\b|DELETE FROM chat_skills\b/i.test(q)),
+      "guest uploadAttachment must execute zero purgeExpiredGuestChats queries on the normal path",
+    );
+
+    // Guest reserveAttachmentSlot fallback retry when at per-owner GUEST_MAX_FILES (5) cap with an expired thread holding a file
+    const attFallbackIp = "198.51.100.227";
+    const attFallbackT1Res = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(attFallbackIp),
+      body: JSON.stringify({ title: "att-fallback-old" }),
+    });
+    assert.equal(attFallbackT1Res.status, 201);
+    const attFallbackCookie = attFallbackT1Res.headers.get("set-cookie")?.split(";")[0] || "";
+    const attFallbackT1 = (await attFallbackT1Res.json()).thread.id;
+    const attFallbackT2Res = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(attFallbackIp, attFallbackCookie),
+      body: JSON.stringify({ title: "att-fallback-fresh" }),
+    });
+    assert.equal(attFallbackT2Res.status, 201);
+    const attFallbackT2 = (await attFallbackT2Res.json()).thread.id;
+    const attFallbackOwner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(attFallbackT1).owner_id;
+    // Seed 5 ready attachments (1 on expired T1, 4 on fresh T2)
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'ready',NULL,?)",
+      )
+      .run(crypto.randomUUID(), attFallbackT1, attFallbackOwner, "old.txt", "text/plain", 50, "guest-chat/fb/old", expiredAt26);
+    for (let i = 0; i < 4; i++) {
+      sqlite
+        .prepare(
+          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'ready',NULL,?)",
+        )
+        .run(crypto.randomUUID(), attFallbackT2, attFallbackOwner, `fresh-${i}.txt`, "text/plain", 50, `guest-chat/fb/f${i}`, Date.now());
+    }
+    sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(expiredAt26, attFallbackT1);
+    const attFallbackUpload = await mf.dispatchFetch(
+      `${base}/threads/${attFallbackT2}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders(attFallbackIp, attFallbackCookie),
+        body: JSON.stringify({ name: "reclaimed-slot.pdf", mimeType: "application/pdf", size: 128 }),
+      },
+    );
+    assert.equal(
+      attFallbackUpload.status,
+      200,
+      "guest reserveAttachmentSlot at GUEST_MAX_FILES must succeed on fallback retry when an expired thread frees a slot",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT id FROM chat_threads WHERE id=?").get(attFallbackT1),
+      undefined,
+      "expired guest thread holding attachment must be purged on fallback retry",
+    );
+
+    // Guest createThread at guestMaxGlobalThreads cap succeeds on fallback retry when an expired thread exists
+    const existingGuestThreads = sqlite
+      .prepare("SELECT COUNT(*) AS c FROM chat_threads WHERE owner_id LIKE 'tutor:%:guest:%'")
+      .get().c;
+    const globalCapWorker = new Miniflare(
+      convertV4MiniflareOptions({
+        compatibilityDate: "2026-05-15",
+        compatibilityFlags: ["nodejs_compat"],
+        modules: loadServerModules("dist/server"),
+        r2Buckets: ["COURSE_PDFS"],
+        bindings: {
+          SUPABASE_URL: supabaseUrl,
+          SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+          SUPABASE_SECRET_KEY: "test-secret-key",
+          OU_LITELLM_BASE_URL: supabaseUrl,
+          OU_LITELLM_API_KEY: "test-litellm-key",
+          FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+          FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+          FINALS_PRIVATE_CHAT: "true",
+          FINALS_GUEST_CHAT_MAX_GLOBAL_THREADS: String(existingGuestThreads),
+        },
+      }),
+    );
+    try {
+      // At global cap with NO expired threads -> 429
+      sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE owner_id LIKE 'tutor:%:guest:%'").run(Date.now());
+      const globalBlocked = await globalCapWorker.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.228"),
+        body: JSON.stringify({ title: "global-cap-blocked" }),
+      });
+      assert.equal(globalBlocked.status, 429, "guest createThread at guestMaxGlobalThreads without expired threads must return 429");
+
+      // Mark one guest thread as expired -> fallback retry succeeds with 201
+      const victim = sqlite
+        .prepare("SELECT id FROM chat_threads WHERE owner_id LIKE 'tutor:%:guest:%' LIMIT 1")
+        .get();
+      sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(expiredAt26, victim.id);
+      const globalFallback = await globalCapWorker.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.229"),
+        body: JSON.stringify({ title: "global-cap-fallback-ok" }),
+      });
+      assert.equal(
+        globalFallback.status,
+        201,
+        "guest createThread at guestMaxGlobalThreads must succeed via fallback retry when an expired thread exists",
+      );
+      assert.equal(
+        sqlite.prepare("SELECT id FROM chat_threads WHERE id=?").get(victim.id),
+        undefined,
+        "expired guest thread must be purged to satisfy guestMaxGlobalThreads fallback",
+      );
+    } finally {
+      await globalCapWorker.dispose();
+    }
+
+    // Static regression guards: no synchronous pre-write purges in createThread, limitTutorAttachmentWrite, or reserveAttachmentSlot
+    const storeSrc = readFileSync(join(process.cwd(), "lib/chat/store.ts"), "utf8");
+    const createThreadMatch = storeSrc.match(/export async function createThread[\s\S]*?let results = await insertBatch\(\);/);
+    assert.ok(createThreadMatch, "createThread should execute insertBatch before any fallback purge");
+    assert.ok(
+      !createThreadMatch[0].includes("purgeExpiredGuestChats"),
+      "createThread must not call purgeExpiredGuestChats synchronously before insertBatch",
+    );
+
+    const actionsSrc = readFileSync(join(process.cwd(), "lib/chat/actions.ts"), "utf8");
+    assert.ok(
+      !actionsSrc.includes("purgeExpiredGuestChats"),
+      "limitTutorAttachmentWrite in lib/chat/actions.ts must not call purgeExpiredGuestChats",
+    );
+
+    const filesSrc = readFileSync(join(process.cwd(), "lib/chat/files.ts"), "utf8");
+    const reserveMatch = filesSrc.match(/export async function reserveAttachmentSlot[\s\S]*?export async function uploadAttachment/);
+    assert.ok(reserveMatch, "reserveAttachmentSlot found in lib/chat/files.ts");
+    assert.ok(
+      !reserveMatch[0].includes("purgeExpiredUploads"),
+      "reserveAttachmentSlot must not call purgeExpiredUploads",
+    );
+
+    console.log("PASS 26: zero-purge normal paths, quota fallback retries, and static regression guards verified");
+  }
 
   console.log("ALL GUEST & TUTOR ACCOUNT CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {

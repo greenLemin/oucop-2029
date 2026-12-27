@@ -1,5 +1,6 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
+  GUEST_CHAT_TTL_MS,
   GUEST_OWNER_LIKE,
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
@@ -10,6 +11,7 @@ import {
   type ChatQuotaTier,
   type QuotaSql,
 } from "./guest-limits";
+import { purgeExpiredGuestChats } from "./store";
 import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
@@ -210,7 +212,6 @@ export async function reserveAttachmentSlot({
 }) {
   await beforeWrite?.();
   const policy = quotaPolicyForTier(tier);
-  if (policy) await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
   const id = crypto.randomUUID(),
     prefix = policy ? policy.r2Prefix : "private-chat",
     key = `${prefix}/${crypto.randomUUID()}/${id}`;
@@ -228,8 +229,8 @@ export async function reserveAttachmentSlot({
       policy.maxGlobalFiles !== null
         ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
         : [];
-    reservation = (
-      await db().batch([
+    const tryReserve = () =>
+      db().batch([
         guestQuotaLock(quotaLockScopeForTier(policy.tier)),
         db()
           .prepare(
@@ -270,8 +271,18 @@ export async function reserveAttachmentSlot({
             size,
             policy.maxGlobalBytes,
           ),
-      ])
-    )[1];
+      ]);
+    reservation = (await tryReserve())[1];
+    if (!reservation?.meta.changes && tier === "guest") {
+      const purged = await purgeExpiredGuestChats(
+        GUEST_CHAT_TTL_MS,
+        5,
+        user,
+      ).catch(() => 0);
+      if (purged > 0) {
+        reservation = (await tryReserve())[1];
+      }
+    }
   } else {
     reservation = await db()
       .prepare(

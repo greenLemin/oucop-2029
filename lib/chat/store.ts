@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { waitUntil } from "@/lib/worker-context";
 import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
@@ -156,30 +157,45 @@ export async function createThread(
   const id = crypto.randomUUID();
   const now = Date.now();
   const policy = quotaPolicyForTier(tier);
+  let schedulePostResponsePurge = false;
   if (policy) {
-    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
     const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
-    const results = await db().batch([
-      guestQuotaLock(quotaLockScopeForTier(policy.tier)),
-      db()
-        .prepare(
-          `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
-           SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql})<?
-             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
-        )
-        .bind(
-          id,
-          owner,
-          title,
-          now,
-          now,
-          ownerMatch.value,
-          policy.maxThreads,
-          policy.globalOwnerLike,
-          policy.maxGlobalThreads,
-        ),
-    ]);
+    const insertBatch = () =>
+      db().batch([
+        guestQuotaLock(quotaLockScopeForTier(policy.tier)),
+        db()
+          .prepare(
+            `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
+             SELECT ?,?,?,?,?
+             WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql})<?
+               AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
+          )
+          .bind(
+            id,
+            owner,
+            title,
+            now,
+            now,
+            ownerMatch.value,
+            policy.maxThreads,
+            policy.globalOwnerLike,
+            policy.maxGlobalThreads,
+          ),
+      ]);
+    let results = await insertBatch();
+    if (!results[1]?.meta.changes && tier === "guest") {
+      const purged = await purgeExpiredGuestChats(
+        GUEST_CHAT_TTL_MS,
+        5,
+        owner,
+      ).catch(() => 0);
+      if (purged > 0) {
+        results = await insertBatch();
+        schedulePostResponsePurge = Boolean(
+          results[1]?.meta.changes && purged >= 5,
+        );
+      }
+    }
     if (!results[1]?.meta.changes)
       throw new FinalsError(
         tier === "guest"
@@ -195,22 +211,40 @@ export async function createThread(
       .bind(id, owner, title, now, now)
       .run();
   }
-  return getThread(owner, id);
+  const thread = await getThread(owner, id);
+  if (schedulePostResponsePurge) {
+    waitUntil(purgeExpiredGuestChats().catch(() => {}));
+  }
+  return thread;
 }
 
 export async function purgeExpiredGuestChats(
   maxAgeMs = GUEST_CHAT_TTL_MS,
   limit = 5,
+  preferOwner?: string,
 ) {
   const cutoff = Date.now() - maxAgeMs;
-  const { results } = await db()
-    .prepare(
-      "SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at<? ORDER BY updated_at LIMIT ?",
-    )
-    .bind(GUEST_OWNER_LIKE, cutoff, limit)
-    .all<{ id: string; owner_id: string }>();
+  const { results } = preferOwner
+    ? await db()
+        .prepare(
+          "SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at<? ORDER BY CASE WHEN owner_id=? THEN 0 ELSE 1 END, updated_at LIMIT ?",
+        )
+        .bind(GUEST_OWNER_LIKE, cutoff, preferOwner, limit)
+        .all<{ id: string; owner_id: string }>()
+    : await db()
+        .prepare(
+          "SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at<? ORDER BY updated_at LIMIT ?",
+        )
+        .bind(GUEST_OWNER_LIKE, cutoff, limit)
+        .all<{ id: string; owner_id: string }>();
+  let deleted = 0;
   for (const row of results) {
-    await deleteThread(row.owner_id, row.id).catch(() => {});
+    try {
+      await deleteThread(row.owner_id, row.id);
+      deleted += 1;
+    } catch {
+      // Skip threads that are busy or already deleted.
+    }
   }
   await db()
     .prepare(
@@ -224,7 +258,7 @@ export async function purgeExpiredGuestChats(
     .bind(GUEST_OWNER_LIKE, cutoff)
     .run()
     .catch(() => {});
-  return results.length;
+  return deleted;
 }
 
 export function fullTextQuery(query: string) {
