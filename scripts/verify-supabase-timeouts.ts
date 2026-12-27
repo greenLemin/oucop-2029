@@ -275,7 +275,6 @@ assert.equal(
         retrieveEvidence,
         retrieveWorkspaceCourseEvidence,
         retrieveWorkspaceMultiCourseEvidence,
-        verifyTeachingQuote,
         verifyTeachingQuotes,
       } from './lib/finals/corpus';`,
       resolveDir: process.cwd(),
@@ -382,12 +381,6 @@ assert.equal(
         embedding: undefined,
         signal: AbortSignal,
       ) => Promise<Map<string, unknown[]>>;
-      verifyTeachingQuote: (
-        scope: { course: string; data: CourseData },
-        source: { documentId: string; page: number; label: string },
-        quote: string,
-        signal?: AbortSignal,
-      ) => Promise<boolean>;
       verifyTeachingQuotes: (
         scope: { course: string; data: CourseData },
         items: { source: { documentId: string; page: number; label: string }; quote: string }[],
@@ -505,17 +498,20 @@ assert.equal(
       (signal) => corpus.fetchDocumentPages(scope.course, ["lec-1"], ["teaching"], signal),
     );
 
-    // 7c. verifyTeachingQuote aborts underlying fetchExactPage (/pages) query
+    // 7c. retrieveWorkspaceCourseEvidence (single doc + requested page) aborts underlying fetchExactPage (/pages) query
     await assertAbortsUnderlyingFetches(
-      "verifyTeachingQuote -> fetchExactPage",
+      "retrieveWorkspaceCourseEvidence -> fetchExactPage",
       false,
       1,
       (signal) =>
-        corpus.verifyTeachingQuote(
+        corpus.retrieveWorkspaceCourseEvidence(
           scope,
-          { documentId: "lec-1", page: 1, label: "Lecture 1 · p. 1" },
-          "Renal clearance",
+          "explain page 1",
+          new Set(["lec-1"]),
+          undefined,
           signal,
+          undefined,
+          "rev-1",
         ),
     );
 
