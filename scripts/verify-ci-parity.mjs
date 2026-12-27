@@ -52,10 +52,10 @@ function expandCommand(command, seen = new Set()) {
         i += 1;
       }
     }
-    const checks = STAGE_VERIFY_CHECKS[stage];
-    if (!checks) {
+    if (!Object.hasOwn(STAGE_VERIFY_CHECKS, stage)) {
       throw new Error(`Unknown run-verify stage "${stage}" in command: ${normalized}`);
     }
+    const checks = STAGE_VERIFY_CHECKS[stage];
     return checks.map((check) =>
       normalizeCommand([check.bin, ...check.args].join(" ")),
     );
