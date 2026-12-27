@@ -2991,6 +2991,174 @@ async function verifyContentGatedMarkdownPlugins() {
 await verifyLazyMarkdownRetryRecovery();
 await verifyContentGatedMarkdownPlugins();
 
+// Debounced abortable sidebar search & inline error recovery assertions.
+{
+  const sampleThreads = [
+    { id: "t1", title: "Pharmacology Review", updatedAt: "2026-12-27T00:00:00Z" },
+    { id: "t2", title: "Kinetics Summary", updatedAt: "2026-12-26T00:00:00Z" },
+  ];
+  const baseSidebarProps = {
+    busy: false,
+    open: true,
+    mobileOpen: false,
+    onClose: noop,
+    onSearchChange: noop,
+    onNewChat: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onRequestRename: noop,
+    onRequestDelete: noop,
+    owner: false,
+    models: [],
+    onOpenModelStatus: noop,
+  };
+
+  // 1. Cold load renders full-list skeleton only when threads are empty.
+  const coldLoadMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "loading",
+      searchingThreads: false,
+      threads: [],
+      search: "",
+    }),
+  );
+  assert.match(
+    coldLoadMarkup,
+    /chat-sidebar-skeleton/,
+    "ChatSidebar renders skeleton during initial empty cold load",
+  );
+
+  // 2. Active search keeps existing threads visible with subtle search spinner and no skeleton.
+  const searchingMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "ready",
+      searchingThreads: true,
+      threads: sampleThreads,
+      currentId: "t1",
+      search: "pharmacology",
+    }),
+  );
+  assert.doesNotMatch(
+    searchingMarkup,
+    /chat-sidebar-skeleton/,
+    "ChatSidebar does not flash full-list skeletons while searching",
+  );
+  assert.match(
+    searchingMarkup,
+    /chat-search-wrap is-searching[\s\S]*?chat-search-spinner[\s\S]*?Searching chats/,
+    "ChatSidebar renders subtle search spinner inside .chat-search-wrap",
+  );
+  assert.match(
+    searchingMarkup,
+    /Pharmacology Review[\s\S]*?Kinetics Summary/,
+    "ChatSidebar keeps prior threads visible while search is in flight",
+  );
+
+  // 3. Initial load error renders inline role=alert + Retry instead of empty-state copy.
+  const coldErrorMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      mobileOpen: true,
+      threadsStatus: "error",
+      threadsError: "The server encountered an error (500). Retry to try again.",
+      threads: [],
+      search: "",
+      onRetryThreads: noop,
+    }),
+  );
+  assert.match(
+    coldErrorMarkup,
+    /role="dialog"[\s\S]*?aria-modal="true"[\s\S]*?chat-sidebar-error-state" role="alert"/,
+    "ChatSidebar renders inline role=alert error state inside mobile drawer",
+  );
+  assert.match(
+    coldErrorMarkup,
+    /The server encountered an error \(500\)\. Retry to try again\./,
+    "ChatSidebar shows the server error message inline",
+  );
+  assert.match(
+    coldErrorMarkup,
+    /class="chat-sidebar-retry"[\s\S]*?Retry/,
+    "ChatSidebar renders an inline Retry button on load failure",
+  );
+  assert.doesNotMatch(
+    coldErrorMarkup,
+    /No saved chats yet\.|No matching chats\./,
+    "ChatSidebar never masks a load failure as an empty list",
+  );
+
+  // 4. Search failure with existing threads renders compact banner above the list.
+  const searchErrorWithThreadsMarkup = renderToStaticMarkup(
+    createElement(ChatSidebar, {
+      ...baseSidebarProps,
+      threadsStatus: "error",
+      threadsError: "Search failed (503).",
+      threads: sampleThreads,
+      currentId: "t1",
+      search: "pharmacology",
+      onRetryThreads: noop,
+    }),
+  );
+  const bannerIdx = searchErrorWithThreadsMarkup.indexOf('chat-sidebar-error-banner" role="alert"');
+  const firstThreadIdx = searchErrorWithThreadsMarkup.indexOf("Pharmacology Review");
+  assert.ok(
+    bannerIdx > 0 && firstThreadIdx > bannerIdx,
+    "ChatSidebar renders compact inline error banner above existing threads on search failure",
+  );
+  assert.match(
+    searchErrorWithThreadsMarkup,
+    /Search failed \(503\)\.[\s\S]*?class="chat-sidebar-retry"[\s\S]*?Retry/,
+    "Compact search error banner includes error text and Retry button",
+  );
+
+  // 5. Source invariants for debounce, abort, sequence guard, and announcer suppression.
+  const sidebarSource = fs.readFileSync(
+    path.resolve("components/chat/ChatSidebar.tsx"),
+    "utf8",
+  );
+  const chatCssSource = fs.readFileSync(
+    path.resolve("components/chat/chat.css"),
+    "utf8",
+  );
+  assert.match(
+    sidebarSource,
+    /useFilterStatusAnnouncement\(\{[\s\S]*?loading:\s*showInitialSkeleton \|\| searchingThreads[\s\S]*?enabled:\s*!hasThreadsError/,
+    "ChatSidebar suppresses filter status announcements on thread error and while searching",
+  );
+  assert.match(
+    desk,
+    /const THREAD_SEARCH_DEBOUNCE_MS = 250;/,
+    "ChatDesk debounces sidebar search by 250 ms",
+  );
+  const loadThreadsStart = desk.indexOf("const loadThreads = async (");
+  const loadThreadsEnd = desk.indexOf("const refresh = async () => {", loadThreadsStart);
+  assert.ok(loadThreadsStart > 0 && loadThreadsEnd > loadThreadsStart);
+  const loadThreadsBody = desk.slice(loadThreadsStart, loadThreadsEnd);
+  assert.match(loadThreadsBody, /threadsAbortRef\.current\?\.abort\(\)/);
+  assert.match(loadThreadsBody, /const controller = new AbortController\(\)/);
+  assert.match(loadThreadsBody, /const seq = \+\+threadsSeqRef\.current/);
+  assert.match(loadThreadsBody, /signal:\s*controller\.signal/);
+  assert.match(loadThreadsBody, /seq !== threadsSeqRef\.current/);
+  assert.match(loadThreadsBody, /isAbortError\(e\)/);
+  assert.match(
+    desk,
+    /if \(search === ""\) \{[\s\S]*?runThreadsSearch\("", threadsLoadedRef\.current\)[\s\S]*?\} else \{[\s\S]*?setTimeout\([\s\S]*?THREAD_SEARCH_DEBOUNCE_MS/,
+    "ChatDesk debounces non-empty searches and immediately fetches unfiltered threads when cleared",
+  );
+  assert.doesNotMatch(
+    desk,
+    /onSearchChange=\{\(value\) => \{[\s\S]{0,120}setLoadingThreads\(true\)/,
+    "onSearchChange no longer triggers full-list loading state synchronously",
+  );
+  assert.match(
+    chatCssSource,
+    /\.chat-sidebar-retry\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    "Sidebar Retry button meets --target-min touch target size",
+  );
+}
+
 // 13. Edit-mode draft stashing, reload serialization, and "new" threadSkillIds draft persistence.
 {
   const originalContext = {
@@ -3273,5 +3441,5 @@ assert.match(
 );
 
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, and content-gated plugin assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
 );
