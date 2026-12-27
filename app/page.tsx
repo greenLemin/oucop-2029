@@ -31,9 +31,10 @@ export default async function Launcher() {
   const initialView = readCourseViewCookie(requestHeaders.get("cookie"));
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
-  const { resume, recent, readiness } = user
-    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {} }))
-    : { resume: null, recent: null, readiness: {} };
+  const initialToday = new Date().toISOString().slice(0, 10);
+  const { resume, recent, readiness, study } = user
+    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {}, study: {} }))
+    : { resume: null, recent: null, readiness: {}, study: {} };
 
   return (
     <>
@@ -52,6 +53,8 @@ export default async function Launcher() {
           resume={resume}
           recent={recent}
           readiness={readiness}
+          study={study}
+          initialToday={initialToday}
           initialView={initialView}
         />
         {owner && (

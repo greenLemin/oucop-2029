@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import {
@@ -9,9 +9,11 @@ import {
   parseCourseView,
   type CourseView,
 } from "@/lib/finals/course-view";
-import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
+import { buildTodayStudySummary, formatExamCountdownBadge, localIsoDate } from "@/lib/finals/today-study";
+import type { AttemptSummary, CourseReadiness, CourseStudySummary } from "@/lib/finals/types";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { TimeRemaining } from "./TimeRemaining";
+import { readGuestStudySummary } from "./useStudy";
 
 type Book = {
   id: string;
@@ -44,16 +46,19 @@ function ReadinessLine({
   courseId,
   courseTitle,
   entry,
+  examDays,
   inline = false,
 }: {
   courseId: string;
   courseTitle: string;
   entry?: CourseReadiness;
+  examDays?: number | null;
   inline?: boolean;
 }) {
+  const examBadge = formatExamCountdownBadge(examDays);
   const hasDue = Boolean(entry && entry.due > 0);
   const hasScore = Boolean(entry && entry.latestPercent !== null);
-  if (!hasDue && !hasScore) {
+  if (!examBadge && !hasDue && !hasScore) {
     if (inline) return null;
     return (
       <div className="book-readiness">
@@ -62,29 +67,42 @@ function ReadinessLine({
     );
   }
   const baseHref = courseLink(courseId);
+  const parts: ReactNode[] = [];
+  if (examBadge) {
+    parts.push(<span key="exam" className="book-readiness-exam">{examBadge}</span>);
+  }
+  if (hasDue && entry) {
+    parts.push(
+      <a
+        key="due"
+        className="book-readiness-link book-readiness-due"
+        href={baseHref + "?view=review"}
+        aria-label={`${entry.due} due — ${courseTitle} review`}
+      >
+        {entry.due} due
+      </a>,
+    );
+  }
+  if (hasScore && entry && entry.latestPercent !== null) {
+    parts.push(
+      <a
+        key="score"
+        className="book-readiness-link book-readiness-score"
+        href={baseHref + "?view=review&section=history"}
+        aria-label={`${entry.latestPercent}% latest — ${courseTitle} review history`}
+      >
+        {entry.latestPercent}% latest
+      </a>,
+    );
+  }
   return (
     <div className={inline ? "book-readiness book-readiness-inline" : "book-readiness"}>
-      {hasDue && entry && (
-        <a
-          className="book-readiness-link book-readiness-due"
-          href={baseHref + "?view=review"}
-          aria-label={`${entry.due} due — ${courseTitle} review`}
-        >
-          {entry.due} due
-        </a>
-      )}
-      {hasDue && hasScore && (
-        <span className="book-readiness-sep" aria-hidden="true">·</span>
-      )}
-      {hasScore && entry && entry.latestPercent !== null && (
-        <a
-          className="book-readiness-link book-readiness-score"
-          href={baseHref + "?view=review&section=history"}
-          aria-label={`${entry.latestPercent}% latest — ${courseTitle} review history`}
-        >
-          {entry.latestPercent}% latest
-        </a>
-      )}
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && <span className="book-readiness-sep" aria-hidden="true">·</span>}
+          {part}
+        </Fragment>
+      ))}
     </div>
   );
 }
@@ -98,7 +116,7 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const accessible = list ? label : `${visible}, study tools for ${book.title}`;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      title={label} aria-expanded={open}>
+      aria-controls={id} title={label} aria-expanded={open}>
       <span aria-hidden="true">{visible}</span>
       <span className="sr-only">{accessible}</span>
       <Ellipsis size={20} aria-hidden />
@@ -115,12 +133,23 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, initialView = null }: {
+export function Bookshelf({
+  courses,
+  signedIn,
+  resume,
+  recent,
+  readiness = {},
+  study = {},
+  initialToday = "",
+  initialView = null,
+}: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
   readiness?: Record<string, CourseReadiness>;
+  study?: Record<string, CourseStudySummary>;
+  initialToday?: string;
   initialView?: CourseView | null;
 }) {
   const [result, setResult] = useState(recent);
@@ -128,6 +157,9 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
   const [guestReadiness, setGuestReadiness] = useState<Record<string, CourseReadiness>>({});
+  const [guestStudy, setGuestStudy] = useState<Record<string, CourseStudySummary>>({});
+  const [guestStudyLoaded, setGuestStudyLoaded] = useState(signedIn);
+  const [todayIso, setTodayIso] = useState(initialToday);
 
   const markCoverFailed = useCallback((id: string) => {
     setFailedCovers((prev) => {
@@ -139,8 +171,9 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
   }, []);
 
   useEffect(() => {
-    if (initialView !== null) return;
     const timer = window.setTimeout(() => {
+      setTodayIso(localIsoDate(Date.now()));
+      if (initialView !== null) return;
       try {
         const stored = parseCourseView(localStorage.getItem(COURSE_VIEW_KEY));
         if (stored) {
@@ -157,6 +190,17 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
     let active = true;
     const ids = courses.map(({ id }) => id);
     const refresh = async () => {
+      readGuestStudySummary(ids).then((records) => {
+        if (active) {
+          setGuestStudy(records);
+          setGuestStudyLoaded(true);
+        }
+      }).catch(() => {
+        if (active) {
+          setGuestStudy({});
+          setGuestStudyLoaded(true);
+        }
+      });
       let store: typeof import("@/lib/finals/guest-store");
       try {
         store = await import("@/lib/finals/guest-store");
@@ -203,6 +247,12 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
   const course = courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
   const activeReadiness = signedIn ? readiness : guestReadiness;
+  const activeStudy = signedIn ? study : guestStudy;
+  const todayStudy = useMemo(
+    () => buildTodayStudySummary(courses, activeReadiness, activeStudy, todayIso),
+    [courses, activeReadiness, activeStudy, todayIso],
+  );
+  const showTodayStudy = signedIn || guestStudyLoaded;
   const ViewIcon = list ? BookOpen : List;
   const action = list ? "Show book covers" : "Show course list and counts";
 
@@ -231,6 +281,31 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
       <RotateCcwClock size={17} aria-hidden /><span>Latest results</span>
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
+    {showTodayStudy && (
+      <section className="today-study" aria-labelledby="today-study-title">
+        <div className="today-study-copy">
+          <p className="today-study-label">Today&apos;s Study</p>
+          <div className="today-study-headline-row">
+            <h2 id="today-study-title" className="today-study-title">{todayStudy.headline}</h2>
+            <p className="today-study-meta">{todayStudy.subtitle}</p>
+          </div>
+        </div>
+        {todayStudy.shortcuts.length > 0 && (
+          <div className="today-study-chips" aria-label="Other upcoming exams">
+            {todayStudy.shortcuts.map((shortcut) => (
+              <a key={shortcut.id} className="today-study-chip" href={shortcut.href}>
+                {shortcut.label}
+              </a>
+            ))}
+          </div>
+        )}
+        {todayStudy.primaryHref && todayStudy.primaryLabel && (
+          <a className="button primary today-study-action" href={todayStudy.primaryHref}>
+            {todayStudy.primaryLabel}
+          </a>
+        )}
+      </section>
+    )}
     <div className="shelf-heading">
       <h2 id="courses-title">Courses</h2>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
@@ -243,6 +318,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
         const stats = [book.code, book.objectives + " objectives", book.exams + " exams", book.documents + " PDFs"].filter(Boolean).join(" · ");
         const coverFailed = failedCovers.has(book.id);
         const entry = activeReadiness[book.id];
+        const examDays = todayStudy.examDaysByCourse[book.id] ?? null;
         return (
           <div key={book.id} className="shelf-entry">
             <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + stats}>
@@ -270,7 +346,13 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, i
                 <span className="book-description-stats">{stats}</span>
               </span>
             </a>
-            <ReadinessLine courseId={book.id} courseTitle={book.title} entry={entry} inline={list} />
+            <ReadinessLine
+              courseId={book.id}
+              courseTitle={book.title}
+              entry={entry}
+              examDays={examDays}
+              inline={list}
+            />
             <StudyTools book={book} list={list} />
           </div>
         );
