@@ -1,39 +1,56 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
 import { courses, findCourse } from "../lib/finals/catalog";
 import {
   activeFinalsSnapshotKey,
+  aiCallsCutoffDay,
+  ALL_R2_GC_PREFIXES,
   buildActiveFinalsPdfAllowlist,
   CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_UPLOAD_LEASE_MS,
+  FINALS_R2_PREFIX,
+  GUEST_STEPS_R2_PREFIX,
   isCorpusSnapshotKey,
   DAILY_CRON,
   DEFAULT_STORAGE_GC_LIMITS,
   HOURLY_CRON,
   isDryRunEnabled,
+  isInvalidCursorError,
+  orderedChatPrefixes,
   SAFE_SUBREQUEST_BUDGET,
+  STEP_SUBREQUEST_CAPS,
   reconcileChatAttachmentsR2,
   reconcileFinalsR2,
+  reconcileGuestStepsR2,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
+  StorageGcBudget,
   sweepAbandonedChatUploads,
   type CatalogDocumentLoader,
   type StorageGcBucket,
+  type StorageGcCursorRow,
   type StorageGcDb,
   type StorageGcLogger,
   type StorageGcR2ListOptions,
   type StorageGcSummary,
   type StudyPreparedStatement,
   type StudyStatementResult,
+  type SweepExpiredAiAdmissionsParams,
+  type SweepExpiredAiAdmissionsRpcResult,
 } from "../lib/storage-gc";
 import {
   decodeUploadLeaseToken,
   encodeUploadLeaseToken,
+  uploadLeaseObjectKey,
 } from "../lib/chat/upload-lease";
 
 type AiAdmissionRow = { call_id: string; scope_key: string; window_start: number; expires_at: number };
 type AiActiveRow = { call_id: string; scope_key: string; expires_at: number };
+type AiRateCounterRow = { scope_key: string; window_start: number; count: number; expires_at: number };
+type AiActiveCounterRow = { scope_key: string; active_count: number; updated_at: number };
+type AiCallRow = { id: string; user_id: string; day: string; pool: string };
 type GuestStepRow = {
   session_hash: string;
   build_id: string;
@@ -106,6 +123,12 @@ class FakeStatement implements StudyPreparedStatement {
 class FakeStudyDb implements StorageGcDb<FakeStatement> {
   finalsAiAdmissions: AiAdmissionRow[] = [];
   finalsAiActive: AiActiveRow[] = [];
+  finalsAiRateCounters: AiRateCounterRow[] = [];
+  finalsAiActiveCounters: AiActiveCounterRow[] = [
+    { scope_key: "anon-global", active_count: 0, updated_at: 0 },
+    { scope_key: "global", active_count: 0, updated_at: 0 },
+  ];
+  finalsAiCalls: AiCallRow[] = [];
   finalsGuestSteps: GuestStepRow[] = [];
   chatAttachments: ChatAttachmentRow[] = [];
   chatUploadSessions: ChatUploadSessionRow[] = [];
@@ -115,12 +138,150 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
   finalsReportProposals: ReportProposalRow[] = [];
+  storageGcCursors = new Map<string, StorageGcCursorRow>();
   finalsAttempts: Array<{ id: string }> = [{ id: "active-attempt-1" }];
   events: string[] = [];
+  sweepRpcCalls: SweepExpiredAiAdmissionsParams[] = [];
   mutations = 0;
   requests = 0;
   onGuestActiveCheck?: () => void;
   onChatR2ActiveCheck?: () => void;
+  onBatch?: (items: FakeStatement[]) => void;
+
+  private isGlobalCounterScope(scopeKey: string): boolean {
+    return scopeKey === "global" || scopeKey.startsWith("global:");
+  }
+
+  private isAnonGlobalCounterScope(scopeKey: string): boolean {
+    return scopeKey === "anon-global" || scopeKey.startsWith("anon-global:");
+  }
+
+  private isCounterScope(scopeKey: string): boolean {
+    return this.isGlobalCounterScope(scopeKey) || this.isAnonGlobalCounterScope(scopeKey);
+  }
+
+  sweepExpiredAiAdmissions = async (
+    params: SweepExpiredAiAdmissionsParams,
+  ): Promise<SweepExpiredAiAdmissionsRpcResult> => {
+    this.requests += 1;
+    this.sweepRpcCalls.push({ ...params });
+    const batchSize = Math.max(1, Math.min(10_000, Math.floor(params.batchSize)));
+    const { now, dryRun, callsCutoffDay } = params;
+
+    if (dryRun) {
+      const finalsAiAdmissions = Math.min(
+        batchSize,
+        this.finalsAiAdmissions.filter((r) => r.expires_at <= now).length,
+      );
+      const activeCounter = this.finalsAiActive.filter(
+        (r) => r.expires_at <= now && this.isCounterScope(r.scope_key),
+      ).length;
+      const activeOther = Math.min(
+        batchSize,
+        this.finalsAiActive.filter(
+          (r) => r.expires_at <= now && !this.isCounterScope(r.scope_key),
+        ).length,
+      );
+      const finalsAiRateCounters = Math.min(
+        batchSize,
+        this.finalsAiRateCounters.filter((r) => r.expires_at <= now).length,
+      );
+      const finalsAiCalls = Math.min(
+        batchSize,
+        this.finalsAiCalls.filter((r) => r.day < callsCutoffDay).length,
+      );
+      return {
+        finalsAiAdmissions,
+        finalsAiActive: activeCounter + activeOther,
+        finalsAiRateCounters,
+        finalsAiCalls,
+        hasMore: false,
+      };
+    }
+
+    // Lock counter rows in alphabetical order ('anon-global', then 'global')
+    // and delete all expired counter-scoped leases in full before reconciling.
+    const beforeCounterActive = this.finalsAiActive.length;
+    this.finalsAiActive = this.finalsAiActive.filter(
+      (r) => !(r.expires_at <= now && this.isCounterScope(r.scope_key)),
+    );
+    const deletedCounterActive = beforeCounterActive - this.finalsAiActive.length;
+    if (deletedCounterActive > 0) this.mutations += deletedCounterActive;
+
+    const liveAnonGlobal = this.finalsAiActive.filter(
+      (r) => r.expires_at > now && this.isAnonGlobalCounterScope(r.scope_key),
+    ).length;
+    const liveGlobal = this.finalsAiActive.filter(
+      (r) => r.expires_at > now && this.isGlobalCounterScope(r.scope_key),
+    ).length;
+    for (const counter of this.finalsAiActiveCounters) {
+      const target = counter.scope_key === "anon-global" ? liveAnonGlobal : liveGlobal;
+      if (counter.active_count !== target || deletedCounterActive > 0) {
+        counter.active_count = target;
+        counter.updated_at = now;
+        this.mutations += 1;
+      }
+    }
+
+    // Bounded batch deletes for non-counter active, legacy admissions, rate counters, and calls.
+    const activeOtherCandidates = this.finalsAiActive
+      .filter((r) => r.expires_at <= now && !this.isCounterScope(r.scope_key))
+      .sort((a, b) => a.expires_at - b.expires_at)
+      .slice(0, batchSize);
+    const activeOtherKeys = new Set(activeOtherCandidates.map((r) => `${r.call_id}\0${r.scope_key}`));
+    const beforeOtherActive = this.finalsAiActive.length;
+    this.finalsAiActive = this.finalsAiActive.filter(
+      (r) => !activeOtherKeys.has(`${r.call_id}\0${r.scope_key}`),
+    );
+    const deletedOtherActive = beforeOtherActive - this.finalsAiActive.length;
+    if (deletedOtherActive > 0) this.mutations += deletedOtherActive;
+
+    const admissionCandidates = this.finalsAiAdmissions
+      .filter((r) => r.expires_at <= now)
+      .sort((a, b) => a.expires_at - b.expires_at)
+      .slice(0, batchSize);
+    const admissionKeys = new Set(admissionCandidates.map((r) => `${r.call_id}\0${r.scope_key}`));
+    const beforeAdmissions = this.finalsAiAdmissions.length;
+    this.finalsAiAdmissions = this.finalsAiAdmissions.filter(
+      (r) => !admissionKeys.has(`${r.call_id}\0${r.scope_key}`),
+    );
+    const deletedAdmissions = beforeAdmissions - this.finalsAiAdmissions.length;
+    if (deletedAdmissions > 0) this.mutations += deletedAdmissions;
+
+    const rateCandidates = this.finalsAiRateCounters
+      .filter((r) => r.expires_at <= now)
+      .sort((a, b) => a.expires_at - b.expires_at)
+      .slice(0, batchSize);
+    const rateKeys = new Set(rateCandidates.map((r) => `${r.scope_key}\0${r.window_start}`));
+    const beforeRates = this.finalsAiRateCounters.length;
+    this.finalsAiRateCounters = this.finalsAiRateCounters.filter(
+      (r) => !rateKeys.has(`${r.scope_key}\0${r.window_start}`),
+    );
+    const deletedRates = beforeRates - this.finalsAiRateCounters.length;
+    if (deletedRates > 0) this.mutations += deletedRates;
+
+    const callCandidates = this.finalsAiCalls
+      .filter((r) => r.day < callsCutoffDay)
+      .sort((a, b) => a.day.localeCompare(b.day))
+      .slice(0, batchSize);
+    const callIds = new Set(callCandidates.map((r) => r.id));
+    const beforeCalls = this.finalsAiCalls.length;
+    this.finalsAiCalls = this.finalsAiCalls.filter((r) => !callIds.has(r.id));
+    const deletedCalls = beforeCalls - this.finalsAiCalls.length;
+    if (deletedCalls > 0) this.mutations += deletedCalls;
+
+    return {
+      finalsAiAdmissions: deletedAdmissions,
+      finalsAiActive: deletedCounterActive + deletedOtherActive,
+      finalsAiRateCounters: deletedRates,
+      finalsAiCalls: deletedCalls,
+      hasMore:
+        deletedAdmissions >= batchSize ||
+        deletedOtherActive >= batchSize ||
+        deletedRates >= batchSize ||
+        deletedCalls >= batchSize,
+    };
+  };
 
   prepare(sql: string): FakeStatement {
     return new FakeStatement(this, sql);
@@ -128,6 +289,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
 
   async batch<T = Record<string, unknown>>(items: FakeStatement[]): Promise<StudyStatementResult<T>[]> {
     assert.ok(items.length <= 500, "study_batch limit <= 500 statements");
+    this.onBatch?.(items);
     this.requests += 1;
     return items.map((stmt) => this.execute(stmt) as StudyStatementResult<T>);
   }
@@ -142,8 +304,8 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     assert.ok(!/(;|--|\/\*)/.test(trimmed), `Forbidden token in study_batch SQL: ${trimmed}`);
     assert.match(
       trimmed,
-      /\b(finals_[a-z_]+|chat_[a-z_]+)\b/i,
-      `study_batch SQL must reference finals_* or chat_* table: ${trimmed}`,
+      /\b(finals_[a-z_]+|chat_[a-z_]+|storage_gc_[a-z_]+)\b/i,
+      `study_batch SQL must reference finals_*, chat_*, or storage_gc_* table: ${trimmed}`,
     );
     for (const table of PROTECTED_TABLES) {
       const pattern = new RegExp(`\\b${table.replace(".", "\\.")}\\b`, "i");
@@ -270,29 +432,25 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id IN (")) {
-      const [token, now] = args as [string, number];
-      const tail = args.slice(2);
-      assert.ok(tail.length >= 4, "batch lock requires ids and cutoffs");
-      const cutoffs = tail.slice(tail.length - 3) as [number, number, number];
-      const ids = new Set(tail.slice(0, -3) as string[]);
-      const locked: Array<{ attachment_id: string }> = [];
-      for (const row of this.chatUploadSessions) {
-        if (!ids.has(row.attachment_id)) continue;
+    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND (")) {
+      const [token, now, attachmentId, c1, c2, c3] = args as [string, number, string, number, number, number];
+      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId);
+      if (row) {
         const eligible =
-          (row.state === "open" && row.created_at < cutoffs[0]) ||
+          (row.state === "open" && row.created_at < c1) ||
           (["part", "completing", "deleting"].includes(row.state) &&
-            (row.lease_at === null || row.lease_at < cutoffs[1]) &&
-            row.created_at < cutoffs[2]);
-        if (!eligible) continue;
-        row.state = "deleting";
-        row.lease_token = token;
-        row.lease_at = now;
-        this.mutations += 1;
-        this.events.push(`db:lease:deleting:${row.attachment_id}`);
-        locked.push({ attachment_id: row.attachment_id });
+            (row.lease_at === null || row.lease_at < c2) &&
+            row.created_at < c3);
+        if (eligible) {
+          row.state = "deleting";
+          row.lease_token = token;
+          row.lease_at = now;
+          this.mutations += 1;
+          this.events.push(`db:lease:deleting:${row.attachment_id}`);
+          return { results: [{ attachment_id: row.attachment_id }], meta: { changes: 1 }, success: true };
+        }
       }
-      return { results: locked, meta: { changes: locked.length }, success: true };
+      return { results: [], meta: { changes: 0 }, success: true };
     }
     if (sql === "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?") {
       const [attachmentId, token] = args as [string, string];
@@ -464,6 +622,54 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: [], meta: { changes }, success: true };
     }
 
+    // 6. storage_gc_cursors
+    if (sql.startsWith("SELECT prefix, cursor, updated_at, last_completed_at, pages_scanned FROM storage_gc_cursors WHERE prefix IN (")) {
+      const prefixes = new Set(args as string[]);
+      const rows = [...this.storageGcCursors.values()]
+        .filter((row) => prefixes.has(row.prefix))
+        .map((row) => ({ ...row }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, NULL, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET cursor = NULL, updated_at = EXCLUDED.updated_at, last_completed_at = EXCLUDED.last_completed_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned")) {
+      const [prefix, updatedAt, lastCompletedAt, pagesDelta] = args as [string, number, number, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor: null,
+        updated_at: updatedAt,
+        last_completed_at: lastCompletedAt,
+        pages_scanned: (existing?.pages_scanned ?? 0) + pagesDelta,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, ?, ?, NULL, ?) ON CONFLICT (prefix) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned")) {
+      const [prefix, cursor, updatedAt, pagesDelta] = args as [string, string, number, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor,
+        updated_at: updatedAt,
+        last_completed_at: existing?.last_completed_at ?? null,
+        pages_scanned: (existing?.pages_scanned ?? 0) + pagesDelta,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, NULL, ?, NULL, 0) ON CONFLICT (prefix) DO UPDATE SET cursor = NULL, updated_at = EXCLUDED.updated_at")) {
+      const [prefix, updatedAt] = args as [string, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor: null,
+        updated_at: updatedAt,
+        last_completed_at: existing?.last_completed_at ?? null,
+        pages_scanned: existing?.pages_scanned ?? 0,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+
     throw new Error(`Unhandled SQL in FakeStudyDb: ${sql}`);
   }
 }
@@ -481,6 +687,8 @@ class FakeR2Bucket implements StorageGcBucket {
   deleteCalls: string[][] = [];
   failDeleteKeys = new Set<string>();
   abortErrors = new Map<string, unknown>();
+  invalidCursors = new Set<string>();
+  listedPrefixes: string[] = [];
   failList = false;
   requests = 0;
   events: string[];
@@ -497,6 +705,7 @@ class FakeR2Bucket implements StorageGcBucket {
     this.requests += 1;
     if (this.failList) throw new Error("Simulated R2 list failure");
     const prefix = options?.prefix ?? "";
+    this.listedPrefixes.push(prefix);
     const limit = options?.limit ?? 1000;
     const includeCustom = options?.include?.includes("customMetadata") ?? false;
     const matching = [...this.objects.values()]
@@ -504,6 +713,9 @@ class FakeR2Bucket implements StorageGcBucket {
       .sort((a, b) => a.key.localeCompare(b.key));
     let filtered = matching;
     if (options?.cursor) {
+      if (this.invalidCursors.has(options.cursor)) {
+        throw new Error(`R2 list failed: Invalid cursor token "${options.cursor}"`);
+      }
       assert.ok(options.cursor.startsWith("after:"), `unexpected fake cursor ${options.cursor}`);
       const afterKey = options.cursor.slice("after:".length);
       filtered = filtered.filter((entry) => entry.key > afterKey);
@@ -581,13 +793,36 @@ function populateTestState(now: number) {
   const db = new FakeStudyDb();
   const bucket = new FakeR2Bucket(db.events);
 
-  // 1. AI admissions & active (5 expired, 2 unexpired each)
+  // 1. AI admissions, active leases (counter-scoped + non-counter), rate counters, and 30-day call logs
   for (let i = 0; i < 5; i++) {
-    db.finalsAiAdmissions.push({ call_id: `exp-adm-${i}`, scope_key: "global", window_start: now - 120_000, expires_at: now - i });
-    db.finalsAiActive.push({ call_id: `exp-act-${i}`, scope_key: "global", expires_at: now - i });
+    db.finalsAiAdmissions.push({ call_id: `exp-adm-${i}`, scope_key: "chat-write:global", window_start: now - 120_000, expires_at: now - i });
+    db.finalsAiRateCounters.push({ scope_key: `user:exp-${i}`, window_start: now - 120_000, count: i + 1, expires_at: now - i });
   }
-  db.finalsAiAdmissions.push({ call_id: "live-adm-1", scope_key: "global", window_start: now, expires_at: now + 60_000 });
-  db.finalsAiActive.push({ call_id: "live-act-1", scope_key: "global", expires_at: now + 60_000 });
+  db.finalsAiActive.push(
+    { call_id: "exp-act-0", scope_key: "global", expires_at: now },
+    { call_id: "exp-act-1", scope_key: "global:2", expires_at: now - 1 },
+    { call_id: "exp-act-2", scope_key: "anon-global", expires_at: now - 2 },
+    { call_id: "exp-act-3", scope_key: "anon-global:1", expires_at: now - 3 },
+    { call_id: "exp-act-4", scope_key: "user:exp-u", expires_at: now - 4 },
+  );
+  db.finalsAiAdmissions.push({ call_id: "live-adm-1", scope_key: "chat-write:global", window_start: now, expires_at: now + 60_000 });
+  db.finalsAiActive.push(
+    { call_id: "live-act-1", scope_key: "global", expires_at: now + 60_000 },
+    { call_id: "live-act-2", scope_key: "anon-global", expires_at: now + 60_000 },
+  );
+  db.finalsAiActiveCounters = [
+    { scope_key: "anon-global", active_count: 3, updated_at: now - 1_000 },
+    { scope_key: "global", active_count: 3, updated_at: now - 1_000 },
+  ];
+  db.finalsAiRateCounters.push({ scope_key: "user:live", window_start: now, count: 2, expires_at: now + 60_000 });
+  const cutoffDay = aiCallsCutoffDay(now);
+  db.finalsAiCalls.push(
+    { id: "old-call-1", user_id: "u1", day: "2020-01-01", pool: "learner" },
+    { id: "old-call-2", user_id: "u2", day: "2020-01-02", pool: "builder" },
+    { id: "old-call-3", user_id: "u3", day: "2020-01-03", pool: "anonymous" },
+    { id: "boundary-call-1", user_id: "u4", day: cutoffDay, pool: "learner" },
+    { id: "recent-call-1", user_id: "u5", day: "2099-01-01", pool: "learner" },
+  );
 
   // 2. Guest steps across multiple (session_hash, build_id) pairs
   const expKey1 = "guest-ai-steps/sessA/build1/step1.json";
@@ -789,14 +1024,20 @@ async function main() {
   assert.ok(wranglerConfig.triggers.crons.includes(HOURLY_CRON), "wrangler.jsonc includes hourly cron");
   assert.ok(wranglerConfig.triggers.crons.includes(DAILY_CRON), "wrangler.jsonc includes daily cron");
 
-  // 2. Verify worker/index.ts exports scheduled handler
+  // 2. Verify worker/index.ts exports scheduled handler and wires atomic AI sweep RPC
   const workerSource = readFileSync(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(workerSource, /async\s+scheduled\s*\(/, "worker/index.ts exports scheduled() handler");
   assert.match(workerSource, /runStorageGc/, "worker/index.ts invokes runStorageGc");
+  assert.match(workerSource, /rpc\("sweep_expired_ai_admissions"/, "worker/index.ts wires sweep_expired_ai_admissions RPC");
   assert.match(workerSource, /select\("id,manifest,revision"\)/, "worker GC catalog loader reads courses.revision");
   assert.match(workerSource, /revisions:\s*Object\.fromEntries/, "worker GC catalog loader returns snapshot revisions");
 
-  // 2b. Verify global guest-step expiry sweep migration is idempotent and indexed.
+  // 2a. Verify recordCall in lib/finals/tutor-ai.ts performs no inline DELETE
+  const tutorAiSource = readFileSync(new URL("../lib/finals/tutor-ai.ts", import.meta.url), "utf8");
+  assert.ok(!tutorAiSource.includes("lastUsageCleanup"), "tutor-ai.ts must not keep per-isolate lastUsageCleanup timer");
+  assert.ok(!/DELETE\s+FROM\s+finals_ai_calls/i.test(tutorAiSource), "recordCall must not run inline DELETE FROM finals_ai_calls");
+
+  // 2b. Verify global guest-step expiry sweep migration and atomic AI sweep RPC migration.
   const migrationSource = readFileSync(
     new URL("../supabase/migrations/202612180008_storage_gc_index.sql", import.meta.url),
     "utf8",
@@ -807,6 +1048,12 @@ async function main() {
     /finals_guest_steps\s*\(\s*expires_at\s*\)/i,
     "GC migration indexes finals_guest_steps(expires_at)",
   );
+  const aiSweepMigrationSource = readFileSync(
+    new URL("../supabase/migrations/202612180018_sweep_expired_ai_admissions.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(aiSweepMigrationSource, /create or replace function public\.sweep_expired_ai_admissions/i);
+  assert.match(aiSweepMigrationSource, /order by scope_key\s+for update;/i);
 
   // 3. Verify cron mode resolution & dry-run parsing
   assert.equal(resolveGcMode(HOURLY_CRON), "hourly");
@@ -834,7 +1081,7 @@ async function main() {
     const initialR2Keys = new Set(bucket.objects.keys());
     const { logger, summaries } = makeSilentLogger();
     const summary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: "", dryRun: true, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
     );
     assert.equal(summary.dryRun, true);
@@ -842,6 +1089,8 @@ async function main() {
     assert.equal(summaries.length, 1, "dry-run emits structured summary log");
     assert.equal(summary.counts.finalsAiAdmissions, 5);
     assert.equal(summary.counts.finalsAiActive, 5);
+    assert.equal(summary.counts.finalsAiRateCounters, 5);
+    assert.equal(summary.counts.finalsAiCalls, 3);
     assert.equal(summary.counts.finalsGuestStepsRows, 3);
     assert.equal(summary.counts.finalsGuestStepsObjects, 2);
     assert.equal(summary.counts.chatUploadSessionsAborted, 2);
@@ -852,6 +1101,12 @@ async function main() {
     assert.equal(summary.counts.finalsR2ObjectsDeleted, 3);
     assert.equal(summary.counts.guestStepR2OrphansDeleted, 3); // expKey1, expKey2, orphanExpiredR2 (since dry-run didn't delete expKey1/2)
     assert.equal(db.mutations, 0, "dry-run performs zero DB mutations");
+    assert.deepEqual(
+      db.finalsAiActiveCounters.map((c) => [c.scope_key, c.active_count]),
+      [["anon-global", 3], ["global", 3]],
+      "dry-run leaves finals_ai_active_counters untouched",
+    );
+    assert.equal(db.sweepRpcCalls.length, 1, "dry-run uses a single AI sweep RPC subrequest");
     assert.equal(bucket.deletedKeys.length, 0, "dry-run performs zero R2 deletions");
     assert.equal(bucket.abortedUploads.length, 0, "dry-run performs zero multipart aborts");
     assert.deepEqual(new Set(bucket.objects.keys()), initialR2Keys, "dry-run leaves R2 unchanged");
@@ -862,7 +1117,7 @@ async function main() {
     const { db, bucket, keys } = populateTestState(now);
     const { logger, summaries } = makeSilentLogger();
     const first = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: "", dryRun: false, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
     );
 
@@ -870,6 +1125,14 @@ async function main() {
     assert.equal(summaries.length, 1);
     assert.equal(first.counts.finalsAiAdmissions, 5);
     assert.equal(first.counts.finalsAiActive, 5);
+    assert.equal(first.counts.finalsAiRateCounters, 5);
+    assert.equal(first.counts.finalsAiCalls, 3);
+    assert.ok(db.sweepRpcCalls.length <= STEP_SUBREQUEST_CAPS.ai, "AI sweep respects STEP_SUBREQUEST_CAPS.ai");
+    assert.deepEqual(
+      db.finalsAiActiveCounters.map((c) => [c.scope_key, c.active_count]),
+      [["anon-global", 1], ["global", 1]],
+      "live sweep reconciles finals_ai_active_counters to exact live counts",
+    );
     assert.equal(first.counts.finalsGuestStepsRows, 3);
     assert.equal(first.counts.finalsGuestStepsObjects, 2);
     assert.equal(first.counts.chatUploadSessionsAborted, 2);
@@ -905,7 +1168,9 @@ async function main() {
 
     // Verify unexpired rows survived
     assert.deepEqual(db.finalsAiAdmissions.map((r) => r.call_id), ["live-adm-1"]);
-    assert.deepEqual(db.finalsAiActive.map((r) => r.call_id), ["live-act-1"]);
+    assert.deepEqual(db.finalsAiActive.map((r) => r.call_id), ["live-act-1", "live-act-2"]);
+    assert.deepEqual(db.finalsAiRateCounters.map((r) => r.scope_key), ["user:live"]);
+    assert.deepEqual(db.finalsAiCalls.map((r) => r.id), ["boundary-call-1", "recent-call-1"]);
     assert.deepEqual(
       db.finalsGuestSteps.map((r) => r.step_id).sort(),
       ["step1", "step1"],
@@ -968,7 +1233,7 @@ async function main() {
 
     // Idempotency: running a second time immediately deletes nothing
     const second = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: "", dryRun: false, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
     );
     assert.equal(second.errors, 0);
@@ -1020,7 +1285,7 @@ async function main() {
     bucket.put(failKey, { expiresAt: String(now - 1_000) });
     bucket.failDeleteKeys.add(failKey);
     const { logger } = makeSilentLogger();
-    const summary = await runStorageGc({ db, bucket }, { cron: HOURLY_CRON, dryRun: false, now, logger });
+    const summary = await runStorageGc({ db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions }, { cron: HOURLY_CRON, dryRun: false, now, logger });
     assert.equal(summary.errors, 1, "R2 delete error recorded");
     assert.equal(summary.counts.finalsGuestStepsRows, 0, "DB row not deleted when R2 delete fails");
     assert.equal(db.finalsGuestSteps.length, 1, "DB row retained for retry");
@@ -1055,7 +1320,7 @@ async function main() {
     };
     const { logger } = makeSilentLogger();
     const summary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: HOURLY_CRON, dryRun: false, now: raceNow, logger },
     );
     assert.equal(summary.errors, 0);
@@ -1102,7 +1367,7 @@ async function main() {
     };
     const { logger } = makeSilentLogger();
     const summary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: HOURLY_CRON, dryRun: false, now: raceNow, logger },
     );
     assert.equal(summary.errors, 0);
@@ -1232,7 +1497,7 @@ async function main() {
 
     const { logger } = makeSilentLogger();
     const summary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       { cron: HOURLY_CRON, dryRun: false, now: edgeNow, logger },
     );
     assert.equal(summary.errors, 1, "transient abort error recorded");
@@ -1477,16 +1742,32 @@ async function main() {
     for (let i = 0; i < 450; i += 1) {
       db.finalsAiAdmissions.push({
         call_id: `bulk-adm-${i}`,
-        scope_key: "global",
+        scope_key: "chat-write:global",
         window_start: bulkNow - 120_000,
         expires_at: bulkNow - 1_000 - i,
       });
       db.finalsAiActive.push({
         call_id: `bulk-act-${i}`,
-        scope_key: "global",
+        scope_key: i % 3 === 0 ? "global" : i % 3 === 1 ? "anon-global" : `user:bulk-${i}`,
         expires_at: bulkNow - 1_000 - i,
       });
+      db.finalsAiRateCounters.push({
+        scope_key: `user:rate-${i}`,
+        window_start: bulkNow - 120_000,
+        count: 1,
+        expires_at: bulkNow - 1_000 - i,
+      });
+      db.finalsAiCalls.push({
+        id: `bulk-call-${i}`,
+        user_id: `u-${i}`,
+        day: "2020-01-01",
+        pool: "learner",
+      });
     }
+    db.finalsAiActiveCounters = [
+      { scope_key: "anon-global", active_count: 150, updated_at: bulkNow - 1_000 },
+      { scope_key: "global", active_count: 150, updated_at: bulkNow - 1_000 },
+    ];
     for (let i = 0; i < 120; i += 1) {
       const key = `guest-ai-steps/bulk/build/step-${String(i).padStart(3, "0")}.json`;
       db.finalsGuestSteps.push({
@@ -1534,6 +1815,8 @@ async function main() {
     const totals = {
       aiAdmissions: 0,
       aiActive: 0,
+      aiRateCounters: 0,
+      aiCalls: 0,
       guestRows: 0,
       guestObjects: 0,
       sessionsAborted: 0,
@@ -1546,13 +1829,18 @@ async function main() {
     for (let run = 0; run < 8; run += 1) {
       const dbBefore = db.requests;
       const r2Before = bucket.requests;
+      const rpcBefore = db.sweepRpcCalls.length;
       const { logger } = makeSilentLogger();
       const summary = await runStorageGc(
-        { db, bucket },
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
         { cron: HOURLY_CRON, dryRun: false, now: bulkNow, logger },
       );
       runs += 1;
       const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+      assert.ok(
+        db.sweepRpcCalls.length - rpcBefore <= STEP_SUBREQUEST_CAPS.ai,
+        `hourly run ${runs} exceeded STEP_SUBREQUEST_CAPS.ai`,
+      );
       assert.ok(
         summary.subrequests <= SAFE_SUBREQUEST_BUDGET,
         `hourly run ${runs} used ${summary.subrequests} subrequests (cap ${SAFE_SUBREQUEST_BUDGET})`,
@@ -1562,6 +1850,8 @@ async function main() {
       assert.equal(summary.errors, 0);
       totals.aiAdmissions += summary.counts.finalsAiAdmissions;
       totals.aiActive += summary.counts.finalsAiActive;
+      totals.aiRateCounters += summary.counts.finalsAiRateCounters;
+      totals.aiCalls += summary.counts.finalsAiCalls;
       totals.guestRows += summary.counts.finalsGuestStepsRows;
       totals.guestObjects += summary.counts.finalsGuestStepsObjects;
       totals.sessionsAborted += summary.counts.chatUploadSessionsAborted;
@@ -1581,6 +1871,8 @@ async function main() {
     assert.deepEqual(totals, {
       aiAdmissions: 450,
       aiActive: 450,
+      aiRateCounters: 450,
+      aiCalls: 450,
       guestRows: 120,
       guestObjects: 120,
       sessionsAborted: 12,
@@ -1592,6 +1884,13 @@ async function main() {
     });
     assert.equal(db.finalsAiAdmissions.length, 0);
     assert.equal(db.finalsAiActive.length, 0);
+    assert.equal(db.finalsAiRateCounters.length, 0);
+    assert.equal(db.finalsAiCalls.length, 0);
+    assert.deepEqual(
+      db.finalsAiActiveCounters.map((c) => [c.scope_key, c.active_count]),
+      [["anon-global", 0], ["global", 0]],
+      "bulk hourly sweep zeroes active counters when no live leases remain",
+    );
     assert.equal(db.finalsGuestSteps.length, 0);
     assert.equal(db.chatAttachments.length, 0);
     assert.equal(db.chatUploadSessions.length, 0);
@@ -1629,7 +1928,7 @@ async function main() {
       const r2Before = bucket.requests;
       const { logger } = makeSilentLogger();
       const summary = await runStorageGc(
-        { db, bucket },
+        { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
         {
           cron: DAILY_CRON,
           dryRun: false,
@@ -1736,7 +2035,7 @@ async function main() {
     // Dry-run counts orphans without deleting
     const { logger } = makeSilentLogger();
     const drySummary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       {
         cron: DAILY_CRON,
         dryRun: true,
@@ -1753,7 +2052,7 @@ async function main() {
     const dbBefore = db.requests;
     const r2Before = bucket.requests;
     const liveSummary = await runStorageGc(
-      { db, bucket },
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
       {
         cron: DAILY_CRON,
         dryRun: false,
@@ -1851,6 +2150,606 @@ async function main() {
     assert.equal(retried.sessionsDeleted, 1);
     assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
     assert.equal(db.chatUploadSessions.length, 0, "successful retry deletes session row");
+  }
+
+  // 15b. Budget-exhausted GC run preserves encoded object key in lease_token so the next run aborts R2.
+  {
+    const budgetNow = 1_800_700_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const attachmentId = "att-budget-exhausted";
+    const objectKey = "tutor-chat/u4/att-budget-exhausted";
+    const uploadId = "upload-budget-exhausted";
+    const originalToken = encodeUploadLeaseToken("initial-token", objectKey);
+    db.chatUploadSessions.push({
+      attachment_id: attachmentId,
+      upload_id: uploadId,
+      state: "deleting",
+      created_at: budgetNow - 2 * CHAT_UPLOAD_LEASE_MS,
+      lease_token: originalToken,
+      lease_at: budgetNow - 2 * CHAT_UPLOAD_LEASE_MS,
+    });
+    const { logger } = makeSilentLogger();
+    const limits = { ...DEFAULT_STORAGE_GC_LIMITS };
+    const budget = new StorageGcBudget(6);
+    let sawClaimBatch = false;
+    db.onBatch = (items) => {
+      if (items.some((stmt) => stmt.sql.includes("UPDATE chat_upload_sessions"))) {
+        sawClaimBatch = true;
+        // Exhaust remaining subrequest budget immediately after claiming rows so abort and final batch cannot run.
+        budget.tryConsume(budget.remaining);
+      }
+    };
+    const exhausted = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      budgetNow,
+      false,
+      limits,
+      logger,
+      budget,
+    );
+    db.onBatch = undefined;
+    assert.equal(sawClaimBatch, true, "claim db.batch must have executed");
+    assert.equal(exhausted.sessionsAborted, 0);
+    assert.equal(exhausted.sessionsDeleted, 0);
+    assert.equal(bucket.abortedUploads.length, 0, "no R2 abort when budget runs out after claim");
+    const retained = db.chatUploadSessions.find((row) => row.attachment_id === attachmentId);
+    assert.ok(retained, "budget-exhausted run keeps orphaned deleting row");
+    assert.equal(retained.state, "deleting");
+    assert.equal(retained.lease_at, budgetNow);
+    assert.notEqual(retained.lease_token, originalToken, "claim rotates UUID prefix");
+    assert.equal(
+      uploadLeaseObjectKey(retained.lease_token),
+      objectKey,
+      "claim preserves encoded object key immediately without needing final db.batch",
+    );
+
+    const nextRun = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      budgetNow + CHAT_UPLOAD_LEASE_MS + 1,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(nextRun.sessionsAborted, 1);
+    assert.equal(nextRun.sessionsDeleted, 1);
+    assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
+    assert.equal(db.chatUploadSessions.length, 0, "next GC run aborts R2 and deletes session row");
+  }
+
+  // 15c. Interrupted / db.batch-throwing GC run preserves encoded object key so the next run aborts R2 and cleans up.
+  {
+    const crashNow = 1_800_800_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const attachmentId = "att-batch-crash";
+    const objectKey = "tutor-chat/u5/att-batch-crash";
+    const uploadId = "upload-batch-crash";
+    db.chatUploadSessions.push({
+      attachment_id: attachmentId,
+      upload_id: uploadId,
+      state: "deleting",
+      created_at: crashNow - 2 * CHAT_UPLOAD_LEASE_MS,
+      lease_token: encodeUploadLeaseToken("pre-crash-token", objectKey),
+      lease_at: crashNow - 2 * CHAT_UPLOAD_LEASE_MS,
+    });
+    const { logger } = makeSilentLogger();
+    const limits = { ...DEFAULT_STORAGE_GC_LIMITS };
+    db.onBatch = (items) => {
+      if (items.some((stmt) => stmt.sql.startsWith("DELETE FROM chat_upload_sessions"))) {
+        throw new Error("Simulated final db.batch failure");
+      }
+    };
+    await assert.rejects(
+      () => sweepAbandonedChatUploads(db, bucket, crashNow, false, limits, logger),
+      /Simulated final db\.batch failure/,
+    );
+    db.onBatch = undefined;
+
+    const retained = db.chatUploadSessions.find((row) => row.attachment_id === attachmentId);
+    assert.ok(retained, "throwing final db.batch leaves orphaned deleting row in DB");
+    assert.equal(retained.state, "deleting");
+    assert.equal(retained.lease_at, crashNow);
+    assert.equal(
+      uploadLeaseObjectKey(retained.lease_token),
+      objectKey,
+      "encoded object key remains intact after final db.batch throws",
+    );
+
+    bucket.abortedUploads.length = 0;
+    const recovered = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      crashNow + CHAT_UPLOAD_LEASE_MS + 1,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(recovered.sessionsAborted, 1);
+    assert.equal(recovered.sessionsDeleted, 1);
+    assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
+    assert.equal(db.chatUploadSessions.length, 0, "subsequent GC run aborts R2 and deletes session row");
+  }
+
+  // 16. Migration 202612180020_storage_gc_cursors.sql creates table, grants, indexes, and study_batch allowlist (verified in PGlite)
+  {
+    const cursorMigrationSql = readFileSync(
+      new URL("../supabase/migrations/202612180020_storage_gc_cursors.sql", import.meta.url),
+      "utf8",
+    );
+    assert.match(cursorMigrationSql, /create\s+table\s+if\s+not\s+exists\s+study\.storage_gc_cursors/i);
+    assert.match(cursorMigrationSql, /chat_attachments\s*\(\s*object_key\s*\)/i);
+    assert.match(cursorMigrationSql, /chat_vector_shards\s*\(\s*object_key\s*\)/i);
+    assert.match(cursorMigrationSql, /finals_guest_steps\s*\(\s*result_key\s*\)\s+where\s+result_key\s+is\s+not\s+null/i);
+
+    const studyMigrationSql = readFileSync(
+      new URL("../supabase/migrations/202612180002_study.sql", import.meta.url),
+      "utf8",
+    );
+    const pg = new PGlite();
+    try {
+      await pg.exec(`
+        do $$
+        begin
+          if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon; end if;
+          if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
+          if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role; end if;
+        end
+        $$;
+      `);
+      await pg.exec(studyMigrationSql);
+      await pg.exec(cursorMigrationSql);
+
+      const { rows: privRows } = await pg.query<Record<string, boolean>>(`
+        select
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'SELECT') as svc_select,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'INSERT') as svc_insert,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'UPDATE') as svc_update,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'DELETE') as svc_delete,
+          has_table_privilege('anon', 'study.storage_gc_cursors', 'SELECT') as anon_select,
+          has_table_privilege('authenticated', 'study.storage_gc_cursors', 'SELECT') as auth_select
+      `);
+      for (const [col, val] of Object.entries(privRows[0])) {
+        assert.equal(val, col.startsWith("svc_"), `unexpected privilege ${col}=${val}`);
+      }
+
+      const { rows: idxRows } = await pg.query<{ indexname: string; indexdef: string }>(`
+        select indexname, indexdef
+        from pg_indexes
+        where schemaname = 'study'
+          and indexname in (
+            'chat_attachments_object_key',
+            'chat_vector_shards_object_key',
+            'finals_guest_steps_result_key'
+          )
+        order by indexname
+      `);
+      assert.deepEqual(
+        idxRows.map((row) => row.indexname),
+        [
+          "chat_attachments_object_key",
+          "chat_vector_shards_object_key",
+          "finals_guest_steps_result_key",
+        ],
+        "all three R2 GC indexes exist in study schema",
+      );
+      const guestIdx = idxRows.find((r) => r.indexname === "finals_guest_steps_result_key");
+      assert.match(guestIdx?.indexdef ?? "", /WHERE\s*\(result_key IS NOT NULL\)/i, "finals_guest_steps_result_key is a partial index");
+
+      // Verify study_batch can upsert and read storage_gc_cursors
+      const batchWrite = await pg.query<{ out: Array<{ meta: { changes: number }; success: boolean }> }>(
+        "select public.study_batch($1::jsonb) as out",
+        [
+          JSON.stringify([
+            {
+              query:
+                "INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (($1->>0), ($1->>1), ($1->>2)::bigint, NULL, ($1->>3)::bigint) ON CONFLICT (prefix) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned",
+              args: ["guest-chat/", "after:key-250", 1800000000000, 1],
+            },
+          ]),
+        ],
+      );
+      assert.equal(batchWrite.rows[0].out[0].success, true);
+      const batchRead = await pg.query<{ out: Array<{ results: StorageGcCursorRow[] }> }>(
+        "select public.study_batch($1::jsonb) as out",
+        [
+          JSON.stringify([
+            {
+              query:
+                "SELECT prefix, cursor, updated_at, last_completed_at, pages_scanned FROM storage_gc_cursors WHERE prefix IN (($1->>0))",
+              args: ["guest-chat/"],
+            },
+          ]),
+        ],
+      );
+      assert.equal(batchRead.rows[0].out[0].results.length, 1);
+      assert.equal(batchRead.rows[0].out[0].results[0].cursor, "after:key-250");
+      assert.equal(Number(batchRead.rows[0].out[0].results[0].pages_scanned), 1);
+    } finally {
+      await pg.close();
+    }
+  }
+
+  // 17. Persisted cursors resume beyond key 250 for chat, finals, and guest-steps R2 reconciliation
+  {
+    const cursorNow = 1_800_700_000_000;
+    const oldDate = new Date(cursorNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    // 280 active objects + 5 orphans beyond key 250 in tutor-chat/
+    for (let i = 0; i < 280; i += 1) {
+      const key = `tutor-chat/u1/active-${String(i).padStart(4, "0")}`;
+      db.chatAttachments.push({
+        id: `att-c17-${i}`,
+        thread_id: "t-c17",
+        user_id: "u1",
+        object_key: key,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      });
+      bucket.put(key, undefined, oldDate);
+    }
+    const chatOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const key = `tutor-chat/u1/z-orphan-${String(i).padStart(3, "0")}`;
+      chatOrphansBeyond250.push(key);
+      bucket.put(key, undefined, oldDate);
+    }
+
+    // 260 active PDFs + 4 stale PDFs beyond key 250 in finals/
+    const finalsAllowlist = new Set<string>();
+    for (let i = 0; i < 260; i += 1) {
+      const key = `finals/c1/doc-${String(i).padStart(4, "0")}/${"a".repeat(64)}.pdf`;
+      finalsAllowlist.add(key);
+      bucket.put(key);
+    }
+    const finalsOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const key = `finals/z-stale/old-${String(i).padStart(3, "0")}.pdf`;
+      finalsOrphansBeyond250.push(key);
+      bucket.put(key);
+    }
+
+    // 260 active guest steps + 4 expired orphan guest steps beyond key 250 in guest-ai-steps/
+    for (let i = 0; i < 260; i += 1) {
+      const key = `guest-ai-steps/a-active/b/step-${String(i).padStart(4, "0")}.json`;
+      db.finalsGuestSteps.push({
+        session_hash: "a-active",
+        build_id: "b",
+        step_id: `step-${i}`,
+        result_key: key,
+        expires_at: cursorNow + 7 * 86_400_000,
+      });
+      bucket.put(key, { expiresAt: String(cursorNow - 1_000) });
+    }
+    const guestOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const key = `guest-ai-steps/z-orphan/b/step-${String(i).padStart(3, "0")}.json`;
+      guestOrphansBeyond250.push(key);
+      bucket.put(key, { expiresAt: String(cursorNow - 5_000) });
+    }
+
+    const { logger } = makeSilentLogger();
+    // Run 1 with maxR2ListPages: 1 so each prefix scans ONLY page 0 (keys 0..249) and saves a cursor
+    const run1 = await runStorageGc(
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: cursorNow,
+        finalsAllowlist,
+        limits: { maxR2ListPages: 1 },
+        logger,
+      },
+    );
+    assert.equal(run1.errors, 0);
+    assert.ok(run1.subrequests <= SAFE_SUBREQUEST_BUDGET);
+    assert.equal(run1.counts.finalsR2ObjectsDeleted, 0, "run 1 only scanned active keys 0..249 in finals/");
+    assert.equal(run1.counts.guestStepR2OrphansDeleted, 0, "run 1 only scanned active keys 0..249 in guest-ai-steps/");
+    assert.equal(run1.counts.chatAttachmentR2OrphansDeleted, 0, "run 1 only scanned active keys 0..249 in tutor-chat/");
+    assert.ok(db.storageGcCursors.get(FINALS_R2_PREFIX)?.cursor, "finals/ cursor persisted after page 0");
+    assert.ok(db.storageGcCursors.get(GUEST_STEPS_R2_PREFIX)?.cursor, "guest-ai-steps/ cursor persisted after page 0");
+    assert.ok(db.storageGcCursors.get("tutor-chat/")?.cursor, "tutor-chat/ cursor persisted after page 0");
+    assert.equal(db.storageGcCursors.get("tutor-chat/")?.last_completed_at, null);
+
+    // Run 2 resumes from saved cursors, deletes all orphans beyond key 250, resets cursors to NULL, and sets last_completed_at
+    const run2Now = cursorNow + 86_400_000;
+    const run2 = await runStorageGc(
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: run2Now,
+        finalsAllowlist,
+        limits: { maxR2ListPages: 1 },
+        logger,
+      },
+    );
+    assert.equal(run2.errors, 0);
+    assert.ok(run2.subrequests <= SAFE_SUBREQUEST_BUDGET);
+    assert.equal(run2.counts.finalsR2ObjectsDeleted, 4, "run 2 deleted finals/ orphans beyond key 250");
+    assert.equal(run2.counts.guestStepR2OrphansDeleted, 4, "run 2 deleted guest-ai-steps/ orphans beyond key 250");
+    assert.equal(run2.counts.chatAttachmentR2OrphansDeleted, 5, "run 2 deleted tutor-chat/ orphans beyond key 250");
+    for (const key of [...finalsOrphansBeyond250, ...guestOrphansBeyond250, ...chatOrphansBeyond250]) {
+      assert.ok(!bucket.objects.has(key), `orphan beyond key 250 deleted: ${key}`);
+    }
+    for (const prefix of ALL_R2_GC_PREFIXES) {
+      const row = db.storageGcCursors.get(prefix);
+      assert.ok(row, `cursor row exists for ${prefix}`);
+      assert.equal(row.cursor, null, `${prefix} cursor reset to NULL on completion`);
+      assert.equal(row.last_completed_at, run2Now, `${prefix} last_completed_at recorded`);
+    }
+    assert.equal(db.storageGcCursors.get("tutor-chat/")?.pages_scanned, 2);
+  }
+
+  // 18. Unchecked page is NEVER skipped when budget runs out before active-reference query completes
+  {
+    const budgetNow = 1_800_800_000_000;
+    const oldDate = new Date(budgetNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    for (let i = 0; i < 6; i += 1) {
+      bucket.put(`guest-chat/u1/item-${String(i).padStart(2, "0")}`, undefined, oldDate);
+    }
+    const { logger } = makeSilentLogger();
+
+    // Budget of 2: 1 for cursor load, 1 for bucket.list (page 0 of size 3) -> 0 left for active-reference DB batch!
+    const tightBudget = new StorageGcBudget(2);
+    const first = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      budgetNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 3 },
+      tightBudget,
+      logger,
+    );
+    assert.equal(first.deleted, 0, "no deletes when active-reference check could not run");
+    assert.equal(
+      db.storageGcCursors.get("guest-chat/")?.cursor ?? null,
+      null,
+      "cursor must NOT advance past unchecked page 0",
+    );
+    assert.equal(bucket.objects.size, 6, "all 6 objects still present for next run");
+
+    // Next run with adequate budget scans page 0 from key zero and deletes all 6 orphans
+    const second = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      budgetNow + 1_000,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 3 },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(second.deleted, 6, "second run deletes page 0 and page 1 orphans without skipping page 0");
+    assert.equal(bucket.objects.size, 0);
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, null);
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.last_completed_at, budgetNow + 1_000);
+
+    // Same guarantee for reconcileGuestStepsR2
+    const db2 = new FakeStudyDb();
+    const bucket2 = new FakeR2Bucket(db2.events);
+    for (let i = 0; i < 4; i += 1) {
+      bucket2.put(`guest-ai-steps/s/b/step-${i}.json`, { expiresAt: String(budgetNow - 5_000) });
+    }
+    const tightGuest = await reconcileGuestStepsR2(
+      db2,
+      bucket2,
+      budgetNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 2 },
+      new StorageGcBudget(2),
+      logger,
+    );
+    assert.equal(tightGuest.deleted, 0);
+    assert.equal(db2.storageGcCursors.get(GUEST_STEPS_R2_PREFIX)?.cursor ?? null, null, "guest cursor not advanced when active check skipped");
+    const nextGuest = await reconcileGuestStepsR2(
+      db2,
+      bucket2,
+      budgetNow + 1_000,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 2 },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(nextGuest.deleted, 4, "all 4 guest step orphans deleted on next run");
+  }
+
+  // 19. Invalid R2 cursor error resets stored cursor, logs warning, resumes from key zero, and does not abort other prefixes
+  {
+    assert.equal(isInvalidCursorError(new Error("Invalid cursor token")), true);
+    assert.equal(isInvalidCursorError(new Error("Simulated R2 list failure")), false);
+
+    const errNow = 1_800_900_000_000;
+    const oldDate = new Date(errNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    const badCursor = "after:expired-token-123";
+    bucket.invalidCursors.add(badCursor);
+    db.storageGcCursors.set("guest-chat/", {
+      prefix: "guest-chat/",
+      cursor: badCursor,
+      updated_at: errNow - 86_400_000,
+      last_completed_at: null,
+      pages_scanned: 3,
+    });
+    bucket.put("guest-chat/u1/orphan-a", undefined, oldDate);
+    bucket.put("private-chat/u2/orphan-b", undefined, oldDate);
+    bucket.put("tutor-chat/u3/orphan-c", undefined, oldDate);
+
+    const { logger, warnings } = makeSilentLogger();
+    const res = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      errNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(res.errors ?? 0, 0, "recovered invalid cursor does not fail the step");
+    assert.equal(res.deleted, 3, "resumed from key zero on guest-chat/ and processed all other prefixes");
+    assert.ok(
+      warnings.some(
+        (entry) =>
+          entry[0] === "storage_gc_r2_cursor_reset" &&
+          (entry[1] as { prefix?: string })?.prefix === "guest-chat/",
+      ),
+      "structured storage_gc_r2_cursor_reset warning logged",
+    );
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, null, "invalid cursor cleared in Postgres");
+    assert.equal(bucket.objects.size, 0, "all three prefix orphans deleted");
+
+    // Also verify when budget runs out right after invalid cursor error: cursor is still reset to NULL in Postgres
+    const dbTight = new FakeStudyDb();
+    const bucketTight = new FakeR2Bucket(dbTight.events);
+    bucketTight.invalidCursors.add(badCursor);
+    dbTight.storageGcCursors.set(FINALS_R2_PREFIX, {
+      prefix: FINALS_R2_PREFIX,
+      cursor: badCursor,
+      updated_at: errNow - 86_400_000,
+      last_completed_at: null,
+      pages_scanned: 2,
+    });
+    const { logger: logger2, warnings: warnings2 } = makeSilentLogger();
+    // Budget 3: 1 load + 1 list (throws invalid cursor) + 1 reserved write to persist NULL reset
+    await reconcileFinalsR2(
+      bucketTight,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      logger2,
+      {
+        finalsAllowlist: new Set(["finals/c/doc/" + "a".repeat(64) + ".pdf"]),
+        db: dbTight,
+        now: errNow,
+      },
+      new StorageGcBudget(3),
+    );
+    assert.ok(
+      warnings2.some((entry) => entry[0] === "storage_gc_r2_cursor_reset"),
+      "finals/ invalid cursor warning logged",
+    );
+    assert.equal(
+      dbTight.storageGcCursors.get(FINALS_R2_PREFIX)?.cursor,
+      null,
+      "finals/ invalid cursor persisted as NULL even when retry cannot run",
+    );
+  }
+
+  // 20. Dry-run reads existing cursors to inspect upcoming pages without mutating storage_gc_cursors or R2
+  {
+    const dryNow = 1_801_000_000_000;
+    const oldDate = new Date(dryNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    bucket.put("guest-chat/u1/a-page0", undefined, oldDate);
+    bucket.put("guest-chat/u1/b-page1", undefined, oldDate);
+    bucket.put("guest-chat/u1/c-page1", undefined, oldDate);
+    db.storageGcCursors.set("guest-chat/", {
+      prefix: "guest-chat/",
+      cursor: "after:guest-chat/u1/a-page0",
+      updated_at: dryNow - 10_000,
+      last_completed_at: null,
+      pages_scanned: 1,
+    });
+
+    const { logger } = makeSilentLogger();
+    const summary = await runStorageGc(
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+      {
+        cron: DAILY_CRON,
+        dryRun: true,
+        now: dryNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    assert.equal(summary.errors, 0);
+    assert.equal(summary.counts.chatAttachmentR2OrphansDeleted, 2, "dry-run inspects upcoming page from saved cursor (2 keys after a-page0)");
+    assert.equal(db.mutations, 0, "dry-run performs zero DB mutations on storage_gc_cursors");
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, "after:guest-chat/u1/a-page0", "saved cursor untouched in dry-run");
+    assert.equal(db.storageGcCursors.size, 1, "no new cursor rows inserted in dry-run");
+    assert.equal(bucket.objects.size, 3, "no R2 objects deleted in dry-run");
+  }
+
+  // 21. Daily-mode subrequest rebalancing uses >21 subrequests within 45 ceiling & rotates chat prefixes
+  {
+    const rotNow = 1_801_100_000_000;
+    const oldDate = new Date(rotNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+
+    // Prefix rotation across consecutive days when updated_at is equal
+    const emptyCursors = new Map<string, StorageGcCursorRow>();
+    const day0Order = orderedChatPrefixes(emptyCursors, 0);
+    const day1Order = orderedChatPrefixes(emptyCursors, 86_400_000);
+    const day2Order = orderedChatPrefixes(emptyCursors, 2 * 86_400_000);
+    assert.equal(new Set([day0Order[0], day1Order[0], day2Order[0]]).size, 3, "starting chat prefix rotates across 3 consecutive days");
+
+    // Starved prefix (older updated_at) is prioritized first
+    const skewed = new Map<string, StorageGcCursorRow>([
+      ["guest-chat/", { prefix: "guest-chat/", cursor: null, updated_at: rotNow, last_completed_at: rotNow, pages_scanned: 1 }],
+      ["private-chat/", { prefix: "private-chat/", cursor: null, updated_at: rotNow, last_completed_at: rotNow, pages_scanned: 1 }],
+    ]);
+    assert.equal(orderedChatPrefixes(skewed, rotNow)[0], "tutor-chat/", "unscanned/oldest prefix prioritized first");
+
+    // Daily mode rebalances unused hourly budget to chatR2 (>21 subrequests total, <= SAFE_SUBREQUEST_BUDGET)
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    for (const prefix of CHAT_ATTACHMENT_R2_PREFIXES) {
+      for (let i = 0; i < 1500; i += 1) {
+        const key = `${prefix}u1/active-${String(i).padStart(4, "0")}`;
+        db.chatAttachments.push({
+          id: `${prefix}-${i}`,
+          thread_id: "t-rot",
+          user_id: "u1",
+          object_key: key,
+          status: "ready",
+          created_at: oldDate.getTime(),
+        });
+        bucket.put(key, undefined, oldDate);
+      }
+    }
+    const { logger } = makeSilentLogger();
+    const dbBefore = db.requests;
+    const r2Before = bucket.requests;
+    const dailySummary = await runStorageGc(
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: rotNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    const actualReqs = db.requests - dbBefore + (bucket.requests - r2Before);
+    assert.equal(dailySummary.errors, 0);
+    assert.equal(actualReqs, dailySummary.subrequests, "daily subrequests match actual DB+R2 requests");
+    assert.ok(dailySummary.subrequests > 21, `daily mode should use unused hourly budget (>21), used ${dailySummary.subrequests}`);
+    assert.ok(dailySummary.subrequests <= SAFE_SUBREQUEST_BUDGET, `daily mode must stay <= ${SAFE_SUBREQUEST_BUDGET}, used ${dailySummary.subrequests}`);
+    for (const prefix of CHAT_ATTACHMENT_R2_PREFIXES) {
+      const row = db.storageGcCursors.get(prefix);
+      assert.ok(row && row.pages_scanned >= 3, `${prefix} scanned >= 3 pages (>750 keys) in one rebalanced daily run, got ${row?.pages_scanned}`);
+    }
+
+    // Full mode also never exceeds SAFE_SUBREQUEST_BUDGET even with heavy backlog
+    const fullSummary = await runStorageGc(
+      { db, bucket, sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions },
+      {
+        cron: "",
+        dryRun: false,
+        now: rotNow + 86_400_000,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    assert.equal(fullSummary.errors, 0);
+    assert.ok(fullSummary.subrequests <= SAFE_SUBREQUEST_BUDGET, `full mode must stay <= ${SAFE_SUBREQUEST_BUDGET}, used ${fullSummary.subrequests}`);
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

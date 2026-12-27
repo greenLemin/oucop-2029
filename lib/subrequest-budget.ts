@@ -72,10 +72,6 @@ export function subrequestCount() {
   return storage.getStore()?.count ?? 0;
 }
 
-export function subrequestBudgetActive() {
-  return Boolean(storage.getStore());
-}
-
 export function remainingSubrequests(reserve = 0) {
   const budget = storage.getStore();
   if (!budget) return Number.POSITIVE_INFINITY;
