@@ -26,6 +26,8 @@
     "verify:chat-quota-scope": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-chat-quota-scope.ts",
     "verify:ai-admission-sql": "node scripts/verify-ai-admission-sql.mjs",
     "verify:storage-gc": "npx tsx scripts/verify-storage-gc.ts",
+    "verify:r2-lifecycle": "node scripts/verify-r2-lifecycle.mjs",
+    "r2:lifecycle:apply": "node scripts/verify-r2-lifecycle.mjs --apply",
     "verify:waituntil-cleanup": "npx tsx scripts/verify-waituntil-cleanup.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",

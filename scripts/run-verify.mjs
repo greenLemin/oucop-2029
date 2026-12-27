@@ -212,6 +212,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-storage-gc.ts"],
   },
   {
+    name: "verify:r2-lifecycle",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-r2-lifecycle.mjs"],
+  },
+  {
     name: "verify:ai-admission-sql",
     phase: "Phase 1 (offline)",
     bin: "node",
