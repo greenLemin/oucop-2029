@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 "use client";
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
@@ -293,6 +294,7 @@ export function GuestPractice({
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", async () => {
+        if (import.meta.env.SSR) return [];
         const { calculationDrill } = await import("@/lib/finals/calculation-templates");
         return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
       },
@@ -476,12 +478,19 @@ export function GuestPractice({
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
-      reportQuestion: async ({ qid, category }) => {
+      reportQuestion: async ({ qid, category, note }) => {
         const source = await guestQuestionReportSource(course, selectedId, qid);
         if (!source) throw new Error("This saved question is no longer available in this browser.");
+        const trimmedNote = note?.trim();
         return readData<{ id: string; status: string; detail: string | null }>(await fetch(courseApi(course) + "/guest-ai", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "report-question", category, attemptId: selectedId, source }),
+          body: JSON.stringify({
+            action: "report-question",
+            category,
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+            attemptId: selectedId,
+            source,
+          }),
           cache: "no-store",
         }));
       },

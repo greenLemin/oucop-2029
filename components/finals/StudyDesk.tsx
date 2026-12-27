@@ -30,6 +30,14 @@ import {
   type Coverage,
   type StudySignal,
 } from '@/lib/finals/study-plan';
+import {
+  buildExportFilename,
+  downloadTextFile,
+  formatCardsAnkiTsv,
+  formatCardsCsv,
+  formatMistakeNotesCsv,
+  formatMistakeNotesMarkdown,
+} from '@/lib/finals/study-export';
 import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -504,6 +512,7 @@ export default function StudyDesk({
   const [noteCategoryDraft, setNoteCategoryDraft] = useState('');
   const [noteBodyDraft, setNoteBodyDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [exportStatus, setExportStatus] = useState('');
   const [openSections, setOpenSections] = useState<Record<DisclosureSection, boolean> | null>(() =>
     initialSection === 'plan'
       ? { plan: true, cards: false, saved: false, notes: false }
@@ -780,6 +789,59 @@ export default function StudyDesk({
       setPrintId(null);
     }, 50);
   };
+  const exportCardsAnki = () => {
+    if (!cards.length) return;
+    const tsv = formatCardsAnkiTsv(cards);
+    downloadTextFile(
+      buildExportFilename(course, 'cards', 'tsv'),
+      tsv,
+      'text/tab-separated-values;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${cards.length} review ${cards.length === 1 ? 'card' : 'cards'} as Anki TSV.`,
+    );
+  };
+  const exportCardsCsv = () => {
+    if (!cards.length) return;
+    const csv = formatCardsCsv(cards);
+    downloadTextFile(
+      buildExportFilename(course, 'cards', 'csv'),
+      csv,
+      'text/csv;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${cards.length} review ${cards.length === 1 ? 'card' : 'cards'} as CSV.`,
+    );
+  };
+  const exportMistakeNotesMd = () => {
+    if (!filteredMistakeNotes.length) return;
+    const itemsToExport = filteredMistakeNotes.map(entry => entry.item);
+    const md = formatMistakeNotesMarkdown(itemsToExport, {
+      course,
+      filter: effectiveNoteFilter,
+    });
+    downloadTextFile(
+      buildExportFilename(course, 'notes', 'md', effectiveNoteFilter),
+      md,
+      'text/markdown;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as Markdown.`,
+    );
+  };
+  const exportMistakeNotesCsv = () => {
+    if (!filteredMistakeNotes.length) return;
+    const itemsToExport = filteredMistakeNotes.map(entry => entry.item);
+    const csv = formatMistakeNotesCsv(itemsToExport);
+    downloadTextFile(
+      buildExportFilename(course, 'notes', 'csv', effectiveNoteFilter),
+      csv,
+      'text/csv;charset=utf-8',
+    );
+    setExportStatus(
+      `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as CSV.`,
+    );
+  };
   const renderSourceLink = (href: string, rawLabel: string, key?: number) => {
     const parsed = parseCoursePdfHref(href);
     const label = formatCitationLabel(rawLabel, parsed?.page);
@@ -903,6 +965,24 @@ export default function StudyDesk({
           </summary>
           <div className={styles.disclosureBody}>
             <StatusAnnouncer className="sr-only" message={cardAnnouncement} />
+            <div className={styles.exportBar} role="group" aria-label="Export review cards">
+              <button
+                type="button"
+                className={styles.exportBtn}
+                disabled={cards.length === 0}
+                onClick={exportCardsAnki}
+              >
+                Export Anki (.tsv)
+              </button>
+              <button
+                type="button"
+                className={styles.exportBtn}
+                disabled={cards.length === 0}
+                onClick={exportCardsCsv}
+              >
+                Export CSV (.csv)
+              </button>
+            </div>
             <div className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
@@ -1287,6 +1367,24 @@ export default function StudyDesk({
               </p>
             ) : (
               <>
+                <div className={styles.exportBar} role="group" aria-label="Export mistake notes">
+                  <button
+                    type="button"
+                    className={styles.exportBtn}
+                    disabled={filteredMistakeNotes.length === 0}
+                    onClick={exportMistakeNotesMd}
+                  >
+                    Export Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.exportBtn}
+                    disabled={filteredMistakeNotes.length === 0}
+                    onClick={exportMistakeNotesCsv}
+                  >
+                    Export CSV (.csv)
+                  </button>
+                </div>
                 <div
                   className={styles.mistakeFilters}
                   role="group"
@@ -1487,6 +1585,7 @@ export default function StudyDesk({
           </div>
         </details>
       </div>
+      <StatusAnnouncer message={exportStatus} srOnly />
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={deleteTarget ? `Delete ${deleteItemType}?` : 'Delete saved item?'}

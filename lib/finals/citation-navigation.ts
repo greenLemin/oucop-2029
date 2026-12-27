@@ -1,4 +1,11 @@
-import { normalizedQuote } from "./source-quote";
+import {
+  canonicalQuote,
+  COMPACT_HYPHEN_GLOBAL_RE,
+  COMPACT_HYPHEN_RE,
+  foldCanonicalPunctuation,
+  LINE_WRAP_HYPHEN_GLOBAL_RE,
+  LINE_WRAP_HYPHEN_RE,
+} from "./source-quote";
 
 export type CitationTab = "pdf" | "text";
 
@@ -220,14 +227,16 @@ export type HighlightRange = {
 const COMBINING_MARK_RE = /^\p{M}$/u;
 const SEPARATOR_CHAR_RE = /^[\s|]$/u;
 
-export function findHighlightRanges(
-  text: string,
-  query?: string | null,
-): HighlightRange[] {
-  if (!text || !query) return [];
-  const normalizedQuery = normalizedQuote(query).toLowerCase();
-  if (normalizedQuery.length < 2) return [];
+type NormalizedProjection = {
+  normText: string;
+  starts: number[];
+  ends: number[];
+};
 
+function buildNormalizedProjection(
+  text: string,
+  lineWrapReplacement?: "" | "-",
+): NormalizedProjection {
   let normText = "";
   const starts: number[] = [];
   const ends: number[] = [];
@@ -235,8 +244,38 @@ export function findHighlightRanges(
   let pendingSpaceStart = 0;
   let pendingSpaceEnd = 0;
 
+  const lineWrapRe =
+    lineWrapReplacement !== undefined
+      ? new RegExp(LINE_WRAP_HYPHEN_GLOBAL_RE.source, "gu")
+      : null;
+  let nextLineWrapMatch = lineWrapRe ? lineWrapRe.exec(text) : null;
+
   let cursor = 0;
   while (cursor < text.length) {
+    if (lineWrapRe) {
+      while (nextLineWrapMatch && nextLineWrapMatch.index < cursor) {
+        nextLineWrapMatch = lineWrapRe.exec(text);
+      }
+      if (nextLineWrapMatch && cursor === nextLineWrapMatch.index) {
+        const matchStart = nextLineWrapMatch.index;
+        const matchEnd = matchStart + nextLineWrapMatch[0].length;
+        if (lineWrapReplacement === "-") {
+          if (pendingSpace) {
+            normText += " ";
+            starts.push(pendingSpaceStart);
+            ends.push(pendingSpaceEnd);
+            pendingSpace = false;
+          }
+          normText += "-";
+          starts.push(matchStart);
+          ends.push(matchEnd);
+        }
+        cursor = matchEnd;
+        nextLineWrapMatch = lineWrapRe.exec(text);
+        continue;
+      }
+    }
+
     const clusterStart = cursor;
     const firstCp = text.codePointAt(cursor) ?? 0;
     cursor += firstCp > 0xffff ? 2 : 1;
@@ -251,10 +290,9 @@ export function findHighlightRanges(
     }
 
     const clusterEnd = cursor;
-    const normalizedCluster = text
-      .slice(clusterStart, clusterEnd)
-      .normalize("NFKC")
-      .toLowerCase();
+    const normalizedCluster = foldCanonicalPunctuation(
+      text.slice(clusterStart, clusterEnd).normalize("NFKC"),
+    ).toLowerCase();
 
     let unitOffset = 0;
     while (unitOffset < normalizedCluster.length) {
@@ -289,15 +327,60 @@ export function findHighlightRanges(
     }
   }
 
-  if (normText.length < normalizedQuery.length) return [];
+  return { normText, starts, ends };
+}
+
+function projectCompactHyphens(
+  projection: NormalizedProjection,
+  keepHyphen: boolean,
+): NormalizedProjection {
+  const { normText: sourceText, starts: sourceStarts, ends: sourceEnds } = projection;
+  const re = new RegExp(COMPACT_HYPHEN_GLOBAL_RE.source, "gu");
+  let normText = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let lastIndex = 0;
+
+  let match = re.exec(sourceText);
+  while (match !== null) {
+    const prefixEnd = match.index + match[1].length + (keepHyphen ? 1 : 0);
+    if (prefixEnd > lastIndex) {
+      normText += sourceText.slice(lastIndex, prefixEnd);
+      for (let i = lastIndex; i < prefixEnd; i += 1) {
+        starts.push(sourceStarts[i]);
+        ends.push(sourceEnds[i]);
+      }
+    }
+    lastIndex = match.index + match[0].length;
+    match = re.exec(sourceText);
+  }
+
+  if (lastIndex < sourceText.length) {
+    normText += sourceText.slice(lastIndex);
+    for (let i = lastIndex; i < sourceText.length; i += 1) {
+      starts.push(sourceStarts[i]);
+      ends.push(sourceEnds[i]);
+    }
+  }
+
+  return { normText, starts, ends };
+}
+
+function matchProjectionRanges(
+  projection: NormalizedProjection,
+  query: string,
+): HighlightRange[] {
+  if (query.length < 2 || projection.normText.length < query.length) {
+    return [];
+  }
 
   const ranges: HighlightRange[] = [];
   let searchFrom = 0;
-  let matchIndex = normText.indexOf(normalizedQuery, searchFrom);
+  let matchIndex = projection.normText.indexOf(query, searchFrom);
   while (matchIndex !== -1) {
-    const matchEnd = matchIndex + normalizedQuery.length;
-    const rawStart = starts[matchIndex];
-    const rawEnd = ends[matchEnd - 1];
+    const matchEnd = matchIndex + query.length;
+    const rawStart = projection.starts[matchIndex];
+    const rawEnd = projection.ends[matchEnd - 1];
     const previous = ranges[ranges.length - 1];
     if (previous && rawStart < previous.end) {
       previous.end = Math.max(previous.end, rawEnd);
@@ -305,8 +388,56 @@ export function findHighlightRanges(
       ranges.push({ start: rawStart, end: rawEnd });
     }
     searchFrom = matchEnd;
-    matchIndex = normText.indexOf(normalizedQuery, searchFrom);
+    matchIndex = projection.normText.indexOf(query, searchFrom);
   }
 
   return ranges;
+}
+
+export function findHighlightRanges(
+  text: string,
+  query?: string | null,
+): HighlightRange[] {
+  if (!text || !query) return [];
+  const normalizedQuery = canonicalQuote(query).toLowerCase();
+  if (normalizedQuery.length < 2) return [];
+
+  const baseProjection = buildNormalizedProjection(text);
+  const directRanges = matchProjectionRanges(baseProjection, normalizedQuery);
+  if (directRanges.length > 0) return directRanges;
+
+  if (LINE_WRAP_HYPHEN_RE.test(text)) {
+    const joinedRanges = matchProjectionRanges(
+      buildNormalizedProjection(text, ""),
+      normalizedQuery,
+    );
+    if (joinedRanges.length > 0) return joinedRanges;
+
+    const hyphenatedRanges = matchProjectionRanges(
+      buildNormalizedProjection(text, "-"),
+      normalizedQuery,
+    );
+    if (hyphenatedRanges.length > 0) return hyphenatedRanges;
+  }
+
+  if (
+    COMPACT_HYPHEN_RE.test(baseProjection.normText) ||
+    COMPACT_HYPHEN_RE.test(normalizedQuery)
+  ) {
+    const compactDropQuery = normalizedQuery.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1");
+    const compactDropRanges = matchProjectionRanges(
+      projectCompactHyphens(baseProjection, false),
+      compactDropQuery,
+    );
+    if (compactDropRanges.length > 0) return compactDropRanges;
+
+    const compactHyphenQuery = normalizedQuery.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1-");
+    const compactHyphenRanges = matchProjectionRanges(
+      projectCompactHyphens(baseProjection, true),
+      compactHyphenQuery,
+    );
+    if (compactHyphenRanges.length > 0) return compactHyphenRanges;
+  }
+
+  return [];
 }
