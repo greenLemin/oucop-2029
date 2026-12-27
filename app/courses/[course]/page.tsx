@@ -120,6 +120,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
+              {user && <GuestMerge />}
               {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>

@@ -23,7 +23,12 @@ import {
 } from "./chat-errors";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
-import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
+import {
+  hasGuestTutorSyncHost,
+  noteGuestTutorActivity,
+  subscribeGuestTutorSync,
+  syncGuestTutor,
+} from "./tutorSync";
 import {
   classifyStudySyncStatus,
   resolveFollowUpAction,
@@ -234,6 +239,8 @@ export function ChatDesk({
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
+  const threadsAwaitingTutorSyncRef = useRef(0);
+  const skillsAwaitingTutorSyncRef = useRef(0);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingThreadId, setLoadingThreadId] = useState<string | null>(null);
@@ -647,7 +654,22 @@ export function ChatDesk({
       !sessionExpired &&
       (path.startsWith("/threads?") || path === "/skills")
     ) {
-      await syncGuestTutor().catch((e) => reportCaughtError(e));
+      const isThreads = path.startsWith("/threads?");
+      const isSkills = path === "/skills";
+      if (isThreads) threadsAwaitingTutorSyncRef.current += 1;
+      if (isSkills) skillsAwaitingTutorSyncRef.current += 1;
+      try {
+        await syncGuestTutor();
+      } catch (e) {
+        if (!hasGuestTutorSyncHost()) reportCaughtError(e);
+      } finally {
+        if (isThreads) {
+          threadsAwaitingTutorSyncRef.current = Math.max(0, threadsAwaitingTutorSyncRef.current - 1);
+        }
+        if (isSkills) {
+          skillsAwaitingTutorSyncRef.current = Math.max(0, skillsAwaitingTutorSyncRef.current - 1);
+        }
+      }
     }
     const r = await fetch(apiBase + path, {
       ...options,
@@ -1014,6 +1036,27 @@ export function ChatDesk({
     (caught: unknown, retry: Omit<RetryAction, "id">) =>
       reportCaughtError(caught, retry),
   );
+  const refreshAfterTutorImport = useEffectEvent(() => {
+    if (!tutor?.signedIn || sessionExpired || !mountedRef.current) return;
+    if (threadsAwaitingTutorSyncRef.current === 0) {
+      void refresh();
+    }
+    if (skillsAwaitingTutorSyncRef.current === 0) {
+      void api<SkillsResponse>("/skills")
+        .then((d) => {
+          if (mountedRef.current) setSkills(d.skills);
+        })
+        .catch(() => {});
+    }
+  });
+  useEffect(() => {
+    if (!tutor?.signedIn) return;
+    return subscribeGuestTutorSync((result) => {
+      if (result.status === "imported") {
+        refreshAfterTutorImport();
+      }
+    });
+  }, [tutor?.signedIn]);
   useEffect(() => {
     let active = true;
     void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
