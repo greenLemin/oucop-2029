@@ -316,6 +316,7 @@
 
 .disclosureBody button {
   cursor: pointer;
+  min-width: var(--target-min, 2.75rem);
   min-height: var(--target-min, 2.75rem);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
@@ -323,6 +324,12 @@
   background: var(--surface);
   color: inherit;
   font: inherit;
+}
+
+.cardEditor {
+  display: grid;
+  gap: .6rem;
+  margin-top: .6rem;
 }
 
 .disclosureBody a {

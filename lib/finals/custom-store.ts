@@ -1,8 +1,15 @@
 import { encodeLeaseToken } from "./build-progress";
+import {
+  applyUserPause,
+  assertShortenableDraft,
+  buildSummaryCoreFromStored,
+  isRetryBlocked,
+  resetPausedBuildState,
+} from "./custom-exam-shared";
 import { db, FinalsError } from "./db";
-import { providerAttemptLimit } from "./custom-types";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
 import type { Evidence } from "./evidence";
+import { copyExam } from "./exam-copy";
 import type { Question } from "./types";
 
 export type SavedScope = { user: string; course: string };
@@ -61,6 +68,15 @@ export type BuildState = {
   issue: string | null;
   pause?: BuildPause;
 };
+export type StoredSummary = {
+  hasPending: boolean;
+  settings: CustomSettings;
+  issue: string | null;
+  pause?: BuildPause;
+  readyCount: number;
+  calculationsReady: number;
+  providerFailure?: BuildState["providerFailure"];
+};
 export type SavedRow = {
   id: string;
   title: string;
@@ -68,11 +84,25 @@ export type SavedRow = {
   revision: number;
   updated_at: number;
   state: string;
+  summary_json?: string | null;
   lease: string | null;
   lease_until: number;
   open_attempt_id?: string | null;
   latest_submitted_attempt_id?: string | null;
   has_attempts?: number;
+};
+type SavedSummaryRow = {
+  id: string;
+  title: string;
+  status: CustomStatus;
+  revision: number;
+  updated_at: number;
+  open_attempt_id?: string | null;
+  latest_submitted_attempt_id?: string | null;
+  has_attempts?: number;
+};
+type SavedListRow = SavedSummaryRow & {
+  summary_json: string | null;
 };
 
 const activeAttempt = `(SELECT a.id FROM finals_attempts a
@@ -119,29 +149,79 @@ export function buildState(row: SavedRow): BuildState {
   return parsed;
 }
 
-export function customSummary(row: SavedRow): CustomSummary {
-  const state = buildState(row);
+export function buildStoredSummary(state: BuildState): StoredSummary {
   const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
-  const failed = state.providerFailure;
   return {
-    stage: row.status==="ready"?"ready":state.pending?"verifying":"drafting",
-    id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
-    settings: state.settings, issue: state.issue, pause: state.pause, revision: row.revision, readyCount: state.questions.length,
-    calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
-    ...(failed ? { providerProgress: {
-      kind: failed.kind, stage: failed.stage ?? "builder", attempts: failed.attempts, limit: providerAttemptLimit,
-      lastKind: failed.lastKind,
-      ...(failed.serviceCode === "output_limit" ? { serviceCode: "output_limit" } : {}),
-    } } : {}),
+    hasPending: Boolean(state.pending),
+    settings: state.settings,
+    issue: state.issue ?? null,
+    ...(state.pause ? { pause: state.pause } : {}),
+    readyCount: state.questions.length,
+    calculationsReady,
+    ...(state.providerFailure ? { providerFailure: state.providerFailure } : {}),
+  };
+}
+
+export function serializeSummary(state: BuildState): string {
+  return JSON.stringify(buildStoredSummary(state));
+}
+
+function parseStoredSummary(raw: string | null | undefined): StoredSummary | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredSummary> | null;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      typeof parsed.hasPending !== "boolean" ||
+      !parsed.settings ||
+      typeof parsed.settings !== "object" ||
+      Array.isArray(parsed.settings) ||
+      typeof parsed.readyCount !== "number" ||
+      typeof parsed.calculationsReady !== "number" ||
+      (parsed.issue !== null && typeof parsed.issue !== "string")
+    ) {
+      return null;
+    }
+    return {
+      hasPending: parsed.hasPending,
+      settings: parsed.settings,
+      issue: parsed.issue,
+      ...(parsed.pause ? { pause: parsed.pause } : {}),
+      readyCount: parsed.readyCount,
+      calculationsReady: parsed.calculationsReady,
+      ...(parsed.providerFailure ? { providerFailure: parsed.providerFailure } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function summaryFromStored(row: SavedSummaryRow, summary: StoredSummary): CustomSummary {
+  return {
+    ...buildSummaryCoreFromStored(row.title, summary, row.status === "ready"),
+    id: row.id,
+    status: row.status,
+    updatedAt: row.updated_at,
+    revision: row.revision,
     openAttemptId: row.open_attempt_id ?? null,
     latestSubmittedAttemptId: row.latest_submitted_attempt_id ?? null,
     hasAttempts: Boolean(row.has_attempts),
   };
 }
 
+export function customSummary(row: SavedRow): CustomSummary {
+  return summaryFromStored(row, buildStoredSummary(buildState(row)));
+}
+
+function findSavedStatement(scope: SavedScope, id: string, now = Date.now()) {
+  return db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(now, id, scope.user, scope.course);
+}
+
 export async function findSaved(scope: SavedScope, id: string) {
-  const row = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
-    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(Date.now(), id, scope.user, scope.course).first<SavedRow>();
+  const row = await findSavedStatement(scope, id).first<SavedRow>();
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
   return row;
 }
@@ -161,17 +241,48 @@ export async function deleteSaved(scope: SavedScope, id: string, revision: numbe
 }
 
 export async function listSaved(scope: SavedScope, offset = 0) {
-  const result = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
+  const result = await db().prepare(`SELECT e.id,e.title,e.status,e.revision,e.updated_at,e.summary_json, ${activeAttempt} FROM finals_custom_exams e
     WHERE e.user_id=? AND e.course=? AND e.status<>'deleted' ORDER BY e.updated_at DESC,e.id DESC LIMIT 31 OFFSET ?`)
-    .bind(Date.now(), scope.user, scope.course, offset).all<SavedRow>();
-  return { exams: result.results.slice(0, 30).map(customSummary), more: result.results.length > 30 };
+    .bind(Date.now(), scope.user, scope.course, offset).all<SavedListRow>();
+  const page = result.results.slice(0, 30);
+  const parsed = page.map((row) => parseStoredSummary(row.summary_json));
+  const missingIds = page.filter((_, index) => parsed[index] === null).map((row) => row.id);
+  const fallbackStates = new Map<string, string>();
+  if (missingIds.length) {
+    const fallback = await db().prepare(`SELECT id,state FROM finals_custom_exams WHERE user_id=? AND course=? AND status<>'deleted'
+      AND id IN (${missingIds.map(() => "?").join(",")})`)
+      .bind(scope.user, scope.course, ...missingIds).all<{ id: string; state: string }>();
+    for (const row of fallback.results) fallbackStates.set(row.id, row.state);
+  }
+  const exams: CustomSummary[] = [];
+  for (let index = 0; index < page.length; index++) {
+    const row = page[index];
+    const summary = parsed[index];
+    if (summary) {
+      exams.push(summaryFromStored(row, summary));
+      continue;
+    }
+    const state = fallbackStates.get(row.id);
+    if (state !== undefined) {
+      exams.push(customSummary({ ...row, state, lease: null, lease_until: 0 }));
+    }
+  }
+  return { exams, more: result.results.length > 30 };
 }
 
 export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState) {
-  await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state)
-    VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-    .bind(id, scope.user, scope.course, title, state.questions.length===state.settings.total ? "ready" : state.issue ? "paused" : "building", Date.now(), JSON.stringify(state)).run();
-  return findSaved(scope, id);
+  const now = Date.now();
+  const status: CustomStatus = state.questions.length === state.settings.total ? "ready" : state.issue ? "paused" : "building";
+  const [inserted, existing] = await db().batch([
+    db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *`)
+      .bind(id, scope.user, scope.course, title, status, now, JSON.stringify(state), serializeSummary(state)),
+    findSavedStatement(scope, id, now),
+  ]);
+  const row = (existing.results[0] as unknown as SavedRow | undefined)
+    ?? (inserted.results[0] as unknown as SavedRow | undefined);
+  if (!row) throw new FinalsError("This saved exam could not be found.", 404);
+  return row;
 }
 
 export async function setSavedStatus(
@@ -185,35 +296,24 @@ export async function setSavedStatus(
       expectedRevision = row.revision;
       continue;
     }
-    const state = buildState(row);
+    let state = buildState(row);
     if (status === "paused") {
-      state.pause = { kind: "user" };
-      state.issue = null;
+      state = applyUserPause(state);
     } else {
       if (automatic && (!state.pause || !["provider-throttled", "provider-output", "provider-access", "provider-timeout"].includes(state.pause.kind))) return row;
       if (automatic && (state.pause?.kind === "user" || state.pause?.kind === "focus-changed")) return row;
-      const now = Date.now();
-      if (state.pause && "retryAt" in state.pause && state.pause.kind !== "daily-limit" && state.pause.retryAt && state.pause.retryAt > now) return row;
-      if (!state.pause || state.pause.kind === "evidence") state.stalls = 0;
-      if (state.pause?.kind === "evidence") {
-        delete state.objectiveFailures;
-        delete state.objectiveCooldowns;
-        delete state.unavailableProposalObjectives;
-        delete state.failedProposalObjective;
-      }
-      if (state.pause?.kind === "provider-output" || state.pause?.kind === "provider-access" || state.pause?.kind === "provider-timeout") {
-        if (state.providerFailure) state.providerFailure.attempts = 0;
-      }
-      state.issue = null;
-      delete state.pause;
+      if (isRetryBlocked(state.pause)) return row;
+      state = resetPausedBuildState(state);
     }
+    const serializedState = JSON.stringify(state);
+    const serializedSummary = serializeSummary(state);
     const result = status === "paused"
-      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,updated_at=?,revision=revision+1
+      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,summary_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused') AND revision=?`)
-        .bind(JSON.stringify(state), Date.now(), id, scope.user, scope.course, row.revision).run()
-      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,updated_at=?,revision=revision+1
+        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run()
+      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,summary_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status='paused' AND revision=?`)
-        .bind(JSON.stringify(state), Date.now(), id, scope.user, scope.course, row.revision).run();
+        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run();
     if (Number(result.meta.changes ?? 0) === 1) return findSaved(scope, id);
     expectedRevision = undefined;
   }
@@ -221,10 +321,13 @@ export async function setSavedStatus(
 }
 
 export async function renameSaved(scope: SavedScope, id: string, title: string) {
-  await findSaved(scope, id);
-  await db().prepare("UPDATE finals_custom_exams SET title=?,updated_at=? WHERE id=? AND user_id=? AND course=?")
-    .bind(title, Date.now(), id, scope.user, scope.course).run();
-  return findSaved(scope, id);
+  const now = Date.now();
+  const row = await db().prepare(`UPDATE finals_custom_exams e SET title=?,updated_at=?
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'
+    RETURNING e.*, ${activeAttempt}`)
+    .bind(title, now, id, scope.user, scope.course, now).first<SavedRow>();
+  if (!row) throw new FinalsError("This saved exam could not be found.", 404);
+  return row;
 }
 
 export async function claimSaved(scope: SavedScope, id: string, token: string, revision?: number, clientTabId?: string) {
@@ -239,16 +342,44 @@ export async function claimSaved(scope: SavedScope, id: string, token: string, r
 export async function finishSaved(scope: SavedScope, row: SavedRow, token: string, state: BuildState, status: CustomStatus) {
   const json = JSON.stringify(state);
   if (new TextEncoder().encode(json).byteLength > 900_000) throw new FinalsError("This build is too large to save.", 422);
-  const result = await db().prepare(`UPDATE finals_custom_exams SET state=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
-    WHERE id=? AND user_id=? AND course=? AND revision=? AND lease=? AND status='building'`)
-    .bind(json, status, Date.now(), row.id, scope.user, scope.course, row.revision, token).run();
-  const saved = await findSaved(scope, row.id);
-  return { row: saved, committed: Number(result.meta.changes ?? 0) === 1 };
+  const now = Date.now();
+  const [updated, current] = await db().batch([
+    db().prepare(`UPDATE finals_custom_exams e SET state=?,summary_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+      WHERE e.id=? AND e.user_id=? AND e.course=? AND e.revision=? AND e.lease=? AND e.status='building'
+      RETURNING e.*, ${activeAttempt}`)
+      .bind(json, serializeSummary(state), status, now, row.id, scope.user, scope.course, row.revision, token, now),
+    findSavedStatement(scope, row.id, now),
+  ]);
+  const committedRow = updated.results[0] as unknown as SavedRow | undefined;
+  const saved = committedRow ?? (current.results[0] as unknown as SavedRow | undefined);
+  if (!saved) throw new FinalsError("This saved exam could not be found.", 404);
+  return { row: saved, committed: Boolean(committedRow) };
 }
 
 export async function releaseSaved(scope: SavedScope, id: string, token: string) {
   await db().prepare("UPDATE finals_custom_exams SET lease=NULL,lease_until=0 WHERE id=? AND user_id=? AND course=? AND lease=?")
     .bind(id, scope.user, scope.course, token).run();
+}
+
+export async function finalizeSavedPartial(scope: SavedScope, id: string, revision: number) {
+  const row = await findSaved(scope, id);
+  if (row.revision !== revision)
+    throw new FinalsError("This exam changed. Refresh and try again.", 409);
+  const original = buildState(row);
+  assertShortenableDraft(original, row.status);
+  const state = copyExam(original.settings, original.questions);
+  const json = JSON.stringify(state);
+  if (new TextEncoder().encode(json).byteLength > 900_000)
+    throw new FinalsError("This build is too large to save.", 422);
+  const now = Date.now();
+  const result = await db().prepare(`UPDATE finals_custom_exams
+    SET state=?,summary_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
+      AND revision=? AND (lease IS NULL OR lease_until<=?)`)
+    .bind(json, serializeSummary(state), now, id, scope.user, scope.course, revision, now).run();
+  if (Number(result.meta.changes ?? 0) !== 1)
+    throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
+  return findSaved(scope, id);
 }
 
 export async function readySet(scope: SavedScope, id: string) {

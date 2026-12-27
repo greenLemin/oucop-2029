@@ -12,7 +12,7 @@ import { choices } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 const version = z.string().regex(/^V[1-9][0-9]?$/);
 const topic = z.string().trim().min(1).max(115);
 const qid = z.string().min(1).max(100);
@@ -145,7 +145,7 @@ export async function POST(request: Request, context: Context) {
       case "save": return json(await saveAttempt(scope, action));
       case "submit": return json(await submitAttempt(scope, action.id, action.revision));
       case "review-flag": return json(await setPersistentReviewFlag(scope, action));
-      case "report-question": return json(await reportQuestion(scope, action));
+      case "report-question": return json(await reportQuestion(scope, action, request.signal));
       case "deleteChat": {
         await dropChat(scope, action.chatId);
         return json({ ok: true });

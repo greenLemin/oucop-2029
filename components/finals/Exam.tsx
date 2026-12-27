@@ -52,6 +52,10 @@ import {
   parseShortcutPreference,
   resolveExamShortcut,
 } from "@/lib/finals/exam-shortcuts";
+import {
+  computeFocusClearanceDelta,
+  resolveFocusClearanceElement,
+} from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
@@ -225,6 +229,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
   const examFocusActive = Boolean(attempt && submittedAt === null);
+  const attemptId = attempt?.id;
+  const activeQuestionId = attempt?.questions[index]?.id;
+  const metaSlot = examFocus.metaSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null);
+  const statusSlot = examFocus.statusSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null);
+  const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
+  const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
   const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
@@ -303,17 +313,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!examFocusActive) {
+    if (!examFocusActive || !attemptId || !activeQuestionId) {
       root.style.removeProperty("--sticky-header-offset");
       root.style.removeProperty("--sticky-footer-offset");
       return;
     }
 
+    const resolveStickyElements = () => {
+      const header = document.querySelector<HTMLElement>(".site-header");
+      const status = hasUnifiedHeader
+        ? null
+        : (statusBar.current ?? document.querySelector<HTMLElement>(".exam-status-bar"));
+      const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
+      return { header, status, controls };
+    };
+
     const syncStickyOffset = () => {
-      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
-      const statusHeight = statusBar.current?.getBoundingClientRect().height
-        ?? document.querySelector(".exam-status-bar")?.getBoundingClientRect().height
-        ?? 0;
+      const { header, status, controls } = resolveStickyElements();
+      const headerHeight = header?.getBoundingClientRect().height ?? 0;
+      const statusHeight = status?.getBoundingClientRect().height ?? 0;
       const totalHeight = Math.ceil(headerHeight + statusHeight);
       if (totalHeight > 0) {
         root.style.setProperty("--sticky-header-offset", `calc(${totalHeight}px + 1rem)`);
@@ -321,7 +339,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         root.style.removeProperty("--sticky-header-offset");
       }
 
-      const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
       const isStickyFooter = controls ? window.getComputedStyle(controls).position === "sticky" : false;
       const footerHeight = isStickyFooter && controls ? Math.ceil(controls.getBoundingClientRect().height) : 0;
       if (footerHeight > 0) {
@@ -331,25 +348,73 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       }
     };
 
+    const handleFocusIn = (event: FocusEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      if (!(event.target instanceof Element)) return;
+      try {
+        if (!event.target.matches(":focus-visible")) return;
+      } catch {
+        // Ignore engines without :focus-visible selector support.
+      }
+      const focusEl = resolveFocusClearanceElement(event.target);
+      if (!focusEl) return;
+
+      const { header, status, controls } = resolveStickyElements();
+      const viewportHeight = window.innerHeight;
+      let topObstructionBottom = 0;
+
+      for (const band of [header, status]) {
+        if (!band) continue;
+        const position = window.getComputedStyle(band).position;
+        if (position !== "sticky" && position !== "fixed") continue;
+        const rect = band.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > 0) {
+          topObstructionBottom = Math.max(topObstructionBottom, rect.bottom);
+        }
+      }
+
+      let bottomObstructionTop = viewportHeight;
+      if (controls) {
+        const position = window.getComputedStyle(controls).position;
+        if (position === "sticky" || position === "fixed") {
+          const rect = controls.getBoundingClientRect();
+          if (rect.height > 0 && rect.top < viewportHeight && rect.bottom > 0) {
+            bottomObstructionTop = Math.min(bottomObstructionTop, rect.top);
+          }
+        }
+      }
+
+      const delta = computeFocusClearanceDelta({
+        targetRect: focusEl.getBoundingClientRect(),
+        viewportHeight,
+        topObstructionBottom,
+        bottomObstructionTop,
+      });
+      if (delta !== 0) {
+        window.scrollBy({ top: delta, behavior: "instant" });
+      }
+    };
+
     syncStickyOffset();
 
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncStickyOffset) : undefined;
-    const header = document.querySelector(".site-header");
-    const controls = questionControls.current ?? document.querySelector<HTMLElement>(".question-controls");
+    const { header, status, controls } = resolveStickyElements();
     if (observer) {
       if (header) observer.observe(header);
-      if (statusBar.current) observer.observe(statusBar.current);
+      if (status) observer.observe(status);
       if (controls) observer.observe(controls);
     }
     window.addEventListener("resize", syncStickyOffset);
+    document.addEventListener("focusin", handleFocusIn);
 
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", syncStickyOffset);
+      document.removeEventListener("focusin", handleFocusIn);
       root.style.removeProperty("--sticky-header-offset");
       root.style.removeProperty("--sticky-footer-offset");
     };
-  }, [examFocusActive]);
+  }, [examFocusActive, attemptId, activeQuestionId, hasUnifiedHeader]);
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
@@ -913,11 +978,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
 
-  const metaSlot = examFocus.metaSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null);
-  const statusSlot = examFocus.statusSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null);
-  const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
-  const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
-
   const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
   const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
   const isLastInShown = shown.length > 0 && activeIndex === shown.length - 1;
@@ -1392,7 +1452,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <summary>Performance by objective</summary>
         <div className="button-row">
           <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
-          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
+          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
         </div>
         <div className="topic-group-list">
           {topics.map((topic) => {

@@ -6,12 +6,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
-import { calculationDrill } from "@/lib/finals/calculation-templates";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
+import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
+import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -99,9 +100,13 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  useEffect(() => {
+    markLocalGuestDataPresent();
+  }, []);
+
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
-  const { section: reviewSection, filter, navigate } = useReviewNavigation();
+  const { section: reviewSection, filter, deskIntent, navigate } = useReviewNavigation();
   const [section, setSection] = useState<Section>(() =>
     initialSection === "review" ? "review" : resolvePracticeTool(initialSection, capabilities),
   );
@@ -155,6 +160,20 @@ export function GuestPractice({
       (reviewSectionParam ? "&section=" + reviewSectionParam + (reviewSectionParam === "history" ? "&result=all" : "") : "");
     location.assign(url);
   }, [course]);
+
+  const resumeGuestAttempt = useCallback((attemptId: string) => {
+    openAttempt(attemptId);
+  }, [openAttempt]);
+
+  const viewGuestResult = useCallback((attemptId: string) => {
+    openAttempt(attemptId, undefined, "history");
+  }, [openAttempt]);
+
+  const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
+    setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+    setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
+    setContexts((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+  }, []);
 
   const chooseSection = useCallback((next: Section) => {
     const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
@@ -263,7 +282,10 @@ export function GuestPractice({
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
-      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+      "calculation", async () => {
+        const { calculationDrill } = await import("@/lib/finals/calculation-templates");
+        return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
+      },
       { kind: "calculation-drill" });
   };
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
@@ -306,7 +328,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -524,8 +546,19 @@ export function GuestPractice({
       </section>}
 
     {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams documents={documents} coverage={objectiveCoverage} course={course} objectives={objectives} customOnly={customOnly} onLaunch={launchAIExam}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
+      <GuestAIExams
+        documents={documents}
+        coverage={objectiveCoverage}
+        course={course}
+        objectives={objectives}
+        customOnly={customOnly}
+        attempts={history}
+        onLaunch={launchAIExam}
+        onResumeAttempt={resumeGuestAttempt}
+        onViewResult={viewGuestResult}
+        onRenamed={handleGuestAIRenamed}
+        onPremade={hasPremade ? () => chooseSection("premade") : undefined}
+      />
     </div>}
 
     {section === "drills" && hasDrills && (
@@ -544,7 +577,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
@@ -603,7 +636,7 @@ export function GuestPractice({
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
         <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} initialSection={deskIntent} />
       </>)}
       <div>
         {reviewSection === "objectives" && (
@@ -631,6 +664,7 @@ export function GuestPractice({
               busy={busy}
               customOnly={customOnly}
               showStudyPlan
+              onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
               headingId="guest-objectives-title"
               onPractice={startQuickDrill}
             />
