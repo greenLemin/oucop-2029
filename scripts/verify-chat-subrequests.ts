@@ -3161,6 +3161,7 @@ try {
               index: 0,
               answer: 0,
               unambiguous: true,
+              rationaleAligned: true,
               source: "S1",
               quote: "unique evidence marker teaching notes with enough detail",
             },
