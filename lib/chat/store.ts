@@ -157,16 +157,17 @@ export async function createThread(
   const now = Date.now();
   const policy = quotaPolicyForTier(tier);
   if (policy) {
-    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
     const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
+    const guestTtlClause = policy.tier === "guest" ? " AND updated_at >= ?" : "";
+    const guestTtlArgs = policy.tier === "guest" ? [now - GUEST_CHAT_TTL_MS] : [];
     const results = await db().batch([
       guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
            SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql})<?
-             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
+           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql}${guestTtlClause})<?
+             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?${guestTtlClause})<?`,
         )
         .bind(
           id,
@@ -175,8 +176,10 @@ export async function createThread(
           now,
           now,
           ownerMatch.value,
+          ...guestTtlArgs,
           policy.maxThreads,
           policy.globalOwnerLike,
+          ...guestTtlArgs,
           policy.maxGlobalThreads,
         ),
     ]);
