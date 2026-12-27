@@ -400,13 +400,18 @@ try {
   assert.match(partialSource.issue, /Generated 2 of 5 questions/);
   const acceptedPartial = await builder("fixture-source-partial", {
     action: "shorten", id: partialSource.id, revision: partialSource.revision,
-  }, 201, customCourses[0]);
+  }, 200, customCourses[0]);
+  assert.equal(acceptedPartial.id, partialSource.id, "Keeping a partial exam must finalize the draft in place");
   assert.equal(acceptedPartial.status, "ready");
   assert.equal(acceptedPartial.readyCount, 2);
   assert.equal(acceptedPartial.settings.total, 2);
+  assert.equal(acceptedPartial.issue, null);
+  assert.equal(acceptedPartial.pause, undefined);
+  assert.equal(acceptedPartial.revision, partialSource.revision + 1);
   const originalPartial = (await savedState(partialSource));
   assert.equal(originalPartial.questions.length, 2);
-  assert.equal(originalPartial.pause.kind, "evidence", "Keeping a partial copy must preserve the retryable source draft");
+  assert.equal(originalPartial.pause, undefined, "Finalizing in place must clear pause state on the draft");
+  assert.equal(originalPartial.issue, null, "Finalizing in place must clear issue on the draft");
   emptyAfterProposalCount = Number.POSITIVE_INFINITY;
   proposalCallsByObjective.clear();
   const all = { kind: "all" };

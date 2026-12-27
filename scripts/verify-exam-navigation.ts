@@ -20,6 +20,7 @@ import {
   STICKY_CHROME_SKIP_SELECTOR,
   computeFocusClearanceDelta,
 } from "../lib/finals/exam-focus-clearance";
+import { countStudyDeskBadge, type StudyItem } from "../lib/finals/study-items";
 
 // 1. Post-submit lifecycle: exit exam focus, switch title/tab to Review, and
 //    rewrite the URL to view=review while preserving review query context.
@@ -189,4 +190,57 @@ assert.match(examSource, /\[examFocusActive, attemptId, activeQuestionId, hasUni
 const examCss = source("../components/finals/Exam.module.css");
 assert.match(examCss, /\.review-actions summary[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\)/);
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, and CourseWorkspace checks passed.");
+// 9. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
+//    while excluding default plan records, notes, suspended/future cards, and deleted items.
+const now = 1_700_000_000_000;
+const planOnly: StudyItem[] = [
+  { id: "study-plan", kind: "plan", title: "Study plan", body: "", minutes: 20, updatedAt: now },
+];
+assert.equal(countStudyDeskBadge(planOnly, now), 0, "default plan record does not increment Study desk badge");
+
+const mixedDeskItems: StudyItem[] = [
+  ...planOnly,
+  { id: "card-due", kind: "card", title: "Due card", body: "Back", dueAt: now - 1000, updatedAt: now },
+  { id: "card-no-due", kind: "card", title: "Immediate card", body: "Back", updatedAt: now },
+  { id: "card-future", kind: "card", title: "Future card", body: "Back", dueAt: now + 60_000, updatedAt: now },
+  { id: "card-suspended", kind: "card", title: "Suspended card", body: "Back", dueAt: now - 1000, suspended: true, updatedAt: now },
+  { id: "guide-1", kind: "guide", title: "Saved guide", body: "Notes", updatedAt: now },
+  { id: "quiz-1", kind: "quiz", title: "Saved quiz", body: "Questions", updatedAt: now },
+  { id: "note-1", kind: "note", title: "Note", body: "Text", updatedAt: now },
+  { id: "guide-deleted", kind: "guide", title: "Deleted guide", body: "Gone", deleted: true, updatedAt: now },
+];
+assert.equal(
+  countStudyDeskBadge(mixedDeskItems, now),
+  4,
+  "badge counts due non-suspended cards (2) plus saved guide (1) and quiz (1)",
+);
+assert.equal(
+  countStudyDeskBadge([{ id: "guide-only", kind: "guide", title: "Guide", body: "Body", updatedAt: now }], now),
+  1,
+  "saving a guide with 0 due flashcards produces badge count 1",
+);
+
+// 10. Verify aligned review handoffs, desk badge wiring, and labels across components.
+const chatDeskSource = source("../components/chat/ChatDesk.tsx");
+assert.match(chatDeskSource, /review:\s*courseHref \+ "\?view=review&section=desk"/);
+
+const studyOptionsSource = source("../components/chat/StudyOptions.tsx");
+assert.match(studyOptionsSource, /<a href=\{library\.review\}>Saved in Study desk<\/a>/);
+
+const reviewNavSource = source("../components/finals/ReviewNavigation.tsx");
+assert.match(reviewNavSource, /setSection\(s === "desk" \|\| s === "history" \|\| s === "objectives" \? s : "queue"\)/);
+
+const reviewSource = source("../components/finals/Review.tsx");
+assert.match(reviewSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
+assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
+
+const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
+assert.match(guestPracticeSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
+assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
+
+assert.match(examSource, /href=\{tutor \+ "&focus=plan"\}[^>]*>Ask Tutor for study plan<\/a>/);
+
+const chatSidebarSource = source("../components/chat/ChatSidebar.tsx");
+assert.match(chatSidebarSource, /\{backHref \? "Back to course" : "Courses"\}/);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, CourseWorkspace, and review handoff checks passed.");

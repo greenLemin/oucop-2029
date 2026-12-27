@@ -1,11 +1,18 @@
-import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
-import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { generationCorpusReady } from "@/lib/finals/corpus";
+import {
+  assertCalculationsSupported,
+  clientTabIdSchema,
+  createInitialBuildState,
+  customExamCapabilities,
+  customSettingsSchema,
+  customTitleSchema,
+  derivedExamTitle,
+} from "@/lib/finals/custom-exam-shared";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import { buildState, createSaved, deleteSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
+import { buildState, createSaved, deleteSaved, customSummary, finalizeSavedPartial, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
@@ -14,34 +21,15 @@ import type { CustomSummary } from "@/lib/finals/custom-types";
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
 const uuid = z.uuid();
-const title = z.string().trim().min(1).max(80);
-const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
-const settings = z.object({
-  difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
-  documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
-  preset:z.string().max(50).optional(),
-  grounded:z.literal(true).default(true),
-  total: z.number().int().min(1).max(100),
-  multipleChoice: z.number().int().min(0).max(100),
-  calculations: z.number().int().min(0).max(100),
-  mode: z.enum(["exam", "study"]),
-  minutes: z.number().int().min(1).max(240).optional(),
-  focus: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("all") }),
-    z.object({ kind: z.literal("lectures"), ids }),
-    z.object({ kind: z.literal("objectives"), ids }),
-  ]),
-});
-const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),id:uuid,revision:z.number().int()}),
   z.object({action:z.literal("replace"),id:uuid,revision:z.number().int(),number:z.number().int().min(1).max(100)}),
-  z.object({ action: z.literal("create"), id: uuid, title, settings }),
-  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().optional(), clientTabId }),
+  z.object({ action: z.literal("create"), id: uuid, title: customTitleSchema, settings: customSettingsSchema }),
+  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().optional(), clientTabId: clientTabIdSchema }),
   z.object({ action: z.literal("pause"), id: uuid, revision: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("resume"), id: uuid, revision: z.number().int().nonnegative().optional(), automatic: z.boolean().optional() }),
   z.object({ action: z.literal("delete"), id: uuid, revision: z.number().int().nonnegative() }),
-  z.object({ action: z.literal("rename"), id: uuid, title }),
+  z.object({ action: z.literal("rename"), id: uuid, title: customTitleSchema }),
 ]);
 
 async function getScope(request: Request, context: Context) {
@@ -57,10 +45,6 @@ async function getScope(request: Request, context: Context) {
 
 async function requireGenerationProvider() {
   if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable. Start preset practice or open a saved exam.", 503);
-}
-
-async function corpusReady(scope: Awaited<ReturnType<typeof getScope>>) {
-  return (!scope.customOnly && !scope.data.finalScope) || generationCorpusReady(scope).catch(() => false);
 }
 
 function builderResponse(summary: CustomSummary) {
@@ -85,14 +69,14 @@ export async function GET(request: Request, context: Context) {
     }
     const offset = Math.max(0, Math.min(3000, Number.parseInt(params.get('offset') ?? '', 10) || 0));
     const generationAvailable = providerAvailable();
-    const [library, indexed] = await Promise.all([
+    const [library, capabilities] = await Promise.all([
       listSaved(scope, offset),
-      corpusReady(scope),
+      customExamCapabilities(scope, () => generationCorpusReady(scope)),
     ]);
-    return json({ ...library, calculationObjectives: calculationObjectives(scope.course),
-      calculationTemplates: calculationTemplates(scope.course),
-      generationReady: generationAvailable, corpusReady: indexed,
-      generationMode: indexed ? "grounded" : "hybrid",
+    return json({
+      ...library,
+      ...capabilities,
+      generationReady: generationAvailable,
       generationIssue: !generationAvailable ? "AI exam generation is currently unavailable." : undefined,
     });
   } catch (error) { return errorResponse(error); }
@@ -113,29 +97,27 @@ export async function POST(request: Request, context: Context) {
         await deleteSaved(scope, action.id, action.revision);
         return json({ deleted: true });
       case "shorten":
+        return json(customSummary(await finalizeSavedPartial(scope, action.id, action.revision)));
       case "replace": {
-        const row=await findSaved(scope,action.id);
-        if(row.revision!==action.revision)
-          throw new FinalsError("This exam changed. Refresh and try again.",409);
-        const original=buildState(row);
-        if(action.action==="shorten" && (row.status==="ready" || original.questions.length>=original.settings.total || !original.questions.length))
-          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
-        if(action.action==="replace" && row.status!=="ready")
-          throw new FinalsError("Finish building this exam before replacing a question.",409);
-        const state=copyExam(original.settings,original.questions,action.action==="replace"?action.number:undefined);
-        if(action.action==="replace"){validateSettings(scope,state.settings);await requireGenerationProvider()}
-        return json(customSummary(await createSaved(scope,crypto.randomUUID(),
-          row.title.slice(0,65)+(action.action==="replace"?" · revised":" · verified partial"),state)),201);
+        const row = await findSaved(scope, action.id);
+        if (row.revision !== action.revision)
+          throw new FinalsError("This exam changed. Refresh and try again.", 409);
+        if (row.status !== "ready")
+          throw new FinalsError("Finish building this exam before replacing a question.", 409);
+        const original = buildState(row);
+        const state = copyExam(original.settings, original.questions, action.number);
+        validateSettings(scope, state.settings);
+        await requireGenerationProvider();
+        return json(customSummary(await createSaved(scope, crypto.randomUUID(),
+          derivedExamTitle(row.title, "replace"), state)), 201);
       }
       case "create": {
-        if (scope.customOnly && action.settings.calculations)
-          throw new FinalsError("This course supports multiple-choice exams.");
+        assertCalculationsSupported(scope.customOnly, action.settings);
         validateSettings(scope, action.settings);
         await requireGenerationProvider();
         const issue = settingsIssue(scope, action.settings);
-        return json(customSummary(await createSaved(scope, action.id, action.title, {
-          settings: action.settings, issue, questions: [], stalls: 0,
-        })), 201);
+        return json(customSummary(await createSaved(scope, action.id, action.title,
+          createInitialBuildState(action.settings, issue))), 201);
       }
       case "advance":
         await requireGenerationProvider();

@@ -1,8 +1,15 @@
 import { encodeLeaseToken } from "./build-progress";
+import {
+  applyUserPause,
+  assertShortenableDraft,
+  buildSummaryCoreFromStored,
+  isRetryBlocked,
+  resetPausedBuildState,
+} from "./custom-exam-shared";
 import { db, FinalsError } from "./db";
-import { providerAttemptLimit } from "./custom-types";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
 import type { Evidence } from "./evidence";
+import { copyExam } from "./exam-copy";
 import type { Question } from "./types";
 
 export type SavedScope = { user: string; course: string };
@@ -192,17 +199,12 @@ function parseStoredSummary(raw: string | null | undefined): StoredSummary | nul
 }
 
 function summaryFromStored(row: SavedSummaryRow, summary: StoredSummary): CustomSummary {
-  const failed = summary.providerFailure;
   return {
-    stage: row.status === "ready" ? "ready" : summary.hasPending ? "verifying" : "drafting",
-    id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
-    settings: summary.settings, issue: summary.issue, pause: summary.pause, revision: row.revision, readyCount: summary.readyCount,
-    calculationsReady: summary.calculationsReady, multipleChoiceReady: summary.readyCount - summary.calculationsReady,
-    ...(failed ? { providerProgress: {
-      kind: failed.kind, stage: failed.stage ?? "builder", attempts: failed.attempts, limit: providerAttemptLimit,
-      lastKind: failed.lastKind,
-      ...(failed.serviceCode === "output_limit" ? { serviceCode: "output_limit" } : {}),
-    } } : {}),
+    ...buildSummaryCoreFromStored(row.title, summary, row.status === "ready"),
+    id: row.id,
+    status: row.status,
+    updatedAt: row.updated_at,
+    revision: row.revision,
     openAttemptId: row.open_attempt_id ?? null,
     latestSubmittedAttemptId: row.latest_submitted_attempt_id ?? null,
     hasAttempts: Boolean(row.has_attempts),
@@ -294,27 +296,14 @@ export async function setSavedStatus(
       expectedRevision = row.revision;
       continue;
     }
-    const state = buildState(row);
+    let state = buildState(row);
     if (status === "paused") {
-      state.pause = { kind: "user" };
-      state.issue = null;
+      state = applyUserPause(state);
     } else {
       if (automatic && (!state.pause || !["provider-throttled", "provider-output", "provider-access", "provider-timeout"].includes(state.pause.kind))) return row;
       if (automatic && (state.pause?.kind === "user" || state.pause?.kind === "focus-changed")) return row;
-      const now = Date.now();
-      if (state.pause && "retryAt" in state.pause && state.pause.kind !== "daily-limit" && state.pause.retryAt && state.pause.retryAt > now) return row;
-      if (!state.pause || state.pause.kind === "evidence") state.stalls = 0;
-      if (state.pause?.kind === "evidence") {
-        delete state.objectiveFailures;
-        delete state.objectiveCooldowns;
-        delete state.unavailableProposalObjectives;
-        delete state.failedProposalObjective;
-      }
-      if (state.pause?.kind === "provider-output" || state.pause?.kind === "provider-access" || state.pause?.kind === "provider-timeout") {
-        if (state.providerFailure) state.providerFailure.attempts = 0;
-      }
-      state.issue = null;
-      delete state.pause;
+      if (isRetryBlocked(state.pause)) return row;
+      state = resetPausedBuildState(state);
     }
     const serializedState = JSON.stringify(state);
     const serializedSummary = serializeSummary(state);
@@ -370,6 +359,27 @@ export async function finishSaved(scope: SavedScope, row: SavedRow, token: strin
 export async function releaseSaved(scope: SavedScope, id: string, token: string) {
   await db().prepare("UPDATE finals_custom_exams SET lease=NULL,lease_until=0 WHERE id=? AND user_id=? AND course=? AND lease=?")
     .bind(id, scope.user, scope.course, token).run();
+}
+
+export async function finalizeSavedPartial(scope: SavedScope, id: string, revision: number) {
+  const row = await findSaved(scope, id);
+  if (row.revision !== revision)
+    throw new FinalsError("This exam changed. Refresh and try again.", 409);
+  const original = buildState(row);
+  assertShortenableDraft(original, row.status);
+  const state = copyExam(original.settings, original.questions);
+  const json = JSON.stringify(state);
+  if (new TextEncoder().encode(json).byteLength > 900_000)
+    throw new FinalsError("This build is too large to save.", 422);
+  const now = Date.now();
+  const result = await db().prepare(`UPDATE finals_custom_exams
+    SET state=?,summary_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
+      AND revision=? AND (lease IS NULL OR lease_until<=?)`)
+    .bind(json, serializeSummary(state), now, id, scope.user, scope.course, revision, now).run();
+  if (Number(result.meta.changes ?? 0) !== 1)
+    throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
+  return findSaved(scope, id);
 }
 
 export async function readySet(scope: SavedScope, id: string) {
