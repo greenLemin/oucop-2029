@@ -491,15 +491,16 @@ export function GuestAIExams({
       const now = currentTimestamp();
       if (operation === "shorten") {
         if (!result.artifact) throw new Error("The finalized exam did not return an artifact.");
+        const finalTitle = row.title.trim() || result.build.title;
         const finalized: GuestAIRecord = {
           id: row.id,
           course: row.course,
-          title: result.build.title,
+          title: finalTitle,
           createdAt: row.createdAt,
           updatedAt: now,
           status: "ready",
           settings: result.build.settings,
-          build: result.build,
+          build: { ...result.build, title: finalTitle },
           artifact: result.artifact,
         };
         await putGuestAI(finalized);
