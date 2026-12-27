@@ -205,6 +205,50 @@ export function summarizeGuestAIAttempts(
     hasAttempts: matching.length > 0,
   };
 }
+
+export function latestExpiredGuestAttempt(attempts: GuestAttemptSummary[]): GuestAttemptSummary | undefined {
+  let latestSubmitted: GuestAttemptSummary | undefined;
+  for (const item of attempts) {
+    if (item.submittedAt === null) continue;
+    if (
+      !latestSubmitted ||
+      item.submittedAt > latestSubmitted.submittedAt! ||
+      (item.submittedAt === latestSubmitted.submittedAt &&
+        (item.updatedAt > latestSubmitted.updatedAt ||
+          (item.updatedAt === latestSubmitted.updatedAt && item.id > latestSubmitted.id)))
+    ) {
+      latestSubmitted = item;
+    }
+  }
+  if (
+    latestSubmitted &&
+    latestSubmitted.deadline !== null &&
+    latestSubmitted.submittedAt !== null &&
+    latestSubmitted.submittedAt >= latestSubmitted.deadline
+  ) {
+    return latestSubmitted;
+  }
+  return undefined;
+}
+
+export function latestStaleExpiredGuestAttempt(
+  attempts: GuestAttemptSummary[],
+  now = Date.now(),
+): GuestAttemptSummary | undefined {
+  if (now <= 0) return undefined;
+  let latest: GuestAttemptSummary | undefined;
+  for (const item of attempts) {
+    if (!item.needsRefresh || item.submittedAt !== null || item.deadline === null || item.deadline > now) continue;
+    if (
+      !latest ||
+      item.updatedAt > latest.updatedAt ||
+      (item.updatedAt === latest.updatedAt && item.createdAt > latest.createdAt)
+    ) {
+      latest = item;
+    }
+  }
+  return latest;
+}
 function viewQuestion(question: Question): QuestionView {
   return { id: question.id, number: question.number, stem: question.stem, options: question.options,
     ...(question.provenance ? { provenance: question.provenance } : {}),
@@ -836,8 +880,105 @@ async function readGuestUnsureIds(course: string): Promise<Set<string>> {
   }
 }
 
+async function finalizeExpiredGuestAttempts(
+  course: string,
+  ids: string[],
+  now: number,
+): Promise<{
+  records: Map<string, GuestRecord | null>;
+  flagOverrides?: Map<string, GuestReviewFlagRecord>;
+}> {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return { records: new Map() };
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const hasFlags = db.objectStoreNames.contains(reviewFlagStoreName);
+    const names = hasFlags ? [storeName, readinessStoreName, reviewFlagStoreName] : [storeName, readinessStoreName];
+    const tx = db.transaction(names, "readwrite");
+    const attemptStore = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
+    const flagStore = hasFlags ? tx.objectStore(reviewFlagStoreName) : null;
+    const latestById = new Map<string, GuestRecord | undefined>();
+    let flagRows: GuestReviewFlagRecord[] = [];
+    let pendingReads = uniqueIds.length + (flagStore ? 1 : 0);
+    let ran = false;
+    let failed: Error | DOMException | null = null;
+    const records = new Map<string, GuestRecord | null>();
+    let overrides: Map<string, GuestReviewFlagRecord> | undefined;
+
+    const finishReads = () => {
+      pendingReads -= 1;
+      if (pendingReads > 0 || ran || failed) return;
+      ran = true;
+      try {
+        overrides = flagStore ? indexReviewFlags(flagRows) : undefined;
+        for (const id of uniqueIds) {
+          const latest = latestById.get(id);
+          if (!latest || latest.course !== course) {
+            records.set(id, null);
+            continue;
+          }
+          if (latest.submittedAt !== null || latest.deadline === null || latest.deadline + writtenSyncGraceMs > now) {
+            records.set(id, latest);
+            continue;
+          }
+          const next: GuestRecord = { ...latest, submittedAt: now, updatedAt: now };
+          attemptStore.put(next);
+          syncReadiness(readinessStore, next);
+          if (flagStore && overrides && next.flags.length) {
+            const questionIds = new Set(next.questions.map(({ id: qid }) => qid));
+            for (const qid of next.flags) {
+              if (!questionIds.has(qid)) continue;
+              const override = overrides.get(qid);
+              if (override && !override.flagged) {
+                flagStore.delete(override.key);
+                overrides.delete(qid);
+              }
+            }
+          }
+          records.set(id, next);
+        }
+      } catch (error) {
+        failed = error instanceof Error ? error : new Error(String(error));
+      }
+    };
+
+    for (const id of uniqueIds) {
+      const request = attemptStore.get(id);
+      request.onsuccess = () => {
+        latestById.set(id, request.result as GuestRecord | undefined);
+        finishReads();
+      };
+      request.onerror = () => {
+        failed = request.error;
+        finishReads();
+      };
+    }
+
+    if (flagStore) {
+      const flagRequest = flagStore.index("course").getAll(course);
+      flagRequest.onsuccess = () => {
+        flagRows = (flagRequest.result as GuestReviewFlagRecord[] | undefined) ?? [];
+        finishReads();
+      };
+      flagRequest.onerror = () => {
+        failed = flagRequest.error;
+        finishReads();
+      };
+    }
+
+    tx.oncomplete = () => {
+      db.close();
+      if (failed) { reject(failed); return; }
+      resolve({ records, ...(overrides ? { flagOverrides: overrides } : {}) });
+    };
+    tx.onerror = () => { db.close(); reject(tx.error ?? failed ?? new Error("Could not finalize expired guest attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? failed ?? new Error("Guest attempt finalization was interrupted.")); };
+  });
+}
+
 export async function guestDashboard(course: string, objectives: Objective[], banks: GuestBanks) {
-  const [rows, flagOverrides, unsureIds] = await Promise.all([
+  const [rows, initialFlagOverrides, unsureIds] = await Promise.all([
     transact("readonly", (store) => store.index("course").getAll(course)) as Promise<GuestRecord[]>,
     readReviewFlags(course),
     readGuestUnsureIds(course),
@@ -847,16 +988,32 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   const graded = new Map<GuestRecord, GradedAttempt>();
   let staleCount = 0;
   const current = await Promise.all(rows.map(row => currentRecord(row, banks)));
+  const now = Date.now();
+  const expiredIds: string[] = [];
+  for (const item of current) {
+    if (item && item.submittedAt === null && item.deadline !== null && item.deadline + writtenSyncGraceMs <= now) {
+      expiredIds.push(item.id);
+    }
+  }
+  const finalized = expiredIds.length
+    ? await finalizeExpiredGuestAttempts(course, expiredIds, now)
+    : undefined;
+  const flagOverrides = finalized?.flagOverrides ?? initialFlagOverrides;
   for (const [index, row] of rows.entries()) {
-    const item = current[index];
+    let item = current[index];
     if (item) {
+      if (finalized?.records.has(item.id)) {
+        const latest = finalized.records.get(item.id);
+        if (!latest) continue;
+        item = latest;
+      }
       const gradedAttempt = gradeGuestAttempt(item);
       graded.set(item, gradedAttempt);
       reconciled.push(item);
       attempts.push(summary(item, false, gradedAttempt));
     } else {
       attempts.push(summary(row, true));
-      if (row.submittedAt !== null) staleCount++;
+      if (row.submittedAt !== null || (row.deadline !== null && row.deadline + writtenSyncGraceMs <= now)) staleCount++;
     }
   }
   const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);

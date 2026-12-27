@@ -295,7 +295,32 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-// 5. Home page heading order: <h1> inside <main> before GuestMerge and Bookshelf, no duplicate <h1> in Bookshelf (WCAG 1.3.1)
+// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+const popoverConsumerFiles = [
+  "components/finals/Shell.tsx",
+  "components/finals/Materials.tsx",
+  "components/finals/Appearance.tsx",
+  "components/finals/Bookshelf.tsx",
+  "components/finals/SavedExamActions.tsx",
+  "components/chat/ComposerPlusMenu.tsx",
+  "components/chat/ModelThinkingPicker.tsx",
+  "components/chat/ChatComposer.tsx",
+];
+
+for (const relPath of popoverConsumerFiles) {
+  const source = read(relPath);
+  const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+  assert.ok(targetMatches.length > 0, `${relPath} should declare at least one popoverTarget`);
+  for (const match of targetMatches) {
+    const idExpr = match[1].trim();
+    assert.ok(
+      source.includes(`aria-controls={${idExpr}}`),
+      `${relPath} trigger with popoverTarget={${idExpr}} must expose aria-controls={${idExpr}}`,
+    );
+  }
+}
+
+// 6. Home page heading order: <h1> inside <main> before GuestMerge and Bookshelf, no duplicate <h1> in Bookshelf (WCAG 1.3.1)
 const homePageSource = read("app/page.tsx");
 const homeMainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(homePageSource);
 assert.ok(homeMainMatch, "app/page.tsx must render a <main> landmark");
@@ -317,7 +342,7 @@ assert.doesNotMatch(
   "Bookshelf.tsx must not render a duplicate <h1>",
 );
 
-// 6. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
 const guestMergeSource = read("components/finals/GuestMerge.tsx");
 const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
   guestMergeSource,
@@ -356,7 +381,7 @@ assert.match(
   'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
 );
 
-// 7. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
+// 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
 const guestAiExamsSource = read("components/finals/GuestAIExams.tsx");
 assert.match(
   guestAiExamsSource,
@@ -369,7 +394,7 @@ assert.doesNotMatch(
   'GuestAIExams.tsx must not use <h3> for id="guest-ai-list-title"',
 );
 
-// 8. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
+// 9. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
 const examSource = read("components/finals/Exam.tsx");
 const focusModePillMatch = /<span\b[^>]*className="meta-pill focus-mode-pill"[^>]*>([\s\S]*?)<\/span>\s*\n\s*<\/>/.exec(
   examSource,
@@ -387,4 +412,4 @@ assert.match(
   "Exam.tsx focus-mode pill must expose FEEDBACK_FIELD_LABEL in an .sr-only span before feedbackModeLabel(attempt.mode)",
 );
 
-console.log("All finals disclosure ARIA, heading order, live region, and exam badge checks passed.");
+console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");

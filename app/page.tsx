@@ -25,9 +25,10 @@ export default async function Launcher() {
   const { user, authUnavailable } = await getAccountStatus();
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
-  const { resume, recent, readiness } = user
-    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {} }))
-    : { resume: null, recent: null, readiness: {} };
+  const initialToday = new Date().toISOString().slice(0, 10);
+  const { resume, recent, readiness, study } = user
+    ? await launcherSummary(user.userId).catch(() => ({ resume: null, recent: null, readiness: {}, study: {} }))
+    : { resume: null, recent: null, readiness: {}, study: {} };
 
   return (
     <>
@@ -41,7 +42,15 @@ export default async function Launcher() {
         <h1 className="sr-only">Study library</h1>
         {authUnavailable && <AuthOutageNotice />}
         {user && <GuestMerge />}
-        <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} readiness={readiness} />
+        <Bookshelf
+          courses={courses}
+          signedIn={Boolean(user)}
+          resume={resume}
+          recent={recent}
+          readiness={readiness}
+          study={study}
+          initialToday={initialToday}
+        />
         {owner && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
