@@ -191,5 +191,13 @@ export async function importGuestRecords(userId: string, value: unknown) {
   }).map((row) => [row.id, row]));
   for (const targetId of conflictedLegacyIds) compatible.delete(targetId);
 
-  return { acknowledgedIds: prepared.filter(({ targetId }) => compatible.has(targetId)).map(({ record }) => record.id) };
+  const acknowledgedIds: string[] = [];
+  const attemptIdMap: Record<string, string> = {};
+  for (const { targetId, record } of prepared) {
+    if (!compatible.has(targetId)) continue;
+    acknowledgedIds.push(record.id);
+    attemptIdMap[record.id] = targetId;
+  }
+
+  return { acknowledgedIds, attemptIdMap };
 }
