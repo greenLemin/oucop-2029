@@ -479,12 +479,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.25rem;
   min-height: var(--target-min, 2.75rem);
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
+  background: transparent;
+  color: var(--muted);
   font-size: .8125rem;
   font-weight: 500;
   line-height: 1.2;
@@ -492,9 +493,19 @@
   white-space: nowrap;
 }
 
-.secondaryAction:hover {
-  border-color: var(--control-line);
+.secondaryActionIcon {
+  flex: none;
+}
+
+.secondaryAction:hover,
+.secondaryAction:focus-visible {
   background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.secondaryAction:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
 }
 
 .emptyState {
@@ -525,6 +536,12 @@
 
   .fill {
     transition: width var(--motion-tab-indicator);
+  }
+
+  .secondaryAction {
+    transition:
+      background-color var(--motion-state-change),
+      color var(--motion-state-change);
   }
 }
 
