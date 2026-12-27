@@ -12,6 +12,7 @@ import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-pr
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -313,7 +314,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -551,7 +552,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
@@ -638,6 +639,7 @@ export function GuestPractice({
               busy={busy}
               customOnly={customOnly}
               showStudyPlan
+              onOpenStudyDesk={() => navigate("desk")}
               headingId="guest-objectives-title"
               onPractice={startQuickDrill}
             />

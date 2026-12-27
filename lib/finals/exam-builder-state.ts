@@ -36,6 +36,18 @@ export function commitNumericDraft(
   return commitBoundedInteger(draft.value, min, max, boundedValue);
 }
 
+export function previewNumericDraft(
+  draft: NumericDraft | null,
+  boundedValue: number,
+  min: number,
+  max: number,
+): number {
+  const upper = Math.max(min, max);
+  const fallback = Math.max(min, Math.min(upper, boundedValue));
+  if (!draft || draft.synced !== boundedValue) return fallback;
+  return commitBoundedInteger(draft.value, min, max, fallback);
+}
+
 const simulationFormats: Record<string, [number, number, number?]> = {
   "pharmacokinetics": [34, 11, 120],
   "pharmacy-practice-iii": [50, 7],
