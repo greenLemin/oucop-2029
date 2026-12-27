@@ -5,7 +5,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import {
+  getSupabaseAbortContext,
   runWithExecutionContext,
+  runWithRequestSignal,
   runWithWaitUntil,
   settleCleanup,
   waitUntil,
@@ -97,6 +99,36 @@ async function verifyWorkerContextUnit() {
   await Promise.all(cleanupPromises);
   assert.equal(trackedSettled, true, "registered waitUntil promise settles with raw cleanup");
   assert.equal(cleanupFinished, true, "raw cleanup runs to completion in background");
+
+  // 6. settleCleanup with a factory thunk detaches from an aborted ambient request.signal
+  // while enforcing a bounded cleanup deadline in the ambient Supabase abort context.
+  const detachedTasks: Promise<unknown>[] = [];
+  const abortedRequest = new AbortController();
+  abortedRequest.abort(new DOMException("client disconnected", "AbortError"));
+  let observedSignal: AbortSignal | undefined;
+  let observedTimeoutMs: number | undefined;
+  await runWithWaitUntil(
+    (p) => detachedTasks.push(p),
+    () =>
+      runWithRequestSignal(abortedRequest.signal, async () => {
+        const result = await settleCleanup(
+          async () => {
+            const ctx = getSupabaseAbortContext();
+            observedSignal = ctx?.signal;
+            observedTimeoutMs = ctx?.timeoutMs;
+            return "detached-ok";
+          },
+          50,
+          120,
+        );
+        assert.equal(result, "detached-ok");
+      }),
+  );
+  await Promise.all(detachedTasks);
+  assert.ok(observedSignal instanceof AbortSignal, "detached cleanup scope must provide a deadline signal");
+  assert.notEqual(observedSignal, abortedRequest.signal, "cleanup scope must ignore client request.signal");
+  assert.equal(observedSignal?.aborted, false, "cleanup deadline signal must start un-aborted");
+  assert.equal(observedTimeoutMs, 120, "cleanup scope must expose configured deadlineMs");
 }
 
 type ThreadState = {

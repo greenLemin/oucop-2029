@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { AuthClient } from "@supabase/auth-js";
 import { PostgrestClient } from "@supabase/postgrest-js";
 import { trackedFetch } from "../lib/subrequest-budget";
+import { getSupabaseAbortContext } from "../lib/worker-context";
 
 export function normalizeSupabaseBaseUrl(url: string): string {
   const trimmed = (url ?? "").trim();
@@ -41,16 +42,22 @@ function isAbortOrTimeoutError(error: unknown): boolean {
 
 function composeSupabaseSignal(
   callerSignal: AbortSignal | null | undefined,
+  ambientSignal: AbortSignal | null | undefined,
   timeoutMs: number,
 ): AbortSignal | undefined {
   const timeoutSignal =
     Number.isFinite(timeoutMs) && timeoutMs > 0
       ? AbortSignal.timeout(timeoutMs)
       : undefined;
-  if (callerSignal && timeoutSignal) {
-    return AbortSignal.any([callerSignal, timeoutSignal]);
+  const signals: AbortSignal[] = [];
+  if (callerSignal) signals.push(callerSignal);
+  if (ambientSignal && ambientSignal !== callerSignal) {
+    signals.push(ambientSignal);
   }
-  return callerSignal ?? timeoutSignal;
+  if (timeoutSignal) signals.push(timeoutSignal);
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
 }
 
 export function supabaseFetch(
@@ -60,7 +67,18 @@ export function supabaseFetch(
 ): Promise<Response> {
   const callerSignal =
     init?.signal ?? (input instanceof Request ? input.signal : undefined);
-  const signal = composeSupabaseSignal(callerSignal, timeoutMs);
+  const ambient = getSupabaseAbortContext();
+  const effectiveTimeoutMs =
+    ambient?.timeoutMs !== undefined &&
+    Number.isFinite(ambient.timeoutMs) &&
+    ambient.timeoutMs > 0
+      ? Math.min(timeoutMs, ambient.timeoutMs)
+      : timeoutMs;
+  const signal = composeSupabaseSignal(
+    callerSignal,
+    ambient?.signal,
+    effectiveTimeoutMs,
+  );
   if (!isCloudflareWorkers()) {
     return trackedFetch(input, { ...init, signal });
   }
@@ -80,6 +98,7 @@ export async function supabaseAuthFetch(
 ): Promise<Response> {
   const callerSignal =
     init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const ambientSignal = getSupabaseAbortContext()?.signal;
   try {
     return await supabaseFetch(input, init, timeoutMs);
   } catch (error) {
@@ -87,7 +106,11 @@ export async function supabaseAuthFetch(
     // fetch rejects) with exponential backoff for up to 30s. Converting a
     // timeout rejection into HTTP 408 stops retry backoff immediately while
     // preserving isAuthOutageError(error) === true.
-    if (!callerSignal?.aborted && isAbortOrTimeoutError(error)) {
+    if (
+      !callerSignal?.aborted &&
+      !ambientSignal?.aborted &&
+      isAbortOrTimeoutError(error)
+    ) {
       return new Response(
         JSON.stringify({ message: "Auth request timed out" }),
         {
