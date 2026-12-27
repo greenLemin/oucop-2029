@@ -61,6 +61,12 @@ function positiveLimit(raw: string | undefined, fallback: number) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+type GuestReportAdmissionToken = {
+  v: 1;
+  windowStart: number;
+  scopeKeys: string[];
+};
+
 export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   const now = Date.now();
   const callId = crypto.randomUUID();
@@ -69,20 +75,21 @@ export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   const ipLimit = positiveLimit(config.FINALS_GUEST_REPORT_IP_PER_DAY, DEFAULT_GUEST_REPORT_IP_PER_DAY);
   const globalLimit = positiveLimit(config.FINALS_GUEST_REPORT_GLOBAL_PER_DAY, DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY);
   const trimmedIp = input.clientIp?.trim();
-  const ipKey = trimmedIp ? "guest-report-ip:" + await rateLimitDigest("guest-report-ip", trimmedIp, true) : null;
+  const ipKey = trimmedIp ? "guest-report-ip:" + await rateLimitDigest("guest-report-ip", trimmedIp, true) : undefined;
   const globalKey = "guest-report-global";
-  const { data, error } = await database().rpc("admit_guest_report", {
+  const scopes = [
+    ...(ipKey ? [{ scope_key: ipKey, limit: ipLimit }] : []),
+    { scope_key: globalKey, limit: globalLimit },
+  ];
+  const { data, error } = await database().rpc("admit_rate_scopes", {
     p_call_id: callId,
-    p_ip_scope: ipKey,
-    p_ip_limit: ipKey ? ipLimit : null,
-    p_global_scope: globalKey,
-    p_global_limit: globalLimit,
+    p_scopes: scopes,
     p_now: now,
     p_window_start: windowStart,
     p_expires_at: expiresAt,
   });
   if (error) {
-    console.error("admit_guest_report", error.code);
+    console.error("admit_rate_scopes", error.code);
     throw Error(error.message);
   }
   const outcome = data as { admitted?: boolean; scope?: string } | null;
@@ -92,18 +99,40 @@ export async function admitGuestQuestionReport(input: { clientIp?: string }) {
       "Retry-After": String(retryAfter),
     });
   }
-  return callId;
+  const token: GuestReportAdmissionToken = {
+    v: 1,
+    windowStart,
+    scopeKeys: scopes.map((scope) => scope.scope_key),
+  };
+  return JSON.stringify(token);
 }
 
-export async function refundGuestQuestionReport(callId: string) {
+export async function refundGuestQuestionReport(admissionToken: string) {
+  let parsed: GuestReportAdmissionToken | null = null;
+  try {
+    const value = JSON.parse(admissionToken) as Partial<GuestReportAdmissionToken>;
+    if (
+      value &&
+      value.v === 1 &&
+      typeof value.windowStart === "number" &&
+      Array.isArray(value.scopeKeys) &&
+      value.scopeKeys.every((key) => typeof key === "string")
+    ) {
+      parsed = { v: 1, windowStart: value.windowStart, scopeKeys: value.scopeKeys };
+    }
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || !parsed.scopeKeys.length) return;
   let last: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const { error } = await database().rpc("refund_guest_report", {
-        p_call_id: callId,
+      const { error } = await database().rpc("refund_rate_scopes", {
+        p_scope_keys: parsed.scopeKeys,
+        p_window_start: parsed.windowStart,
       });
       if (error) {
-        console.error("refund_guest_report", error.code);
+        console.error("refund_rate_scopes", error.code);
         throw Error(error.message);
       }
       return;

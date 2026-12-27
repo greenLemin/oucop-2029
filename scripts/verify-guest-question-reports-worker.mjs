@@ -109,6 +109,13 @@ sqlite.exec(`
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (call_id, scope_key)
   );
+  CREATE TABLE finals_ai_rate_counters (
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (scope_key, window_start)
+  );
 `);
 
 function runStudyBatch(statements) {
@@ -175,6 +182,64 @@ function createWorker(extraBindings = {}) {
       if (url.pathname === "/rest/v1/rpc/study_batch") {
         const { statements } = await request.json();
         return Response.json(runStudyBatch(statements));
+      }
+      if (url.pathname === "/rest/v1/rpc/admit_rate_scopes") {
+        const body = await request.json();
+        const windowStart = Number(body.p_window_start);
+        const expiresAt = Number(body.p_expires_at);
+        const scopes = Array.isArray(body.p_scopes) ? body.p_scopes : [];
+        const deduped = new Map();
+        for (const item of scopes) {
+          const key = String(item.scope_key).trim();
+          const limit = Number(item.limit);
+          deduped.set(key, deduped.has(key) ? Math.min(deduped.get(key), limit) : limit);
+        }
+        const ordered = [...deduped.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        sqlite.exec("BEGIN");
+        try {
+          let deniedScope = null;
+          for (const [scopeKey, limit] of ordered) {
+            if (limit <= 0) {
+              deniedScope = scopeKey;
+              break;
+            }
+            const existing = sqlite
+              .prepare("SELECT count FROM finals_ai_rate_counters WHERE scope_key=? AND window_start=?")
+              .get(scopeKey, windowStart);
+            if (!existing) {
+              sqlite
+                .prepare("INSERT INTO finals_ai_rate_counters(scope_key,window_start,count,expires_at) VALUES (?,?,1,?)")
+                .run(scopeKey, windowStart, expiresAt);
+            } else if (Number(existing.count) < limit) {
+              sqlite
+                .prepare("UPDATE finals_ai_rate_counters SET count=count+1, expires_at=MAX(expires_at, ?) WHERE scope_key=? AND window_start=?")
+                .run(expiresAt, scopeKey, windowStart);
+            } else {
+              deniedScope = scopeKey;
+              break;
+            }
+          }
+          if (deniedScope !== null) {
+            sqlite.exec("ROLLBACK");
+            return Response.json({ admitted: false, scope: deniedScope });
+          }
+          sqlite.exec("COMMIT");
+          return Response.json({ admitted: true });
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      }
+      if (url.pathname === "/rest/v1/rpc/refund_rate_scopes") {
+        const body = await request.json();
+        const keys = Array.isArray(body.p_scope_keys) ? body.p_scope_keys : [];
+        const windowStart = Number(body.p_window_start);
+        for (const key of keys) {
+          sqlite
+            .prepare("UPDATE finals_ai_rate_counters SET count=MAX(0, count-1) WHERE scope_key=? AND window_start=?")
+            .run(String(key), windowStart);
+        }
+        return Response.json(null);
       }
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
         const { course_id: course, exam_version: version } = await request.json();
@@ -387,7 +452,7 @@ try {
     "Rejected mismatched artifactId must not insert a snapshot",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
     0,
     "Rejected mismatched artifactId must not consume report quota",
   );
@@ -417,7 +482,7 @@ try {
     "Identity subject must be bound to verifiedArtifact.id",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
     1,
     "New report must consume one admission call",
   );
@@ -456,7 +521,7 @@ try {
     "Deduplicated report must keep exactly 1 snapshot in finals_report_snapshots",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
     1,
     "Duplicate reports must not consume IP or global quota",
   );
@@ -468,7 +533,7 @@ try {
   }
   assert.equal(
     sqlite
-      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'")
       .get().n,
     20,
     "Per-IP 24h cap must allow exactly 20 distinct new reports",
@@ -489,7 +554,7 @@ try {
     "Existing report lookup must not be locked out by exhausted quota",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
     20,
     "Duplicate after cap must not consume extra quota",
   );
@@ -500,7 +565,7 @@ try {
 
   // 5. Omitted CF-Connecting-IP (local dev) still reports cleanly and consumes global quota.
   const callsBeforeLocalDev = sqlite
-    .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+    .prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'")
     .get().n;
   const localDevRes = await guestReport(mf, freshArtifact(), undefined);
   assert.equal(
@@ -509,7 +574,7 @@ try {
     "Omitted CF-Connecting-IP in local dev must fall back cleanly to session + global cap",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
     callsBeforeLocalDev + 1,
     "Local-dev admission still consumes quota",
   );
@@ -581,7 +646,7 @@ try {
 
   // 7. Global daily cap enforces 429 even when CF-Connecting-IP is omitted and cookies rotate,
   //    while duplicate reports of already-accepted rows remain idempotent.
-  sqlite.exec("DELETE FROM finals_ai_admissions");
+  sqlite.exec("DELETE FROM finals_ai_admissions; DELETE FROM finals_ai_rate_counters;");
   const cappedMf = createWorker({ FINALS_GUEST_REPORT_GLOBAL_PER_DAY: "2" });
   try {
     const firstGlobal = freshArtifact();
@@ -608,7 +673,7 @@ try {
       "Duplicate reports must remain idempotent after global quota is exhausted",
     );
     assert.equal(
-      sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+      sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM finals_ai_rate_counters WHERE scope_key = 'guest-report-global'").get().n,
       2,
       "Only accepted new global reports consume quota",
     );

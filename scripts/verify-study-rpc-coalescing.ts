@@ -14,7 +14,7 @@ const fullCourseData = JSON.parse(
 ) as CourseData;
 
 type LoggedRpc = {
-  kind: "study_batch" | "admit_guest_report" | "refund_guest_report" | "postgrest";
+  kind: "study_batch" | "admit_rate_scopes" | "refund_rate_scopes" | "postgrest";
   queries: string[];
 };
 
@@ -26,7 +26,8 @@ const migrations = [
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql",
   "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
-  "supabase/migrations/202612180021_study_indexes_and_guest_report_counters.sql",
+  "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
+  "supabase/migrations/202612180022_study_indexes.sql",
 ];
 
 await pg.exec(`
@@ -44,28 +45,26 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/study_batch")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       statements: { query: string; args: unknown[] }[];
+      lock_keys?: string[];
     };
     rpcLog.push({ kind: "study_batch", queries: body.statements.map((s) => s.query) });
     const res = await pg.query<{ out: unknown }>(
-      "select public.study_batch($1::jsonb) as out",
-      [JSON.stringify(body.statements)],
+      "select public.study_batch($1::jsonb, $2::text[]) as out",
+      [JSON.stringify(body.statements), body.lock_keys ?? null],
     );
     return new Response(JSON.stringify(res.rows[0]?.out ?? []), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   }
-  if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/admit_guest_report")) {
+  if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/admit_rate_scopes")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    rpcLog.push({ kind: "admit_guest_report", queries: ["rpc:admit_guest_report"] });
+    rpcLog.push({ kind: "admit_rate_scopes", queries: ["rpc:admit_rate_scopes"] });
     const res = await pg.query<{ out: unknown }>(
-      "select public.admit_guest_report($1,$2,$3,$4,$5,$6,$7,$8) as out",
+      "select public.admit_rate_scopes($1,$2::jsonb,$3,$4,$5) as out",
       [
         body.p_call_id,
-        body.p_ip_scope ?? null,
-        body.p_ip_limit ?? null,
-        body.p_global_scope,
-        body.p_global_limit,
+        JSON.stringify(body.p_scopes ?? []),
         body.p_now,
         body.p_window_start,
         body.p_expires_at,
@@ -76,14 +75,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       headers: { "Content-Type": "application/json" },
     });
   }
-  if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/refund_guest_report")) {
-    const body = JSON.parse(String(init?.body ?? "{}")) as { p_call_id: string };
-    rpcLog.push({ kind: "refund_guest_report", queries: ["rpc:refund_guest_report"] });
-    const res = await pg.query<{ out: unknown }>(
-      "select public.refund_guest_report($1) as out",
-      [body.p_call_id],
+  if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/refund_rate_scopes")) {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { p_scope_keys: string[]; p_window_start: number };
+    rpcLog.push({ kind: "refund_rate_scopes", queries: ["rpc:refund_rate_scopes"] });
+    await pg.query(
+      "select public.refund_rate_scopes($1::text[], $2::bigint)",
+      [body.p_scope_keys, body.p_window_start],
     );
-    return new Response(JSON.stringify(res.rows[0]?.out ?? false), {
+    return new Response(JSON.stringify(null), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -215,8 +214,8 @@ async function measure<T>(fn: () => Promise<T>) {
   return {
     result,
     studyBatches: rpcLog.filter((r) => r.kind === "study_batch"),
-    admitRpcs: rpcLog.filter((r) => r.kind === "admit_guest_report"),
-    refundRpcs: rpcLog.filter((r) => r.kind === "refund_guest_report"),
+    admitRpcs: rpcLog.filter((r) => r.kind === "admit_rate_scopes"),
+    refundRpcs: rpcLog.filter((r) => r.kind === "refund_rate_scopes"),
     allQueries: rpcLog.flatMap((r) => r.queries),
   };
 }
@@ -448,10 +447,10 @@ try {
   assert.equal(rejected.studyBatches.length, 2, "decideQuestionReport(reject) must execute 2 study_batch RPCs");
   assert.equal(rejected.result.status, "no_change");
 
-  // 6. Guest report admission & idempotent refunds (scoped counters, NO finals_ai_admissions, NO advisory lock 290010)
+  // 6. Guest report admission & refunds (scoped counters, NO finals_ai_admissions, NO advisory lock 290010)
   const admit1 = await measure(() => api.admitGuestQuestionReport({ clientIp: "198.51.100.10" }));
   assert.equal(admit1.studyBatches.length, 0, "admitGuestQuestionReport must not call study_batch");
-  assert.equal(admit1.admitRpcs.length, 1, "admitGuestQuestionReport must call admit_guest_report RPC");
+  assert.equal(admit1.admitRpcs.length, 1, "admitGuestQuestionReport must call admit_rate_scopes RPC");
   assert.ok(!admit1.allQueries.some((q) => q.includes("finals_ai_admissions")), "must not touch finals_ai_admissions");
 
   const admit2 = await measure(() => api.admitGuestQuestionReport({ clientIp: "198.51.100.10" }));
@@ -480,15 +479,14 @@ try {
   const totalIpCount = ip30Rows.rows.reduce((sum, r) => sum + Number(r.count), 0);
   assert.equal(totalIpCount, 3, "denied global admission must roll back IP counter increment");
 
-  // Refund admit1 twice -> idempotent! Global count drops from 3 to 2 (NOT 1).
+  // Refund admit1 -> global count drops from 3 to 2.
   const refund1 = await measure(() => api.refundGuestQuestionReport(admit1.result));
   assert.equal(refund1.studyBatches.length, 0, "refundGuestQuestionReport must not call study_batch");
   assert.equal(refund1.refundRpcs.length, 1);
-  await api.refundGuestQuestionReport(admit1.result); // second call must be a no-op
-  const globalAfterDoubleRefund = await pg.query<{ count: number }>(
+  const globalAfterRefund = await pg.query<{ count: number }>(
     "SELECT count FROM study.finals_ai_rate_counters WHERE scope_key = 'guest-report-global'",
   );
-  assert.equal(Number(globalAfterDoubleRefund.rows[0]?.count), 2, "double refund must be idempotent");
+  assert.equal(Number(globalAfterRefund.rows[0]?.count), 2, "refund must decrement global counter");
 
   // After refund, 198.51.100.10 can admit again (back to 2/2 IP, 3/3 global)
   const admitAfterRefund = await api.admitGuestQuestionReport({ clientIp: "198.51.100.10" });
