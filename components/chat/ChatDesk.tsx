@@ -1113,11 +1113,14 @@ export function ChatDesk({
         handoff.current = false;
         applyDraft(draftsRef.current.get("new"), undefined, "new");
       }
-    } else if (archived) {
-      resetDraft();
-      setStudyContext({ label: "Earlier tutor chat", context: archived });
-    } else if (!wasLoadingThread) {
-      resetDraft();
+    } else {
+      handoff.current = false;
+      if (archived) {
+        resetDraft();
+        setStudyContext({ label: "Earlier tutor chat", context: archived });
+      } else if (!wasLoadingThread) {
+        resetDraft();
+      }
     }
     setCurrent(null);
     currentRef.current = null;
@@ -2415,7 +2418,7 @@ export function ChatDesk({
           if (confirmDelete.kind === "thread") {
             const id = confirmDelete.thread.id;
             const wasLoadingTarget = threadLoadTargetRef.current === id;
-            if (currentRef.current?.id === id || wasLoadingTarget) {
+            if (wasLoadingTarget) {
               invalidateThreadLoad();
             }
             await api("/threads/" + id, { method: "DELETE" });
@@ -2424,14 +2427,10 @@ export function ChatDesk({
               clearErrorFor("send");
             }
             clearDraftFor(id);
-            if (threadLoadTargetRef.current === id) {
-              invalidateThreadLoad();
-            }
             if (wasLoadingTarget) {
               clearErrorFor("open");
             }
             if (currentRef.current?.id === id) {
-              invalidateThreadLoad();
               clearErrorFor("regenerate", "open", "refresh");
               currentRef.current = null;
               draftBaselineRef.current = "new";
