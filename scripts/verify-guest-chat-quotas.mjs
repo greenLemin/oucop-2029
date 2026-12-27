@@ -392,8 +392,8 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const now = Number(body.p_now);
-    const windowStart = Number(body.p_window_start);
-    const expiresAt = Number(body.p_expires_at);
+    const windowStart = pinnedRateLimitWindowStart;
+    const expiresAt = Math.max(Number(body.p_expires_at), now + 120_000);
     const scopes = Array.isArray(body.p_scopes) ? body.p_scopes : [];
     const deduped = new Map();
     for (const item of scopes) {
@@ -448,7 +448,7 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const keys = Array.isArray(body.p_scope_keys) ? body.p_scope_keys : [];
-    const windowStart = Number(body.p_window_start);
+    const windowStart = pinnedRateLimitWindowStart;
     for (const key of keys) {
       sqlite
         .prepare("UPDATE finals_ai_rate_counters SET count=MAX(0, count-1) WHERE scope_key=? AND window_start=?")
