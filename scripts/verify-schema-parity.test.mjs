@@ -1,0 +1,402 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { btree_gin as btreeGin } from "@electric-sql/pglite/contrib/btree_gin";
+import {
+  APPLIED_MIGRATIONS_SQL,
+  EXPECTED_OUT_OF_BAND_REMOTE_MIGRATIONS,
+  REQUIRED_COLUMNS,
+  REQUIRED_INDEXES,
+  REQUIRED_RPCS,
+  SCHEMA_SNAPSHOT_SQL,
+  evaluateSchemaParity,
+  loadLocalMigrations,
+  resolveDatabaseUrl,
+  verifySchemaParity,
+} from "./verify-schema-parity.mjs";
+
+function buildPassingSnapshot(localMigrations, extraVersions = []) {
+  return {
+    extensions: ["btree_gin", "plpgsql", "vector"],
+    schemas: ["information_schema", "pg_catalog", "public", "study", "supabase_migrations"],
+    roles: ["anon", "authenticated", "service_role"],
+    migrationsTableExists: true,
+    appliedMigrations: [
+      ...localMigrations.map((m) => m.version),
+      ...extraVersions,
+    ],
+    functions: REQUIRED_RPCS.map((rpc) => ({
+      schema: rpc.schema,
+      name: rpc.name,
+      signature: `${rpc.schema}.${rpc.name}(${rpc.argTypes.join(",")})`,
+      argTypes: [...rpc.argTypes],
+      argCount: rpc.argTypes.length,
+      serviceRoleExecute: true,
+      anonExecute: false,
+      authenticatedExecute: false,
+      publicExecute: false,
+    })),
+    columns: REQUIRED_COLUMNS.map((col) => ({
+      schema: col.schema,
+      table: col.table,
+      column: col.column,
+      dataType: col.dataType ?? "text",
+      isGenerated: col.isGenerated ?? "NEVER",
+    })),
+    indexes: REQUIRED_INDEXES.map((idx) => ({
+      schema: idx.schema,
+      table: idx.table,
+      name: idx.name,
+      isValid: true,
+      isReady: true,
+      accessMethod: idx.accessMethod ?? "btree",
+    })),
+  };
+}
+
+test("loadLocalMigrations loads all 22 repository migrations in sorted order", async () => {
+  const migrations = await loadLocalMigrations();
+  assert.ok(
+    migrations.length >= 22,
+    `Expected at least 22 migrations, found ${migrations.length}`,
+  );
+  assert.equal(migrations[0].version, "202612180001");
+  assert.ok(migrations.some((m) => m.version === "202612180022"));
+  for (let i = 1; i < migrations.length; i += 1) {
+    assert.ok(
+      migrations[i].version > migrations[i - 1].version,
+      "Migrations must be strictly sorted by version",
+    );
+  }
+});
+
+test("resolveDatabaseUrl prioritizes CLI flag, DATABASE_URL, SUPABASE_DB_URL, and project ref fallback", () => {
+  assert.equal(
+    resolveDatabaseUrl(
+      { DATABASE_URL: "postgresql://env", SUPABASE_DB_URL: "postgresql://supa" },
+      "postgresql://cli",
+    ),
+    "postgresql://cli",
+  );
+  assert.equal(
+    resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://env",
+      SUPABASE_DB_URL: "postgresql://supa",
+    }),
+    "postgresql://env",
+  );
+  assert.equal(
+    resolveDatabaseUrl({ SUPABASE_DB_URL: "postgresql://supa" }),
+    "postgresql://supa",
+  );
+  assert.equal(
+    resolveDatabaseUrl({
+      SUPABASE_PROJECT_REF: "yeixenfglbqgzbyxfsoe",
+      SUPABASE_DB_PASSWORD: "p@ss/word#1",
+    }),
+    "postgresql://postgres:p%40ss%2Fword%231@db.yeixenfglbqgzbyxfsoe.supabase.co:5432/postgres?sslmode=require",
+  );
+  assert.equal(resolveDatabaseUrl({}), null);
+});
+
+test("passes when all local migrations, RPCs, columns, indexes, privileges, and known out-of-band remote migrations match", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations, [
+    ...EXPECTED_OUT_OF_BAND_REMOTE_MIGRATIONS.keys(),
+  ]);
+
+  const result = evaluateSchemaParity(snapshot, localMigrations);
+  assert.equal(result.ok, true, `Unexpected errors: ${result.errors.join("; ")}`);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.info.length, 2);
+  assert.ok(result.info.some((line) => line.includes("20261218075810")));
+  assert.ok(result.info.some((line) => line.includes("20261218080606")));
+});
+
+test("fails when migration 202612180022 is missing from supabase_migrations.schema_migrations", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations);
+  snapshot.appliedMigrations = snapshot.appliedMigrations.filter(
+    (v) => v !== "202612180022",
+  );
+
+  const result = evaluateSchemaParity(snapshot, localMigrations);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((e) => e.includes("Missing applied migration 202612180022")),
+  );
+});
+
+test("fails when admit_rate_scopes RPC is missing or legacy 1-arg study_batch exists", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations);
+  snapshot.functions = snapshot.functions.filter(
+    (fn) => fn.name !== "admit_rate_scopes",
+  );
+  snapshot.functions.push({
+    schema: "public",
+    name: "study_batch",
+    signature: "public.study_batch(jsonb)",
+    argTypes: ["jsonb"],
+    argCount: 1,
+    serviceRoleExecute: true,
+    anonExecute: false,
+    authenticatedExecute: false,
+    publicExecute: false,
+  });
+
+  const result = evaluateSchemaParity(snapshot, localMigrations);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((e) => e.includes("public.admit_rate_scopes")),
+  );
+  assert.ok(
+    result.errors.some((e) =>
+      e.includes("Forbidden legacy RPC overload still present: public.study_batch(jsonb)"),
+    ),
+  );
+});
+
+test("fails when admit_ai_call has 18 arguments instead of 21", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations);
+  const admitFn = snapshot.functions.find((fn) => fn.name === "admit_ai_call");
+  admitFn.argTypes = admitFn.argTypes.slice(0, 18);
+  admitFn.argCount = 18;
+
+  const result = evaluateSchemaParity(snapshot, localMigrations);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((e) => e.includes("Missing required RPC signature public.admit_ai_call")),
+  );
+});
+
+test("fails when required columns, valid indexes, or service_role privilege boundaries are violated", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations);
+  snapshot.columns = snapshot.columns.filter(
+    (c) => !(c.schema === "study" && c.table === "finals_custom_exams" && c.column === "summary_json"),
+  );
+  const pkIndex = snapshot.indexes.find(
+    (i) => i.name === "chunks_embedding_pharmacokinetics",
+  );
+  pkIndex.isValid = false;
+  snapshot.functions[0].anonExecute = true;
+  snapshot.functions[0].publicExecute = true;
+
+  const result = evaluateSchemaParity(snapshot, localMigrations);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((e) => e.includes("study.finals_custom_exams.summary_json")),
+  );
+  assert.ok(
+    result.errors.some((e) =>
+      e.includes("chunks_embedding_pharmacokinetics") && e.includes("not valid/ready"),
+    ),
+  );
+  assert.ok(result.errors.some((e) => e.includes("anon must not have EXECUTE")));
+  assert.ok(result.errors.some((e) => e.includes("PUBLIC must not have EXECUTE")));
+});
+
+test("warns on unexpected remote-only migrations by default and fails with strictRemote", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const snapshot = buildPassingSnapshot(localMigrations, ["20261299999999"]);
+
+  const nonStrict = evaluateSchemaParity(snapshot, localMigrations, {
+    strictRemote: false,
+  });
+  assert.equal(nonStrict.ok, true);
+  assert.equal(nonStrict.warnings.length, 1);
+  assert.ok(nonStrict.warnings[0].includes("20261299999999"));
+
+  const strict = evaluateSchemaParity(snapshot, localMigrations, {
+    strictRemote: true,
+  });
+  assert.equal(strict.ok, false);
+  assert.ok(strict.errors.some((e) => e.includes("20261299999999")));
+});
+
+test("SCHEMA_SNAPSHOT_SQL and APPLIED_MIGRATIONS_SQL execute cleanly against real PostgreSQL (PGlite)", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
+  try {
+    await pg.exec(`
+      CREATE SCHEMA IF NOT EXISTS extensions;
+      CREATE SCHEMA IF NOT EXISTS study;
+      CREATE SCHEMA IF NOT EXISTS supabase_migrations;
+      CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA extensions;
+
+      CREATE ROLE anon NOLOGIN;
+      CREATE ROLE authenticated NOLOGIN;
+      CREATE ROLE service_role NOLOGIN;
+      GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+      GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
+
+      CREATE TABLE supabase_migrations.schema_migrations (
+        version text PRIMARY KEY,
+        name text
+      );
+
+      CREATE TABLE public.pages (
+        course text NOT NULL,
+        purpose text NOT NULL,
+        search tsvector NOT NULL
+      );
+      CREATE INDEX pages_course_purpose_search_gin
+        ON public.pages USING gin (course, purpose, search);
+
+      CREATE TABLE public.chunks (
+        id bigint PRIMARY KEY,
+        course text NOT NULL,
+        purpose text NOT NULL,
+        embedding text
+      );
+
+      CREATE TABLE study.chat_messages (
+        id text PRIMARY KEY,
+        text text NOT NULL,
+        search tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
+      );
+      CREATE TABLE study.chat_attachment_chunks (
+        id text PRIMARY KEY,
+        content text NOT NULL,
+        search tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+      );
+      CREATE TABLE study.finals_custom_exams (
+        id text PRIMARY KEY,
+        summary_json text
+      );
+      CREATE TABLE study.finals_ai_admissions (
+        id text PRIMARY KEY,
+        expires_at bigint NOT NULL
+      );
+      CREATE INDEX finals_ai_admissions_expires_at
+        ON study.finals_ai_admissions (expires_at);
+
+      CREATE TABLE study.finals_question_reports (
+        id text PRIMARY KEY,
+        reporter_id text NOT NULL,
+        created_at bigint NOT NULL
+      );
+      CREATE INDEX finals_question_reports_reporter_created_at
+        ON study.finals_question_reports (reporter_id, created_at);
+
+      CREATE TABLE study.finals_question_corrections (
+        id text PRIMARY KEY,
+        report_id text
+      );
+      CREATE INDEX finals_question_corrections_report_id
+        ON study.finals_question_corrections (report_id)
+        WHERE report_id IS NOT NULL;
+
+      CREATE TABLE study.finals_attempts (
+        id text PRIMARY KEY,
+        course text NOT NULL,
+        submitted_at bigint
+      );
+      CREATE INDEX finals_attempts_course_submitted_id
+        ON study.finals_attempts (course, id)
+        WHERE submitted_at IS NOT NULL;
+
+      CREATE FUNCTION public.study_batch(statements jsonb, lock_keys text[] DEFAULT NULL)
+      RETURNS jsonb LANGUAGE sql AS $$ SELECT '[]'::jsonb $$;
+      REVOKE ALL ON FUNCTION public.study_batch(jsonb, text[]) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.study_batch(jsonb, text[]) TO service_role;
+
+      CREATE FUNCTION public.admit_ai_call(
+        text, text, integer, integer, text, integer, integer, integer, integer,
+        bigint, bigint, bigint, bigint,
+        text, integer, integer, integer, integer,
+        text, text, text
+      ) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      REVOKE ALL ON FUNCTION public.admit_ai_call(
+        text, text, integer, integer, text, integer, integer, integer, integer,
+        bigint, bigint, bigint, bigint,
+        text, integer, integer, integer, integer,
+        text, text, text
+      ) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.admit_ai_call(
+        text, text, integer, integer, text, integer, integer, integer, integer,
+        bigint, bigint, bigint, bigint,
+        text, integer, integer, integer, integer,
+        text, text, text
+      ) TO service_role;
+
+      CREATE FUNCTION public.admit_rate_scopes(text, jsonb, bigint, bigint, bigint)
+      RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      REVOKE ALL ON FUNCTION public.admit_rate_scopes(text, jsonb, bigint, bigint, bigint) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.admit_rate_scopes(text, jsonb, bigint, bigint, bigint) TO service_role;
+
+      CREATE FUNCTION public.course_has_drill_pool(text, text[], text[])
+      RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
+      REVOKE ALL ON FUNCTION public.course_has_drill_pool(text, text[], text[]) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.course_has_drill_pool(text, text[], text[]) TO service_role;
+
+      CREATE FUNCTION public.sweep_expired_ai_admissions(bigint, integer, boolean, text)
+      RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      REVOKE ALL ON FUNCTION public.sweep_expired_ai_admissions(bigint, integer, boolean, text) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.sweep_expired_ai_admissions(bigint, integer, boolean, text) TO service_role;
+    `);
+
+    for (const migration of localMigrations) {
+      await pg.query(
+        "INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES ($1, $2)",
+        [migration.version, migration.filename],
+      );
+    }
+
+    const querySnapshot = async () => {
+      const snapRes = await pg.query(SCHEMA_SNAPSHOT_SQL);
+      const snapshot = JSON.parse(snapRes.rows[0].snapshot);
+      if (snapshot.migrationsTableExists) {
+        const migRes = await pg.query(APPLIED_MIGRATIONS_SQL);
+        snapshot.appliedMigrations = JSON.parse(migRes.rows[0].versions);
+      } else {
+        snapshot.appliedMigrations = [];
+      }
+      return snapshot;
+    };
+
+    const rawResult = await verifySchemaParity({
+      querySnapshot,
+      requireVectorExtension: false,
+    });
+    // PGlite does not bundle pgvector/hnsw, so only the 6 HNSW chunk indexes
+    // should be reported missing; migrations, RPC signatures, columns, btree/gin
+    // indexes, and service_role privileges must all pass cleanly.
+    const nonHnswErrors = rawResult.errors.filter(
+      (e) => !e.includes("chunks_embedding_"),
+    );
+    assert.deepEqual(
+      nonHnswErrors,
+      [],
+      `Expected zero non-HNSW errors in PGlite snapshot, got: ${nonHnswErrors.join("; ")}`,
+    );
+
+    // Negative check against real Postgres: granting EXECUTE to anon and
+    // deleting migration 202612180022 must be detected by the real SQL query.
+    await pg.exec(`
+      GRANT EXECUTE ON FUNCTION public.admit_rate_scopes(text, jsonb, bigint, bigint, bigint) TO anon;
+      DELETE FROM supabase_migrations.schema_migrations WHERE version = '202612180022';
+    `);
+    const failingResult = await verifySchemaParity({
+      querySnapshot,
+      requireVectorExtension: false,
+    });
+    assert.equal(failingResult.ok, false);
+    assert.ok(
+      failingResult.errors.some((e) =>
+        e.includes("anon must not have EXECUTE on") &&
+        e.includes("admit_rate_scopes"),
+      ),
+    );
+    assert.ok(
+      failingResult.errors.some((e) =>
+        e.includes("Missing applied migration 202612180022"),
+      ),
+    );
+  } finally {
+    await pg.close();
+  }
+});

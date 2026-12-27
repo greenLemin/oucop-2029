@@ -1,0 +1,255 @@
+name: Production Deploy (Supabase & Worker)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+  workflow_dispatch:
+    inputs:
+      dry_run_only:
+        description: "Preview migration plan only without applying migrations or deploying Worker"
+        required: false
+        type: boolean
+        default: false
+      deploy_worker:
+        description: "Upload and promote Cloudflare Worker after schema parity passes"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  validate-migrations:
+    name: Validate & replay migrations (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run static migration checks
+        run: npm run verify:migrations
+
+      - name: Run migration linter self-tests
+        run: npm run verify:migrations:test
+
+      - name: Run schema parity verifier self-tests
+        run: npm run verify:schema-parity:test
+
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Replay Supabase migrations sequentially
+        env:
+          DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/postgres
+        run: bash scripts/replay-supabase-migrations.sh
+
+      - name: Verify schema parity against replayed PostgreSQL 17 + pgvector
+        env:
+          DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/postgres
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X <<'SQL'
+          CREATE SCHEMA IF NOT EXISTS supabase_migrations;
+          CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
+            version text PRIMARY KEY,
+            name text
+          );
+          SQL
+          for file in supabase/migrations/*.sql; do
+            base="$(basename "$file")"
+            version="${base%%_*}"
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -v version="$version" -v name="$base" \
+              -c "INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES (:'version', :'name') ON CONFLICT (version) DO NOTHING;"
+          done
+          npm run verify:schema-parity
+
+  deploy-migrations:
+    name: Apply Supabase migrations & verify schema parity
+    needs: [validate-migrations]
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Validate production Supabase credentials
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          missing=()
+          [ -n "$SUPABASE_ACCESS_TOKEN" ] || missing+=("SUPABASE_ACCESS_TOKEN")
+          [ -n "$SUPABASE_DB_PASSWORD" ] || missing+=("SUPABASE_DB_PASSWORD")
+          [ -n "$SUPABASE_PROJECT_REF" ] || missing+=("SUPABASE_PROJECT_REF")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Error: Missing required production environment secrets: ${missing[*]}" >&2
+            exit 1
+          fi
+
+      - name: Link Supabase project and preview migration plan (--include-all)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          npx --yes supabase@2 link \
+            --project-ref "$SUPABASE_PROJECT_REF" \
+            --password "$SUPABASE_DB_PASSWORD"
+          npx --yes supabase@2 migration list --linked
+          npx --yes supabase@2 db push --linked --dry-run --include-all
+
+      - name: Apply pending Supabase migrations (--include-all)
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          npx --yes supabase@2 db push --linked --include-all --yes
+
+      - name: Reload PostgREST schema cache and verify live schema parity
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          DB_URL="$(node -e '
+            import("./scripts/verify-schema-parity.mjs").then(({ resolveDatabaseUrl }) => {
+              const url = resolveDatabaseUrl(process.env);
+              if (!url) {
+                console.error("Failed to resolve production database URL.");
+                process.exit(1);
+              }
+              process.stdout.write(url);
+            });
+          ')"
+          echo "::add-mask::${DB_URL}"
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -X -c "NOTIFY pgrst, 'reload schema';"
+          DATABASE_URL="$DB_URL" npm run verify:schema-parity
+
+  deploy-worker:
+    name: Build, upload & promote Cloudflare Worker
+    needs: [deploy-migrations]
+    if: ${{ inputs.dry_run_only != true && inputs.deploy_worker != false }}
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Gate Worker deploy behind live Supabase schema parity
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: npm run verify:schema-parity
+
+      - name: Validate Cloudflare credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=()
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing+=("CLOUDFLARE_API_TOKEN")
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing+=("CLOUDFLARE_ACCOUNT_ID")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Error: Missing required Cloudflare production secrets: ${missing[*]}" >&2
+            exit 1
+          fi
+
+      - name: Build application and Worker
+        run: npm run build
+
+      - name: Verify build artifacts (dist/)
+        run: npm run verify:dist
+
+      - name: Upload and promote Cloudflare Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          upload_output="$(npx wrangler versions upload --keep-vars 2>&1)"
+          printf '%s\n' "$upload_output"
+          version_id="$(printf '%s\n' "$upload_output" | grep -Eo 'Worker Version ID: [0-9a-fA-F-]+' | awk '{print $4}' | tail -n 1)"
+          if [ -z "$version_id" ]; then
+            echo "Error: Could not extract Worker Version ID from wrangler versions upload output." >&2
+            exit 1
+          fi
+          echo "Promoting Worker Version ID: ${version_id}"
+          npx wrangler versions deploy "${version_id}@100%" --yes
+
+      - name: Verify live production deployment (read-only)
+        run: npm run verify:production
