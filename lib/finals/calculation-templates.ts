@@ -60,6 +60,51 @@ const labels: Record<string, string> = {
   ftu: "Fingertip units per application", applicationsPerDay: "Applications per day", days: "Days of treatment",
 };
 
+export type CalculationTemplateMetadata = {
+  templateId: string;
+  title: string;
+  answerUnit: string;
+  decimals: number;
+  stemGuidance: string;
+  baselinePrompt: string;
+  allowedConstants: readonly number[];
+};
+
+const templateAllowedConstants: Record<string, readonly number[]> = {
+  "vancomycin-continuous-auc": [24],
+  "vancomycin-auc-mic": [24],
+  "vancomycin-elimination-rate": [],
+  "warfarin-weekly-dose-percentage": [],
+  "nca-linear-trapezoid": [],
+  "nca-terminal-auc": [],
+  "nca-iv-clearance": [1, 100],
+  "nca-absolute-bioavailability": [100],
+  "nca-mean-residence-time": [],
+  "nonlinear-elimination-rate": [],
+  "nonlinear-steady-concentration": [],
+  "phenytoin-adjusted-concentration": [0.2],
+  "phenytoin-loading-amount": [],
+  "phenytoin-maintenance-amount": [],
+  "pp3-topical-corticosteroid-application": [0.5],
+  "pp3-topical-corticosteroid-supply": [0.5],
+};
+
+export function calculationTemplateMetadata(templateId: string): CalculationTemplateMetadata | null {
+  const template = templates.find((candidate) => candidate.id === templateId);
+  if (!template) return null;
+  const baselinePrompt = prompts[template.id];
+  if (!baselinePrompt) return null;
+  return {
+    templateId: template.id,
+    title: template.title,
+    answerUnit: template.answerUnit,
+    decimals: template.decimals,
+    stemGuidance: template.stemGuidance,
+    baselinePrompt,
+    allowedConstants: [...(templateAllowedConstants[template.id] ?? [])],
+  };
+}
+
 export type CalculationDrillCapabilities = {
   supported: boolean;
   topics: string[];

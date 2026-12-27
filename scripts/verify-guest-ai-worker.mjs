@@ -51,6 +51,17 @@ const worker = new Miniflare({
         if (input.objective === hybridObjective) bundledQuote = excerpt.slice(0, 90).trim();
         else assert.ok(excerpt.includes(proof));
       }
+    } else if (input.task?.startsWith("Independently verify each pharmacy calculation")) {
+      output = {
+        items: input.items.map((item) => ({
+          i: item.i,
+          decision: "verified",
+          guidanceSatisfied: true,
+          targetAndUnitMatch: true,
+          noExtraFacts: true,
+          noAnswerLeak: true,
+        })),
+      };
     } else if (input.task?.startsWith("Independently check ")) {
       output = { items: input.items.map((item) => {
         if (knowledgeVerificationMode === "reject") return { i: item.i, decision: "reject" };

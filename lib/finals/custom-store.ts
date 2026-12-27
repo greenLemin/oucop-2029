@@ -13,12 +13,12 @@ import { copyExam } from "./exam-copy";
 import type { Question } from "./types";
 
 export type SavedScope = { user: string; course: string };
-export type PendingQuestion = Omit<Question, "rationale">;
+export type PendingQuestion = Omit<Question, "rationale"> & { rationale?: string };
 export type PendingBatch = {
   items: PendingQuestion[];
   evidence: Evidence[];
   batchId?: string;
-  provenance?: "course-evidence" | "general-knowledge";
+  provenance?: "course-evidence" | "general-knowledge" | "calculation";
   requestedCount?: number;
   verifiedCount?: number;
 };
