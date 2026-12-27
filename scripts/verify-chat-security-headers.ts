@@ -15,6 +15,10 @@ const chatMarkdownSource = readFileSync(
   resolve(root, "components/chat/ChatMarkdown.tsx"),
   "utf8",
 );
+const quizTextSource = readFileSync(
+  resolve(root, "components/chat/QuizText.tsx"),
+  "utf8",
+);
 const chatMessageListSource = readFileSync(
   resolve(root, "components/chat/ChatMessageList.tsx"),
   "utf8",
@@ -33,7 +37,22 @@ const disallowedPropMatches =
   )?.length ?? 0;
 assert.ok(
   reactMarkdownMatches >= 2 && disallowedPropMatches === reactMarkdownMatches,
-  `Every ReactMarkdown in ChatMarkdown.tsx (ChatMarkdown & QuizText) must pass disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS} (found ${disallowedPropMatches}/${reactMarkdownMatches})`,
+  `Every ReactMarkdown in ChatMarkdown.tsx must pass disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS} (found ${disallowedPropMatches}/${reactMarkdownMatches})`,
+);
+assert.match(
+  quizTextSource,
+  /DISALLOWED_MARKDOWN_ELEMENTS\s*=\s*\[\s*"img"\s*\]/,
+  "QuizText must define disallowed img element list",
+);
+const quizMarkdownMatches =
+  quizTextSource.match(/<ReactMarkdown\b/g)?.length ?? 0;
+const quizDisallowedMatches =
+  quizTextSource.match(
+    /disallowedElements=\{DISALLOWED_MARKDOWN_ELEMENTS\}/g,
+  )?.length ?? 0;
+assert.ok(
+  quizMarkdownMatches >= 1 && quizDisallowedMatches === quizMarkdownMatches,
+  `Every ReactMarkdown in QuizText.tsx must pass disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS} (found ${quizDisallowedMatches}/${quizMarkdownMatches})`,
 );
 assert.doesNotMatch(
   chatMessageListSource,
