@@ -186,7 +186,9 @@ async function batch<T = Record<string, unknown>>(
   const { data, error } = await database().rpc("study_batch", payload);
   if (error) {
     console.error("study_batch", error.code);
-    throw Error(error.message);
+    const wrapped = Error(error.message) as Error & { code?: string };
+    if (error.code) wrapped.code = error.code;
+    throw wrapped;
   }
   if (!lockIndices.size) return data;
   const out: Result<T>[] = [];

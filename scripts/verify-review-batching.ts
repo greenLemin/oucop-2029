@@ -130,7 +130,7 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { launcherReadiness, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
+      export { launcherReadiness, launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
       export { syncReviewHistory } from "./lib/finals/review-state";
       export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
@@ -193,6 +193,11 @@ await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type BundleApi = {
   launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
+  launcherSummary: (user: string) => Promise<{
+    resume: { course: string; attempt: { id: string } } | null;
+    recent: { id: string; course: string; title: string } | null;
+    readiness: Record<string, { due: number; latestPercent: number | null }>;
+  }>;
   importGuestRecords: (userId: string, value: unknown) => Promise<{ acknowledgedIds: string[] }>;
   importGuestDrillRecords: (userId: string, value: unknown) => Promise<{ acknowledgedIds: string[] }>;
   importGuestExamPOST: (request: Request) => Promise<Response>;
@@ -1619,6 +1624,30 @@ try {
     });
     const readiness = await api.launcherReadiness(crossDeviceUser);
     assert.deepEqual(readiness[course], { due: 2, latestPercent: 0 });
+  }
+
+  // =========================================================================
+  // 12b. launcherSummary integrates pending review reconciliation into readiness
+  // =========================================================================
+  {
+    const summaryUser = "user-launcher-summary-pending";
+    const summaryAttemptId = crypto.randomUUID();
+    await seedAttempt({
+      id: summaryAttemptId,
+      user: summaryUser,
+      questions: [{ ...v1[2], id: "summary-pending-q" }],
+      answers: { "summary-pending-q": wrongChoice(v1[2]) },
+      submittedAt: now - day,
+      reviewSynced: 2,
+      snapshot: true,
+    });
+    const summary = await api.launcherSummary(summaryUser);
+    assert.deepEqual(summary.readiness[course], { due: 1, latestPercent: 0 }, "launcherSummary reconciles pending history before computing readiness");
+    const synced = await pg.query<{ review_synced: string | number }>(
+      "SELECT review_synced FROM study.finals_attempts WHERE id=$1",
+      [summaryAttemptId],
+    );
+    assert.equal(Number(synced.rows[0]?.review_synced), 1, "launcherSummary replay marks pending history synced");
   }
 
   // =========================================================================
