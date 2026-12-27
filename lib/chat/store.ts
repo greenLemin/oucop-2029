@@ -247,7 +247,7 @@ export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',?) OR m.search @@ websearch_to_tsquery('simple',?))))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND m.search @@ (websearch_to_tsquery('english',?) || websearch_to_tsquery('simple',?))))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
