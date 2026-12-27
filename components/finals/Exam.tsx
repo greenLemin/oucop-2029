@@ -1617,7 +1617,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               onClick={toggleShortcuts}
             >
               <span>Shortcuts</span>
-              <span aria-hidden="true">{shortcutsEnabled ? "On" : "Off"}</span>
             </button>
           </div>
           <div className="question-controls-right">
