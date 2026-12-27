@@ -371,7 +371,7 @@ for (const template of templates) {
 
     // Step 1: Authoring puts valid candidates into state.pending, NOT state.questions
     const step1Budget = builderBudget(60_000, 2, 30_000, [{ model: "fixture-model", reasoningOptions: false, jsonOnly: false }]);
-    const step1 = await runBuildStep(scope, state, new AbortController().signal, step1Budget, []);
+    const step1 = await runBuildStep(scope, state, new AbortController().signal, step1Budget, async () => []);
     assert.equal(step1.status, "building", "step 1 stays building while calculations await verification");
     assert.equal(authoringCalls, 1);
     assert.equal(verificationCalls, 0);
@@ -393,7 +393,7 @@ for (const template of templates) {
 
     // Step 2: Verification commits approved item 0 and falls back rejected item 1
     const step2Budget = builderBudget(60_000, 2, 30_000, [{ model: "fixture-model", reasoningOptions: false, jsonOnly: false }]);
-    const step2 = await runBuildStep(scope, state, new AbortController().signal, step2Budget, []);
+    const step2 = await runBuildStep(scope, state, new AbortController().signal, step2Budget, async () => []);
     assert.equal(step2.status, "ready", "step 2 reaches ready after verification");
     assert.equal(verificationCalls, 1);
     assert.ok(capturedVerifyPayload, "verifier payload must be captured");
@@ -466,7 +466,7 @@ for (const template of templates) {
       issue: null,
     };
     const budget = builderBudget(60_000, 2, 30_000, [{ model: "fixture-model", reasoningOptions: false, jsonOnly: false }]);
-    const step = await runBuildStep(scope, state, new AbortController().signal, budget, []);
+    const step = await runBuildStep(scope, state, new AbortController().signal, budget, async () => []);
     assert.equal(step.status, "ready", "build reaches ready when every AI stem is invalid or omitted");
     assert.equal(calls, 1, "only 1 authoring call needed when all items fall back deterministically");
     assert.equal(state.questions.length, 3, "all 3 calculations committed via deterministic fallback");

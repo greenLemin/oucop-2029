@@ -8,7 +8,7 @@ import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedOb
 import type { BuildPause, CustomSettings } from "./custom-types";
 import { leaseOwnerFromToken } from "./build-progress";
 import { buildState, claimSaved, customSummary, findSaved, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
-import type { BuildState, PendingQuestion, SavedScope } from "./custom-store";
+import type { BuildState, DedupEntry, PendingQuestion, SavedScope } from "./custom-store";
 import { attemptItemLimit, ensureRecovery, pendingRemaining, queueKnowledgeFallback } from "./builder-recovery";
 import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builder-canary-policy";
 import type { BuilderProfile } from "./builder-canary-policy";
@@ -477,8 +477,16 @@ export function validateCalculationStemCandidate(
   return { ok: true, stem };
 }
 
+type SeenQuestion = DedupEntry | Pick<Question, "stem" | "fields">;
+
+function seenCalcLabel(question: SeenQuestion): string | undefined {
+  if ("calcLabel" in question && typeof question.calcLabel === "string") return question.calcLabel;
+  if ("fields" in question && question.fields?.length) return question.fields[0]?.label ?? "";
+  return undefined;
+}
+
 export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext,
-  seen: Question[], signal: AbortSignal, budget: BuilderBudget): Promise<{ pending: Question[]; fallback: Question[] }> {
+  seen: SeenQuestion[], signal: AbortSignal, budget: BuilderBudget): Promise<{ pending: Question[]; fallback: Question[] }> {
   const problems = questions.map((q) => {
     const parts = q.stem.split("\n\n");
     const givens = parts.at(-1) ?? "";
@@ -534,7 +542,7 @@ function evidenceInput(evidence: Evidence[]) {
 }
 
 async function proposeKnowledge(
-  scope: Scope, state: BuildState, objective: Objective, count: number, seen: Question[], signal: AbortSignal,
+  scope: Scope, state: BuildState, objective: Objective, count: number, seen: SeenQuestion[], signal: AbortSignal,
   budget: BuilderBudget,
 ) {
   const attempt = state.providerFailure?.attempts ?? 0;
@@ -549,7 +557,7 @@ async function proposeKnowledge(
   { name: "finals_knowledge_proposal", definition: proposalDefinition(count, false) },
   (value) => parseProposalItems(value, count, false));
   const checked = result.data.map((candidate) => knowledgeMcq.safeParse(candidate));
-  const signatures = seen.filter(({ fields }) => !fields?.length).map(({ stem }) => stemWords(stem));
+  const signatures = seen.filter((q) => seenCalcLabel(q) === undefined).map(({ stem }) => stemWords(stem));
   const items: PendingQuestion[] = [];
   for (const entry of checked) {
     if (!entry.success) continue;
@@ -581,7 +589,7 @@ async function proposeKnowledge(
 }
 
 async function propose(
-  scope: Scope, state: BuildState, objective: Objective, count: number, seen: Question[], signal: AbortSignal,
+  scope: Scope, state: BuildState, objective: Objective, count: number, seen: SeenQuestion[], signal: AbortSignal,
   budget: BuilderBudget, context: LectureContext, styleOffset = 0,
 ) {
   const attempt = state.providerFailure?.attempts ?? 0;
@@ -618,7 +626,7 @@ async function propose(
   (value) => parseProposalItems(value, count, true));
   const checked = result.data.map((candidate) => mcq.safeParse(candidate));
   const origin = new Map(evidence.map(({ id, source }) => [id, source]));
-  const signatures = seen.filter(({ fields }) => !fields?.length).map(({ stem }) => stemWords(stem));
+  const signatures = seen.filter((q) => seenCalcLabel(q) === undefined).map(({ stem }) => stemWords(stem));
   const items: PendingQuestion[] = [];
   for (const item of checked.slice(0, count)) {
     if (!item.success) continue;
@@ -844,12 +852,12 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
   return accepted;
 }
 
-function calculations(scope: Scope, state: BuildState, allowed: Objective[], count: number, seen: Question[]) {
+function calculations(scope: Scope, state: BuildState, allowed: Objective[], count: number, seen: SeenQuestion[]) {
   const templates = eligibleTemplates(scope.course, allowed).filter(t=>!state.settings.documentIds?.length||t.sourceRefs.every(r=>state.settings.documentIds!.includes(r.documentId)));
   const ids = allowed.map(({ id }) => id);
   const signatures = new Set<string>();
   for (const template of templates) for (const question of seen) {
-    if (question.fields?.[0]?.label === template.title) signatures.add(calculationSignature(template.id, question));
+    if (seenCalcLabel(question) === template.title) signatures.add(calculationSignature(template.id, question));
   }
   const preferred = [...templates].sort((a, b) => (
     counts(state.questions, a.objectiveIds.find((id) => ids.includes(id)) ?? "") -
@@ -1253,8 +1261,11 @@ function preferredFinalObjectives(scope: Scope, state: BuildState, allowed: Obje
 }
 
 export async function runBuildStep(
-  scope: Scope, state: BuildState, signal: AbortSignal, budget: BuilderBudget, priorQuestions: Question[],
+  scope: Scope, state: BuildState, signal: AbortSignal, budget: BuilderBudget,
+  loadPriorQuestions: () => Promise<DedupEntry[]>,
 ): Promise<BuildStepResult> {
+  let priorQuestionsPromise: Promise<DedupEntry[]> | undefined;
+  const getPriorQuestions = () => (priorQuestionsPromise ??= loadPriorQuestions());
   const { settings } = state;
   const savedFocusIssue = focusIssue(scope, settings);
   if (savedFocusIssue) {
@@ -1293,11 +1304,13 @@ export async function runBuildStep(
       const fallback = state.knowledgeFallback;
       activeObjectiveId = fallback.objectiveId;
       const objective = allowed.find(({ id }) => id === fallback.objectiveId);
-      if (objective) await proposeKnowledge(scope, state, objective, fallback.count,
-        [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions], signal, budget);
+      if (objective) {
+        const priorQuestions = await getPriorQuestions();
+        await proposeKnowledge(scope, state, objective, fallback.count,
+          [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions], signal, budget);
+      }
       advancedPending = Boolean(state.pending || state.knowledgeFallback);
     } else {
-      const seen = [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions];
       const calculated = state.questions.filter(({ fields }) => fields?.length).length;
       const mcRemaining = settings.multipleChoice - (state.questions.length - calculated);
       if (mcRemaining > 0 && (settings.calculations === calculated || state.questions.length % 10 < 5)) {
@@ -1309,11 +1322,15 @@ export async function runBuildStep(
           activeStage = "course-proposal";
           const context = await readLectures(scope, state, allowed, choice.objective, signal, budget);
           if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
+          const priorQuestions = await getPriorQuestions();
+          const seen = [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions];
           await propose(scope, state, choice.objective, choice.count, seen, signal, budget, context, Math.max(0, choice.styleOffset));
           delete state.failedProposalObjective;
           advancedPending = Boolean(state.pending);
         }
       } else {
+        const priorQuestions = await getPriorQuestions();
+        const seen = [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions];
         const target = preferredFinalObjectives(scope, state, allowed, true);
         const problems = calculations(scope, state, target?.objectives ?? allowed,
           Math.min(state.providerFailure ? 1 : 5, settings.calculations - calculated, target?.remaining ?? settings.calculations), seen);
@@ -1422,9 +1439,8 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   const leaseToken = row.lease ?? token;
   const state = buildState(row);
   try {
-    const prior = await previousQuestions(scope, id);
     const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
-    const result = await runBuildStep(scope, state, signal, budget, prior);
+    const result = await runBuildStep(scope, state, signal, budget, () => previousQuestions(scope, id));
     if (result.canceled) return customSummary(await findSaved(scope, id));
     const saved = await finishSaved(scope, row, leaseToken, state, result.status);
     const summary = customSummary(saved.row);
@@ -1445,6 +1461,6 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
 export async function advanceGuestBuild(scope: Scope & { anonymous: true }, state: BuildState, signal: AbortSignal) {
   if (state.pause) return state;
   const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
-  const result = await runBuildStep(scope, state, signal, budget, []);
+  const result = await runBuildStep(scope, state, signal, budget, async () => []);
   return result.canceled ? state : state;
 }

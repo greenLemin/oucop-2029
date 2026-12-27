@@ -77,6 +77,10 @@ export type StoredSummary = {
   calculationsReady: number;
   providerFailure?: BuildState["providerFailure"];
 };
+export type DedupEntry = {
+  stem: string;
+  calcLabel?: string;
+};
 export type SavedRow = {
   id: string;
   title: string;
@@ -85,6 +89,7 @@ export type SavedRow = {
   updated_at: number;
   state: string;
   summary_json?: string | null;
+  dedup_json?: string | null;
   lease: string | null;
   lease_until: number;
   open_attempt_id?: string | null;
@@ -164,6 +169,44 @@ export function buildStoredSummary(state: BuildState): StoredSummary {
 
 export function serializeSummary(state: BuildState): string {
   return JSON.stringify(buildStoredSummary(state));
+}
+
+export function dedupEntryFromQuestion(question: Pick<Question, "stem" | "fields">): DedupEntry {
+  if (question.fields?.length) {
+    return { stem: question.stem, calcLabel: question.fields[0]?.label ?? "" };
+  }
+  return { stem: question.stem };
+}
+
+export function buildStoredDedup(state: BuildState): DedupEntry[] {
+  return state.questions.map(dedupEntryFromQuestion);
+}
+
+export function serializeDedup(state: BuildState): string {
+  return JSON.stringify(buildStoredDedup(state));
+}
+
+function parseStoredDedup(raw: string | null | undefined): DedupEntry[] | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const entries: DedupEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const record = item as { stem?: unknown; calcLabel?: unknown };
+      if (typeof record.stem !== "string") return null;
+      if (record.calcLabel !== undefined && typeof record.calcLabel !== "string") return null;
+      entries.push(
+        record.calcLabel !== undefined
+          ? { stem: record.stem, calcLabel: record.calcLabel }
+          : { stem: record.stem },
+      );
+    }
+    return entries;
+  } catch {
+    return null;
+  }
 }
 
 function parseStoredSummary(raw: string | null | undefined): StoredSummary | null {
@@ -274,9 +317,9 @@ export async function createSaved(scope: SavedScope, id: string, title: string, 
   const now = Date.now();
   const status: CustomStatus = state.questions.length === state.settings.total ? "ready" : state.issue ? "paused" : "building";
   const [inserted, existing] = await db().batch([
-    db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json)
-      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *`)
-      .bind(id, scope.user, scope.course, title, status, now, JSON.stringify(state), serializeSummary(state)),
+    db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json,dedup_json)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *`)
+      .bind(id, scope.user, scope.course, title, status, now, JSON.stringify(state), serializeSummary(state), serializeDedup(state)),
     findSavedStatement(scope, id, now),
   ]);
   const row = (existing.results[0] as unknown as SavedRow | undefined)
@@ -307,13 +350,14 @@ export async function setSavedStatus(
     }
     const serializedState = JSON.stringify(state);
     const serializedSummary = serializeSummary(state);
+    const serializedDedup = serializeDedup(state);
     const result = status === "paused"
-      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,summary_json=?,updated_at=?,revision=revision+1
+      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused') AND revision=?`)
-        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run()
-      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,summary_json=?,updated_at=?,revision=revision+1
+        .bind(serializedState, serializedSummary, serializedDedup, Date.now(), id, scope.user, scope.course, row.revision).run()
+      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status='paused' AND revision=?`)
-        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run();
+        .bind(serializedState, serializedSummary, serializedDedup, Date.now(), id, scope.user, scope.course, row.revision).run();
     if (Number(result.meta.changes ?? 0) === 1) return findSaved(scope, id);
     expectedRevision = undefined;
   }
@@ -344,10 +388,10 @@ export async function finishSaved(scope: SavedScope, row: SavedRow, token: strin
   if (new TextEncoder().encode(json).byteLength > 900_000) throw new FinalsError("This build is too large to save.", 422);
   const now = Date.now();
   const [updated, current] = await db().batch([
-    db().prepare(`UPDATE finals_custom_exams e SET state=?,summary_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    db().prepare(`UPDATE finals_custom_exams e SET state=?,summary_json=?,dedup_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
       WHERE e.id=? AND e.user_id=? AND e.course=? AND e.revision=? AND e.lease=? AND e.status='building'
       RETURNING e.*, ${activeAttempt}`)
-      .bind(json, serializeSummary(state), status, now, row.id, scope.user, scope.course, row.revision, token, now),
+      .bind(json, serializeSummary(state), serializeDedup(state), status, now, row.id, scope.user, scope.course, row.revision, token, now),
     findSavedStatement(scope, row.id, now),
   ]);
   const committedRow = updated.results[0] as unknown as SavedRow | undefined;
@@ -373,10 +417,10 @@ export async function finalizeSavedPartial(scope: SavedScope, id: string, revisi
     throw new FinalsError("This build is too large to save.", 422);
   const now = Date.now();
   const result = await db().prepare(`UPDATE finals_custom_exams
-    SET state=?,summary_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    SET state=?,summary_json=?,dedup_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
       AND revision=? AND (lease IS NULL OR lease_until<=?)`)
-    .bind(json, serializeSummary(state), now, id, scope.user, scope.course, revision, now).run();
+    .bind(json, serializeSummary(state), serializeDedup(state), now, id, scope.user, scope.course, revision, now).run();
   if (Number(result.meta.changes ?? 0) !== 1)
     throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
   return findSaved(scope, id);
@@ -410,8 +454,30 @@ export async function readySets(scope: SavedScope, ids: string[]) {
   return entries;
 }
 
-export async function previousQuestions(scope: SavedScope, except: string) {
-  const rows = await db().prepare(`SELECT state FROM finals_custom_exams WHERE user_id=? AND course=?
-    AND status='ready' AND id<>? ORDER BY updated_at DESC LIMIT 10`).bind(scope.user, scope.course, except).all<{ state: string }>();
-  return rows.results.flatMap(({ state }) => (JSON.parse(state) as BuildState).questions);
+export async function previousQuestions(scope: SavedScope, except: string): Promise<DedupEntry[]> {
+  const rows = await db().prepare(`SELECT id,dedup_json FROM finals_custom_exams WHERE user_id=? AND course=?
+    AND status='ready' AND id<>? ORDER BY updated_at DESC LIMIT 10`)
+    .bind(scope.user, scope.course, except).all<{ id: string; dedup_json: string | null }>();
+  const parsed = rows.results.map((row) => parseStoredDedup(row.dedup_json));
+  const missingIds = rows.results.filter((_, index) => parsed[index] === null).map((row) => row.id);
+  const fallbackEntries = new Map<string, DedupEntry[]>();
+  if (missingIds.length) {
+    const fallback = await db().prepare(`SELECT id,state FROM finals_custom_exams WHERE user_id=? AND course=?
+      AND status='ready' AND id IN (${missingIds.map(() => "?").join(",")})`)
+      .bind(scope.user, scope.course, ...missingIds).all<{ id: string; state: string }>();
+    for (const row of fallback.results) {
+      fallbackEntries.set(row.id, buildStoredDedup(JSON.parse(row.state) as BuildState));
+    }
+  }
+  const entries: DedupEntry[] = [];
+  for (let index = 0; index < rows.results.length; index++) {
+    const dedup = parsed[index];
+    if (dedup) {
+      entries.push(...dedup);
+      continue;
+    }
+    const fallback = fallbackEntries.get(rows.results[index].id);
+    if (fallback) entries.push(...fallback);
+  }
+  return entries;
 }
