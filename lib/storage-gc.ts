@@ -135,9 +135,29 @@ export type CatalogDocumentLoader = (
   courseIds: string[],
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
 
+export interface SweepExpiredAiAdmissionsParams {
+  now: number;
+  batchSize: number;
+  dryRun: boolean;
+  callsCutoffDay: string;
+}
+
+export interface SweepExpiredAiAdmissionsRpcResult {
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+  hasMore?: boolean;
+}
+
+export type SweepExpiredAiAdmissionsRpc = (
+  params: SweepExpiredAiAdmissionsParams,
+) => Promise<SweepExpiredAiAdmissionsRpcResult>;
+
 export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedStatement> {
   db: StorageGcDb<S>;
   bucket: StorageGcBucket;
+  sweepExpiredAiAdmissions: SweepExpiredAiAdmissionsRpc;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
 }
 
@@ -155,6 +175,8 @@ export interface StorageGcOptions {
 export interface StorageGcCounts {
   finalsAiAdmissions: number;
   finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
   finalsGuestStepsRows: number;
   finalsGuestStepsObjects: number;
   chatUploadSessionsAborted: number;
@@ -480,77 +502,91 @@ async function deleteR2KeysInChunks(
   return { deletedKeys, failedKeys, deletedCount: deletedKeys.size, errors };
 }
 
-export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>(
-  db: StorageGcDb<S>,
+const AI_CALLS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const aiCallsDayFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago",
+  dateStyle: "short",
+});
+
+export function aiCallsCutoffDay(now: number): string {
+  return aiCallsDayFormat.format(new Date(now - AI_CALLS_RETENTION_MS));
+}
+
+export async function sweepExpiredAiAdmissions(
+  sweepRpc: SweepExpiredAiAdmissionsRpc,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-): Promise<{ finalsAiAdmissions: number; finalsAiActive: number }> {
-  const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+): Promise<{
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+}> {
+  const callsCutoffDay = aiCallsCutoffDay(now);
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { finalsAiAdmissions: 0, finalsAiActive: 0 };
-    const [admissions, active] = await db.batch<{ count: number | string }>([
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_admissions WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_active WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-    ]);
+    if (!budget.tryConsume(1)) {
+      return {
+        finalsAiAdmissions: 0,
+        finalsAiActive: 0,
+        finalsAiRateCounters: 0,
+        finalsAiCalls: 0,
+      };
+    }
+    const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+    const result = await sweepRpc({
+      now,
+      batchSize: maxRows,
+      dryRun: true,
+      callsCutoffDay,
+    });
     return {
-      finalsAiAdmissions: Number(admissions?.results[0]?.count ?? 0),
-      finalsAiActive: Number(active?.results[0]?.count ?? 0),
+      finalsAiAdmissions: Number(result.finalsAiAdmissions ?? 0),
+      finalsAiActive: Number(result.finalsAiActive ?? 0),
+      finalsAiRateCounters: Number(result.finalsAiRateCounters ?? 0),
+      finalsAiCalls: Number(result.finalsAiCalls ?? 0),
     };
   }
 
   let finalsAiAdmissions = 0;
   let finalsAiActive = 0;
-  let moreAdmissions = true;
-  let moreActive = true;
+  let finalsAiRateCounters = 0;
+  let finalsAiCalls = 0;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreAdmissions || moreActive); batchIndex++) {
+  for (let batchIndex = 0; batchIndex < limits.maxDbBatches; batchIndex++) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const statements: S[] = [];
-    const order: Array<"admissions" | "active"> = [];
-    if (moreAdmissions) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_admissions WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_admissions WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("admissions");
-    }
-    if (moreActive) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_active WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_active WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("active");
-    }
-    const results = await db.batch(statements);
-    for (let i = 0; i < order.length; i++) {
-      const changes = Number(results[i]?.meta.changes ?? 0);
-      if (order[i] === "admissions") {
-        finalsAiAdmissions += changes;
-        if (changes < limits.dbBatchSize) moreAdmissions = false;
-      } else {
-        finalsAiActive += changes;
-        if (changes < limits.dbBatchSize) moreActive = false;
-      }
-    }
+    const result = await sweepRpc({
+      now,
+      batchSize: limits.dbBatchSize,
+      dryRun: false,
+      callsCutoffDay,
+    });
+    const admissions = Number(result.finalsAiAdmissions ?? 0);
+    const active = Number(result.finalsAiActive ?? 0);
+    const rateCounters = Number(result.finalsAiRateCounters ?? 0);
+    const calls = Number(result.finalsAiCalls ?? 0);
+    finalsAiAdmissions += admissions;
+    finalsAiActive += active;
+    finalsAiRateCounters += rateCounters;
+    finalsAiCalls += calls;
+
+    const hasMore =
+      typeof result.hasMore === "boolean"
+        ? result.hasMore
+        : admissions >= limits.dbBatchSize ||
+          active >= limits.dbBatchSize ||
+          rateCounters >= limits.dbBatchSize ||
+          calls >= limits.dbBatchSize;
+    if (!hasMore) break;
   }
 
-  return { finalsAiAdmissions, finalsAiActive };
+  return {
+    finalsAiAdmissions,
+    finalsAiActive,
+    finalsAiRateCounters,
+    finalsAiCalls,
+  };
 }
 
 type ExpiredGuestStepRow = {
@@ -787,34 +823,61 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       .all<AbandonedUploadSessionRow>();
     abandonedCount = candidates.length;
     if (candidates.length && budget.tryConsume(1)) {
-      const candidateById = new Map(candidates.map((row) => [row.attachment_id, row]));
-      const ids = candidates.map((row) => row.attachment_id);
       const token = crypto.randomUUID();
-      const locked = await db
-        .prepare(
-          `UPDATE chat_upload_sessions
-           SET state = 'deleting', lease_token = ?, lease_at = ?
-           WHERE attachment_id IN (${ids.map(() => "?").join(", ")})
-             AND (
-               (state = 'open' AND created_at < ?)
-               OR (state IN ('part', 'completing', 'deleting') AND (lease_at IS NULL OR lease_at < ?) AND created_at < ?)
-             )
-           RETURNING attachment_id`,
-        )
-        .bind(token, now, ...ids, cutoff, cutoff, cutoff)
-        .all<{ attachment_id: string }>();
-      const lockedRows = locked.results
-        .map((row) => candidateById.get(row.attachment_id))
-        .filter((row): row is AbandonedUploadSessionRow => Boolean(row));
+      const claimedTokens = candidates.map((row) => {
+        const objectKey = abortObjectKey(row);
+        return !row.object_key && objectKey
+          ? encodeUploadLeaseToken(token, objectKey)
+          : token;
+      });
+      const claimStatements = candidates.map((row, index) =>
+        db
+          .prepare(
+            `UPDATE chat_upload_sessions
+             SET state = 'deleting', lease_token = ?, lease_at = ?
+             WHERE attachment_id = ?
+               AND (
+                 (state = 'open' AND created_at < ?)
+                 OR (state IN ('part', 'completing', 'deleting') AND (lease_at IS NULL OR lease_at < ?) AND created_at < ?)
+               )
+             RETURNING attachment_id`,
+          )
+          .bind(
+            claimedTokens[index],
+            now,
+            row.attachment_id,
+            cutoff,
+            cutoff,
+            cutoff,
+          ),
+      );
+      const lockedResults = await db.batch<{ attachment_id: string }>(claimStatements);
+      const lockedRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
+      for (let index = 0; index < candidates.length; index++) {
+        const row = candidates[index];
+        const result = lockedResults[index];
+        if (!row || !result?.results?.length) continue;
+        lockedRows.push({ row, leaseToken: claimedTokens[index] ?? token });
+      }
 
-      const readyRows: AbandonedUploadSessionRow[] = [];
-      const failedRows: AbandonedUploadSessionRow[] = [];
+      const readyRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
+      const failedRows: Array<{
+        row: AbandonedUploadSessionRow;
+        leaseToken: string;
+      }> = [];
       const objectKeysToDelete: string[] = [];
-      for (const row of lockedRows) {
+      for (const entry of lockedRows) {
+        const { row } = entry;
         const objectKey = abortObjectKey(row);
         if (objectKey && row.upload_id) {
           if (!budget.tryConsume(1)) {
-            failedRows.push(row);
+            failedRows.push(entry);
             continue;
           }
           try {
@@ -826,11 +889,11 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
               attachmentId: row.attachment_id,
               name: error instanceof Error ? error.name : "Unknown",
             });
-            failedRows.push(row);
+            failedRows.push(entry);
             continue;
           }
         }
-        readyRows.push(row);
+        readyRows.push(entry);
         if (row.object_key && row.attachment_status === "uploading") {
           objectKeysToDelete.push(row.object_key);
         }
@@ -858,88 +921,75 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       }
 
       const successfulRows = readyRows.filter(
-        (row) =>
+        ({ row }) =>
           !(row.object_key && row.attachment_status === "uploading") ||
           (row.object_key !== null && deletedObjectKeys.has(row.object_key)),
       );
-      for (const row of readyRows) {
-        if (!successfulRows.includes(row)) failedRows.push(row);
+      for (const entry of readyRows) {
+        if (!successfulRows.includes(entry)) failedRows.push(entry);
       }
 
-      if ((successfulRows.length || failedRows.length) && budget.tryConsume(1)) {
-        const statements: S[] = [];
-        const resultsOrder: Array<{
-          kind: "parts" | "session" | "attachment" | "restore" | "dependent";
-          row: AbandonedUploadSessionRow;
-        }> = [];
-        for (const row of successfulRows) {
-          statements.push(
-            db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "parts", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?")
-              .bind(row.attachment_id, token),
-          );
-          resultsOrder.push({ kind: "session", row });
-          statements.push(
-            db
-              .prepare(
-                "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?",
-              )
-              .bind(row.attachment_id, cutoff),
-          );
-          resultsOrder.push({ kind: "attachment", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
-              .bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "dependent", row });
-          statements.push(
-            db
-              .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
-              .bind(row.attachment_id),
-          );
-          resultsOrder.push({ kind: "dependent", row });
+      const statements: S[] = [];
+      const resultsOrder: Array<{
+        kind: "parts" | "session" | "attachment" | "restore" | "dependent";
+        row: AbandonedUploadSessionRow;
+      }> = [];
+      for (const { row, leaseToken } of successfulRows) {
+        statements.push(
+          db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "parts", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?")
+            .bind(row.attachment_id, leaseToken),
+        );
+        resultsOrder.push({ kind: "session", row });
+        statements.push(
+          db
+            .prepare(
+              "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?",
+            )
+            .bind(row.attachment_id, cutoff),
+        );
+        resultsOrder.push({ kind: "attachment", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+            .bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "dependent", row });
+        statements.push(
+          db
+            .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
+            .bind(row.attachment_id),
+        );
+        resultsOrder.push({ kind: "dependent", row });
+      }
+      for (const { row, leaseToken } of failedRows) {
+        const objectKey = abortObjectKey(row);
+        if (!row.object_key && objectKey) {
+          // Claimed deleting row already stores encodeUploadLeaseToken(token, objectKey) and lease_at = now.
+          continue;
         }
-        for (const row of failedRows) {
-          const objectKey = abortObjectKey(row);
-          if (!row.object_key && objectKey) {
-            statements.push(
-              db
-                .prepare(
-                  "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND lease_token = ?",
-                )
-                .bind(
-                  encodeUploadLeaseToken(token, objectKey),
-                  now,
-                  row.attachment_id,
-                  token,
-                ),
-            );
-          } else {
-            statements.push(
-              db
-                .prepare(
-                  "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
-                )
-                .bind(row.attachment_id, token),
-            );
-          }
-          resultsOrder.push({ kind: "restore", row });
-        }
-        if (statements.length) {
-          const results = await db.batch(statements);
-          for (let index = 0; index < results.length; index++) {
-            const order = resultsOrder[index];
-            if (!order) continue;
-            const changes = Number(results[index]?.meta.changes ?? 0);
-            if (order.kind === "parts") partsDeleted += changes;
-            else if (order.kind === "session") sessionsDeleted += changes;
-            else if (order.kind === "attachment") attachmentsDeleted += changes;
-          }
+        statements.push(
+          db
+            .prepare(
+              "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
+            )
+            .bind(row.attachment_id, leaseToken),
+        );
+        resultsOrder.push({ kind: "restore", row });
+      }
+      if (statements.length && budget.tryConsume(1)) {
+        const results = await db.batch(statements);
+        for (let index = 0; index < results.length; index++) {
+          const order = resultsOrder[index];
+          if (!order) continue;
+          const changes = Number(results[index]?.meta.changes ?? 0);
+          if (order.kind === "parts") partsDeleted += changes;
+          else if (order.kind === "session") sessionsDeleted += changes;
+          else if (order.kind === "attachment") attachmentsDeleted += changes;
         }
       }
     }
@@ -1905,6 +1955,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   const counts: StorageGcCounts = {
     finalsAiAdmissions: 0,
     finalsAiActive: 0,
+    finalsAiRateCounters: 0,
+    finalsAiCalls: 0,
     finalsGuestStepsRows: 0,
     finalsGuestStepsObjects: 0,
     chatUploadSessionsAborted: 0,
@@ -1926,7 +1978,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   if (runHourly) {
     try {
       const aiResult = await sweepExpiredAiAdmissions(
-        deps.db,
+        deps.sweepExpiredAiAdmissions,
         startedAt,
         dryRun,
         limits,
@@ -1934,6 +1986,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       );
       counts.finalsAiAdmissions = aiResult.finalsAiAdmissions;
       counts.finalsAiActive = aiResult.finalsAiActive;
+      counts.finalsAiRateCounters = aiResult.finalsAiRateCounters;
+      counts.finalsAiCalls = aiResult.finalsAiCalls;
     } catch (error) {
       errors += 1;
       logger.error("storage_gc_step_error", {
