@@ -60,6 +60,7 @@
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
     "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
+    "verify:custom-exams-summary": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-summary.ts",
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts"
   },
   "dependencies": {

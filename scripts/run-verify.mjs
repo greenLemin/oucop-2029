@@ -306,6 +306,12 @@ const OFFLINE_CHECKS = [
     bin: "node",
     args: ["scripts/verify-migrations.mjs"],
   },
+  {
+    name: "verify:custom-exams-summary",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
+  },
 ];
 
 const BUILD_CHECKS = [

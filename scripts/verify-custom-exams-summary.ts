@@ -238,7 +238,7 @@ try {
 
   // Apply the new migration twice to confirm idempotency and backfill correctness.
   const summaryMigration = readFileSync(
-    new URL("../supabase/migrations/202612180014_finals_custom_exams_summary_json.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180017_finals_custom_exams_summary_json.sql", import.meta.url),
     "utf8",
   );
   await pg.exec(summaryMigration);

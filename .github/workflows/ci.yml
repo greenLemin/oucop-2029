@@ -130,6 +130,9 @@ jobs:
       - name: Verify HMAC secrets
         run: npm run verify:hmac-secrets
 
+      - name: Verify custom exams summary
+        run: npm run verify:custom-exams-summary
+
   build:
     name: Build & Worker checks
     runs-on: ubuntu-latest
