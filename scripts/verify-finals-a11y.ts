@@ -295,4 +295,29 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
+// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+const popoverConsumerFiles = [
+  "components/finals/Shell.tsx",
+  "components/finals/Materials.tsx",
+  "components/finals/Appearance.tsx",
+  "components/finals/Bookshelf.tsx",
+  "components/finals/SavedExamActions.tsx",
+  "components/chat/ComposerPlusMenu.tsx",
+  "components/chat/ModelThinkingPicker.tsx",
+  "components/chat/ChatComposer.tsx",
+];
+
+for (const relPath of popoverConsumerFiles) {
+  const source = read(relPath);
+  const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+  assert.ok(targetMatches.length > 0, `${relPath} should declare at least one popoverTarget`);
+  for (const match of targetMatches) {
+    const idExpr = match[1].trim();
+    assert.ok(
+      source.includes(`aria-controls={${idExpr}}`),
+      `${relPath} trigger with popoverTarget={${idExpr}} must expose aria-controls={${idExpr}}`,
+    );
+  }
+}
+
 console.log("All finals disclosure ARIA and exam card label checks passed.");
