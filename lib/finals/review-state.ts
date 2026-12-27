@@ -205,12 +205,8 @@ type ReviewGuardSignature = {
   correctionMaxSeq: number;
 };
 
-async function loadReviewRebuildState(
-  database: ReturnType<typeof db>,
-  scope: Scope,
-  affectedQuestionIds: string[],
-): Promise<{ signature: ReviewGuardSignature; snapshots: ReviewStateSnapshot[] }> {
-  const [attempts, corrections, snapshotResult] = await database.batch([
+function reviewGuardSignatureStatements(database: ReturnType<typeof db>, scope: Scope) {
+  return [
     database.prepare(`
       SELECT COUNT(*) AS attempt_count, COALESCE(MAX(revision), 0) AS max_revision
       FROM finals_attempts
@@ -221,6 +217,39 @@ async function loadReviewRebuildState(
       FROM finals_question_corrections
       WHERE course=? AND subject IN ('', ?)
     `).bind(scope.course, scope.user),
+  ] as const;
+}
+
+function parseReviewGuardSignature(
+  attemptRow: { attempt_count?: unknown; max_revision?: unknown } | undefined,
+  correctionRow: { correction_count?: unknown; max_seq?: unknown } | undefined,
+): ReviewGuardSignature {
+  return {
+    attemptCount: Number(attemptRow?.attempt_count ?? 0),
+    attemptMaxRevision: Number(attemptRow?.max_revision ?? 0),
+    correctionCount: Number(correctionRow?.correction_count ?? 0),
+    correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
+  };
+}
+
+export async function loadReviewGuardSignature(
+  database: ReturnType<typeof db>,
+  scope: Scope,
+): Promise<ReviewGuardSignature> {
+  const [attempts, corrections] = await database.batch([...reviewGuardSignatureStatements(database, scope)]);
+  return parseReviewGuardSignature(
+    attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined,
+    corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined,
+  );
+}
+
+async function loadReviewRebuildState(
+  database: ReturnType<typeof db>,
+  scope: Scope,
+  affectedQuestionIds: string[],
+): Promise<{ signature: ReviewGuardSignature; snapshots: ReviewStateSnapshot[] }> {
+  const [attempts, corrections, snapshotResult] = await database.batch([
+    ...reviewGuardSignatureStatements(database, scope),
     database.prepare(`
       SELECT question_id, attempt_id, explicit_flag, flagged, missed, due_at, due_from_flag, streak,
         last_submission_at, last_submission_id
@@ -231,16 +260,12 @@ async function loadReviewRebuildState(
       ORDER BY question_id
     `).bind(scope.user, scope.course, JSON.stringify(affectedQuestionIds)),
   ]);
-  const attemptRow = attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined;
-  const correctionRow = corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined;
   const snapshotRows = snapshotResult.results as unknown as ReviewStateSnapshot[];
   return {
-    signature: {
-      attemptCount: Number(attemptRow?.attempt_count ?? 0),
-      attemptMaxRevision: Number(attemptRow?.max_revision ?? 0),
-      correctionCount: Number(correctionRow?.correction_count ?? 0),
-      correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
-    },
+    signature: parseReviewGuardSignature(
+      attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined,
+      corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined,
+    ),
     snapshots: snapshotRows.map((row) => ({
       question_id: String(row.question_id),
       attempt_id: String(row.attempt_id),

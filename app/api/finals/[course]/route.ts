@@ -149,7 +149,7 @@ export function POST(request: Request, context: Context) {
       case "save": return json(await saveAttempt(scope, action));
       case "submit": return json(await submitAttempt(scope, action.id, action.revision));
       case "review-flag": return json(await setPersistentReviewFlag(scope, action));
-      case "report-question": return json(await reportQuestion(scope, action));
+      case "report-question": return json(await reportQuestion(scope, action, request.signal));
       case "deleteChat": {
         await dropChat(scope, action.chatId);
         return json({ ok: true });
