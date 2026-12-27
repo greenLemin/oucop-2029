@@ -246,7 +246,7 @@ export function settingsIssue(scope: Scope, settings: CustomSettings) {
   return settings.calculations > capacity ? narrowCalculations : null;
 }
 
-function focusIssue(scope: Scope, settings: CustomSettings) {
+export function focusIssue(scope: Scope, settings: CustomSettings) {
   if (settings.multipleChoice + settings.calculations !== settings.total)
     return "The saved question counts no longer match.";
   const objectives = finalObjectives(scope.data);
