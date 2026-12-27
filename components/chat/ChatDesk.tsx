@@ -896,7 +896,14 @@ export function ChatDesk({
           id,
         );
       } else {
-        if (!keepSelection) setSelectedAttachments([]);
+        if (keepSelection) {
+          const validIds = new Set(nextAttachments.map((a) => a.id));
+          setSelectedAttachments((prev) =>
+            prev.filter((attachmentId) => validIds.has(attachmentId)),
+          );
+        } else {
+          setSelectedAttachments([]);
+        }
         clearErrorFor("open");
       }
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
@@ -1189,6 +1196,30 @@ export function ChatDesk({
     setFocusSignal((n) => n + 1);
   };
 
+  const indexAttachmentInBackground = (
+    threadId: string,
+    attachmentId: string,
+    signal?: AbortSignal,
+  ) => {
+    void (async () => {
+      try {
+        for (let n = 0; n < 20; n++) {
+          if (signal?.aborted || !mountedRef.current) break;
+          const result = await api<IndexAttachmentResponse>(
+            "/threads/" + threadId + "/index",
+            {
+              ...jsonReq({ id: attachmentId }),
+              signal,
+            },
+          );
+          if (!result.more) break;
+        }
+      } catch {
+        /* lexical retrieval remains available */
+      }
+    })();
+  };
+
   const executeSend = async (pending: PendingSend) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -1209,6 +1240,7 @@ export function ChatDesk({
     let activeUserId = "";
     let ended = false;
     let receivedDone = false;
+    let extractingAttachmentId: string | null = null;
     const ensureActive = () => {
       controller.signal.throwIfAborted();
       if (!mountedRef.current)
@@ -1304,7 +1336,16 @@ export function ChatDesk({
           }
           markDraftEdited();
           setDraftSyncSignal((n) => n + 1);
+        } else {
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === attachmentId
+                ? { ...item, status: "processing" }
+                : item,
+            ),
+          );
         }
+        extractingAttachmentId = attachmentId;
         setStatus("Reading " + upload.file.name + "…");
         await uploadExtraction(
           threadId,
@@ -1318,6 +1359,7 @@ export function ChatDesk({
             headers: chatAuthHeaders,
           },
         );
+        extractingAttachmentId = null;
         ensureActive();
         upload.extracted = true;
         setAttachments((prev) =>
@@ -1327,20 +1369,7 @@ export function ChatDesk({
               : item,
           ),
         );
-        void (async () => {
-          try {
-            for (let n = 0; n < 20; n++) {
-              if (controller.signal.aborted) break;
-              const result = await api<IndexAttachmentResponse>("/threads/" + threadId + "/index", {
-                ...jsonReq({ id: attachmentId }),
-                signal: controller.signal,
-              });
-              if (!result.more) break;
-            }
-          } catch {
-            /* lexical retrieval remains available */
-          }
-        })();
+        indexAttachmentInBackground(threadId, attachmentId, controller.signal);
       }
 
       ensureActive();
@@ -1705,6 +1734,18 @@ export function ChatDesk({
       }
       if (!controller.signal.aborted && mountedRef.current) await refresh();
     } catch (e) {
+      if (extractingAttachmentId && mountedRef.current) {
+        const failedId = extractingAttachmentId;
+        const aborted =
+          controller.signal.aborted || (e as Error).name === "AbortError";
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.id === failedId
+              ? { ...item, status: aborted ? "uploaded" : "failed" }
+              : item,
+          ),
+        );
+      }
       if (
         !controller.signal.aborted &&
         mountedRef.current &&
@@ -1980,7 +2021,7 @@ export function ChatDesk({
             }),
           );
           clearErrorFor("grade");
-          await openRef.current(thread.id);
+          await openRef.current(thread.id, false, true);
         } catch (e) {
           reportCaughtError(e, undefined, "grade");
         }
@@ -2044,7 +2085,7 @@ export function ChatDesk({
             body: JSON.stringify({ headId }),
           });
           clearErrorFor("branch");
-          await openRef.current(thread.id);
+          await openRef.current(thread.id, false, true);
         } catch (e) {
           reportCaughtError(e, undefined, "branch");
         }
@@ -2461,7 +2502,7 @@ export function ChatDesk({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ title }),
           });
-          if (current?.id === id) await open(id);
+          if (current?.id === id) await open(id, false, true);
           await refresh();
         }}
       />
@@ -2604,19 +2645,32 @@ export function ChatDesk({
         onClose={() => setFilesOpen(false)}
         attachments={attachments}
         selectedAttachments={selectedAttachments}
+        busy={busy}
+        error={
+          errorState &&
+          (errorState.authExpired ||
+            errorState.tag === "extract" ||
+            errorState.tag === "open")
+            ? errorState.message
+            : ""
+        }
+        signInHref={errorState?.authExpired ? signInHref : undefined}
+        onDismissError={() => clearError()}
         onToggleAttachment={(id) => {
           markDraftEdited();
           toggle(id, selectedAttachments, setSelectedAttachments);
         }}
         onRetryExtraction={async (a) => {
-          if (!current) return;
+          if (!current || busyRef.current) return;
+          busyRef.current = true;
+          const threadId = current.id;
           const controller = new AbortController();
           abortRef.current = controller;
           try {
             setBusy(true);
             setStatus("Reading " + a.name + "…");
             const response = await fetch(
-              apiBase + "/threads/" + current.id + "/attachments/" + a.id,
+              apiBase + "/threads/" + threadId + "/attachments/" + a.id,
               {
                 signal: controller.signal,
                 headers: withChatAuthHeaders(),
@@ -2633,7 +2687,7 @@ export function ChatDesk({
             const { uploadExtraction } = await import("./extract");
             controller.signal.throwIfAborted();
             await uploadExtraction(
-              current.id,
+              threadId,
               a.id,
               new File([blob], a.name, { type: a.mimeType }),
               apiBase,
@@ -2645,7 +2699,8 @@ export function ChatDesk({
               },
             );
             controller.signal.throwIfAborted();
-            const opened = await open(current.id);
+            indexAttachmentInBackground(threadId, a.id, controller.signal);
+            const opened = await open(threadId, false, true);
             if (opened !== undefined) clearErrorFor("extract", "open");
           } catch (e) {
             if (
@@ -2661,6 +2716,7 @@ export function ChatDesk({
               reportCaughtError(e, undefined, "extract");
             }
           } finally {
+            busyRef.current = false;
             if (abortRef.current === controller) abortRef.current = null;
             if (mountedRef.current) {
               setBusy(false);
@@ -2683,6 +2739,17 @@ export function ChatDesk({
           models={models}
           embedding={embeddingInfo}
           probingKey={probingKey}
+          error={
+            errorState &&
+            (errorState.authExpired ||
+              errorState.tag === "probe" ||
+              errorState.tag === "models" ||
+              errorState.tag === "initial-models")
+              ? errorState.message
+              : ""
+          }
+          signInHref={errorState?.authExpired ? signInHref : undefined}
+          onDismissError={() => clearError()}
           onProbe={async (key) => {
             setProbingKey(key);
             clearErrorFor("probe");
