@@ -77,7 +77,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
 
   if (!entries.length && !error) return null;
   return <>
-    <button ref={archiveTriggerRef} type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
+    <button ref={archiveTriggerRef} type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} aria-hidden="true" /> Earlier tutor chats</button>
     <ModalDialog
       open={open}
       title={selected?.title || "Earlier tutor chats"}
@@ -119,7 +119,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
         <button type="button" className="chat-btn-primary" onClick={() => { onContinue(transcript(selected)); setOpen(false); }}>Continue in a new chat</button>
       </> : entries.map((chat) => <div className="chat-thread-row" key={chat.id}>
         <button type="button" disabled={busy} className="chat-thread-open" onClick={() => void read(chat.id)}>{chat.title}</button>
-        <button type="button" className="chat-icon-btn" aria-label={`Delete ${chat.title}`} disabled={busy} onClick={() => setPendingDelete(chat)}><Trash2 size={15} /></button>
+        <button type="button" className="chat-icon-btn" aria-label={`Delete ${chat.title}`} disabled={busy} onClick={() => setPendingDelete(chat)}><Trash2 size={15} aria-hidden="true" /></button>
       </div>)}
     </ModalDialog>
     <ConfirmDialog
