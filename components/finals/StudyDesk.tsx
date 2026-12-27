@@ -2,7 +2,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
-import { safeStudyLink } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
