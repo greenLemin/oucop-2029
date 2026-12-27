@@ -10,10 +10,10 @@ import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getCli
 import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
-import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
+import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, renameGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, summarizeGuestAIAttempts, type GuestAIRecord, type GuestAttemptSummary } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderControls";
@@ -81,13 +81,29 @@ function decodeArtifact(token: string): ArtifactPayload {
 
 function pct(value: number, total: number) { return buildProgressPercent(value, total); }
 
-export function GuestAIExams({ course, objectives, documents = [], coverage = [], customOnly, onLaunch, onPremade }: {
+export function GuestAIExams({
+  course,
+  objectives,
+  documents = [],
+  coverage = [],
+  customOnly,
+  attempts = [],
+  onLaunch,
+  onResumeAttempt,
+  onViewResult,
+  onRenamed,
+  onPremade,
+}: {
   course: string;
   objectives: Objective[];
   documents?: DocumentSummary[];
   coverage?: { id: string; answered: number; correct: number }[];
   customOnly?: boolean;
+  attempts?: GuestAttemptSummary[];
   onLaunch: (title: string, questions: Question[], settings: CustomSettings, guestAIId: string) => Promise<void>;
+  onResumeAttempt?: (attemptId: string) => void;
+  onViewResult?: (attemptId: string) => void;
+  onRenamed?: (guestAIId: string, title: string) => void;
   onPremade?: () => void;
 }) {
   const [rows, setRows] = useState<GuestAIRecord[]>([]);
@@ -100,7 +116,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [scope, setScope] = useState<CustomFocus["kind"]>("all");
   const [focusIds, setFocusIds] = useState<string[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
+  const [mode, setMode] = useState<CustomSettings["mode"]>("study");
   const [minutes, setMinutes] = useState("");
   const [error, setError] = useState("");
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
@@ -112,6 +128,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [launchingId, setLaunchingId] = useState("");
   const [recentId, setRecentId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<GuestAIRecord | null>(null);
+  const [renameTarget, setRenameTarget] = useState<GuestAIRecord | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<GuestAIRecord | null>(null);
   const [clock, setClock] = useState(Date.now);
   const controller = useRef<AbortController | undefined>(undefined);
@@ -399,14 +416,21 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   }, [activeId, step]);
 
   useEffect(() => {
-    const next = Math.min(...rows.flatMap(({ build }) => {
-      const retryAt = providerRetryDeadline((build as Build | undefined)?.pause);
-      return retryAt !== undefined && retryAt > clock ? [retryAt] : [];
-    }));
+    const next = Math.min(
+      ...rows.flatMap(({ build }) => {
+        const retryAt = providerRetryDeadline((build as Build | undefined)?.pause);
+        return retryAt !== undefined && retryAt > clock ? [retryAt] : [];
+      }),
+      ...attempts.flatMap((attempt) =>
+        attempt.submittedAt === null && attempt.deadline !== null && attempt.deadline > clock
+          ? [attempt.deadline]
+          : [],
+      ),
+    );
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setClock(Date.now()), Math.max(250, Math.min(next - Date.now(), 2_147_000_000)));
     return () => clearTimeout(timer);
-  }, [rows, clock]);
+  }, [rows, attempts, clock]);
 
   const resume = async (row: GuestAIRecord) => {
     if (busy || activeId || availability?.available !== true) return;
@@ -481,7 +505,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     try {
       const artifact = decodeArtifact(row.artifact);
       if (artifact.course !== course || artifact.id !== row.id) throw new Error("This saved exam belongs to another course or draft.");
-      await onLaunch(artifact.title, artifact.questions, artifact.settings, row.id);
+      await onLaunch(row.title.trim() || artifact.title, artifact.questions, artifact.settings, row.id);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not start the generated exam."); }
     finally { setLaunchingId(""); }
   };
@@ -735,7 +759,15 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
         const waiting = retryAt !== undefined && retryAt > clock;
         const running = activeId === row.id;
         const rowSettings = (build?.settings ?? row.settings) as CustomSettings | undefined;
+        const { openAttemptId, latestSubmittedAttemptId } = summarizeGuestAIAttempts(attempts, row.id, clock);
         const menuItems: SavedExamMenuItem[] = [];
+        if (row.artifact && openAttemptId) {
+          menuItems.push({
+            key: "retake",
+            label: "Retake",
+            disabled: Boolean(launchingId),
+          });
+        }
         if (row.artifact) {
           menuItems.push({
             key: "fresh",
@@ -753,10 +785,14 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           });
         }
         menuItems.push({
+          key: "rename",
+          label: "Rename",
+        });
+        menuItems.push({
           key: "delete",
           label: "Delete",
           tone: "danger",
-          separatorBefore: menuItems.length > 0,
+          separatorBefore: true,
           disabled: Boolean(busy) || Boolean(launchingId),
         });
 
@@ -801,7 +837,16 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               </> : <p className="muted">Saved draft · {row.lastError || row.status}</p>}
             </div>
             <div className="saved-exam-actions">
-              {build && build.status !== "ready" && !running && count > 0 && row.continuation ? (
+              {row.artifact && latestSubmittedAttemptId && onViewResult ? (
+                <button
+                  className="saved-exam-secondary-link"
+                  type="button"
+                  disabled={Boolean(launchingId)}
+                  onClick={() => onViewResult(latestSubmittedAttemptId)}
+                >
+                  View result
+                </button>
+              ) : build && build.status !== "ready" && !running && count > 0 && row.continuation ? (
                 <button
                   className="button secondary small"
                   type="button"
@@ -812,10 +857,21 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 </button>
               ) : null}
               {row.artifact ? (
-                <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
-                  <Play size={14} aria-hidden="true" />
-                  {launchingId === row.id ? "Opening…" : "Start"}
-                </button>
+                openAttemptId && onResumeAttempt ? (
+                  <button
+                    className="button primary small"
+                    type="button"
+                    disabled={Boolean(launchingId)}
+                    onClick={() => onResumeAttempt(openAttemptId)}
+                  >
+                    Resume
+                  </button>
+                ) : (
+                  <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
+                    <Play size={14} aria-hidden="true" />
+                    {launchingId === row.id ? "Opening…" : latestSubmittedAttemptId ? "Retake" : "Start"}
+                  </button>
+                )
               ) : build?.status === "building" ? (
                 running ? (
                   <button className="button secondary small" type="button" disabled={pausingId === row.id} onClick={() => void pauseBuild(row)}>
@@ -849,8 +905,10 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 examTitle={row.title}
                 items={menuItems}
                 onSelect={(key) => {
-                  if (key === "fresh" || key === "copy") prepareCopy(row);
+                  if (key === "retake") void launch(row);
+                  else if (key === "fresh" || key === "copy") prepareCopy(row);
                   else if (key === "replace") setReplaceTarget(row);
+                  else if (key === "rename") setRenameTarget(row);
                   else if (key === "delete") setDeleteTarget(row);
                 }}
               />
@@ -869,6 +927,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       onConfirm={async () => {
         if (!deleteTarget) return;
         await remove(deleteTarget);
+      }}
+    />
+    <RenameDialog
+      open={Boolean(renameTarget)}
+      title="Rename AI exam"
+      label="Exam title"
+      initialValue={renameTarget?.title ?? ""}
+      onClose={() => setRenameTarget(null)}
+      onSave={async (nextTitle) => {
+        if (!renameTarget) return;
+        const updated = await renameGuestAI(renameTarget.id, nextTitle);
+        setRows((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+        onRenamed?.(updated.id, updated.title);
       }}
     />
     <ReplaceQuestionDialog

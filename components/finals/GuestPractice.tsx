@@ -156,6 +156,19 @@ export function GuestPractice({
     location.assign(url);
   }, [course]);
 
+  const resumeGuestAttempt = useCallback((attemptId: string) => {
+    openAttempt(attemptId);
+  }, [openAttempt]);
+
+  const viewGuestResult = useCallback((attemptId: string) => {
+    openAttempt(attemptId, undefined, "history");
+  }, [openAttempt]);
+
+  const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
+    setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+    setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
+  }, []);
+
   const chooseSection = useCallback((next: Section) => {
     const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
     setSelectedQuestion("");
@@ -524,8 +537,19 @@ export function GuestPractice({
       </section>}
 
     {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams documents={documents} coverage={objectiveCoverage} course={course} objectives={objectives} customOnly={customOnly} onLaunch={launchAIExam}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
+      <GuestAIExams
+        documents={documents}
+        coverage={objectiveCoverage}
+        course={course}
+        objectives={objectives}
+        customOnly={customOnly}
+        attempts={history}
+        onLaunch={launchAIExam}
+        onResumeAttempt={resumeGuestAttempt}
+        onViewResult={viewGuestResult}
+        onRenamed={handleGuestAIRenamed}
+        onPremade={hasPremade ? () => chooseSection("premade") : undefined}
+      />
     </div>}
 
     {section === "drills" && hasDrills && (
