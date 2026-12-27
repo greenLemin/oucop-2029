@@ -99,7 +99,7 @@ The database measured 94,975,667 bytes at verification. Operational rows include
 
 ### Public RPCs and search
 
-- `hybrid_search` combines halfvec cosine HNSW and full-page GIN text search through reciprocal rank fusion. Results carry the source document ID and physical page.
+- `hybrid_search`, `search_course_pages`, and `workspace_hybrid_search` combine halfvec cosine HNSW (via course-scoped partial HNSW indexes `chunks_embedding_<course>`, with the global fallback `public.chunks_embedding` index retained) and full-page composite GIN text search (`pages_course_purpose_search_gin`) through reciprocal rank fusion using dynamic `plpgsql` with validated `%L` course literals. Results carry the source document ID and physical page. The redundant single-column `public.pages_search` GIN index is dropped in `202612180014_search_rpcs_plpgsql_dispatch.sql`. When adding a future course to `public.courses`, adding a matching partial HNSW index (`chunks_embedding_<course>`) on `public.chunks` (`where course = '<course_id>' and embedding is not null`) is recommended to avoid falling back to the retained global `public.chunks_embedding` index.
 - `save_embeddings` writes missing vectors in batches.
 - `replace_corpus` verifies the manifest and atomically replaces the course pages and chunks.
 - `study_batch` runs study operations atomically. The private `study.chat_search` view unifies message and attachment text.
