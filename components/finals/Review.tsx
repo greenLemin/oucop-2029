@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
+import { mergeReviewItemsWithLocalConfidence } from "@/lib/finals/review-local";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
@@ -107,6 +108,15 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     return () => window.clearTimeout(timer);
   }, [review, reviewError, reviewLoading]);
 
+  const lastStudyStatus = useRef(study.status);
+  useEffect(() => {
+    const previous = lastStudyStatus.current;
+    lastStudyStatus.current = study.status;
+    if (study.ready && study.status === "Synced" && previous !== "Synced") {
+      setReviewRetry((count) => count + 1);
+    }
+  }, [study.ready, study.status]);
+
   function refreshReview() {
     setReviewError("");
     setReviewLoading(true);
@@ -181,18 +191,16 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }
   const activePagingError = pagingError?.course === course ? pagingError.message : "";
 
-  const reviewItems = useMemo(() => {
-    const items = review?.items ?? [];
-    if (!study.ready) return items;
-    return items.flatMap((row) => {
-      const conf = study.itemsById.get("confidence:" + row.id);
-      if (!conf) return [row];
-      const nextUnsure = conf.confidence === 1;
-      const isDue = row.dueAt !== undefined && row.dueAt <= reviewClock;
-      if (!row.missed && !row.flagged && !nextUnsure && !isDue) return [];
-      return nextUnsure === Boolean(row.unsure) ? [row] : [{ ...row, unsure: nextUnsure }];
-    });
-  }, [review?.items, reviewClock, study.itemsById, study.ready]);
+  const reviewItems = useMemo(
+    () =>
+      mergeReviewItemsWithLocalConfidence(
+        review?.items ?? [],
+        study.itemsById,
+        study.ready,
+        reviewClock,
+      ),
+    [review?.items, reviewClock, study.itemsById, study.ready],
+  );
   const coverage = useMemo(() => {
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { edition, editionPages } from "../lib/finals/editions";
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "../lib/finals/final-scope";
 import { examDocumentId, featuredVersions, isMockVersion, versionTitle } from "../lib/finals/premade";
 import { allQuestions, courses, drillPool, findCourse, objectiveScores, questionBank, resolveQuestions, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { balancedObjectiveTargets } from "../lib/finals/custom-types";
 import { studyPriorities, type Coverage, type StudySignal } from "../lib/finals/study-plan";
-import type { Answer, CourseData, Document, Objective, Question, QuestionReview } from "../lib/finals/types";
+import { mergeReviewItemsWithLocalConfidence } from "../lib/finals/review-local";
+import type { StudyItem } from "../lib/finals/study-items";
+import type { Answer, CourseData, Document, Objective, Question, QuestionReview, ReviewItem } from "../lib/finals/types";
 
 const expected: Record<string, { documents: number; pages: number }> = {
   pharmacokinetics: { documents: 31, pages: 823 },
@@ -378,6 +380,97 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     naiveStudyPriorities(fullCoverage, fullMisses, fullConfidence, now + 60_000),
   );
   console.log(`Verified objectiveScores and studyPriorities equivalence on ${healthData.objectives.length} objectives x ${fullBank.length} questions.`);
+}
+
+// Local confidence overlay: pending Unsure ratings can materialize a queue row
+// immediately, clearing removes it, and synced study state triggers refresh.
+{
+  const localNow = 1_700_000_000_000;
+  const localKey = "confidence:q-local-unsure";
+  const localConfidence: StudyItem = {
+    id: localKey,
+    kind: "note",
+    title: "Local pending question stem",
+    body: "Unsure",
+    href: "/courses/pharmacokinetics?view=review&attempt=attempt-local-1&question=q-local-unsure",
+    sources: [{ label: "Lecture 1", href: "/api/finals/pharmacokinetics/file/l1#page=2" }],
+    objectiveIds: ["OBJ-A"],
+    confidence: 1,
+    updatedAt: localNow,
+  };
+  const withLocal = new Map<string, StudyItem>([[localKey, localConfidence]]);
+  const materialized = mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow);
+  assert.equal(materialized.length, 1, "pending local Unsure confidence materializes a queue row");
+  assert.equal(materialized[0]?.id, "q-local-unsure");
+  assert.equal(materialized[0]?.attemptId, "attempt-local-1");
+  assert.equal(materialized[0]?.stem, "Local pending question stem");
+  assert.equal(materialized[0]?.unsure, true);
+  assert.equal(materialized[0]?.missed, false);
+  assert.equal(materialized[0]?.flagged, false);
+  assert.equal(materialized[0]?.sourceLabel, "Lecture 1");
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([], withLocal, false, localNow),
+    [],
+    "local pending rows wait for study state readiness",
+  );
+
+  const clearedMap = new Map<string, StudyItem>([
+    [localKey, { ...localConfidence, confidence: 3 }],
+  ]);
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([], clearedMap, true, localNow),
+    [],
+    "changing confidence away from Unsure removes the local row",
+  );
+  const deletedMap = new Map<string, StudyItem>([
+    [localKey, { ...localConfidence, deleted: true }],
+  ]);
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([], deletedMap, true, localNow),
+    [],
+    "deleting the local confidence item removes the local row",
+  );
+
+  const serverRow: ReviewItem = {
+    id: "q-server-unsure",
+    stem: "Server row",
+    missed: false,
+    flagged: false,
+    unsure: true,
+    objectiveIds: ["OBJ-A"],
+    attemptId: "attempt-server-1",
+  };
+  const clearedServer = new Map<string, StudyItem>([
+    ["confidence:q-server-unsure", { ...localConfidence, id: "confidence:q-server-unsure", confidence: 3 }],
+  ]);
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([serverRow], clearedServer, true, localNow),
+    [],
+    "outdated server Unsure row is removed when local confidence is no longer Unsure",
+  );
+  assert.equal(
+    mergeReviewItemsWithLocalConfidence([serverRow], new Map(), true, localNow)[0]?.unsure,
+    true,
+    "server Unsure row is preserved when no local confidence override exists",
+  );
+
+  const reviewSource = readFileSync("components/finals/Review.tsx", "utf8");
+  assert.match(
+    reviewSource,
+    /study\.ready && study\.status === "Synced" && previous !== "Synced"[\s\S]{0,120}setReviewRetry/,
+    "Review refreshes the queue when a pending study sync completes",
+  );
+  assert.match(
+    reviewSource,
+    /mergeReviewItemsWithLocalConfidence\(/,
+    "Review overlays local confidence items onto server queue rows",
+  );
+  const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
+  assert.match(
+    examSource,
+    /title: stem\.slice\(0, 4000\), body: label, href: noteHref, sources: noteSources\.slice\(0, 3\)/,
+    "Exam confidence saves persist question stem, attempt link, and sources for immediate local queue rows",
+  );
 }
 
 console.log(`Verified ${totalDocuments} Final Exam PDF catalog entries, ${totalPages} pages, ${totalMocks} current mocks with ${totalMockQuestions} questions, and legacy compatibility.`);

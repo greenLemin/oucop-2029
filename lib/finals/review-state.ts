@@ -665,8 +665,8 @@ export function listReviewStateStatement(scope: Scope, now = Date.now()) {
       ON s.user_id = r.user_id
       AND s.course = r.course
       AND s.id = 'confidence:' || r.question_id
-      AND (s.payload::jsonb->>'confidence') = '1'
-      AND COALESCE((s.payload::jsonb->>'deleted')::boolean, false) = false
+      AND CAST(s.payload::jsonb->>'confidence' AS TEXT) = '1'
+      AND COALESCE(LOWER(CAST(s.payload::jsonb->>'deleted' AS TEXT)), 'false') NOT IN ('true', '1', 't')
     WHERE r.user_id=? AND r.course=?
       AND (r.missed=1 OR r.flagged=1 OR (r.due_at IS NOT NULL AND r.due_at<=?) OR s.id IS NOT NULL)
     ORDER BY r.last_submission_at DESC, r.last_submission_id DESC, r.question_id

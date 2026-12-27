@@ -4,6 +4,7 @@ import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
+import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { dueDrillTitle } from "./review-constants";
 
@@ -121,11 +122,53 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
   });
 }
 
-function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
+type GradedAttempt = {
+  score: number | null;
+  correctFor(index: number, question: Question): boolean;
+  reviewFor(index: number, question: Question): QuestionReview;
+};
+type GradedAttemptMap = ReadonlyMap<GuestRecord, GradedAttempt>;
+
+function gradeGuestAttempt(item: GuestRecord): GradedAttempt {
+  const correctByIndex: (boolean | undefined)[] = new Array(item.questions.length);
+  const reviewByIndex: (QuestionReview | undefined)[] = new Array(item.questions.length);
+  let score: number | null = null;
+  if (item.submittedAt !== null) {
+    let totalCorrect = 0;
+    for (let index = 0; index < item.questions.length; index++) {
+      const question = item.questions[index]!;
+      const ok = gradeAnswer(question, item.answers[question.id]);
+      correctByIndex[index] = ok;
+      if (ok) totalCorrect++;
+    }
+    score = totalCorrect;
+  }
+  const correctFor = (index: number, question: Question): boolean => {
+    const cached = correctByIndex[index];
+    if (cached !== undefined) return cached;
+    const ok = gradeAnswer(question, item.answers[question.id]);
+    correctByIndex[index] = ok;
+    return ok;
+  };
+  const reviewFor = (index: number, question: Question): QuestionReview => {
+    const cached = reviewByIndex[index];
+    if (cached !== undefined) return cached;
+    const result = review(question, item.answers[question.id], correctByIndex[index]);
+    correctByIndex[index] = result.correct;
+    reviewByIndex[index] = result;
+    return result;
+  };
+  return { score, correctFor, reviewFor };
+}
+
+function summary(item: GuestRecord, needsRefresh = false, graded?: Pick<GradedAttempt, "score">): GuestAttemptSummary {
+  const score = graded !== undefined
+    ? graded.score
+    : item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
     ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
-    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length,
+    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
 }
 
@@ -168,16 +211,36 @@ function viewQuestion(question: Question): QuestionView {
     ...(question.fields?.length ? { fields: question.fields.map(({ id, label, unit, decimals }) => ({ id, label, unit, decimals })) } : {}),
     ...(question.figures?.length ? { figures: question.figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}) };
 }
-function review(question: Question, answer: Answer | undefined): QuestionReview {
+function review(question: Question, answer: Answer | undefined, precomputedCorrect?: boolean): QuestionReview {
   const response = answer ?? null;
   const fieldResults = question.fields?.map(({ id, label, unit, decimals, expected, ...rest }) => {
     const value = answer && typeof answer === "object" ? answer[id] ?? "" : "";
     return { id, label, unit, decimals, expected, response: value, correct: fieldCorrect({ id, label, unit, decimals, expected, ...rest }, value) };
   });
   return { id: question.id, ...(question.answer ? { answer: question.answer } : {}), ...(question.answerText ? { answerText: question.answerText } : {}),
-    ...(fieldResults ? { fieldResults } : {}), response, correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, answer),
+    ...(fieldResults ? { fieldResults } : {}), response, correct: fieldResults ? fieldResults.every(({ correct }) => correct) : (precomputedCorrect ?? gradeAnswer(question, answer)),
     rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}) };
+}
+function aggregateObjectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+  const counts = new Map<string, { total: number; correct: number }>();
+  for (const item of reviews) {
+    const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;
+    const isCorrect = item.correct ? 1 : 0;
+    for (const objectiveId of objectiveIds) {
+      const entry = counts.get(objectiveId);
+      if (entry) {
+        entry.total += 1;
+        entry.correct += isCorrect;
+      } else {
+        counts.set(objectiveId, { total: 1, correct: isCorrect });
+      }
+    }
+  }
+  return objectives.flatMap((objective) => {
+    const entry = counts.get(objective.id);
+    return entry ? [{ ...objective, total: entry.total, correct: entry.correct }] : [];
+  });
 }
 export type GuestReadinessProjection = {
   id: string;
@@ -596,14 +659,19 @@ async function rebuildReadiness(database: IDBDatabase): Promise<Map<string, Gues
   });
 }
 function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
-  const shown = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
-  const feedback = Object.fromEntries(item.questions.filter(({ id }) => shown.has(id)).map((q) => [q.id, review(q, item.answers[q.id])]));
+  const shown = item.submittedAt !== null ? null : new Set(item.checked);
+  const feedbackEntries: [string, QuestionReview][] = [];
+  let submittedScore = 0;
+  for (const q of item.questions) {
+    if (shown && !shown.has(q.id)) continue;
+    const result = review(q, item.answers[q.id]);
+    feedbackEntries.push([q.id, result]);
+    if (item.submittedAt !== null && result.correct) submittedScore++;
+  }
+  const feedback = Object.fromEntries(feedbackEntries);
   const results = Object.values(feedback);
-  const objectiveScores = item.submittedAt === null ? [] : objectives.flatMap((objective) => {
-    const matching = results.filter((r) => r.objectiveIds.includes(objective.id));
-    return matching.length ? [{ ...objective, total: matching.length, correct: matching.filter((r) => r.correct).length }] : [];
-  });
-  return { ...summary(item), ...(gradingDeferred ? { gradingDeferred: true } : {}), serverTime: Date.now(), revision: 0, questions: item.questions.map(viewQuestion), answers: item.answers,
+  const objectiveScores = item.submittedAt === null ? [] : aggregateObjectiveScores(objectives, results);
+  return { ...summary(item, false, item.submittedAt !== null ? { score: submittedScore } : undefined), ...(gradingDeferred ? { gradingDeferred: true } : {}), serverTime: Date.now(), revision: 0, questions: item.questions.map(viewQuestion), answers: item.answers,
     flags: item.flags, cursor: item.cursor, feedback, objectives: objectiveScores };
 }
 
@@ -776,13 +844,16 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   ]);
   const attempts: GuestAttemptSummary[] = [];
   const reconciled: GuestRecord[] = [];
+  const graded = new Map<GuestRecord, GradedAttempt>();
   let staleCount = 0;
   const current = await Promise.all(rows.map(row => currentRecord(row, banks)));
   for (const [index, row] of rows.entries()) {
     const item = current[index];
     if (item) {
+      const gradedAttempt = gradeGuestAttempt(item);
+      graded.set(item, gradedAttempt);
       reconciled.push(item);
-      attempts.push(summary(item));
+      attempts.push(summary(item, false, gradedAttempt));
     } else {
       attempts.push(summary(row, true));
       if (row.submittedAt !== null) staleCount++;
@@ -791,9 +862,24 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
-    review: reviewItems(reconciled, resolvedFlags(submitted, flagOverrides), Date.now(), flagOverrides, unsureIds),
+    review: computeGuestReviewItemsWithCache(
+      reconciled,
+      resolvedFlags(submitted, flagOverrides),
+      Date.now(),
+      flagOverrides,
+      graded,
+      unsureIds,
+    ),
+    coverage: computeObjectiveCoverage(objectives, submitted, {
+      correctFor: (attempt, index, question) => {
+        const gradedAttempt = graded.get(attempt);
+        return gradedAttempt
+          ? gradedAttempt.correctFor(index, question)
+          : gradeAnswer(question, attempt.answers[question.id]);
+      },
+    }),
     staleCount,
-    contexts: tutorContexts(reconciled, objectives),
+    contexts: tutorContexts(reconciled, objectives, undefined, graded),
   };
 }
 
@@ -1112,31 +1198,35 @@ function computeGuestReviewSchedule(
   return { latest, schedule };
 }
 
-export function computeGuestReviewItems(
+function computeGuestReviewItemsWithCache(
   rows: GuestRecord[],
   globalFlags: Set<string>,
   now = Date.now(),
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
+  graded?: GradedAttemptMap,
   unsureIds?: ReadonlySet<string>,
 ): GuestReviewItem[] {
   const submittedRows = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  const latest = new Map<string, { question: Question; item: GuestRecord; index: number }>();
   const states = new Map<string, ReviewQuestionState>();
   for (const item of submittedRows) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
     const isDueDrill = isDueDrillRecord(item);
     const rowFlags = item.flags.length ? new Set(item.flags) : null;
     const seenInAttempt = new Set<string>();
-    for (const question of item.questions) {
+    const gradedAttempt = graded?.get(item);
+    for (let index = 0; index < item.questions.length; index++) {
+      const question = item.questions[index]!;
       const qid = question.id;
-      latest.set(qid, { question, item });
+      latest.set(qid, { question, item, index });
       if (seenInAttempt.has(qid)) continue;
       seenInAttempt.add(qid);
+      const correct = gradedAttempt ? gradedAttempt.correctFor(index, question) : gradeAnswer(question, item.answers[qid]);
       applyReviewOutcome(
         states,
         qid,
-        gradeAnswer(question, item.answers[qid]),
+        correct,
         submittedAt,
         isDueDrill,
         rowFlags !== null && rowFlags.has(qid),
@@ -1144,7 +1234,7 @@ export function computeGuestReviewItems(
     }
   }
   const items: GuestReviewItem[] = [];
-  for (const [qid, { question, item }] of latest) {
+  for (const [qid, { question, item, index }] of latest) {
     const state = states.get(qid)!;
     const override = flagOverrides?.get(qid);
     const flagged = override ? override.flagged : globalFlags.has(qid);
@@ -1152,10 +1242,11 @@ export function computeGuestReviewItems(
     const updatedAt = item.submittedAt ?? item.updatedAt;
     const dueAt = resolveReviewDueAt(state, flagged, updatedAt, override);
     if (!state.missed && !flagged && !unsure && (dueAt === undefined || dueAt > now)) continue;
+    const gradedAttempt = graded?.get(item);
     items.push({
       question,
       dueAt,
-      review: review(question, item.answers[qid]),
+      review: gradedAttempt ? gradedAttempt.reviewFor(index, question) : review(question, item.answers[qid]),
       attemptId: item.id,
       flagged,
       missed: state.missed,
@@ -1164,6 +1255,23 @@ export function computeGuestReviewItems(
     });
   }
   return items.sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
+}
+
+export function computeGuestReviewItems(
+  rows: GuestRecord[],
+  globalFlags: Set<string>,
+  now = Date.now(),
+  flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
+  unsureIds?: ReadonlySet<string>,
+): GuestReviewItem[] {
+  return computeGuestReviewItemsWithCache(
+    rows,
+    globalFlags,
+    now,
+    flagOverrides,
+    undefined,
+    unsureIds,
+  );
 }
 
 export function computeGuestCourseReadiness(
@@ -1474,25 +1582,34 @@ export async function getGuestTutorAttempt(course: string, id: string, objective
   if (!item || item.course !== course) return undefined;
   return toAttempt(item, objectives);
 }
-function tutorContexts(rows: GuestRecord[], objectives: Objective[], banks?: Record<string, Question[]>) {
+function tutorContexts(rows: GuestRecord[], objectives: Objective[], banks?: Record<string, Question[]>, graded?: GradedAttemptMap) {
+  const objectiveIds = new Set(objectives.map(({ id }) => id));
   const contexts: GuestTutorAttemptContext[] = [];
   for (const saved of rows) {
     const item = reconcileGuestPreset(saved, banks);
     if (!item || item.kind === "ai" && !item.guestAIId) continue;
-    const visible = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
-    if (!visible.size) continue;
-    const results = item.questions.filter(({ id }) => visible.has(id)).map((question) => ({ question, result: review(question, item.answers[question.id]) }));
+    const visible = item.submittedAt !== null ? null : new Set(item.checked);
+    if (visible ? !visible.size : !item.questions.length) continue;
+    const gradedAttempt = graded?.get(item);
+    const questions: GuestTutorAttemptContext["questions"] = [];
     const objectiveTotals = new Map<string, { correct: number; total: number }>();
-    for (const { result } of results) for (const objectiveId of result.objectiveIds) {
-      const current = objectiveTotals.get(objectiveId) ?? { correct: 0, total: 0 };
-      current.total++;
-      if (result.correct) current.correct++;
-      objectiveTotals.set(objectiveId, current);
+    for (let index = 0; index < item.questions.length; index++) {
+      const question = item.questions[index]!;
+      if (visible && !visible.has(question.id)) continue;
+      const correct = gradedAttempt ? gradedAttempt.correctFor(index, question) : gradeAnswer(question, item.answers[question.id]);
+      const answered = item.answers[question.id] ?? null;
+      questions.push({ id: question.id, stem: question.stem, correct, answered });
+      for (const objectiveId of question.objectiveIds) {
+        const current = objectiveTotals.get(objectiveId) ?? { correct: 0, total: 0 };
+        current.total++;
+        if (correct) current.correct++;
+        objectiveTotals.set(objectiveId, current);
+      }
     }
     contexts.push({ id: item.id, title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"),
       mode: item.mode, version: item.version, ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}), submittedAt: item.submittedAt,
-      questions: results.map(({ question, result }) => ({ id: question.id, stem: question.stem, correct: result.correct, answered: result.response })),
-      objectives: [...objectiveTotals].flatMap(([id, score]) => objectives.some((objective) => objective.id === id) ? [{ id, ...score }] : []),
+      questions,
+      objectives: [...objectiveTotals].flatMap(([id, score]) => objectiveIds.has(id) ? [{ id, ...score }] : []),
     });
   }
   return contexts.sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
