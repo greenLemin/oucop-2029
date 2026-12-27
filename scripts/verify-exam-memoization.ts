@@ -138,7 +138,19 @@ type ExamModule = {
     serverClock: { time: number; received: number };
     onExpire: () => void;
   }>;
-  QuestionStem: MemoExport & React.ComponentType<{ text: string }>;
+  QuestionStem: MemoExport & React.ComponentType<{
+    questionId: string;
+    text: string;
+    highlights?: Record<string, { start: number; end: number }[]>;
+    onAddHighlights: (
+      qid: string,
+      updates: { segmentKey: string; range: { start: number; end: number }; maxLength: number }[],
+    ) => void;
+    onRemoveHighlights: (
+      qid: string,
+      updates: { segmentKey: string; range: { start: number; end: number } }[],
+    ) => void;
+  }>;
   computeRemainingSeconds: (
     deadline: number,
     serverClock: { time: number; received: number },
@@ -664,7 +676,12 @@ try {
         null,
         `${activeMetrics.answeredCount}/${activeMetrics.unansweredCount}/${activeMetrics.flaggedCount}`,
       ),
-      createElement(examMod.QuestionStem, { text: attempt.questions[0]!.stem }),
+      createElement(examMod.QuestionStem, {
+        questionId: attempt.questions[0]!.id,
+        text: attempt.questions[0]!.stem,
+        onAddHighlights: () => {},
+        onRemoveHighlights: () => {},
+      }),
       createElement(
         "div",
         { className: "question-numbers" },
@@ -749,6 +766,7 @@ try {
   assert.ok(initialBadge, "ExamClock must render a timer toggle button");
   assert.equal(initialBadge.className, "timer timer-toggle", "ExamClock must use timer toggle class at >= 300s");
   assert.equal(initialBadge.textContent, "5:02", "ExamClock must display 5:02 initially");
+  assert.match(initialBadge.getAttribute("aria-label") ?? "", /does not pause the server clock/i);
 
   trackingOptimizedTicks = true;
   const optimizedStart = realPerfNow();
