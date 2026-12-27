@@ -1,7 +1,7 @@
 "use client";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -116,16 +116,128 @@ function hasResponse(answer: Answer | undefined) {
   return typeof answer === "string" ? Boolean(answer.trim()) : Boolean(answer && Object.values(answer).some(v => v.trim()));
 }
 
-function resultGroups(attempt: Attempt) {
+type ServerClock = { time: number; received: number };
+
+export function computeRemainingSeconds(
+  deadline: number,
+  serverClock: ServerClock,
+  nowMs: number,
+): number {
+  const serverNow = serverClock.time + Math.max(0, nowMs - serverClock.received);
+  return Math.max(0, Math.ceil((deadline - serverNow) / 1000));
+}
+
+export const ExamClock = memo(function ExamClock({
+  deadline,
+  serverClock,
+  onExpire,
+}: {
+  deadline: number;
+  serverClock: ServerClock;
+  onExpire: () => void;
+}) {
+  const baseSeconds = Math.max(0, Math.ceil((deadline - serverClock.time) / 1000));
+  const [tickState, setTickState] = useState<{
+    deadline: number;
+    serverTime: number;
+    received: number;
+    seconds: number;
+  }>({
+    deadline,
+    serverTime: serverClock.time,
+    received: serverClock.received,
+    seconds: baseSeconds,
+  });
+
+  const seconds =
+    tickState.deadline === deadline &&
+    tickState.serverTime === serverClock.time &&
+    tickState.received === serverClock.received
+      ? tickState.seconds
+      : baseSeconds;
+
+  const onExpireRef = useRef(onExpire);
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  useEffect(() => {
+    if (baseSeconds === 0) {
+      onExpireRef.current();
+      return;
+    }
+
+    let expiredNotified = false;
+    let lastSeconds = baseSeconds;
+    let timer = 0;
+    const check = () => {
+      const next = computeRemainingSeconds(deadline, serverClock, performance.now());
+      if (next !== lastSeconds) {
+        lastSeconds = next;
+        setTickState({
+          deadline,
+          serverTime: serverClock.time,
+          received: serverClock.received,
+          seconds: next,
+        });
+      }
+      if (next === 0 && !expiredNotified) {
+        expiredNotified = true;
+        window.clearInterval(timer);
+        onExpireRef.current();
+      }
+    };
+
+    timer = window.setInterval(check, 250);
+    return () => window.clearInterval(timer);
+  }, [deadline, serverClock, baseSeconds]);
+
+  const timerHidden = useSyncExternalStore(
+    subscribeTimerHiddenPreference,
+    readTimerHiddenPreference,
+    getDefaultTimerHiddenPreference,
+  );
+  const timerPresentation = getTimerPresentation(seconds, timerHidden);
+  const TimerIcon = timerHidden ? (timerPresentation.isUrgent ? CircleAlert : EyeOff) : Clock3;
+  return (
+    <button
+      type="button"
+      className={
+        "timer timer-toggle" +
+        (timerPresentation.isUrgent ? " urgent" : "") +
+        (timerHidden ? " is-hidden" : "")
+      }
+      aria-pressed={timerHidden}
+      aria-label={timerPresentation.ariaLabel}
+      onClick={() => writeTimerHiddenPreference(!timerHidden)}
+    >
+      <TimerIcon size={14} aria-hidden="true" />
+      <span>{timerPresentation.visibleLabel}</span>
+    </button>
+  );
+});
+
+export function resultGroups(attempt: Attempt, flagSet?: ReadonlySet<string>) {
+  const flags = flagSet ?? new Set(attempt.flags);
   const all = attempt.questions;
-  const missed = all.filter(q => attempt.feedback[q.id]?.correct === false);
-  return {
-    all, missed,
-    flagged: all.filter(q => attempt.flags.includes(q.id)),
-    correct: all.filter(q => attempt.feedback[q.id]?.correct),
-    incorrect: missed.filter(q => hasResponse(attempt.answers[q.id])),
-    unanswered: all.filter(q => !hasResponse(attempt.answers[q.id])),
-  };
+  const missed: Attempt["questions"] = [];
+  const flagged: Attempt["questions"] = [];
+  const correct: Attempt["questions"] = [];
+  const incorrect: Attempt["questions"] = [];
+  const unanswered: Attempt["questions"] = [];
+  for (const q of all) {
+    const fb = attempt.feedback[q.id];
+    const responded = hasResponse(attempt.answers[q.id]);
+    if (fb?.correct === false) {
+      missed.push(q);
+      if (responded) incorrect.push(q);
+    } else if (fb?.correct) {
+      correct.push(q);
+    }
+    if (flags.has(q.id)) flagged.push(q);
+    if (!responded) unanswered.push(q);
+  }
+  return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
 let shortcutPreferenceFallback: boolean | null = null;
@@ -252,7 +364,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
-  const [now, setNow] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [reload, setReload] = useState(0);
@@ -275,11 +386,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     readShortcutPreference,
     getDefaultShortcutPreference,
   );
-  const timerHidden = useSyncExternalStore(
-    subscribeTimerHiddenPreference,
-    readTimerHiddenPreference,
-    getDefaultTimerHiddenPreference,
-  );
   const [navigatorOpen, setNavigatorOpen] = useState(true);
   const [timedExitDestination, setTimedExitDestination] = useState<string | null>(null);
   const leaving = useRef(false);
@@ -294,12 +400,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [flagBusy, setFlagBusy] = useState(false);
   const flagBusyRef = useRef(false);
   const [flagError, setFlagError] = useState("");
-  const [serverClock, setServerClock] = useState({ time: 0, received: 0 });
+  const [serverClock, setServerClock] = useState<ServerClock>({ time: 0, received: 0 });
+  const [expiredFor, setExpiredFor] = useState<{
+    attemptId: string;
+    serverTime: number;
+    received: number;
+  } | null>(null);
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
   const syncClock = useCallback((data: Attempt) => {
     const received = performance.now();
     setServerClock({ time: data.serverTime, received });
-    setNow(received);
+    setExpiredFor(null);
   }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const statusBar = useRef<HTMLElement>(null);
@@ -327,9 +438,33 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
   const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
-  const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
-  const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
-  const expired = seconds === 0 && !submittedAt;
+  const initiallyExpired = Boolean(
+    deadline && !submittedAt && serverClock.time > 0 && deadline <= serverClock.time,
+  );
+  const expired = Boolean(
+    deadline &&
+      !submittedAt &&
+      (initiallyExpired ||
+        (expiredFor !== null &&
+          expiredFor.attemptId === attemptId &&
+          expiredFor.serverTime === serverClock.time &&
+          expiredFor.received === serverClock.received)),
+  );
+  const handleClockExpire = useCallback(() => {
+    if (!attemptId) return;
+    setExpiredFor((prev) =>
+      prev &&
+      prev.attemptId === attemptId &&
+      prev.serverTime === serverClock.time &&
+      prev.received === serverClock.received
+        ? prev
+        : {
+            attemptId,
+            serverTime: serverClock.time,
+            received: serverClock.received,
+          },
+    );
+  }, [attemptId, serverClock.time, serverClock.received]);
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
     ? guestTransport.mutate(body, signal) : postData<Attempt>(course, body, signal), [course, guestTransport]);
@@ -385,12 +520,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
   }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
-
-  useEffect(() => {
-    if (!attempt?.deadline || attempt.submittedAt) return;
-    const timer = window.setInterval(() => setNow(performance.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [attempt?.deadline, attempt?.submittedAt]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -900,6 +1029,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
   }, [course, guestTransport, practicingObjectiveId]);
 
+  const attemptQuestions = attempt?.questions;
+  const questionIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!attemptQuestions) return map;
+    for (let i = 0; i < attemptQuestions.length; i += 1) {
+      map.set(attemptQuestions[i].id, i);
+    }
+    return map;
+  }, [attemptQuestions]);
+
+  const attemptFlags = attempt?.flags;
+  const flagSet = useMemo(() => new Set(attemptFlags ?? []), [attemptFlags]);
+
   // Derived helpers for keyboard handler even before render return
   const effectiveAnswer = useCallback((qid: string): Answer | undefined => {
     if (!attempt) return undefined;
@@ -911,8 +1053,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const effectiveFlagged = useCallback((qid: string): boolean => {
     if (!attempt) return false;
     if (Object.hasOwn(queueState.optimisticFlags, qid)) return queueState.optimisticFlags[qid];
-    return attempt.flags.includes(qid);
-  }, [attempt, queueState.optimisticFlags]);
+    return flagSet.has(qid);
+  }, [attempt, flagSet, queueState.optimisticFlags]);
 
   const jump = useCallback((at: number, filter = resultFilter) => {
     if (!attempt || at < 0 || at >= attempt.questions.length) return;
@@ -935,13 +1077,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const submitted = attempt ? attempt.submittedAt !== null : false;
   const current = attempt ? attempt.questions[index] : undefined;
   const review = attempt && current ? attempt.feedback[current.id] : undefined;
-  const groups = attempt ? resultGroups(attempt) : undefined;
+  const groups = useMemo(
+    () => (attempt && submitted ? resultGroups(attempt, flagSet) : undefined),
+    [attempt, submitted, flagSet],
+  );
   const selectFilter = (filter: ResultFilter) => {
     setResultFilter(filter);
     if (!attempt || !groups) return;
     const list = groups[filter];
     if (list.length) {
-      const at = filter === "all" ? index : attempt.questions.findIndex(q => q.id === list[0].id);
+      const at = filter === "all" ? index : (questionIndexById.get(list[0].id) ?? -1);
       jump(at, filter);
     }
   };
@@ -961,7 +1106,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         }));
       }
       if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && attempt.flags.includes(q.id)) ?? -1;
+        const next = attempt?.questions.findIndex(q => q.id !== questionId && flagSet.has(q.id)) ?? -1;
         if (next >= 0) jump(next);
         else selectFilter("all");
       }
@@ -972,14 +1117,46 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setFlagBusy(false);
     }
   }
+  const activeMetrics = useMemo(() => {
+    if (!attempt || submitted) {
+      return {
+        unanswered: [] as Attempt["questions"],
+        partiallyAnswered: [] as Attempt["questions"],
+        flagged: [] as Attempt["questions"],
+        answeredCount: 0,
+      };
+    }
+    const nextUnanswered: Attempt["questions"] = [];
+    const nextPartiallyAnswered: Attempt["questions"] = [];
+    const nextFlagged: Attempt["questions"] = [];
+    let nextAnsweredCount = 0;
+    for (const q of attempt.questions) {
+      const answer = effectiveAnswer(q.id);
+      const responded = hasResponse(answer);
+      if (!responded) {
+        nextUnanswered.push(q);
+      } else if (answerComplete(q, answer)) {
+        nextAnsweredCount += 1;
+      } else {
+        nextPartiallyAnswered.push(q);
+      }
+      if (effectiveFlagged(q.id)) {
+        nextFlagged.push(q);
+      }
+    }
+    return {
+      unanswered: nextUnanswered,
+      partiallyAnswered: nextPartiallyAnswered,
+      flagged: nextFlagged,
+      answeredCount: nextAnsweredCount,
+    };
+  }, [attempt, submitted, effectiveAnswer, effectiveFlagged]);
   const unanswered = attempt
-    ? (submitted ? groups!.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id))))
+    ? (submitted ? groups!.unanswered : activeMetrics.unanswered)
     : [];
-  const partiallyAnswered = attempt
-    ? attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)))
-    : [];
+  const partiallyAnswered = attempt && !submitted ? activeMetrics.partiallyAnswered : [];
   const flagged = attempt
-    ? (submitted ? groups!.flagged : attempt.questions.filter(q => effectiveFlagged(q.id)))
+    ? (submitted ? groups!.flagged : activeMetrics.flagged)
     : [];
   const activeGroups = attempt ? {
     all: attempt.questions,
@@ -999,23 +1176,41 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     loading: !attempt,
     enabled: Boolean(attempt) && !submitted,
   });
-  const activeIndex = current ? shown.findIndex((q) => q.id === current.id) : -1;
+  const activeIndex = current
+    ? (shown === attempt?.questions ? index : shown.findIndex((q) => q.id === current.id))
+    : -1;
 
   const jumpTo = (offset: number) => {
     if (!attempt || !shown.length) return;
     if (activeIndex >= 0) {
       const question = shown[activeIndex + offset];
-      if (question) jump(attempt.questions.findIndex(({ id: key }) => key === question.id));
+      if (question) {
+        const at = questionIndexById.get(question.id);
+        if (at !== undefined) jump(at);
+      }
       return;
     }
     // Current question was filtered out (e.g. answered while viewing Unanswered): move relative to current index
     if (offset > 0) {
-      const nextQ = shown.find((q) => attempt.questions.findIndex(({ id: key }) => key === q.id) > index) ?? shown[0];
-      if (nextQ) jump(attempt.questions.findIndex(({ id: key }) => key === nextQ.id));
+      const nextQ = shown.find((q) => (questionIndexById.get(q.id) ?? -1) > index) ?? shown[0];
+      if (nextQ) {
+        const at = questionIndexById.get(nextQ.id);
+        if (at !== undefined) jump(at);
+      }
     } else {
-      const prevCandidates = shown.filter((q) => attempt.questions.findIndex(({ id: key }) => key === q.id) < index);
-      const prevQ = prevCandidates.at(-1) ?? shown.at(-1);
-      if (prevQ) jump(attempt.questions.findIndex(({ id: key }) => key === prevQ.id));
+      let prevQ: Attempt["questions"][number] | undefined;
+      for (let i = shown.length - 1; i >= 0; i -= 1) {
+        const candidate = shown[i];
+        if ((questionIndexById.get(candidate.id) ?? -1) < index) {
+          prevQ = candidate;
+          break;
+        }
+      }
+      prevQ ??= shown.at(-1);
+      if (prevQ) {
+        const at = questionIndexById.get(prevQ.id);
+        if (at !== undefined) jump(at);
+      }
     }
   };
 
@@ -1132,14 +1327,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     ? pointsPerQuestion ?? 1 : 1;
   const currentAnswer = effectiveAnswer(current.id);
   const written = draft?.qid === current.id ? draft.values : typeof currentAnswer === "object" ? currentAnswer : {};
-  const answered = submitted
-    ? attempt.answered
-    : attempt.questions.filter((q) => answerComplete(q, effectiveAnswer(q.id))).length;
+  const answered = submitted ? attempt.answered : activeMetrics.answeredCount;
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
-  const { missed } = groups!;
-  const nextIndex = (questions: Attempt["questions"]) =>
-    attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
+  const missed = groups?.missed ?? [];
+  const nextIndex = (questions: Attempt["questions"]) => {
+    const target = questions.find((q) => (questionIndexById.get(q.id) ?? -1) > index) ?? questions[0];
+    return target ? (questionIndexById.get(target.id) ?? -1) : -1;
+  };
   const checkBeforeSubmit = (questions: Attempt["questions"], filterToApply?: ActiveFilter) => {
     setSubmitDialogOpen(false);
     if (filterToApply) setActiveFilter(filterToApply);
@@ -1172,7 +1367,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
-  const currentHighlights = stemHighlights[current.id] ?? {};
+  const currentHighlights = stemHighlights[current.id] ?? EMPTY_STEM_HIGHLIGHTS;
   const currentHighlightCount = countQuestionHighlights(currentHighlights);
 
   const labValuesTrigger = (
@@ -1204,26 +1399,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       return { ...prev, [questionId]: value };
     });
   };
-  const timerPresentation = seconds !== undefined ? getTimerPresentation(seconds, timerHidden) : null;
-  const TimerIcon = timerHidden ? (timerPresentation?.isUrgent ? CircleAlert : EyeOff) : Clock3;
-  const toggleTimerVisibility = () => writeTimerHiddenPreference(!timerHidden);
-  const timerToggleButton = timerPresentation ? (
-    <button
-      type="button"
-      className={
-        "timer timer-toggle" +
-        (timerPresentation.isUrgent ? " urgent" : "") +
-        (timerHidden ? " is-hidden" : "")
-      }
-      aria-pressed={timerHidden}
-      aria-label={timerPresentation.ariaLabel}
-      onClick={toggleTimerVisibility}
-    >
-      <TimerIcon size={14} aria-hidden="true" />
-      <span>{timerPresentation.visibleLabel}</span>
-    </button>
-  ) : null;
-
   const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
   const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
   const isLastInShown = shown.length > 0 && activeIndex === shown.length - 1;
@@ -1265,7 +1440,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     <div className="question-numbers-scroll">
       {shown.length > 0 ? (
         <div className="question-numbers">{shown.map((question) => {
-          const at = attempt.questions.findIndex(({ id: key }) => key === question.id);
+          const at = questionIndexById.get(question.id) ?? -1;
           const result = attempt.feedback[question.id];
           const answer = effectiveAnswer(question.id);
           const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
@@ -1342,8 +1517,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </button>
           )}
         </div>
-        {timerToggleButton}
-        {labValuesTrigger}
+        {deadline && (
+          <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
+        )}
         {formulaPage && attempt.version && (
           <button
             type="button"
@@ -1409,8 +1585,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 </button>
               )}
             </div>
-            {timerToggleButton}
-            {labValuesTrigger}
+            {deadline && (
+              <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
+            )}
             {formulaPage && attempt.version && (
               <button
                 type="button"
@@ -1627,11 +1804,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
         <QuestionStem
+          key={current.id}
           questionId={current.id}
           text={current.stem}
           highlights={currentHighlights}
-          onAddHighlights={(updates) => addStemHighlights(current.id, updates)}
-          onRemoveHighlights={(updates) => removeStemHighlights(current.id, updates)}
+          onAddHighlights={addStemHighlights}
+          onRemoveHighlights={removeStemHighlights}
         />
         {current.figures?.map(({ id: figureId, alt, documentId }) => <figure className="exam-figure" key={figureId}>
           {/* eslint-disable-next-line @next/next/no-img-element -- Figures are served from authenticated course assets. */}
@@ -1911,6 +2089,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   </div>;
 }
 
+const EMPTY_STEM_HIGHLIGHTS: StemHighlightMap = {};
+
 type StemSelectionSegment = {
   segmentKey: string;
   range: HighlightRange;
@@ -1956,26 +2136,22 @@ function computeSegmentSelectionRange(
   return { start, end };
 }
 
-function QuestionStem({
+export const QuestionStem = memo(function QuestionStem({
   questionId,
   text,
-  highlights,
+  highlights = EMPTY_STEM_HIGHLIGHTS,
   onAddHighlights,
   onRemoveHighlights,
 }: {
   questionId: string;
   text: string;
-  highlights: StemHighlightMap;
-  onAddHighlights: (updates: StemSelectionSegment[]) => void;
-  onRemoveHighlights: (updates: { segmentKey: string; range: HighlightRange }[]) => void;
+  highlights?: StemHighlightMap;
+  onAddHighlights: (qid: string, updates: StemSelectionSegment[]) => void;
+  onRemoveHighlights: (qid: string, updates: { segmentKey: string; range: HighlightRange }[]) => void;
 }) {
   const stemRef = useRef<HTMLDivElement | null>(null);
   const [popover, setPopover] = useState<StemSelectionPopover | null>(null);
   const activePopover = popover?.questionId === questionId ? popover : null;
-
-  useEffect(() => {
-    setPopover(null);
-  }, [questionId]);
 
   useEffect(() => {
     if (!activePopover) return;
@@ -2112,13 +2288,16 @@ function QuestionStem({
     );
   };
 
-  const blocks: { rows: string[]; table: boolean }[] = [];
-  for (const line of text.split("\n")) {
-    const table = / {2,}\| {2,}/.test(line);
-    const previous = blocks.at(-1);
-    if (previous?.table === table) previous.rows.push(line);
-    else blocks.push({ rows: [line], table });
-  }
+  const blocks = useMemo(() => {
+    const parsed: { rows: string[]; table: boolean }[] = [];
+    for (const line of text.split("\n")) {
+      const table = / {2,}\| {2,}/.test(line);
+      const previous = parsed.at(-1);
+      if (previous?.table === table) previous.rows.push(line);
+      else parsed.push({ rows: [line], table });
+    }
+    return parsed;
+  }, [text]);
 
   return (
     <div
@@ -2144,7 +2323,7 @@ function QuestionStem({
             type="button"
             className={styles.highlightAction}
             onClick={() => {
-              onAddHighlights(activePopover.segments);
+              onAddHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
               setPopover(null);
             }}
@@ -2158,7 +2337,7 @@ function QuestionStem({
             className={styles.highlightRemove}
             disabled={!activePopover.hasOverlap}
             onClick={() => {
-              onRemoveHighlights(activePopover.segments);
+              onRemoveHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
               setPopover(null);
             }}
@@ -2245,7 +2424,7 @@ function QuestionStem({
       })}
     </div>
   );
-}
+});
 
 function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
