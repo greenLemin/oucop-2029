@@ -17,7 +17,7 @@ import {
 import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Question, Source } from "./types";
 
@@ -855,49 +855,6 @@ function inferredPracticeReference(query: string) {
   const version = practiceVersionIn(query);
   const question = /(?:\b(?:question|q)|#)\s*(\d{1,3})\b/i.exec(query)?.[1];
   return version ? normalizePracticeReference({ version, question, wantsKey: keyIntent.test(query) }) : undefined;
-}
-
-export async function verifiedPracticeKeySource(
-  scope: CorpusScope, reference: PracticeReference, rationale: string, signal?: AbortSignal,
-): Promise<Source | undefined> {
-  signal?.throwIfAborted();
-  const normalized = normalizePracticeReference(reference);
-  if (!normalized?.question) return;
-  const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
-  if (!document) return;
-  const compactProof = (text: string) => canonicalQuote(text).toLowerCase().replace(/\s+/gu, "");
-  const proofVariants = (text: string) => {
-    const variants = [compactProof(text)];
-    if (/[-\u2010-\u2015\u2212]\s*\n\s*/u.test(text)) {
-      variants.push(
-        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "")),
-        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "-")),
-      );
-    }
-    return variants;
-  };
-  const expectedVariants = proofVariants(rationale).filter(Boolean);
-  if (!expectedVariants.length) return;
-  const pages = await fetchDocumentPages(scope.course, [document.id], ["key"], signal).catch(() => null);
-  signal?.throwIfAborted();
-  if (!pages?.length) return;
-  const heading = questionLabel(Number(normalized.question));
-  const next = questionLabel(Number(normalized.question) + 1);
-  pages.sort((a, b) => a.page - b.page);
-  let inQuestion = false;
-  for (const page of pages) {
-    const start = inQuestion ? 0 : page.text.search(heading);
-    if (start < 0) continue;
-    inQuestion = true;
-    const section = page.text.slice(start);
-    const boundary = section.search(next);
-    const slice = boundary < 0 ? section : section.slice(0, boundary);
-    const sectionVariants = proofVariants(slice);
-    if (expectedVariants.some((expected) => sectionVariants.some((candidate) => candidate.includes(expected)))) {
-      return { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page };
-    }
-    if (boundary >= 0) break;
-  }
 }
 
 async function practiceQuestion(
