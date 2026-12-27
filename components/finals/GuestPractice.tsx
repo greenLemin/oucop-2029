@@ -472,7 +472,7 @@ export function GuestPractice({
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
 
   if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
-    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} guestTransport={transport} />;
+    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} guestTransport={transport} />;
 
   // Prefer a resumable session, then the latest submission, just like the account picker.
   const versionActivity = history.filter(item => item.version && (item.submittedAt || !item.deadline || item.deadline > reviewClock))
