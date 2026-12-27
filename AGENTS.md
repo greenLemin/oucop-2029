@@ -85,7 +85,15 @@ npm run verify:audit
 ### Migration CI Workflow (`.github/workflows/supabase-migrations-ci.yml`)
 
 - Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
-- CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets. Applying production migrations and deploying the Worker remain manual operator steps.
+- CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets.
+
+### Production Deploy & Schema Parity Gate (`.github/workflows/production-deploy.yml`)
+
+- Triggers on pushes to `main` touching `supabase/migrations/**` and on manual `workflow_dispatch` (with `dry_run_only` and `deploy_worker` inputs), using non-canceling concurrency (`production-deploy`).
+- Runs offline migration lint, unit tests, and ephemeral PostgreSQL 17 + `pgvector` replay before requesting `production` GitHub Environment approval.
+- Inside the protected `production` GitHub Environment, runs a `--dry-run --include-all` plan against `SUPABASE_PROJECT_REF`, applies pending migrations with `--include-all`, reloads the PostgREST schema cache (`NOTIFY pgrst, 'reload schema'`), verifies live schema parity via `npm run verify:schema-parity`, and only then allows Cloudflare Worker build, version upload (`--keep-vars`), promotion (`@100%`), and read-only `npm run verify:production`.
+- Required `production` GitHub Environment secrets: `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`, optional `SUPABASE_DB_URL` (recommended session pooler URI for IPv4 runners), `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID`.
+- Offline self-tests for the schema parity verifier: `npm run verify:schema-parity:test` (also included in `npm run verify:ai-exam`).
 
 ## Branch Protection & Required Status Checks (`main`)
 
