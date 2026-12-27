@@ -2694,7 +2694,7 @@ try {
     const guestImportCookie = guestImportSeed.headers.get("set-cookie")?.split(";")[0] || "";
     const guestImportThreadId = (await guestImportSeed.json()).thread.id;
 
-    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 429
+    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 409 without Retry-After
     const blockedImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
       method: "POST",
       headers: {
@@ -2703,7 +2703,12 @@ try {
         "CF-Connecting-IP": "198.51.100.78",
       },
     });
-    assert.equal(blockedImport.status, 429, "importTutorThreads must return 429 when over tutor-account thread cap");
+    assert.equal(blockedImport.status, 409, "importTutorThreads must return 409 when over tutor-account thread cap");
+    assert.equal(
+      blockedImport.headers.get("retry-after"),
+      null,
+      "importTutorThreads account-limit 409 must omit Retry-After so GuestMerge treats it as permanent",
+    );
     assert.ok(
       sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(guestImportThreadId).owner_id.includes(":guest:"),
       "rejected import must leave guest thread untouched",
@@ -2777,7 +2782,7 @@ try {
         "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'x','complete','{}')",
       ).run(id, quotaGuestThreadId, Date.now() + i);
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxMessages");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxMessages");
     assertGuestStillUntouched("per-account maxMessages rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id=?").run(quotaGuestThreadId);
 
@@ -2785,7 +2790,7 @@ try {
     sqlite.prepare(
       "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
     ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now(), "t".repeat(8001));
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxTranscriptChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxTranscriptChars");
     assertGuestStillUntouched("per-account maxTranscriptChars rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id=?").run(quotaGuestThreadId);
 
@@ -2799,7 +2804,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "c", "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxChunks");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunks");
     assertGuestStillUntouched("per-account maxChunks rejection");
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
@@ -2808,7 +2813,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "c".repeat(2600), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxChunkChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunkChars");
     assertGuestStillUntouched("per-account maxChunkChars rejection");
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
@@ -2827,7 +2832,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(100), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalChunks");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunks");
     assertGuestStillUntouched("maxGlobalChunks rejection");
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
@@ -2836,7 +2841,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(1500), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalChunkChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunkChars");
     assertGuestStillUntouched("maxGlobalChunkChars rejection");
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (?,?)").run(guestAttId, s2AttId);
@@ -2853,7 +2858,7 @@ try {
         "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'g','complete','{}')",
       ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now() + i);
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalMessages");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalMessages");
     assertGuestStillUntouched("maxGlobalMessages rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id IN (?,?)").run(s2Thread, quotaGuestThreadId);
 
@@ -2863,7 +2868,7 @@ try {
     sqlite.prepare(
       "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
     ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now(), "g".repeat(6000));
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalTranscriptChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalTranscriptChars");
     assertGuestStillUntouched("maxGlobalTranscriptChars rejection");
 
     // Once global transcript excess is cleared, the guest thread imports cleanly

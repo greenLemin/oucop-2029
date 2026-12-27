@@ -17,6 +17,7 @@ import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderControls";
+import { ExamBuilderLoadGate } from "./ExamBuilderLoadGate";
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Build = {
@@ -118,7 +119,9 @@ export function GuestAIExams({
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [mode, setMode] = useState<CustomSettings["mode"]>("study");
   const [minutes, setMinutes] = useState("");
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [createError, setCreateError] = useState("");
+  const [listError, setListError] = useState("");
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
   const [stalled, setStalled] = useState<{ id: string; message: string } | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -180,10 +183,18 @@ export function GuestAIExams({
     void fetch(endpoint(course), { cache: "no-store", signal: ctrl.signal }).then(async (response) => {
       const data = await response.json() as Availability & { error?: string };
       if (!response.ok) throw new Error(data.error || "AI exam generation is unavailable.");
-      if (alive) setAvailability(data);
-    }).catch((cause) => { if (alive && !ctrl.signal.aborted) setError(cause instanceof Error ? cause.message : "AI exam generation is unavailable."); });
-    void listGuestAI(course).then((items) => { if (alive) setRows(items); })
-      .catch((cause) => { if (alive) setError(cause instanceof Error ? cause.message : "Browser storage is unavailable."); });
+      if (alive) {
+        setAvailability(data);
+        setLoadError("");
+      }
+    }).catch((cause) => { if (alive && !ctrl.signal.aborted) setLoadError(cause instanceof Error ? cause.message : "AI exam generation is unavailable."); });
+    void listGuestAI(course).then((items) => {
+      if (alive) {
+        setRows(items);
+        setListError("");
+      }
+    })
+      .catch((cause) => { if (alive) setListError(cause instanceof Error ? cause.message : "Browser storage is unavailable."); });
     return () => { alive = false; ctrl.abort(); };
   }, [course, refresh, availabilityReload]);
 
@@ -218,7 +229,7 @@ export function GuestAIExams({
   const create = async () => {
     if (busy || activeId || availability?.available !== true || !selectionValid) return;
     pauseRequested.current = false;
-    setBusy("create"); setError(""); setStalled(null); setLeaseStatus(null);
+    setBusy("create"); setCreateError(""); setStalled(null); setLeaseStatus(null);
     let draft: GuestAIRecord | undefined;
     try {
       await refresh();
@@ -240,7 +251,7 @@ export function GuestAIExams({
       if (row.status === "building") { autoStarted.current.add(row.id); setActiveId(row.id); }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not start AI exam generation.";
-      setError(message);
+      setCreateError(message);
       if (draft) {
         const failed: GuestAIRecord = { ...draft, status: "error", lastError: message, updatedAt: Date.now() };
         try { await putGuestAI(failed); setRows((previous) => previous.map((row) => row.id === failed.id ? failed : row)); } catch {}
@@ -317,7 +328,7 @@ export function GuestAIExams({
           if (useLease) {
             if (!(await guestAILease(row.id, leaseOwner))) {
               observingLocalLease = true;
-              const observed = await observeGuestDraftOnce({ syncRow, setError, setLeaseStatus, wait });
+              const observed = await observeGuestDraftOnce({ syncRow, setError: setListError, setLeaseStatus, wait });
               if (!observed) break;
               row = observed;
               continue;
@@ -352,7 +363,7 @@ export function GuestAIExams({
           }
           if (row.status !== "building") break;
           row = await step(row, "advance");
-          setError("");
+          setListError("");
           setLeaseStatus(null);
           setStalled((before) => (before?.id === row?.id ? null : before));
           const readyCount = (row.build as Build | undefined)?.readyCount ?? 0;
@@ -365,7 +376,7 @@ export function GuestAIExams({
             const ownerKind: LeaseOwner = "leaseOwner" in cause && cause.leaseOwner === "self" ? "self" : "other";
             const retryAfter = "retryAfterMs" in cause && typeof cause.retryAfterMs === "number"
               ? cause.retryAfterMs : 1_500;
-            setError("");
+            setListError("");
             setLeaseStatus(ownerKind);
             await wait(Math.max(1_000, Math.min(retryAfter, 2_500)));
             continue;
@@ -373,13 +384,13 @@ export function GuestAIExams({
           if (isTransientRequestError(cause)) {
             if (retries < 3) {
               retries++;
-              setError("Checking saved progress…");
+              setListError("Checking saved progress…");
               const retryAfter = cause && typeof cause === "object" && "retryAfterMs" in cause &&
                 typeof cause.retryAfterMs === "number" ? cause.retryAfterMs : undefined;
               await wait(retryAfter ?? 1_000 * 2 ** retries);
               continue;
             }
-            setError("");
+            setListError("");
             setLeaseStatus(null);
             setStalled({
               id: row.id,
@@ -388,7 +399,7 @@ export function GuestAIExams({
             break;
           }
           setLeaseStatus(null);
-          setError(cause instanceof Error ? cause.message : "Could not advance AI exam generation.");
+          setListError(cause instanceof Error ? cause.message : "Could not advance AI exam generation.");
           break;
         }
       }
@@ -402,7 +413,7 @@ export function GuestAIExams({
           isStopped: () => stopped,
           run,
           syncRow,
-          setError,
+          setError: setListError,
           setLeaseStatus,
           wait,
         });
@@ -410,7 +421,7 @@ export function GuestAIExams({
         try { await run(); } finally { await guestAILease(activeId, leaseOwner, true); }
       }
     };
-    void locked().catch((cause) => { if (!owner.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not continue the draft."); })
+    void locked().catch((cause) => { if (!owner.signal.aborted) setListError(cause instanceof Error ? cause.message : "Could not continue the draft."); })
       .finally(() => { if (!owner.signal.aborted) { setLeaseStatus(null); setActiveId(""); setPausingId(""); } });
     return () => { stopped = true; owner.abort(); if (controller.current === owner) controller.current = undefined; };
   }, [activeId, step]);
@@ -435,7 +446,7 @@ export function GuestAIExams({
   const resume = async (row: GuestAIRecord) => {
     if (busy || activeId || availability?.available !== true) return;
     setRecentId(row.id);
-    setBusy(row.id); setError(""); setLeaseStatus(null);
+    setBusy(row.id); setListError(""); setLeaseStatus(null);
     setStalled((before) => (before?.id === row.id ? null : before));
     try {
       const unpaused = await setGuestAIManualPause(row.id, false);
@@ -447,21 +458,21 @@ export function GuestAIExams({
       pauseRequested.current = false;
       autoStarted.current.add(row.id);
       setActiveId(row.id);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not resume AI exam generation."); }
+    } catch (cause) { setListError(cause instanceof Error ? cause.message : "Could not resume AI exam generation."); }
     finally { setBusy(""); }
   };
 
   const retryStart = async (row: GuestAIRecord) => {
     if (!row.settings || busy || activeId || availability?.available !== true) return;
     setRecentId(row.id);
-    setBusy(row.id); setError("");
+    setBusy(row.id); setListError("");
     try {
       const result = await post(course, { action: "create", id: row.id, title: row.title, settings: row.settings });
       const updated = await saveResponse(row, result);
       if (updated.status === "building") { autoStarted.current.add(row.id); setActiveId(row.id); }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not restart this AI exam draft.";
-      setError(message);
+      setListError(message);
       const failed = { ...row, status: "error", lastError: message, updatedAt: currentTimestamp() };
       try { await putGuestAI(failed); setRows((previous) => previous.map((item) => item.id === row.id ? failed : item)); } catch {}
     } finally { setBusy(""); }
@@ -473,7 +484,7 @@ export function GuestAIExams({
       if (rethrow) throw new Error(message);
       return false;
     }
-    setBusy(row.id); setError("");
+    setBusy(row.id); setListError("");
     try {
       const result = await post(course, operation === "shorten" ? { action: operation, continuation: row.continuation } : { action: operation, artifact: row.artifact, number });
       if (!result.id) throw new Error("The new exam did not return an ID.");
@@ -484,7 +495,7 @@ export function GuestAIExams({
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not create a copy.");
+      setListError(cause instanceof Error ? cause.message : "Could not create a copy.");
       if (rethrow) throw cause;
       return false;
     } finally { setBusy(""); }
@@ -495,18 +506,19 @@ export function GuestAIExams({
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
+    setCreateError("");
     const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
   };
 
   const launch = async (row: GuestAIRecord) => {
     if (typeof row.artifact !== "string") return;
-    setLaunchingId(row.id); setError("");
+    setLaunchingId(row.id); setListError("");
     try {
       const artifact = decodeArtifact(row.artifact);
       if (artifact.course !== course || artifact.id !== row.id) throw new Error("This saved exam belongs to another course or draft.");
       await onLaunch(row.title.trim() || artifact.title, artifact.questions, artifact.settings, row.id);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not start the generated exam."); }
+    } catch (cause) { setListError(cause instanceof Error ? cause.message : "Could not start the generated exam."); }
     finally { setLaunchingId(""); }
   };
 
@@ -520,7 +532,7 @@ export function GuestAIExams({
   const pauseBuild = async (row: GuestAIRecord) => {
     pauseRequested.current = true;
     setPausingId(row.id);
-    setError("");
+    setListError("");
     setLeaseStatus(null);
     setStalled((before) => (before?.id === row.id ? null : before));
     try {
@@ -533,7 +545,7 @@ export function GuestAIExams({
         await saveResponse(saved ?? row, result);
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save pause.");
+      setListError(cause instanceof Error ? cause.message : "Could not save pause.");
     } finally {
       setPausingId("");
     }
@@ -546,16 +558,19 @@ export function GuestAIExams({
         <h2 id="guest-ai-title">Build an AI practice exam</h2>
       </div>
       <p>Generate custom questions from course materials. Drafts save in this browser.</p>
-      {error && <Notice error>{error}</Notice>}
-      {!availability && !error && <p className="muted" role="status" style={{ marginTop: ".5rem" }}>Checking AI availability…</p>}
-      {!availability?.available && (availability || error) && <Notice>AI exam generation is temporarily unavailable.{" "}
-        <button className="inline-action" type="button" onClick={() => { setError(""); setAvailabilityReload((value) => value + 1); }}>Try again</button>
-        {onPremade && <> · <button className="inline-action" type="button" onClick={onPremade}>Open premade exams</button></>}
-      </Notice>}
-      {availability?.available && availability.generationMode === "hybrid" && <Notice>
-        Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
-      </Notice>}
-      {availability?.available && <div className="form-stack ai-form">
+      <ExamBuilderLoadGate
+        ready={availability?.available === true}
+        loading={!availability && !loadError}
+        loadingMessage="Checking AI availability…"
+        loadError={loadError}
+        unavailableMessage="AI exam generation is temporarily unavailable."
+        retryLabel="Try again"
+        showRetryWhenUnavailable
+        onRetry={() => { setLoadError(""); setAvailabilityReload((value) => value + 1); }}
+        onPremade={onPremade}
+        hybridNotice={availability?.generationMode === "hybrid"}
+      >
+        <div className="form-stack ai-form">
         <ExamBlueprint
           course={course}
           coverage={coverage}
@@ -641,10 +656,12 @@ export function GuestAIExams({
             setMinutes(nextMinutes);
           }}
         />
+        {createError && <Notice error>{createError}</Notice>}
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
-      </div>}
+        </div>
+      </ExamBuilderLoadGate>
       <div role="status" aria-live="polite" aria-atomic="true">
         {!current && recent && recentBuild && <p className="ai-progress">
           {recentBuild.status === "ready" && <CircleCheck size={15} aria-hidden="true" />}
@@ -656,11 +673,11 @@ export function GuestAIExams({
       </div>
     </section>
 
-    {rows.length > 0 && <section className="ledger-section" style={{ marginTop: ".35rem" }} aria-labelledby="guest-ai-list-title">
+    {(rows.length > 0 || Boolean(listError)) && <section className="ledger-section" style={{ marginTop: ".35rem" }} aria-labelledby="guest-ai-list-title">
       <div className="ledger-heading">
         <div className="ledger-heading-title">
           <h3 id="guest-ai-list-title">Saved AI exams &amp; drafts</h3>
-          <span className="meta-pill">{rows.length}</span>
+          {rows.length > 0 && <span className="meta-pill">{rows.length}</span>}
         </div>
         <span className="count">Saved in this browser</span>
       </div>
@@ -750,7 +767,8 @@ export function GuestAIExams({
           </div>
         </Notice>
       )}
-      <ul className="content-list">{rows.map((row) => {
+      {listError && <Notice error>{listError}</Notice>}
+      {rows.length > 0 && <ul className="content-list">{rows.map((row) => {
         const build = row.build as Build | undefined;
         const count = build?.readyCount ?? 0;
         const target = build?.settings.total ?? (row.settings as CustomSettings | undefined)?.total ?? 0;
@@ -915,7 +933,7 @@ export function GuestAIExams({
             </div>
           </div>
         </li>;
-      })}</ul>
+      })}</ul>}
     </section>}
 
     <ConfirmDialog
