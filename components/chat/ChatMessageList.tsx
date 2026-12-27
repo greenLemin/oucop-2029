@@ -28,6 +28,7 @@ import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import {
   useCitationDrawer,
   type CitationRequest,
@@ -349,7 +350,13 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               />
             </summary>
             {thinkingText ? (
-              <div className="chat-thinking-trace">{thinkingText}</div>
+              <ScrollRegion
+                className="chat-thinking-trace"
+                role="group"
+                aria-label="Thought process"
+              >
+                {thinkingText}
+              </ScrollRegion>
             ) : null}
           </details>
         )}
@@ -817,8 +824,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   );
 
   return (
-    <div
+    <ScrollRegion
       className="chat-scroll-region"
+      role="region"
+      aria-label="Chat transcript"
       ref={pane}
       onScroll={(event) => {
         const el = event.currentTarget;
@@ -973,6 +982,6 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
           </>
         )}
       </div>
-    </div>
+    </ScrollRegion>
   );
 });

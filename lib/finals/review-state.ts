@@ -233,17 +233,6 @@ function parseReviewGuardSignature(
   };
 }
 
-export async function loadReviewGuardSignature(
-  database: ReturnType<typeof db>,
-  scope: Scope,
-): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await database.batch([...reviewGuardSignatureStatements(database, scope)]);
-  return parseReviewGuardSignature(
-    attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined,
-    corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined,
-  );
-}
-
 async function loadReviewRebuildState(
   database: ReturnType<typeof db>,
   scope: Scope,
