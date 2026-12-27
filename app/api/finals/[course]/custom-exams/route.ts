@@ -13,7 +13,7 @@ import type { CustomSummary } from "@/lib/finals/custom-types";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 const title = z.string().trim().min(1).max(80);
 const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
 const settings = z.object({
@@ -37,10 +37,10 @@ const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),id:uuid,revision:z.number().int()}),
   z.object({action:z.literal("replace"),id:uuid,revision:z.number().int(),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: uuid, title, settings }),
-  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().safe().optional(), clientTabId }),
-  z.object({ action: z.literal("pause"), id: uuid, revision: z.number().int().nonnegative().safe().optional() }),
-  z.object({ action: z.literal("resume"), id: uuid, revision: z.number().int().nonnegative().safe().optional(), automatic: z.boolean().optional() }),
-  z.object({ action: z.literal("delete"), id: uuid, revision: z.number().int().nonnegative().safe() }),
+  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().optional(), clientTabId }),
+  z.object({ action: z.literal("pause"), id: uuid, revision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("resume"), id: uuid, revision: z.number().int().nonnegative().optional(), automatic: z.boolean().optional() }),
+  z.object({ action: z.literal("delete"), id: uuid, revision: z.number().int().nonnegative() }),
   z.object({ action: z.literal("rename"), id: uuid, title }),
 ]);
 
