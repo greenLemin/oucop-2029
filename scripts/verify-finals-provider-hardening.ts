@@ -56,6 +56,7 @@ const { advanceBuild } = await import("../lib/finals/custom-generator");
 const { findCourse } = await import("../lib/finals/catalog");
 const { guestSession, signGuestBuild } = await import("../lib/finals/guest-ai");
 const guestAiRoute = await import("../app/api/finals/[course]/guest-ai/route");
+const workerEnv = ((await import("cloudflare:workers")) as { env: { FINALS_LIVE_AI?: string } }).env;
 
 const baseRequest = {
   model: "fixture-model",
@@ -763,6 +764,8 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
       throw new Error("Unexpected fetch during short-circuit guest-ai advance: " + url);
     }) as typeof fetch;
 
+    const previousLiveAi = workerEnv.FINALS_LIVE_AI;
+    workerEnv.FINALS_LIVE_AI = "false";
     try {
       const postAdvance = (continuation: string) =>
         guestAiRoute.POST(
@@ -900,6 +903,64 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
       assert.ok(readyBody.artifact, "ready advance returns signed guestExamArtifact");
       assert.equal(stepWrites, 0, "ready advance must create zero finals_guest_steps rows");
       assert.equal(admissionWrites, 0, "ready advance must create zero finals_ai_admissions rows");
+    } finally {
+      workerEnv.FINALS_LIVE_AI = previousLiveAi;
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // 4. Admission is enforced even when the optional stepId is omitted.
+  {
+    const session = await guestSession(new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai"));
+    const sessionCookie = session.setCookie?.split(";")[0] ?? "";
+    const continuation = await signGuestBuild({
+      version: 1,
+      id: crypto.randomUUID(),
+      course: "pharmacy-practice-iii",
+      session: session.id,
+      expiresAt: session.expiresAt,
+      title: "Unstepped Guest Exam",
+      state: {
+        settings: {
+          total: 5,
+          multipleChoice: 5,
+          calculations: 0,
+          mode: "study",
+          difficulty: "mixed",
+          grounded: true,
+          focus: { kind: "objectives", ids: [course.data.objectives[0].id] },
+        },
+        questions: [],
+        stalls: 0,
+        issue: null,
+      },
+    });
+    let admissionCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/rest/v1/rpc/admit_rate_scopes")) {
+        admissionCalls++;
+        return Response.json({ admitted: false, scope: "guest-step-min:ip:test" });
+      }
+      throw new Error("Unexpected fetch after denied guest step admission: " + url);
+    }) as typeof fetch;
+    try {
+      const response = await guestAiRoute.POST(
+        new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://app.test",
+            Cookie: sessionCookie,
+            "cf-connecting-ip": "203.0.113.43",
+          },
+          body: JSON.stringify({ action: "advance", continuation }),
+        }),
+        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+      );
+      assert.equal(response.status, 429, "advance without stepId must still enforce guest step admission");
+      assert.equal(admissionCalls, 1, "advance without stepId must call admit_rate_scopes once");
+      assert.ok(Number(response.headers.get("Retry-After")) >= 1, "denied advance without stepId carries Retry-After");
     } finally {
       globalThis.fetch = originalFetch;
     }

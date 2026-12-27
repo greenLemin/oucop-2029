@@ -221,8 +221,6 @@ export async function POST(request: Request, context: Context) {
       await deleteGuestStepResults(session.id, build.id);
       return withCookie(json({ deleted: true }), session.setCookie);
     }
-    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
-
     if (build.state.questions.length === build.state.settings.total) {
       const buildSummary = summary(build.title, build.state);
       const artifact = guestExamArtifact(build.id, course, build.title, build.state);
@@ -250,8 +248,10 @@ export async function POST(request: Request, context: Context) {
       );
     }
 
+    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
+    await admitGuestStepClaim({ clientIp: scope.clientIp });
+
     if (action.stepId) {
-      await admitGuestStepClaim({ clientIp: scope.clientIp });
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
         operation: action.action, continuation: canonicalToken,
