@@ -22,7 +22,6 @@ import {
 import {
   fullTextQuery,
   type AttachmentRow,
-  type Citation,
   type Turn,
 } from "./store";
 
@@ -46,7 +45,6 @@ type Candidate = {
   href: string;
   text: string;
 };
-export type ContextSource = Citation & { text: string };
 const nativeBudget = 10 * 1024 * 1024;
 const vectorWidth = 256;
 // Deterministic fair cap: SQL ranks shards per attachment and orders by
