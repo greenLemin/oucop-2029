@@ -19,58 +19,24 @@ All checks in `verify:ai-exam` and in `.github/workflows/ci.yml` run completely 
 
 ## CI Workflow Commands (`.github/workflows/ci.yml`)
 
-CI runs two jobs in parallel on `ubuntu-latest` (Node version from `.nvmrc`) for every pull request targeting `main` and every push to `main`. The two jobs split the commands from `npm run verify:ai-exam`; `npm run verify:ci-parity` fails CI if `verify:ai-exam` contains a command the workflow does not cover.
+CI runs two jobs in parallel on `ubuntu-latest` (Node version from `.nvmrc`) for every pull request targeting `main` and every push to `main`. Both jobs delegate to the staged parallel runner in `scripts/run-verify.mjs` (`STATIC_CHECKS`, `OFFLINE_CHECKS`, `BUILD_CHECKS`, and `DIST_CHECKS`), which is the single canonical list of offline verification checks. `npm run verify:ci-parity` fails CI if `verify:ai-exam` contains a command the workflow does not cover.
 
 ### `checks` job (static & domain invariants — no `dist/` required)
 
 ```sh
 npm run verify:ci-parity
-npx tsc --noEmit
-npm run lint
-npm run verify:contrast
-npm run verify:citation-drawer
-npm run verify:final-sync
-npm run verify:exam-queue
-npm run verify:pda
-npm run verify:exam-builder
-npm run verify:guest-practice
-npm run verify:guest-token-security
-npm run verify:study
-npm run verify:catalog-loaders
-npm run verify:chat-runs
-npm run verify:chat-ui
-npm run verify:chat-memoization
-npm run verify:chat-security-headers
-npm run verify:storage-gc
-npm run verify:ai-admission-sql
-npm run verify:course-indexes
-npm run verify:migrations
-npm run verify:dual-fts
-npm run verify:corpus-snapshots
-npm run verify:narrow-corpus
-npm run verify:chat-subrequests
-npm run verify:unit
-npx tsx scripts/verify-provider-transport.ts
-npm run verify:smoke-config
-npm run verify:office-extract
-npm run verify:review-batching
-npm run verify:chat-retrieval-concurrency
-npm run verify:hmac-secrets
+npm run verify:static
+npm run verify:offline
 ```
 
 ### `build` job (production build & Worker checks — requires `dist/`)
 
 ```sh
 npm run build
-npm run verify:worker-size
-npm run verify:waituntil-cleanup
-npm run verify:body-caps
-npm run verify:guest-chat-quotas
-npm run verify:signout
-npx wrangler deploy --dry-run
+npm run verify:dist
 ```
 
-`npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
+See `scripts/run-verify.mjs` for the exact suite lists in each stage. As part of `verify:dist`, `npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
 
 ## Dependency Audit (`.github/workflows/dependency-audit.yml`)
 
