@@ -347,8 +347,11 @@ export type GuestDataProbeOptions = {
  *
  * - Returns `true` immediately when the guest tutor sync marker, a blocked
  *   merge fingerprint, or the localStorage presence marker is set.
+ * - Short-circuits to `false` once a merge verified local storage was empty
+ *   (the marker is set back to present by guest-scoped writers).
  * - Uses `indexedDB.databases()` when available to check for `p2-finals-guest-v1`
- *   or `finals-study-v1` without opening or creating any database.
+ *   or `finals-study-v1` without opening or creating any database, conservatively
+ *   treating an unknown marker with either database present as candidate guest data.
  * - Falls back to the localStorage presence marker on browsers that do not
  *   implement `indexedDB.databases()` (older Safari/Firefox), defaulting to
  *   `true` when unknown so pre-existing guest data is never silently skipped.
@@ -359,6 +362,7 @@ export async function mightHaveLocalGuestData(options: GuestDataProbeOptions = {
   if (readBlockedFingerprint(storage, options.now) !== null) return true;
   const marker = readLocalGuestDataMarker(storage);
   if (marker === "present") return true;
+  if (marker === "empty") return false;
 
   const idb = options.indexedDB !== undefined
     ? options.indexedDB
@@ -374,7 +378,7 @@ export async function mightHaveLocalGuestData(options: GuestDataProbeOptions = {
     }
   }
 
-  return marker !== "empty";
+  return true;
 }
 
 function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {

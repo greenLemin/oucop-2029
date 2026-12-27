@@ -475,6 +475,16 @@ assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students t
     false,
     "browsers without indexedDB.databases() skip guest-store once verified empty",
   );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: studyDbIdb }),
+    false,
+    "empty marker skips guest-store even when the shared signed-in finals-study-v1 database exists",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: guestDbIdb }),
+    false,
+    "empty marker skips guest-store even when an empty p2-finals-guest-v1 database remains",
+  );
   markLocalGuestDataPresent(probeStorage);
   assert.equal(
     await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb }),
