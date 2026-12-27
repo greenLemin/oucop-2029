@@ -883,7 +883,6 @@ export function ChatDesk({
   );
   useEffect(() => {
     let active = true;
-    setLoadingThreads(true);
     void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
       .then((d) => {
         if (active) {
@@ -1923,7 +1922,11 @@ export function ChatDesk({
         threads={threads}
         currentId={current?.id}
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(value) => {
+        if (value === search) return;
+        setLoadingThreads(true);
+        setSearch(value);
+      }}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
         onPin={(thread) => void togglePin(thread)}
