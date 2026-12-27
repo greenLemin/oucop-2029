@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -32,7 +32,7 @@ function resolveCommand(check) {
   return { command: process.execPath, args: [entryPath, ...check.args], probePath: entryPath };
 }
 
-const STATIC_CHECKS = [
+export const STATIC_CHECKS = [
   {
     name: "typecheck",
     phase: "Phase 1 (static)",
@@ -47,7 +47,7 @@ const STATIC_CHECKS = [
   },
 ];
 
-const OFFLINE_CHECKS = [
+export const OFFLINE_CHECKS = [
   {
     name: "verify:contrast",
     phase: "Phase 1 (offline)",
@@ -338,7 +338,7 @@ const OFFLINE_CHECKS = [
   },
 ];
 
-const BUILD_CHECKS = [
+export const BUILD_CHECKS = [
   {
     name: "build",
     phase: "Phase 2 (build)",
@@ -347,7 +347,7 @@ const BUILD_CHECKS = [
   },
 ];
 
-const DIST_CHECKS = [
+export const DIST_CHECKS = [
   {
     name: "verify:worker-size",
     phase: "Phase 3 (dist)",
@@ -393,7 +393,15 @@ export const ALL_VERIFY_CHECKS = [
   ...DIST_CHECKS,
 ];
 
-const VALID_STAGES = new Set(["all", "static", "offline", "build", "dist"]);
+export const STAGE_VERIFY_CHECKS = {
+  all: ALL_VERIFY_CHECKS,
+  static: STATIC_CHECKS,
+  offline: OFFLINE_CHECKS,
+  build: BUILD_CHECKS,
+  dist: DIST_CHECKS,
+};
+
+const VALID_STAGES = new Set(Object.keys(STAGE_VERIFY_CHECKS));
 const PHASE3_MAX_CONCURRENCY = 3;
 
 function printUsage() {
@@ -648,7 +656,70 @@ function makeSkippedResults(checks, reason) {
   });
 }
 
-function printSummary(results, totalDurationMs) {
+function formatFailureReason(failure) {
+  if (failure.timedOut) {
+    return `timed out after ${formatSeconds(failure.timeoutMs)}`;
+  }
+  if (failure.signal) {
+    return `signal ${failure.signal}`;
+  }
+  return `exit code ${failure.exitCode}`;
+}
+
+function escapeGitHubCommandValue(value) {
+  return String(value)
+    .replace(/%/g, "%25")
+    .replace(/\r/g, "%0D")
+    .replace(/\n/g, "%0A");
+}
+
+function escapeGitHubAnnotationProperty(value) {
+  return escapeGitHubCommandValue(value)
+    .replace(/:/g, "%3A")
+    .replace(/,/g, "%2C");
+}
+
+function escapeMarkdownCell(value) {
+  return String(value).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function formatGitHubStepSummary(results, totalDurationMs, stage) {
+  const passed = results.filter((r) => r.status === "PASS").length;
+  const failed = results.filter((r) => r.status === "FAIL");
+  const skipped = results.filter((r) => r.status === "SKIP").length;
+  const heading = stage ? `### Verification Summary (\`${stage}\`)` : "### Verification Summary";
+  const lines = [
+    heading,
+    "",
+    `**Result:** ${failed.length === 0 ? "PASS" : "FAIL"} — ${results.length} checks | ${passed} passed | ${failed.length} failed | ${skipped} skipped | Wall time: ${formatSeconds(totalDurationMs)}`,
+    "",
+    "| Suite | Phase | Status | Start | Duration |",
+    "| --- | --- | --- | ---: | ---: |",
+  ];
+
+  for (const result of results) {
+    const startStr = result.startOffsetMs === null ? "-" : formatSeconds(result.startOffsetMs);
+    const durStr = result.status === "SKIP" ? "-" : formatSeconds(result.durationMs);
+    lines.push(
+      `| \`${escapeMarkdownCell(result.name)}\` | ${escapeMarkdownCell(result.phase)} | ${escapeMarkdownCell(result.status)} | ${startStr} | ${durStr} |`,
+    );
+  }
+
+  if (failed.length > 0) {
+    lines.push("", `#### Failures (${failed.length})`, "");
+    for (const failure of failed) {
+      const reason = formatFailureReason(failure);
+      lines.push(
+        `- \`${escapeMarkdownCell(failure.name)}\` (${escapeMarkdownCell(failure.phase)}): ${escapeMarkdownCell(reason)}`,
+      );
+    }
+  }
+
+  return `${lines.join("\n")}\n\n`;
+}
+
+export function printSummary(results, totalDurationMs, stage = null) {
+  const isGitHubActions = process.env.GITHUB_ACTIONS === "true";
   const nameWidth = Math.max("Suite".length, ...results.map((r) => r.name.length));
   const phaseWidth = Math.max("Phase".length, ...results.map((r) => r.phase.length));
 
@@ -687,27 +758,59 @@ function printSummary(results, totalDurationMs) {
   );
 
   if (failed.length > 0) {
-    console.error(`\n=== Failures (${failed.length}) ===`);
-    for (const failure of failed) {
-      const reason = failure.timedOut
-        ? `timed out after ${formatSeconds(failure.timeoutMs)}`
-        : failure.signal
-          ? `signal ${failure.signal}`
-          : `exit code ${failure.exitCode}`;
-      console.error(`\n--- ${failure.name} (${failure.phase}, ${reason}) ---`);
-      const stdout = failure.stdout.trim();
-      const stderr = failure.stderr.trim();
-      if (stderr) {
-        console.error("[stderr]");
-        console.error(stderr);
+    if (isGitHubActions) {
+      console.log(`\n=== Failures (${failed.length}) ===`);
+      for (const failure of failed) {
+        const reason = formatFailureReason(failure);
+        console.log(
+          `::error title=${escapeGitHubAnnotationProperty(failure.name)}::${escapeGitHubCommandValue(reason)}`,
+        );
+        console.log(
+          `::group::${escapeGitHubCommandValue(`${failure.name} (${failure.phase}, ${reason})`)}`,
+        );
+        const stdout = failure.stdout.trim();
+        const stderr = failure.stderr.trim();
+        if (stderr) {
+          console.log("[stderr]");
+          console.log(stderr);
+        }
+        if (stdout) {
+          console.log("[stdout]");
+          console.log(stdout);
+        }
+        if (!stdout && !stderr) {
+          console.log("(no output captured)");
+        }
+        console.log("::endgroup::");
       }
-      if (stdout) {
-        console.error("[stdout]");
-        console.error(stdout);
+    } else {
+      console.error(`\n=== Failures (${failed.length}) ===`);
+      for (const failure of failed) {
+        const reason = formatFailureReason(failure);
+        console.error(`\n--- ${failure.name} (${failure.phase}, ${reason}) ---`);
+        const stdout = failure.stdout.trim();
+        const stderr = failure.stderr.trim();
+        if (stderr) {
+          console.error("[stderr]");
+          console.error(stderr);
+        }
+        if (stdout) {
+          console.error("[stdout]");
+          console.error(stdout);
+        }
+        if (!stdout && !stderr) {
+          console.error("(no output captured)");
+        }
       }
-      if (!stdout && !stderr) {
-        console.error("(no output captured)");
-      }
+    }
+  }
+
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (isGitHubActions && summaryPath) {
+    try {
+      appendFileSync(summaryPath, formatGitHubStepSummary(results, totalDurationMs, stage), "utf8");
+    } catch (error) {
+      console.error(`Warning: failed to write GITHUB_STEP_SUMMARY (${summaryPath}): ${error.message}`);
     }
   }
 }
@@ -777,7 +880,7 @@ async function main() {
   }
 
   const totalDurationMs = performance.now() - runStartMs;
-  printSummary(allResults, totalDurationMs);
+  printSummary(allResults, totalDurationMs, stage);
 
   const hasFailure = allResults.some((r) => r.status === "FAIL");
   process.exitCode = hasFailure ? 1 : 0;
