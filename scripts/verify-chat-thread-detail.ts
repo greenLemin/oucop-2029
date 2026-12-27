@@ -723,7 +723,113 @@ try {
     assert.equal(missing.status, 404, "eligibility endpoint returns 404 for unknown messages");
   }
 
-  console.log("All threadDetail 2-RPC, ownership, pagination, byte-cap, reconciliation, and attachment checks passed.");
+  // 9. PATCH /threads/:id persists threadSkillIds with UUID/limit validation and owner scoping.
+  {
+    await clearTables();
+    const owner = "owner-thread-skills";
+    const threadId = crypto.randomUUID();
+    await seedBranch({ owner, threadId, count: 2 });
+
+    const callThreadPatch = async (
+      caller: string,
+      thread: string,
+      payload: Record<string, unknown>,
+    ) => {
+      resetTelemetry();
+      const request = new Request(
+        `https://example.test/api/chat/threads/${thread}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      try {
+        const response = await mod.runWithSubrequestBudget(() =>
+          mod.chatAction(request, ["threads", thread], caller),
+        );
+        return {
+          status: response.status,
+          body: (await response.json()) as Record<string, unknown>,
+        };
+      } catch (error) {
+        return {
+          status: (error as { status?: number }).status ?? 500,
+          body: {},
+        };
+      }
+    };
+
+    const skillA = crypto.randomUUID();
+    const skillB = crypto.randomUUID();
+    const updated = await callThreadPatch(owner, threadId, {
+      threadSkillIds: [skillA, skillB, skillA],
+    });
+    assert.equal(updated.status, 200);
+    const updatedThread = updated.body.thread as {
+      threadSkillIds: string[];
+      revision: number;
+    };
+    assert.deepEqual(
+      updatedThread.threadSkillIds,
+      [skillA, skillB],
+      "PATCH /threads/:id persists deduplicated threadSkillIds",
+    );
+    assert.equal(updatedThread.revision, 2, "PATCH increments thread revision");
+
+    const fetched = await callThreadGet(owner, threadId);
+    assert.deepEqual(
+      (fetched.body.thread as { threadSkillIds: string[] }).threadSkillIds,
+      [skillA, skillB],
+      "GET /threads/:id returns persisted threadSkillIds",
+    );
+
+    // Patching another field preserves existing threadSkillIds.
+    const renamed = await callThreadPatch(owner, threadId, {
+      title: "Updated title",
+    });
+    assert.equal(renamed.status, 200);
+    assert.deepEqual(
+      (renamed.body.thread as { threadSkillIds: string[] }).threadSkillIds,
+      [skillA, skillB],
+      "PATCH without threadSkillIds leaves threadSkillIds unchanged",
+    );
+
+    // Clearing threadSkillIds with an empty array persists [].
+    const cleared = await callThreadPatch(owner, threadId, {
+      threadSkillIds: [],
+    });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(
+      (cleared.body.thread as { threadSkillIds: string[] }).threadSkillIds,
+      [],
+      "PATCH with empty threadSkillIds clears stored skills",
+    );
+
+    // Invalid UUID and >50 items are rejected with 400.
+    const badUuid = await callThreadPatch(owner, threadId, {
+      threadSkillIds: ["not-a-uuid"],
+    });
+    assert.equal(badUuid.status, 400, "invalid UUID in threadSkillIds is rejected");
+    const tooMany = await callThreadPatch(owner, threadId, {
+      threadSkillIds: Array.from({ length: 51 }, () => crypto.randomUUID()),
+    });
+    assert.equal(tooMany.status, 400, "more than 50 threadSkillIds is rejected");
+
+    // Owner scoping rejects updates from another owner.
+    const wrongOwnerPatch = await callThreadPatch("other-owner", threadId, {
+      threadSkillIds: [skillA],
+    });
+    assert.equal(wrongOwnerPatch.status, 404, "PATCH enforces thread ownership");
+    const afterWrongOwner = await callThreadGet(owner, threadId);
+    assert.deepEqual(
+      (afterWrongOwner.body.thread as { threadSkillIds: string[] }).threadSkillIds,
+      [],
+      "failed cross-owner PATCH does not modify threadSkillIds",
+    );
+  }
+
+  console.log("All threadDetail 2-RPC, ownership, pagination, byte-cap, reconciliation, PATCH threadSkillIds, and attachment checks passed.");
 } finally {
   globalThis.fetch = realFetch;
   await pg.close();
