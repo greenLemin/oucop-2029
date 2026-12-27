@@ -121,6 +121,16 @@ assert.equal(privRes.rows[0]?.svc, true, "service_role must have EXECUTE on stud
 assert.equal(privRes.rows[0]?.anon, false, "anon must not have EXECUTE on study_batch");
 assert.equal(privRes.rows[0]?.auth, false, "authenticated must not have EXECUTE on study_batch");
 
+const importPrivRes = await pg.query<{ svc: boolean; anon: boolean; auth: boolean }>(`
+  select
+    has_function_privilege('service_role', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as svc,
+    has_function_privilege('anon', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as anon,
+    has_function_privilege('authenticated', 'public.import_tutor_threads(text[],text[],text,bigint,bigint,jsonb)', 'EXECUTE') as auth
+`);
+assert.equal(importPrivRes.rows[0]?.svc, true, "service_role must have EXECUTE on import_tutor_threads");
+assert.equal(importPrivRes.rows[0]?.anon, false, "anon must not have EXECUTE on import_tutor_threads");
+assert.equal(importPrivRes.rows[0]?.auth, false, "authenticated must not have EXECUTE on import_tutor_threads");
+
 // 2d. Verify single-gate pass, fail, read-only SELECT preservation, and allowlist enforcement
 const gateFailRes = await pg.query<{ out: Array<{ results: unknown[]; meta: { changes: number } }> }>(
   `select public.study_batch($1::jsonb, $2::text[], $3::jsonb) as out`,
@@ -203,10 +213,37 @@ type BatchCall = {
   gate?: { query: string; args: unknown[] };
 };
 const batchCalls: BatchCall[] = [];
+const importRpcCalls: Array<Record<string, unknown>> = [];
 const originalFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  if (url.endsWith("/rest/v1/rpc/import_tutor_threads")) {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    importRpcCalls.push(body);
+    try {
+      const res = await pg.query<{ out: unknown }>(
+        "select public.import_tutor_threads($1::text[], $2::text[], $3::text, $4::bigint, $5::bigint, $6::jsonb) as out",
+        [
+          body.p_from_owners ?? [],
+          body.p_to_owners ?? [],
+          body.p_account_scope ?? "",
+          body.p_active_run_cutoff ?? 0,
+          body.p_upload_cutoff ?? 0,
+          JSON.stringify(body.p_limits ?? {}),
+        ],
+      );
+      return new Response(JSON.stringify(res.rows[0].out), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch (error) {
+      return new Response(
+        JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: "P0001" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+  }
   if (url.endsWith("/rest/v1/rpc/study_batch")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as BatchCall;
     batchCalls.push(body);

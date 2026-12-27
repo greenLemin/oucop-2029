@@ -1,4 +1,6 @@
--- Dedicated dual-locked guest-to-account tutor import RPC and chat_attachments(user_id) index.
+-- Dedicated dual-locked guest-to-account tutor import RPC using indexed quota scope columns.
+-- Note: study.chat_attachments (user_id) is already indexed by chat_attachments_user
+-- (added in 202612180023_chat_quota_scope_and_batch_gate.sql).
 
 create or replace function public.import_tutor_threads(
   p_from_owners text[],

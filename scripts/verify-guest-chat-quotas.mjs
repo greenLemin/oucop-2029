@@ -1197,6 +1197,10 @@ try {
   const tutorLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:tutor-account', 0))");
   assert.ok(guestLockPos !== -1 && tutorLockPos !== -1 && guestLockPos < tutorLockPos,
     "import_tutor_threads migration must acquire quota:guest-chat before quota:tutor-account");
+  const quotaScopeMigrationSql = readFileSync(
+    new URL("../supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql", import.meta.url),
+    "utf8",
+  );
   assert.match(
     importMigrationSql,
     /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
