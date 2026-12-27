@@ -3,14 +3,26 @@ import { config, FinalsError } from "./db";
 
 export type AdmissionInput = { user: string; pool: string; clientIp?: string };
 
+export type RateScopeEntry = {
+  scope_key: string;
+  limit: number;
+  window_start?: number;
+  expires_at?: number;
+};
+
+export type RateScopeAdmissionOutcome = {
+  admitted?: boolean;
+  scope?: string;
+};
+
 const windowMs = 60_000;
 const activeMs = 135_000;
 const encoder = new TextEncoder();
 const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
 
-function positiveLimit(raw: string | undefined, fallback: number) {
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+export function positiveLimit(raw: string | undefined, fallback: number) {
+  const parsed = Math.floor(Number(raw));
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
 }
 
 function limitFor(pool: string) {
@@ -121,6 +133,27 @@ export async function releaseProviderCall(callId: string) {
   throw last;
 }
 
+export async function admitRateScopes(input: {
+  callId?: string;
+  scopes: RateScopeEntry[];
+  now: number;
+  windowStart: number;
+  expiresAt: number;
+}): Promise<RateScopeAdmissionOutcome | null> {
+  const { data, error } = await database().rpc("admit_rate_scopes", {
+    p_call_id: input.callId ?? crypto.randomUUID(),
+    p_scopes: input.scopes,
+    p_now: input.now,
+    p_window_start: input.windowStart,
+    p_expires_at: input.expiresAt,
+  });
+  if (error) {
+    console.error("admit_rate_scopes", error.code);
+    throw Error(error.message);
+  }
+  return data as RateScopeAdmissionOutcome | null;
+}
+
 async function admitChatWrite(options: {
   user: string;
   clientIp?: string;
@@ -134,7 +167,6 @@ async function admitChatWrite(options: {
   deniedMessage: string;
 }) {
   const now = Date.now();
-  const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
   const userKey = await rateLimitDigest(
@@ -145,7 +177,7 @@ async function admitChatWrite(options: {
   const ipKey = clientIp
     ? await rateLimitDigest(`${options.namespacePrefix}-ip`, clientIp)
     : undefined;
-  const scopes = [
+  const scopes: RateScopeEntry[] = [
     {
       scope_key: `${options.namespacePrefix}:user:${userKey}`,
       limit: options.userPerMinute,
@@ -164,18 +196,12 @@ async function admitChatWrite(options: {
       limit: options.globalPerMinute,
     },
   ];
-  const { data, error } = await database().rpc("admit_rate_scopes", {
-    p_call_id: callId,
-    p_scopes: scopes,
-    p_now: now,
-    p_window_start: windowStart,
-    p_expires_at: expiresAt,
+  const outcome = await admitRateScopes({
+    scopes,
+    now,
+    windowStart,
+    expiresAt,
   });
-  if (error) {
-    console.error("admit_rate_scopes", error.code);
-    throw Error(error.message);
-  }
-  const outcome = data as { admitted?: boolean; scope?: string } | null;
   if (!outcome?.admitted) {
     console.warn(options.deniedEvent, {
       scope: outcome?.scope?.split(":")[1],
@@ -221,7 +247,6 @@ const guestStepDayWindowMs = 24 * 60 * 60 * 1000;
 
 export async function admitGuestStepClaim(input: { clientIp?: string }) {
   const now = Date.now();
-  const callId = crypto.randomUUID();
   const minuteWindowStart = Math.floor(now / windowMs) * windowMs;
   const minuteExpiresAt = minuteWindowStart + windowMs * 2;
   const dayWindowStart = Math.floor(now / guestStepDayWindowMs) * guestStepDayWindowMs;
@@ -235,9 +260,8 @@ export async function admitGuestStepClaim(input: { clientIp?: string }) {
   const minuteLimit = ipKey ? ipPerMinute : Math.min(10, ipPerMinute);
   const dayLimit = ipKey ? ipPerDay : Math.min(20, ipPerDay);
 
-  const { data, error } = await database().rpc("admit_rate_scopes", {
-    p_call_id: callId,
-    p_scopes: [
+  const outcome = await admitRateScopes({
+    scopes: [
       {
         scope_key: minuteKey,
         limit: minuteLimit,
@@ -251,15 +275,10 @@ export async function admitGuestStepClaim(input: { clientIp?: string }) {
         expires_at: dayExpiresAt,
       },
     ],
-    p_now: now,
-    p_window_start: minuteWindowStart,
-    p_expires_at: minuteExpiresAt,
+    now,
+    windowStart: minuteWindowStart,
+    expiresAt: minuteExpiresAt,
   });
-  if (error) {
-    console.error("admit_rate_scopes", error.code);
-    throw Error(error.message);
-  }
-  const outcome = data as { admitted?: boolean; scope?: string } | null;
   if (!outcome?.admitted) {
     const hitDay = outcome?.scope === dayKey;
     const retryAfter = hitDay

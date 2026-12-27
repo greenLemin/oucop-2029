@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { nextMenuItemIndex } from "../hooks/use-anchored-popover";
+import {
+  nextMenuItemIndex,
+  resolvePopoverFocusExit,
+  shouldDismissDeferredFocusExit,
+  shouldRestoreFocusToTrigger,
+} from "../hooks/use-anchored-popover";
 import { nextRovingRadioIndex } from "../hooks/use-roving-radio";
 import { resolveNextTrapFocusIndex, wrapModalTabFocus } from "../hooks/use-modal-focus-trap";
 import { isPointerOutsideDialog } from "../hooks/use-native-dialog";
@@ -22,6 +27,125 @@ assert.equal(nextMenuItemIndex(3, 6, "Home"), 0);
 assert.equal(nextMenuItemIndex(1, 6, "End"), 5);
 assert.equal(nextMenuItemIndex(2, 6, "Tab"), null);
 assert.equal(nextMenuItemIndex(0, 0, "ArrowDown"), null);
+
+// 1b. Anchored popover focus-exit containment and focus-restoration rules
+const panelItem = { id: "menu-item-1" };
+const panelInput = { id: "study-page-input" };
+const triggerChild = { id: "trigger-icon" };
+const outsideControl = { id: "next-page-control" };
+const mockBody = { id: "body" };
+const mockDocumentElement = { id: "html" };
+const mockPanel = {
+  contains: (node: unknown) =>
+    node === mockPanel || node === panelItem || node === panelInput,
+};
+const mockTrigger = {
+  contains: (node: unknown) => node === mockTrigger || node === triggerChild,
+};
+
+assert.equal(
+  resolvePopoverFocusExit(panelItem, mockPanel, mockTrigger),
+  "keep",
+  "focus moving to an item inside the panel stays open",
+);
+assert.equal(
+  resolvePopoverFocusExit(mockPanel, mockPanel, mockTrigger),
+  "keep",
+  "focus moving to the panel itself stays open",
+);
+assert.equal(
+  resolvePopoverFocusExit(mockTrigger, mockPanel, mockTrigger),
+  "keep",
+  "Shift+Tab back to the trigger keeps the popover open",
+);
+assert.equal(
+  resolvePopoverFocusExit(triggerChild, mockPanel, mockTrigger),
+  "keep",
+  "focus moving inside the trigger keeps the popover open",
+);
+assert.equal(
+  resolvePopoverFocusExit(outsideControl, mockPanel, mockTrigger),
+  "dismiss",
+  "Tab or Shift+Tab outside both panel and trigger dismisses the popover",
+);
+assert.equal(
+  resolvePopoverFocusExit(null, mockPanel, mockTrigger),
+  "defer",
+  "null relatedTarget defers dismissal check to the next animation frame",
+);
+assert.equal(
+  resolvePopoverFocusExit(undefined, mockPanel, mockTrigger),
+  "defer",
+  "undefined relatedTarget defers dismissal check to the next animation frame",
+);
+
+assert.equal(
+  shouldDismissDeferredFocusExit(panelInput, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  false,
+  "clicking a label that focuses an input inside the panel keeps the popover open",
+);
+assert.equal(
+  shouldDismissDeferredFocusExit(mockTrigger, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  false,
+  "deferred focus landing on the trigger keeps the popover open",
+);
+assert.equal(
+  shouldDismissDeferredFocusExit(mockBody, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  false,
+  "clicking non-focusable padding inside the panel (activeElement === body) keeps the popover open",
+);
+assert.equal(
+  shouldDismissDeferredFocusExit(mockDocumentElement, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  false,
+  "activeElement === documentElement does not prematurely dismiss",
+);
+assert.equal(
+  shouldDismissDeferredFocusExit(null, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  false,
+  "null activeElement does not prematurely dismiss",
+);
+assert.equal(
+  shouldDismissDeferredFocusExit(outsideControl, mockPanel, mockTrigger, mockBody, mockDocumentElement),
+  true,
+  "deferred focus landing on an outside control dismisses the popover",
+);
+
+assert.equal(
+  shouldRestoreFocusToTrigger({
+    hadFocusInside: true,
+    suppressFocusReturn: false,
+    focusDroppedOrInside: true,
+  }),
+  true,
+  "Escape or explicit close restores focus to trigger when focus was inside",
+);
+assert.equal(
+  shouldRestoreFocusToTrigger({
+    hadFocusInside: true,
+    suppressFocusReturn: true,
+    focusDroppedOrInside: true,
+  }),
+  false,
+  "focus-exit dismissal suppresses focus return to trigger",
+);
+assert.equal(
+  shouldRestoreFocusToTrigger({
+    hadFocusInside: true,
+    suppressFocusReturn: false,
+    focusDroppedOrInside: false,
+  }),
+  false,
+  "closing when focus already moved to another control does not steal focus back",
+);
+assert.equal(
+  shouldRestoreFocusToTrigger({
+    hadFocusInside: false,
+    suppressFocusReturn: false,
+    focusDroppedOrInside: true,
+  }),
+  false,
+  "closing when focus was never inside the panel does not steal focus",
+);
 
 // 2. Roving radio group navigation (ArrowDown, ArrowRight, ArrowUp, ArrowLeft, Home, End)
 assert.equal(nextRovingRadioIndex(0, 4, "ArrowDown"), 1);
