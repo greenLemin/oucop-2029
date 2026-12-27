@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeCitationMarkers } from "../chat/citations";
 import { OuError, parseOuJson } from "./ou-provider";
 import { tokens, type Evidence } from "./evidence";
 import { normalizedQuote, quoteMatchesSource } from "./source-quote";
@@ -40,6 +41,24 @@ export function noTutorEvidence(): TutorReply {
   };
 }
 
+function stripDroppedMarkers(text: string, allowedIds: Set<string>): string {
+  let dropped = false;
+  const cleaned = normalizeCitationMarkers(text).replace(/\[(S\d+)\]/gi, (match, id: string) => {
+    if (allowedIds.has(id.toUpperCase())) return match;
+    dropped = true;
+    return "";
+  });
+  return (
+    dropped
+      ? cleaned
+          .replace(/[ \t]{2,}/g, " ")
+          .replace(/[ \t]+([,.;:!?)\]])/g, "$1")
+          .replace(/[ \t]+\n/g, "\n")
+          .replace(/\n[ \t]+/g, "\n")
+      : cleaned
+  ).trim();
+}
+
 export function validateTutorCitations(
   entries: z.infer<typeof citationInput>, text: string, evidenceById: Map<string, Evidence>,
 ) {
@@ -53,7 +72,7 @@ export function validateTutorCitations(
       throw new OuError("invalid_output", undefined, undefined, "quote_mismatch");
     if (!supported.has(id)) supported.set(id, { ...result, quote });
   }
-  for (const [, id] of text.matchAll(/\[(S\d+)\]/gi)) {
+  for (const [, id] of normalizeCitationMarkers(text).matchAll(/\[(S\d+)\]/gi)) {
     if (!supported.has(id.toUpperCase())) throw new OuError("invalid_output", undefined, undefined, "uncited_reference");
   }
   return [...supported.values()];
@@ -89,17 +108,28 @@ export function parseTutorReply(raw: string, evidence: Evidence[], mode: TutorMo
   }
 
   const blocks = value.blocks.map(({ text, citations: ids }) => {
-    const claim = text.replace(/\s*\[S\d+\]/gi, "").trim();
+    const claim = normalizeCitationMarkers(text).replace(/\s*\[S\d+\]/gi, "").trim();
     if (!claim) throw new OuError("invalid_output", undefined, undefined, "empty_claim");
     if (exactLookup && ids.length !== 1) throw new OuError("invalid_output", undefined, undefined, "exact_lookup_shape");
     const sources = citations(ids, text);
     return { text: exactLookup ? sources[0].quote : claim, citations: sources };
   });
-  const support = [...new Map(blocks.flatMap(({ citations: entries }) => entries).map((entry) => [entry.id + "\n" + entry.quote, entry])).values()];
   const items: TutorItem[] | undefined = value.items?.map(({ prompt, reveal, citations: ids }) => {
     const entries = citations(ids, prompt + "\n" + reveal);
-    return { prompt, reveal, citations: entries, sources: entries.map(({ source }) => source) };
+    const allowedIds = new Set(entries.map(({ id }) => id.toUpperCase()));
+    const cleanPrompt = stripDroppedMarkers(prompt, allowedIds);
+    const cleanReveal = stripDroppedMarkers(reveal, allowedIds);
+    if (!cleanPrompt || !cleanReveal) throw new OuError("invalid_output", undefined, undefined, "empty_claim");
+    return { prompt: cleanPrompt, reveal: cleanReveal, citations: entries, sources: entries.map(({ source }) => source) };
   });
+  const support = [
+    ...new Map(
+      [
+        ...blocks.flatMap(({ citations: entries }) => entries),
+        ...(items ?? []).flatMap(({ citations: entries }) => entries ?? []),
+      ].map((entry) => [entry.id + "\n" + entry.quote, entry]),
+    ).values(),
+  ];
   const unanswered = mode === "ask" ? value.unanswered ?? undefined : undefined;
   const text = blocks.map(({ text, citations: entries }) =>
     text + " " + entries.map(({ id }) => "[" + id + "]").join(" "));
