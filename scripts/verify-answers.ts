@@ -72,15 +72,15 @@ assert.ok(fieldCorrect(numericField("%", "58.1", 1), "58.1 %"));
 assert.ok(fieldCorrect(numericField("fraction", "0.75", 2), "0.75 fraction"));
 assert.ok(fieldCorrect(numericField("unitless", "1.2", 1), "1.2 unitless"));
 
-// 2b. Parse-failure fallback still applies boundary-safe alias replacement and delimiter cleanup
+// 2b. Parse-failure fallback and algebraic dosing/time singular aliases
 assert.equal(canonicalizeUnit("MME/day"), "mme/d");
-assert.equal(canonicalizeUnit("applications/day"), "applications/d");
+assert.equal(canonicalizeUnit("applications/day"), "application/d");
 assert.equal(canonicalizeUnit("mg/day PO"), "mg/d po");
-assert.equal(canonicalizeUnit("units/kg/day"), "units/kg/d");
+assert.equal(canonicalizeUnit("units/kg/day"), "unit/d/kg");
 assert.equal(canonicalizeUnit("mg IV q12 hr"), "mg iv q12 h");
 assert.equal(canonicalizeUnit("mg / day PO"), "mg/d po");
-assert.equal(canonicalizeUnit("units / kg / day"), "units/kg/d");
-assert.equal(canonicalizeUnit("applications / days"), "applications/d");
+assert.equal(canonicalizeUnit("units / kg / day"), "unit/d/kg");
+assert.equal(canonicalizeUnit("applications / days"), "application/d");
 assert.ok(fieldCorrect(numericField("MME/day", "1000", 0), "1000 MME/day"));
 assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 applications/day"));
 assert.ok(fieldCorrect(numericField("mg/day PO", "100", 0), "100 mg/day PO"));
@@ -138,6 +138,234 @@ assert.ok(fieldCorrect({ ...clearanceField, expected: "yes", accepted: ["True"],
 assert.ok(fieldCorrect(numericField("mg", "500", 0, { accepted: ["500 mg/day"] }), "500mg/day"));
 assert.ok(!fieldCorrect(clearanceField, "not a number"));
 assert.ok(!fieldCorrect(clearanceField, ""));
+
+// 6b. Non-numeric written text: compound terms, Unicode dashes, dotted acronyms, and numeric-sign/decimal edge cases
+function textField(expected: string, accepted?: string[]): WrittenField {
+  return { id: "text", label: "Text", unit: "", expected, accepted, decimals: undefined };
+}
+
+const firstPassField = textField("first-pass CYP3A4 extraction", [
+  "reduced first-pass CYP3A4 extraction",
+  "first-pass metabolism",
+  "reduced first-pass metabolism",
+]);
+for (const variant of [
+  "first pass CYP3A4 extraction",
+  "first-pass CYP3A4 extraction",
+  "first–pass CYP3A4 extraction",
+  "first—pass CYP3A4 extraction",
+  "first−pass CYP3A4 extraction",
+  "first pass metabolism",
+  "reduced first pass metabolism",
+  "reduced first–pass metabolism",
+]) {
+  assert.ok(fieldCorrect(firstPassField, variant), `Expected first-pass variant "${variant}" to pass`);
+}
+
+const comboDrugField = textField("Nirmatrelvir/ritonavir");
+for (const variant of ["Nirmatrelvir-ritonavir", "Nirmatrelvir ritonavir", "Nirmatrelvir–ritonavir", "nirmatrelvir/ritonavir"]) {
+  assert.ok(fieldCorrect(comboDrugField, variant), `Expected combo drug variant "${variant}" to pass`);
+}
+
+const receptorField = textField("beta-2");
+for (const variant of ["beta 2", "beta2", "beta–2", "beta—2"]) {
+  assert.ok(fieldCorrect(receptorField, variant), `Expected receptor variant "${variant}" to pass`);
+}
+
+const acronymField = textField("IBW", ["ideal body weight"]);
+for (const variant of ["I.B.W.", "I.B.W", "i.b.w.", "I. B. W.", "IBW"]) {
+  assert.ok(fieldCorrect(acronymField, variant), `Expected dotted acronym "${variant}" to pass for IBW`);
+}
+
+const negTextField = textField("-5");
+assert.ok(fieldCorrect(negTextField, "-5"));
+assert.ok(fieldCorrect(negTextField, "−5"));
+assert.ok(!fieldCorrect(negTextField, "5"), 'Expected "5" not to match "-5"');
+
+const negDecimalTextField = textField("-0.5");
+assert.ok(fieldCorrect(negDecimalTextField, "-0.5"));
+assert.ok(fieldCorrect(negDecimalTextField, "−0.5"));
+assert.ok(!fieldCorrect(negDecimalTextField, "0.5"), 'Expected "0.5" not to match "-0.5"');
+assert.ok(!fieldCorrect(negDecimalTextField, "-05"), 'Expected "-05" not to match "-0.5"');
+
+const leadingDecimalNegField = textField("-.5");
+assert.ok(fieldCorrect(leadingDecimalNegField, "-.5"));
+assert.ok(!fieldCorrect(leadingDecimalNegField, ".5"), 'Expected ".5" not to match "-.5"');
+assert.ok(!fieldCorrect(leadingDecimalNegField, "-5"), 'Expected "-5" not to match "-.5"');
+
+const decimalTextField = textField("1.5");
+assert.ok(fieldCorrect(decimalTextField, "1.5"));
+assert.ok(!fieldCorrect(decimalTextField, "15"), 'Expected "15" not to match "1.5"');
+
+const leadingDecimalField = textField(".5");
+assert.ok(fieldCorrect(leadingDecimalField, ".5"));
+assert.ok(!fieldCorrect(leadingDecimalField, "5"), 'Expected "5" not to match ".5"');
+
+const signedPhraseField = textField("change -5%");
+assert.ok(fieldCorrect(signedPhraseField, "change -5%"));
+assert.ok(!fieldCorrect(signedPhraseField, "change 5%"), 'Expected "change 5%" not to match "change -5%"');
+
+const phField = textField("pH 7.4");
+assert.ok(fieldCorrect(phField, "pH7.4"));
+assert.ok(!fieldCorrect(phField, "pH 74"), 'Expected "pH 74" not to match "pH 7.4"');
+
+// Additional PR #328 intent: ion exchangers, chemical names, digit-prefixed & cytokine names
+for (const variant of ["Na⁺-K⁺", "Na+ K+", "Na+–K+", "na+k+"]) {
+  assert.ok(fieldCorrect(textField("Na+-K+"), variant), `Expected ion pair variant "${variant}" to pass`);
+}
+for (const variant of ["N acetyl L cysteine", "N-acetyl L-cysteine", "N–acetyl–L–cysteine", "nacetylLcysteine"]) {
+  assert.ok(fieldCorrect(textField("N-acetyl-L-cysteine"), variant), `Expected NAC variant "${variant}" to pass`);
+}
+for (const variant of ["5 HT3", "5HT3", "5–HT3", "5-HT₃"]) {
+  assert.ok(fieldCorrect(textField("5-HT3"), variant), `Expected 5-HT3 variant "${variant}" to pass`);
+}
+for (const variant of ["IL 6", "IL6", "IL–6", "il—6"]) {
+  assert.ok(fieldCorrect(textField("IL-6"), variant), `Expected IL-6 variant "${variant}" to pass`);
+}
+assert.ok(fieldCorrect(textField("IBW (kg)"), "I.B.W. (kg)"));
+
+// Scientific notation: preserve negative exponent signs
+assert.ok(fieldCorrect(textField("1e-5"), "1e-5"));
+assert.ok(fieldCorrect(textField("1e-5"), "1e- 5"));
+assert.ok(fieldCorrect(textField("1e-5"), "1e-⁵"));
+assert.ok(!fieldCorrect(textField("1e-5"), "1e5"), 'Expected "1e5" not to match "1e-5"');
+assert.ok(!fieldCorrect(textField("10e-5"), "10e5"), 'Expected "10e5" not to match "10e-5"');
+assert.ok(fieldCorrect(textField("10e-5"), "10e-5"));
+assert.ok(fieldCorrect(textField("foo1e-5"), "foo1e5"), 'Expected identifier-prefixed "foo1e-5" not to be treated as sci notation');
+assert.ok(fieldCorrect(textField("1.5e-3"), "1.5e-3"));
+assert.ok(!fieldCorrect(textField("1.5e-3"), "1.5e3"), 'Expected "1.5e3" not to match "1.5e-3"');
+assert.ok(fieldCorrect(textField("2.5E-04"), "2.5e-04"));
+assert.ok(!fieldCorrect(textField("2.5E-04"), "2.5e04"), 'Expected "2.5e04" not to match "2.5E-04"');
+assert.ok(fieldCorrect(textField("1.2e-4 mg/L"), "1.2e-4mg/L"));
+assert.ok(!fieldCorrect(textField("1.2e-4 mg/L"), "1.2e4 mg/L"), 'Expected "1.2e4 mg/L" not to match "1.2e-4 mg/L"');
+assert.ok(!fieldCorrect(textField(".5e-3"), ".5e3"), 'Expected ".5e3" not to match ".5e-3"');
+assert.ok(fieldCorrect(textField("change-5e-2"), "change 5e-2"));
+assert.ok(!fieldCorrect(textField("change-5e-2"), "change-5e2"), 'Expected "change-5e2" not to match "change-5e-2"');
+
+// Numeric ranges and dosages: preserve hyphens between numbers
+assert.ok(fieldCorrect(textField("5-10 mg"), "5 - 10 mg"));
+assert.ok(fieldCorrect(textField("5-10 mg"), "5–10 mg"));
+assert.ok(fieldCorrect(textField("5-10 mg"), "5-¹⁰ mg"));
+assert.ok(!fieldCorrect(textField("5-10 mg"), "510 mg"), 'Expected "510 mg" not to match "5-10 mg"');
+assert.ok(!fieldCorrect(textField("1-2 tablets"), "12 tablets"), 'Expected "12 tablets" not to match "1-2 tablets"');
+assert.ok(fieldCorrect(textField("0.5 - 1"), "0.5-1"));
+assert.ok(!fieldCorrect(textField("0.5 - 1"), "0.51"), 'Expected "0.51" not to match "0.5 - 1"');
+assert.ok(fieldCorrect(textField("pH 7.35-7.45"), "pH 7.35–7.45"));
+assert.ok(fieldCorrect(textField("pH 7.35- 7.45"), "pH 7.35-7.45"));
+assert.ok(!fieldCorrect(textField("pH 7.35- 7.45"), "pH 7.357.45"), 'Expected "pH 7.357.45" not to match "pH 7.35- 7.45"');
+assert.ok(!fieldCorrect(textField("pH 7.35-7.45"), "pH 7.357.45"), 'Expected "pH 7.357.45" not to match "pH 7.35-7.45"');
+
+// Exponents: caret/Unicode forms ("L^-1", "L⁻¹", "L⁻1", "x-²", "x^-²", "10^-³", "10-³") preserve
+// "-" via pre-NFKC "^-" insertion without collapsing to unsigned digits. Plain ASCII "L-1" still
+// normalizes to "l1" so hyphenated labels like "H-1", "D-2", and "IL-6" match unhyphenated forms.
+assert.ok(fieldCorrect(textField("10^-3"), "10⁻³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10^-³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10-³"));
+assert.ok(fieldCorrect(textField("10^-3"), "10-3"));
+assert.ok(!fieldCorrect(textField("10^-3"), "103"), 'Expected "103" not to match "10^-3"');
+assert.ok(!fieldCorrect(textField("10-3"), "103"), 'Expected "103" not to match "10-3"');
+assert.ok(!fieldCorrect(textField("10-³"), "103"), 'Expected "103" not to match "10-³"');
+assert.ok(!fieldCorrect(textField("10⁻³"), "103"), 'Expected "103" not to match "10⁻³"');
+assert.ok(fieldCorrect(textField("L^-1"), "L⁻¹"));
+assert.ok(fieldCorrect(textField("L^-1"), "L^-¹"));
+assert.ok(fieldCorrect(textField("L^-1"), "L⁻1"));
+assert.ok(fieldCorrect(textField("L⁻¹"), "L⁻1"));
+assert.ok(!fieldCorrect(textField("L^-1"), "L1"), 'Expected "L1" not to match "L^-1"');
+assert.ok(!fieldCorrect(textField("L⁻¹"), "L1"), 'Expected "L1" not to match "L⁻¹"');
+assert.ok(!fieldCorrect(textField("L⁻1"), "L1"), 'Expected "L1" not to match "L⁻1"');
+assert.ok(fieldCorrect(textField("L-1"), "L1"));
+assert.ok(fieldCorrect(textField("H-1"), "H1"));
+assert.ok(fieldCorrect(textField("D-2"), "D2"));
+assert.ok(fieldCorrect(textField("x-²"), "x^-²"));
+assert.ok(fieldCorrect(textField("x-²"), "x⁻²"));
+assert.ok(fieldCorrect(textField("x- ²"), "x^-2"));
+assert.ok(fieldCorrect(textField("x- ²"), "x-²"));
+assert.ok(fieldCorrect(textField("x⁻ ²"), "x^-2"));
+assert.ok(fieldCorrect(textField("x⁻ ²"), "x⁻²"));
+assert.ok(!fieldCorrect(textField("x- ²"), "x2"), 'Expected "x2" not to match "x- ²"');
+assert.ok(!fieldCorrect(textField("x⁻ ²"), "x2"), 'Expected "x2" not to match "x⁻ ²"');
+assert.ok(fieldCorrect(textField("10^-3"), "10⁻ ³"));
+assert.ok(!fieldCorrect(textField("10⁻ ³"), "103"), 'Expected "103" not to match "10⁻ ³"');
+assert.ok(!fieldCorrect(textField("x-²"), "x2"), 'Expected "x2" not to match "x-²"');
+assert.ok(!fieldCorrect(textField("x^-²"), "x2"), 'Expected "x2" not to match "x^-²"');
+assert.ok(fieldCorrect(textField("5-²"), "5-2"));
+assert.ok(!fieldCorrect(textField("5-²"), "52"), 'Expected "52" not to match "5-²"');
+
+// Trailing word hyphens strip cleanly; trailing anion signs ("Cl⁻", "SO₄²⁻") share NFKC "-" folding.
+assert.ok(fieldCorrect(textField("first-pass-"), "first-pass"));
+assert.ok(fieldCorrect(textField("Cl⁻"), "Cl-"));
+assert.ok(fieldCorrect(textField("Cl⁻"), "Cl"));
+assert.ok(fieldCorrect(textField("SO₄²⁻"), "SO42"));
+
+// Signed percentages, superscript unary minus, spaced unary minus, and double negatives
+assert.ok(fieldCorrect(textField("change-5%"), "change -5%"));
+assert.ok(fieldCorrect(textField("change-5%"), "change - 5%"));
+assert.ok(fieldCorrect(textField("change-5%"), "change -⁵%"));
+assert.ok(!fieldCorrect(textField("change-5%"), "change5%"), 'Expected "change5%" not to match "change-5%"');
+assert.ok(!fieldCorrect(textField("change-5%"), "change 5%"), 'Expected "change 5%" not to match "change-5%"');
+assert.ok(!fieldCorrect(textField("change-5.2%"), "change5.2%"), 'Expected "change5.2%" not to match "change-5.2%"');
+assert.ok(!fieldCorrect(textField("change-.5%"), "change.5%"), 'Expected "change.5%" not to match "change-.5%"');
+assert.ok(fieldCorrect(textField("change-1e-5%"), "change -1e-5%"));
+assert.ok(fieldCorrect(textField("change-1e- 5%"), "change-1e-5%"));
+assert.ok(!fieldCorrect(textField("change-1e- 5%"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e- 5%"');
+assert.ok(fieldCorrect(textField("change-1e- 5 %"), "change-1e-5%"));
+assert.ok(!fieldCorrect(textField("change-1e- 5 %"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e- 5 %"');
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change 1e-5%"), 'Expected "change 1e-5%" not to match "change-1e-5%"');
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change-1e5%"), 'Expected "change-1e5%" not to match "change-1e-5%"');
+assert.ok(!fieldCorrect(textField("change-1e-5%"), "change1e-5%"), 'Expected "change1e-5%" not to match "change-1e-5%"');
+
+assert.ok(fieldCorrect(textField("-⁵"), "-5"));
+assert.ok(!fieldCorrect(textField("-⁵"), "5"), 'Expected "5" not to match "-⁵"');
+assert.ok(fieldCorrect(textField("--⁵"), "--5"));
+assert.ok(!fieldCorrect(textField("--⁵"), "-5"), 'Expected "-5" not to match "--⁵"');
+assert.ok(fieldCorrect(textField("-⁻⁵"), "--5"));
+assert.ok(!fieldCorrect(textField("-⁻⁵"), "-5"), 'Expected "-5" not to match "-⁻⁵"');
+
+assert.ok(fieldCorrect(textField("- 5"), "-5"));
+assert.ok(!fieldCorrect(textField("- 5"), "5"), 'Expected "5" not to match "- 5"');
+assert.ok(fieldCorrect(textField("- - 5"), "--5"));
+assert.ok(!fieldCorrect(textField("- - 5"), "-5"), 'Expected "-5" not to match "- - 5"');
+assert.ok(fieldCorrect(textField("- .5"), "-.5"));
+assert.ok(!fieldCorrect(textField("- .5"), ".5"), 'Expected ".5" not to match "- .5"');
+assert.ok(!fieldCorrect(textField("- .5"), "-5"), 'Expected "-5" not to match "- .5"');
+assert.ok(fieldCorrect(textField("-- .5"), "--.5"));
+assert.ok(!fieldCorrect(textField("-- .5"), "-.5"), 'Expected "-.5" not to match "-- .5"');
+assert.ok(fieldCorrect(textField("change - 5"), "change -5"));
+assert.ok(!fieldCorrect(textField("change - 5"), "change 5"), 'Expected "change 5" not to match "change - 5"');
+assert.ok(fieldCorrect(textField("x = - 5"), "x = -5"));
+assert.ok(!fieldCorrect(textField("x = - 5"), "x = 5"), 'Expected "x = 5" not to match "x = - 5"');
+assert.ok(fieldCorrect(textField("(- 5)"), "(-5)"));
+assert.ok(!fieldCorrect(textField("(- 5)"), "(5)"), 'Expected "(5)" not to match "(- 5)"');
+assert.ok(fieldCorrect(textField("temp: - 5 C"), "temp: -5 C"));
+assert.ok(!fieldCorrect(textField("temp: - 5 C"), "temp: 5 C"), 'Expected "temp: 5 C" not to match "temp: - 5 C"');
+assert.ok(fieldCorrect(textField("--5"), "- -5"));
+assert.ok(!fieldCorrect(textField("--5"), "-5"), 'Expected "-5" not to match "--5"');
+assert.ok(!fieldCorrect(textField("- -5"), "-5"), 'Expected "-5" not to match "- -5"');
+assert.ok(fieldCorrect(textField("x - - 5"), "x--5"));
+assert.ok(!fieldCorrect(textField("x - - 5"), "x - 5"), 'Expected "x - 5" not to match "x - - 5"');
+assert.ok(!fieldCorrect(textField("x - -5"), "x-5"), 'Expected "x-5" not to match "x - -5"');
+assert.ok(fieldCorrect(textField("x--5"), "x- -5"));
+assert.ok(!fieldCorrect(textField("x--5"), "x-5"), 'Expected "x-5" not to match "x--5"');
+assert.ok(!fieldCorrect(textField("x- -5"), "x5"), 'Expected "x5" not to match "x- -5"');
+assert.ok(fieldCorrect(textField("change--5"), "change- -5"));
+assert.ok(!fieldCorrect(textField("change--5"), "change-5"), 'Expected "change-5" not to match "change--5"');
+assert.ok(!fieldCorrect(textField("change--5"), "change5"), 'Expected "change5" not to match "change--5"');
+assert.ok(!fieldCorrect(textField("1--2"), "1-2"), 'Expected "1-2" not to match "1--2"');
+
+// Dotted abbreviations & period preservation edge cases
+assert.ok(fieldCorrect(textField("e.g."), "eg"));
+assert.ok(fieldCorrect(textField("e.g."), "e. g."));
+assert.ok(fieldCorrect(textField("U.S.P."), "USP"));
+assert.ok(fieldCorrect(textField("U.S.P."), "u. s. p."));
+assert.ok(fieldCorrect(textField("m.p."), "mp"));
+assert.ok(fieldCorrect(textField("m.p."), "m. p."));
+assert.ok(!fieldCorrect(textField("v.5"), "v5"), 'Expected "v5" not to match "v.5"');
+assert.ok(!fieldCorrect(textField("p.05"), "p05"), 'Expected "p05" not to match "p.05"');
+assert.ok(!fieldCorrect(textField("1..5"), "1.5"), 'Expected "1.5" not to match "1..5"');
+const longDots = "a" + ".".repeat(50000) + "b";
+const dotStart = performance.now();
+assert.ok(fieldCorrect(textField(longDots), longDots));
+assert.ok(performance.now() - dotStart < 200, "Expected trailing punctuation strip to run in O(n) (< 200ms)");
 
 // 7. Microgram and second aliases
 const mcgField = numericField("mcg", "50", 0);
@@ -249,17 +477,103 @@ for (const malformed of [
   "mg/()",
   "mg^",
   "mg^1.5",
+  "hr^()",
+  "hr^( )",
+  "hr^(-1",
+  "hr^(1.5)",
+  "hr^(101)",
+  "hr^(-101)",
+  "hr^(- 1)",
+  "hr^(-1))",
   "mg--hr/L",
   "-mg/L",
   "mg-",
   "mg/-hr",
   "mg-1",
   "per",
+  "per / hr",
+  "MME per",
+  "MME per / day",
   "mg / / L",
   "(".repeat(64) + "mg" + ")".repeat(64),
 ]) {
   assert.doesNotThrow(() => canonicalizeUnit(malformed), `Expected malformed unit "${malformed}" not to throw`);
   assert.ok(!fieldCorrect(weightDayField, `15 ${malformed}`), `Expected malformed unit "${malformed}" to be rejected`);
 }
+
+// 12. Parenthesized integer exponents in algebraic and fallback units
+assert.equal(canonicalizeUnit("hr^(-1)"), "1/h");
+assert.equal(canonicalizeUnit("hr^( -1 )"), "1/h");
+assert.equal(canonicalizeUnit("L*hr^(-1)"), "l/h");
+assert.equal(canonicalizeUnit("mg*hr*L^(-1)"), "h*mg/l");
+assert.equal(canonicalizeUnit("mg*hr^(2)/L"), "h^2*mg/l");
+assert.equal(canonicalizeUnit("mg*hr^(+2)/L"), "h^2*mg/l");
+assert.equal(canonicalizeUnit("MME*day^(-1)"), "mme/d");
+assert.equal(canonicalizeUnit("MME*day^( -1 )"), "mme/d");
+assert.equal(canonicalizeUnit("MME^(-1)"), "1/mme");
+
+for (const variant of ["0.125 hr^(-1)", "0.125 hr^( -1 )", "0.125 h**(-1)"]) {
+  assert.ok(fieldCorrect(rateField, variant), `Expected parenthesized exponent "${variant}" to pass for h⁻¹`);
+  assert.ok(fieldCorrect(rateAsciiField, variant), `Expected parenthesized exponent "${variant}" to pass for hr^-1`);
+}
+assert.ok(fieldCorrect(clearanceField, "2.07 L*hr^(-1)"));
+assert.ok(fieldCorrect(clearanceField, "2.07 L*hr^( -1 )"));
+assert.ok(fieldCorrect(aucField, "480 mg*hr*L^(-1)"));
+assert.ok(fieldCorrect(aumcField, "120 mg*hr^(2)/L"));
+assert.ok(fieldCorrect(weightDayField, "15 mg*(kg*day)^(-1)"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME*day^(-1)"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME*day^( -1 )"));
+
+for (const badExp of ["0.125 hr^()", "0.125 hr^(-1", "0.125 hr^(1.5)", "0.125 hr^(101)", "0.125 hr^(- 1)"]) {
+  assert.ok(!fieldCorrect(rateField, badExp), `Expected malformed parenthesized exponent "${badExp}" to fail`);
+}
+
+// 13. Unicode micro aliases and "per" phrasing in algebraic and fallback units
+assert.equal(canonicalizeUnit("µg/dose"), "mcg/dose");
+assert.equal(canonicalizeUnit("μg/dose"), "mcg/dose");
+assert.equal(canonicalizeUnit("µg/day PO"), "mcg/d po");
+assert.equal(canonicalizeUnit("µg/mme"), "mcg/mme");
+assert.equal(canonicalizeUnit("µL/patch"), "ul/patch");
+assert.equal(canonicalizeUnit("MME per day"), "mme/d");
+assert.equal(canonicalizeUnit("mL per dose"), "ml/dose");
+assert.equal(canonicalizeUnit("mg per dose"), "mg/dose");
+assert.equal(canonicalizeUnit("g per application"), "g/application");
+assert.equal(canonicalizeUnit("mg per week"), "mg/week");
+assert.equal(canonicalizeUnit("mg per day PO"), "mg/d po");
+
+assert.ok(fieldCorrect(numericField("mcg/dose", "50", 0), "50 µg/dose"));
+assert.ok(fieldCorrect(numericField("mcg/dose", "50", 0), "50 μg/dose"));
+assert.ok(fieldCorrect(numericField("mcg/day PO", "50", 0), "50 µg/day PO"));
+assert.ok(fieldCorrect(numericField("MME/day", "90", 0), "90 MME per day"));
+assert.ok(fieldCorrect(numericField("mL/dose", "10", 0), "10 mL per dose"));
+assert.ok(fieldCorrect(numericField("mg/dose", "25", 0), "25 mg per dose"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg per week"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/wk"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/wks"));
+assert.ok(fieldCorrect(numericField("mg/week", "35", 0), "35 mg/weeks"));
+assert.ok(fieldCorrect(numericField("g/application", "2.5", 1), "2.5 g per application"));
+assert.ok(fieldCorrect(numericField("g/application", "2.5", 1), "2.5 g/applications"));
+assert.ok(fieldCorrect(numericField("FTU/application", "2", 0), "2 FTU per application"));
+assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 application/day"));
+assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 applications per day"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 MME per"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 MME per / day"));
+assert.ok(!fieldCorrect(numericField("MME/day", "90", 0), "90 per"));
+
+// 14. Algebraic dosing compounds (units/kg/day) and distinction between units and u
+const unitsWeightDayField = numericField("units/kg/day", "0.5", 1);
+for (const variant of [
+  "0.5 units/(kg·day)",
+  "0.5 units/day/kg",
+  "0.5 units*day^-1*kg^-1",
+  "0.5 units*day^(-1)*kg^(-1)",
+  "0.5 units per kg per day",
+  "0.5 unit/kg/day",
+  "0.5 units/(kg*day)",
+]) {
+  assert.ok(fieldCorrect(unitsWeightDayField, variant), `Expected units/kg/day variant "${variant}" to pass`);
+}
+assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 u/kg/day"), "Expected u/kg/day to remain distinct from units/kg/day");
+assert.ok(!fieldCorrect(unitsWeightDayField, "0.5 units/kg*day"), "Expected inverted day factor to fail for units/kg/day");
 
 console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
