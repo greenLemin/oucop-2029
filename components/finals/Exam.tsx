@@ -1501,9 +1501,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <a className={`text-link ${styles.performanceSecondaryLink}`} href={coursePath + "?view=review&section=objectives"}>
             Practice by objective
           </a>
-          <a className={`text-link ${styles.performanceSecondaryLink}`} href={tutor + "&focus=plan"} rel="noreferrer">
-            Study plan
-          </a>
+          <a className={`text-link ${styles.performanceSecondaryLink}`} href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
         </div>
         {objectiveDrillError && <Notice error>{objectiveDrillError}</Notice>}
         <div className="topic-group-list">
