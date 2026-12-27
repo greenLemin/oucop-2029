@@ -229,10 +229,6 @@ export async function verifyGuestBuildForImportWithToken(token: string, course: 
   return { build, canonicalToken };
 }
 
-export async function verifyGuestBuildForImport(token: string, course: string) {
-  return (await verifyGuestBuildForImportWithToken(token, course)).build;
-}
-
 export async function verifyGuestBuildWithToken(token: string, course: string, session: GuestSession) {
   const verifiedBuild = await verifyGuestBuildForImportWithToken(token, course);
   if (verifiedBuild.build.session !== session.id)
