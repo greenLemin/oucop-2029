@@ -9,6 +9,14 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
+const migration0018Sql = await readFile(
+  new URL("../supabase/migrations/202612180018_sweep_expired_ai_admissions.sql", import.meta.url),
+  "utf8",
+);
+const migration0019Sql = await readFile(
+  new URL("../supabase/migrations/202612180019_admit_ai_call_usage_logging.sql", import.meta.url),
+  "utf8",
+);
 const overviewSource = await readFile(
   new URL("../components/finals/AiOverview.tsx", import.meta.url),
   "utf8",
@@ -290,6 +298,31 @@ assert.match(
   /grant execute on function public\.release_ai_call\(text\) to service_role;/,
 );
 
+// Static migration 0018 contract checks.
+assert.match(
+  migration0018Sql,
+  /create or replace function public\.sweep_expired_ai_admissions\(/i,
+  "migration 0018 must define public.sweep_expired_ai_admissions",
+);
+assert.match(
+  migration0018Sql,
+  /security invoker/i,
+  "migration 0018 sweep_expired_ai_admissions must be security invoker",
+);
+assert.match(
+  migration0018Sql,
+  /where scope_key in \('anon-global', 'global'\)\s+order by scope_key\s+for update;/i,
+  "migration 0018 must lock counter rows in alphabetical scope_key order",
+);
+assert.match(
+  migration0018Sql,
+  /revoke all on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+from public, anon, authenticated;/i,
+);
+assert.match(
+  migration0018Sql,
+  /grant execute on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+to service_role;/i,
+);
+
 let PGlite;
 try {
   ({ PGlite } = await import("@electric-sql/pglite"));
@@ -325,6 +358,13 @@ if (!PGlite) {
         primary key (call_id, scope_key)
       );
       create index finals_ai_active_scope on study.finals_ai_active (scope_key, expires_at);
+      create table study.finals_ai_calls (
+        id text primary key not null,
+        user_id text not null,
+        day text not null,
+        pool text not null
+      );
+      create index finals_ai_calls_day on study.finals_ai_calls (day);
       create table study.chat_runs (
         id text primary key,
         thread_id text not null,
@@ -403,6 +443,8 @@ if (!PGlite) {
     await pg.exec(migration0007Sql);
     await pg.exec(migration0013Sql);
     await pg.exec(migration0013Sql);
+    await pg.exec(migration0018Sql);
+    await pg.exec(migration0018Sql);
     await pg.exec("set search_path = study");
 
     // Verify live function definitions and table privileges in Postgres.
@@ -424,6 +466,19 @@ if (!PGlite) {
         `unexpected table privilege ${column}=${value}`,
       );
     }
+    const { rows: sweepPrivRows } = await pg.query(`
+      select
+        has_function_privilege('service_role', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as svc_exec,
+        has_function_privilege('anon', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as auth_exec,
+        has_function_privilege('public', 'public.sweep_expired_ai_admissions(bigint,integer,boolean,text)', 'EXECUTE') as pub_exec
+    `);
+    assert.deepEqual(
+      sweepPrivRows[0],
+      { svc_exec: true, anon_exec: false, auth_exec: false, pub_exec: false },
+      "sweep_expired_ai_admissions must be executable only by service_role",
+    );
+
     const { rows: batchDefRows } = await pg.query(
       "select pg_get_functiondef('public.study_batch(jsonb)'::regprocedure) as def",
     );
@@ -929,8 +984,234 @@ if (!PGlite) {
       );
     }
 
+    // 9. Atomic public.sweep_expired_ai_admissions verification (dry-run, counter reconciliation, release safety, bounded batching, 30-day calls cutoff)
+    await pg.exec("truncate study.finals_ai_admissions, study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
+    const sweepNow = Date.UTC(2026, 11, 20, 18, 0, 0); // 2026-12-20 12:00 America/Chicago -> 30d cutoff = 2026-11-20
+    await pg.exec(`
+      insert into study.finals_ai_active_counters(scope_key, active_count, updated_at) values
+        ('anon-global', 5, ${sweepNow}),
+        ('global', 6, ${sweepNow});
+      insert into study.finals_ai_active(call_id, scope_key, expires_at) values
+        ('exp-g-1', 'global', ${sweepNow - 5000}),
+        ('exp-g-2', 'global:2', ${sweepNow - 4000}),
+        ('exp-g-3', 'global', ${sweepNow}),
+        ('live-g-1', 'global', ${sweepNow + 60000}),
+        ('live-g-2', 'global:1', ${sweepNow + 60000}),
+        ('exp-ag-1', 'anon-global', ${sweepNow - 3000}),
+        ('exp-ag-2', 'anon-global:4', ${sweepNow - 2000}),
+        ('live-ag-1', 'anon-global', ${sweepNow + 60000}),
+        ('exp-u-1', 'user:u1', ${sweepNow - 3000}),
+        ('exp-u-2', 'user:u2', ${sweepNow - 2000}),
+        ('exp-u-3', 'user:u3', ${sweepNow - 1000}),
+        ('live-u-1', 'user:u4', ${sweepNow + 60000});
+      insert into study.finals_ai_admissions(call_id, scope_key, window_start, expires_at) values
+        ('adm-exp-1', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 3000}),
+        ('adm-exp-2', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 2000}),
+        ('adm-exp-3', 'chat-write:global', ${sweepNow - 120000}, ${sweepNow - 1000}),
+        ('adm-live-1', 'chat-write:global', ${sweepNow}, ${sweepNow + 60000});
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at) values
+        ('user:r1', 1, 2, ${sweepNow - 3000}),
+        ('user:r2', 1, 3, ${sweepNow - 2000}),
+        ('user:r3', 1, 4, ${sweepNow - 1000}),
+        ('user:r4', 2, 1, ${sweepNow + 60000});
+      insert into study.finals_ai_calls(id, user_id, day, pool) values
+        ('call-old-1', 'u1', '2026-11-18', 'learner'),
+        ('call-old-2', 'u1', '2026-11-19', 'learner'),
+        ('call-old-3', 'u2', '2026-11-19', 'builder'),
+        ('call-boundary', 'u2', '2026-11-20', 'learner'),
+        ('call-recent', 'u3', '2026-12-20', 'learner');
+    `);
+
+    // 9a. Dry-run returns candidate counts without mutating any table or counter.
+    const { rows: drySweepRows } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, true, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      drySweepRows[0].out,
+      {
+        finals_ai_admissions: 2,
+        finals_ai_active: 7, // 5 expired counter-scoped + 2 bounded non-counter
+        finals_ai_rate_counters: 2,
+        finals_ai_calls: 2,
+        dry_run: true,
+        has_more: false,
+      },
+      "dry-run sweep_expired_ai_admissions must return bounded candidate counts",
+    );
+    const { rows: afterDryCounts } = await pg.query(`
+      select
+        (select count(*)::integer from study.finals_ai_admissions) as admissions,
+        (select count(*)::integer from study.finals_ai_active) as active,
+        (select count(*)::integer from study.finals_ai_rate_counters) as rates,
+        (select count(*)::integer from study.finals_ai_calls) as calls,
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'anon-global') as anon_counter,
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'global') as global_counter
+    `);
+    assert.deepEqual(
+      afterDryCounts[0],
+      { admissions: 4, active: 12, rates: 4, calls: 5, anon_counter: 5, global_counter: 6 },
+      "dry-run sweep_expired_ai_admissions must perform zero mutations",
+    );
+
+    // 9b. First live batch deletes all expired counter-scoped leases, reconciles counters,
+    // and deletes at most p_batch_size (2) rows from each bounded table.
+    const { rows: sweepBatch1 } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, false, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      sweepBatch1[0].out,
+      {
+        finals_ai_admissions: 2,
+        finals_ai_active: 7, // all 5 counter-scoped + 2 non-counter
+        finals_ai_rate_counters: 2,
+        finals_ai_calls: 2,
+        dry_run: false,
+        has_more: true,
+      },
+      "first live sweep batch must reconcile counter scopes in full and bound non-counter tables",
+    );
+    const { rows: countersAfterSweep } = await pg.query(
+      "select scope_key, active_count::integer from study.finals_ai_active_counters order by scope_key",
+    );
+    assert.deepEqual(
+      countersAfterSweep.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 1], ["global", 2]],
+      "sweep_expired_ai_admissions must reconcile active_count to exact live row counts",
+    );
+
+    // 9c. Subsequent release_ai_call for an already-swept call_id deletes 0 rows and does not underflow.
+    await pg.query("select public.release_ai_call($1)", ["exp-g-1"]);
+    await pg.query("select public.release_ai_call($1)", ["exp-ag-1"]);
+    const { rows: countersAfterLateRelease } = await pg.query(
+      "select scope_key, active_count::integer from study.finals_ai_active_counters order by scope_key",
+    );
+    assert.deepEqual(
+      countersAfterLateRelease.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 1], ["global", 2]],
+      "release_ai_call for already-swept call_id must not underflow active_count",
+    );
+
+    // 9d. Second live batch drains the remaining expired rows and sets has_more = false.
+    const { rows: sweepBatch2 } = await pg.query(
+      "select public.sweep_expired_ai_admissions($1, $2, false, null) as out",
+      [sweepNow, 2],
+    );
+    assert.deepEqual(
+      sweepBatch2[0].out,
+      {
+        finals_ai_admissions: 1,
+        finals_ai_active: 1,
+        finals_ai_rate_counters: 1,
+        finals_ai_calls: 1,
+        dry_run: false,
+        has_more: false,
+      },
+      "second live sweep batch must drain remaining expired rows and signal completion",
+    );
+    const { rows: remainingAfterSweep } = await pg.query(`
+      select
+        (select count(*)::integer from study.finals_ai_admissions) as admissions,
+        (select count(*)::integer from study.finals_ai_active) as active,
+        (select count(*)::integer from study.finals_ai_rate_counters) as rates,
+        (select array_agg(id order by id) from study.finals_ai_calls) as call_ids
+    `);
+    assert.deepEqual(
+      remainingAfterSweep[0],
+      { admissions: 1, active: 4, rates: 1, call_ids: ["call-boundary", "call-recent"] },
+      "sweep_expired_ai_admissions must preserve live rows and 30-day boundary/recent calls",
+    );
+
+    // 10. Verify migration 0019 (folded finals_ai_calls usage logging; retention lives in sweep_expired_ai_admissions).
+    assert.ok(
+      !migration0019Sql.includes("p_cutoff_day"),
+      "migration 0019 admit_ai_call must not accept p_cutoff_day",
+    );
+    assert.ok(
+      !/delete\s+from\s+(?:study\.)?finals_ai_calls/i.test(migration0019Sql),
+      "migration 0019 admit_ai_call must not delete from finals_ai_calls",
+    );
+    await pg.exec(migration0019Sql);
+    await pg.exec(migration0019Sql);
+    const { rows: m19Overloads } = await pg.query(
+      `select oid::regprocedure::text as sig, pronargs
+       from pg_proc
+       where pronamespace = 'public'::regnamespace
+         and proname = 'admit_ai_call'
+       order by pronargs`,
+    );
+    assert.equal(m19Overloads.length, 1, "migration 0019 must leave a single public.admit_ai_call overload");
+    assert.equal(Number(m19Overloads[0].pronargs), 21, "public.admit_ai_call must accept exactly 21 arguments");
+
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
+    await pg.exec(`
+      insert into study.finals_ai_calls(id, user_id, day, pool) values
+        ('old-usage', 'u-old', '2026-10-01', 'learner'),
+        ('recent-usage', 'u-recent', '2026-12-20', 'learner');
+    `);
+
+    // 10a. Backward-compatible 18-arg call works and writes no finals_ai_calls row.
+    const compatRes = await callAdmit({
+      callId: "m19-compat",
+      userScope: "user:m19-compat",
+    });
+    assert.deepEqual(compatRes, { admitted: true });
+    const { rows: afterCompat } = await pg.query("select id from study.finals_ai_calls order by id");
+    assert.deepEqual(afterCompat.map((r) => r.id), ["old-usage", "recent-usage"], "18-arg call must not insert or delete finals_ai_calls");
+
+    // 10b. Admitted 21-arg call with usage fields inserts a row and leaves existing usage rows untouched.
+    const { rows: m19AdmitRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9
+      ) as out`,
+      ["m19-admit-1", "user:m19-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner"],
+    );
+    assert.deepEqual(m19AdmitRows[0].out, { admitted: true });
+    const { rows: insertedUsage } = await pg.query(
+      "select id, user_id, day, pool from study.finals_ai_calls where id = 'm19-admit-1'",
+    );
+    assert.deepEqual(insertedUsage, [{ id: "m19-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" }]);
+    const { rows: stillHasOld } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
+    assert.equal(stillHasOld.length, 1, "old usage row must remain untouched by admit_ai_call");
+
+    // 10c. Denied 21-arg call writes NO finals_ai_calls row and leaves existing usage rows untouched.
+    const { rows: m19DeniedRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9
+      ) as out`,
+      ["m19-denied-1", "user:m19-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner"],
+    );
+    assert.equal(m19DeniedRows[0].out.admitted, false);
+    const { rows: deniedUsage } = await pg.query("select id from study.finals_ai_calls where id = 'm19-denied-1'");
+    assert.equal(deniedUsage.length, 0, "denied call must not insert into finals_ai_calls");
+    const { rows: oldStillPresent } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
+    assert.equal(oldStillPresent.length, 1, "denied call must not delete old usage rows");
+
+    // 10d. Second admitted call with question-report pool inserts cleanly without deleting old usage rows.
+    const { rows: m19SecondRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 10, 2, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9
+      ) as out`,
+      ["m19-admit-2", "user:m19-u2", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-2", "2026-12-26", "question-report"],
+    );
+    assert.deepEqual(m19SecondRows[0].out, { admitted: true });
+    const { rows: allUsage } = await pg.query("select id, user_id, day, pool from study.finals_ai_calls order by id");
+    assert.deepEqual(allUsage, [
+      { id: "m19-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" },
+      { id: "m19-admit-2", user_id: "user-2", day: "2026-12-26", pool: "question-report" },
+      { id: "old-usage", user_id: "u-old", day: "2026-10-01", pool: "learner" },
+      { id: "recent-usage", user_id: "u-recent", day: "2026-12-20", pool: "learner" },
+    ]);
+
     console.log(
-      `Verified ${classifierCases.length} study_batch scanner cases, marker-locked study_batch, scoped admit_ai_call, release_ai_call, and AiOverview SQL against PGlite.`,
+      `Verified ${classifierCases.length} study_batch scanner cases, marker-locked study_batch, scoped admit_ai_call, release_ai_call, sweep_expired_ai_admissions, and AiOverview SQL against PGlite.`,
     );
     console.log(
       `20-user burst benchmark (ms) — baseline study_batch: total=${baselineTotalMs.toFixed(2)} p50=${percentile(baselineLatencies, 50).toFixed(2)} p95=${percentile(baselineLatencies, 95).toFixed(2)} max=${percentile(baselineLatencies, 100).toFixed(2)} | ` +
