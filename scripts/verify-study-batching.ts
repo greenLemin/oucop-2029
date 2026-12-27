@@ -177,6 +177,7 @@ type BundleApi = {
     resume: { course: string; attempt: { id: string } } | null;
     recent: { id: string; course: string; title: string } | null;
     readiness: Record<string, { due: number; latestPercent: number | null }>;
+    study: Record<string, { examDate: string | null; minutes: number | null; dueCards: number }>;
   }>;
   latestCoursePractice: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     open: { id: string } | null;
@@ -320,6 +321,24 @@ try {
      VALUES ($1,$2,$3,$4,1,1,0,$5,1,0,$6,$4)`,
     [user, course, v1[0].id, submittedId, now - 1000, now - 10_000],
   );
+  await pg.query(
+    `INSERT INTO study.finals_study_items (user_id, course, id, payload, updated_at)
+     VALUES ($1,$2,'study-plan',$3,$4),
+            ($1,$2,'card-due',$5,$4),
+            ($1,$2,'card-future',$6,$4),
+            ($1,$2,'card-suspended',$7,$4),
+            ($1,$2,'card-deleted',$8,$4)`,
+    [
+      user,
+      course,
+      JSON.stringify({ id: "study-plan", kind: "plan", title: "Study plan", body: "", examDate: "2027-01-15", minutes: 30, updatedAt: now }),
+      now,
+      JSON.stringify({ id: "card-due", kind: "card", title: "Clearance", body: "CL = ke * Vd", dueAt: now - 5_000, updatedAt: now }),
+      JSON.stringify({ id: "card-future", kind: "card", title: "Future", body: "Later", dueAt: now + 86_400_000, updatedAt: now }),
+      JSON.stringify({ id: "card-suspended", kind: "card", title: "Suspended", body: "Skip", suspended: true, updatedAt: now }),
+      JSON.stringify({ id: "card-deleted", kind: "card", title: "", body: "", deleted: true, updatedAt: now }),
+    ],
+  );
 
   const scope = { user, course, data: fullCourseData };
 
@@ -420,6 +439,11 @@ try {
     assert.equal(readiness.studyBatches.length, 1, "launcherReadiness should batch due + latest scores in 1 RPC");
     assert.equal(readiness.result[course]?.due, 1);
     assert.deepEqual(steadySummaryRun.result.readiness, readiness.result);
+    assert.deepEqual(steadySummaryRun.result.study[course], {
+      examDate: "2027-01-15",
+      minutes: 30,
+      dueCards: 1,
+    }, "launcherSummary batches per-course study-plan and due card counts");
 
     // Edge case 2b: launcherSummary preserves resume/recent when readiness statements fail
     failLauncherReadinessOnce = true;
@@ -427,6 +451,7 @@ try {
     assert.equal(degradedSummary.result.resume?.attempt.id, openId, "readiness failure preserves resume panel");
     assert.equal(degradedSummary.result.recent?.id, lr?.id, "readiness failure preserves recent panel");
     assert.deepEqual(degradedSummary.result.readiness, {}, "readiness panel degrades to empty on statement failure");
+    assert.deepEqual(degradedSummary.result.study, {}, "study panel degrades to empty on statement failure");
     assert.equal(degradedSummary.studyBatches.length, 2, "launcherSummary retries only core panels after readiness batch failure");
 
     // Edge case 3: latestCoursePractice error isolation on versions schema failure
