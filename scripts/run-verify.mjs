@@ -348,6 +348,12 @@ export const OFFLINE_CHECKS = [
     bin: "tsx",
     args: ["scripts/verify-finals.ts"],
   },
+  {
+    name: "verify:custom-exams-summary",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-summary.ts"],
+  },
 ];
 
 export const BUILD_CHECKS = [
