@@ -160,6 +160,10 @@ export function clampPageNumber(
 const MAX_HIGHLIGHT_QUERY_LENGTH = 72;
 const MIN_DISTINCTIVE_CLAUSE_LENGTH = 12;
 
+/**
+ * Extract a short, searchable phrase from a citation excerpt so the citation
+ * drawer's page text panel can highlight the supporting passage.
+ */
 export function extractHighlightQuery(excerpt?: string | null): string | undefined {
   if (!excerpt) return undefined;
   const cleaned = excerpt
