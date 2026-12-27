@@ -43,18 +43,27 @@ export async function importTutorThreads(guestId: string, account: string) {
     UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
     .bind(...owners, ...owners).first();
   if (!existing) return { threads: 0, skills: 0, imported: 0 };
-  const busy = await database.prepare(`SELECT id FROM chat_threads
-    WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`)
-    .bind(...owners, Date.now() - 125000).first();
-  if (busy) {
-    throw new FinalsError("Finish the guest response before syncing Tutor chats.", 409, {
+  const activeRunStaleMs = 125000;
+  const activeRunError = () =>
+    new FinalsError("Finish the guest response before syncing Tutor chats.", 409, {
       "Retry-After": "3",
     });
+  const findActiveGuestRun = () =>
+    database
+      .prepare(
+        `SELECT id FROM chat_threads
+    WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`,
+      )
+      .bind(...owners, Date.now() - activeRunStaleMs)
+      .first();
+  if (await findActiveGuestRun()) {
+    throw activeRunError();
   }
 
   const policy = quotaPolicyForTier("tutor-account")!;
   const accountLike = tutorAccountOwnerLike(account);
   const cutoff = Date.now() - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const activeRunCutoff = Date.now() - activeRunStaleMs;
   const active = activeGuestAttachmentSql("a");
   // The union of {account} and {guest} rows is invariant across every UPDATE
   // in the serialized batch, so every statement sees the same post-import totals.
@@ -64,6 +73,11 @@ export async function importTutorThreads(guestId: string, account: string) {
   const globalAttachmentPredicate = `(a.user_id LIKE ? OR a.user_id IN (${slots}))`;
   const quotaClauses: string[] = [];
   const quotaArgs: unknown[] = [];
+
+  quotaClauses.push(
+    `NOT EXISTS (SELECT 1 FROM chat_threads t WHERE t.owner_id IN (${slots}) AND t.active_run_id IS NOT NULL AND t.updated_at > ?)`,
+  );
+  quotaArgs.push(...owners, activeRunCutoff);
 
   quotaClauses.push(`(SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?`);
   quotaArgs.push(accountLike, ...owners, policy.maxThreads);
@@ -106,8 +120,15 @@ export async function importTutorThreads(guestId: string, account: string) {
 
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.
-  const statements = [
+  // Acquire both guest-chat and tutor-account locks (sorted by study_batch) so
+  // concurrent guest writes cannot mutate the union mid-batch under READ COMMITTED.
+  const locks = [
+    guestQuotaLock("quota:guest-chat"),
     guestQuotaLock("quota:tutor-account"),
+  ];
+  const lockCount = locks.length;
+  const statements = [
+    ...locks,
     ...transfers.map(({ from, to }) => database.prepare(`
       UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
         (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
@@ -120,11 +141,14 @@ export async function importTutorThreads(guestId: string, account: string) {
       WHERE ${column} IN (${slots}) AND ${quotaWhere}`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners, ...quotaArgs));
   }
   const results = await database.batch(statements);
-  const skills = results.slice(1, 1 + transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
-  const threads = results[1 + transfers.length]?.meta?.changes ?? 0;
-  const other = results.slice(2 + transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const skills = results.slice(lockCount, lockCount + transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const threads = results[lockCount + transfers.length]?.meta?.changes ?? 0;
+  const other = results.slice(lockCount + transfers.length + 1).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
   const imported = threads + skills + other;
   if (imported === 0) {
+    if (await findActiveGuestRun()) {
+      throw activeRunError();
+    }
     const remaining = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
       UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
       .bind(...owners, ...owners).first();

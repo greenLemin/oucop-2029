@@ -162,6 +162,7 @@ CREATE TABLE chat_capabilities (
 `;
 
 const studyBatchLog = [];
+let onBeforeStudyBatch = null;
 // Pin the mock rate-limit window for the lifetime of this ~10s test run so
 // bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
 // crosses a :00 minute boundary mid-burst.
@@ -210,6 +211,7 @@ function runStudyBatch(statements, lockKeys = []) {
   const queries = statements.map((item) => item.query);
   queries.lockKeys = Array.isArray(lockKeys) ? lockKeys : [];
   studyBatchLog.push(queries);
+  if (onBeforeStudyBatch) onBeforeStudyBatch(queries);
   const out = [];
   sqlite.exec("BEGIN");
   try {
@@ -936,7 +938,20 @@ try {
     body: "sync",
   });
   assert.equal(syncFileRes.status, 201);
-  // Active guest run blocks import with HTTP 409 + Retry-After header
+  const syncFileId = (await syncFileRes.json()).attachment.id;
+  const syncSkillRes = await mf.dispatchFetch(`${base}/skills`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.19", syncGuestCookie),
+    body: JSON.stringify({
+      name: "Guest Sync Skill",
+      slug: "guest-sync-skill",
+      description: "sync test skill",
+      instructions: "help sync",
+    }),
+  });
+  assert.equal(syncSkillRes.status, 201);
+  const syncSkillId = (await syncSkillRes.json()).skill.id;
+  // Active guest run blocks import with HTTP 409 + Retry-After header (preflight check)
   sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
     "active-guest-run",
     Date.now(),
@@ -958,6 +973,63 @@ try {
     "active-run 409 must preserve user-facing message",
   );
   sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
+
+  // Active guest run starting after preflight must be blocked inside the locked batch with HTTP 409 + Retry-After
+  const racedLogStart = studyBatchLog.length;
+  onBeforeStudyBatch = (queries) => {
+    if (queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query))) {
+      onBeforeStudyBatch = null;
+      sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
+        "raced-guest-run",
+        Date.now(),
+        syncThreadId,
+      );
+    }
+  };
+  let racedImportRes;
+  try {
+    racedImportRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost",
+        Cookie: `${syncGuestCookie}; oucop_access=student-token`,
+        "CF-Connecting-IP": "198.51.100.19",
+      },
+    });
+  } finally {
+    onBeforeStudyBatch = null;
+  }
+  assert.equal(racedImportRes.status, 409, "post-preflight active guest run must block tutor-import with HTTP 409");
+  assert.equal(racedImportRes.headers.get("retry-after"), "3", "post-preflight active-run 409 must include Retry-After header");
+  assert.equal(
+    (await racedImportRes.json()).error,
+    "Finish the guest response before syncing Tutor chats.",
+    "post-preflight active-run 409 must preserve user-facing message",
+  );
+  const racedImportBatch = studyBatchLog
+    .slice(racedLogStart)
+    .find((queries) => queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query)));
+  assert.ok(racedImportBatch, "post-preflight race must reach the locked import batch");
+  assert.deepEqual(
+    racedImportBatch.lockKeys,
+    ["quota:guest-chat", "quota:tutor-account"],
+    "importTutorThreads batch must acquire both quota:guest-chat and quota:tutor-account locks",
+  );
+  assert.ok(
+    sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id = ?").get(syncThreadId).owner_id.includes(":guest:"),
+    "post-preflight active-run guard must leave guest thread untouched",
+  );
+  assert.ok(
+    sqlite.prepare("SELECT owner_id FROM chat_skills WHERE id = ?").get(syncSkillId).owner_id.includes(":guest:"),
+    "post-preflight active-run guard must leave guest skill untouched",
+  );
+  assert.ok(
+    sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id = ?").get(syncFileId).user_id.includes(":guest:"),
+    "post-preflight active-run guard must leave guest attachment untouched",
+  );
+  sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
+
+  const importLogStart = studyBatchLog.length;
   const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -967,7 +1039,20 @@ try {
     },
   });
   assert.equal(importRes.status, 200, "tutor-import should transfer guest threads cleanly");
-  assert.equal((await importRes.json()).status, "imported", "tutor-import should report imported threads");
+  const importBody = await importRes.json();
+  assert.equal(importBody.status, "imported", "tutor-import should report imported threads");
+  assert.equal(importBody.threads, 1, "tutor-import must report exact transferred thread count");
+  assert.equal(importBody.skills, 1, "tutor-import must report exact transferred skill count");
+  assert.equal(importBody.imported, 3, "tutor-import must report exact total transferred rows (thread + skill + attachment)");
+  const importBatch = studyBatchLog
+    .slice(importLogStart)
+    .find((queries) => queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query)));
+  assert.ok(importBatch, "tutor-import must execute a study_batch transfer");
+  assert.deepEqual(
+    importBatch.lockKeys,
+    ["quota:guest-chat", "quota:tutor-account"],
+    "importTutorThreads must acquire both quota:guest-chat and quota:tutor-account locks",
+  );
   const transferred = await mf.dispatchFetch(`${base}/threads/${syncThreadId}`, {
     method: "GET",
     headers: {
@@ -2723,6 +2808,7 @@ try {
       },
     );
     assert.equal(delForImport.status, 204);
+    const okImportLogStart = studyBatchLog.length;
     const okImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
       method: "POST",
       headers: {
@@ -2732,7 +2818,20 @@ try {
       },
     });
     assert.equal(okImport.status, 200, "importTutorThreads must succeed once account has room");
-    assert.equal((await okImport.json()).status, "imported");
+    const okImportBody = await okImport.json();
+    assert.equal(okImportBody.status, "imported");
+    assert.equal(okImportBody.threads, 1, "PASS 23 importTutorThreads must report exact thread count");
+    assert.equal(okImportBody.skills, 0, "PASS 23 importTutorThreads must report exact skill count");
+    assert.equal(okImportBody.imported, 1, "PASS 23 importTutorThreads must report exact imported total");
+    const okImportBatch = studyBatchLog
+      .slice(okImportLogStart)
+      .find((queries) => queries.some((query) => /UPDATE chat_threads SET owner_id=CASE owner_id/i.test(query)));
+    assert.ok(okImportBatch, "PASS 23 importTutorThreads must execute a study_batch transfer");
+    assert.deepEqual(
+      okImportBatch.lockKeys,
+      ["quota:guest-chat", "quota:tutor-account"],
+      "PASS 23 importTutorThreads must acquire both quota:guest-chat and quota:tutor-account locks",
+    );
 
     // Free one thread slot on student-1 so thread caps pass while testing message, transcript, and chunk quotas
     sqlite.prepare("DELETE FROM finals_ai_admissions").run();
