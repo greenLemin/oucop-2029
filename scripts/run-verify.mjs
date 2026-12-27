@@ -271,6 +271,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-provider-transport.ts"],
   },
   {
+    name: "verify:branch-protection:offline",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-branch-protection.mjs", "--offline"],
+  },
+  {
     name: "verify:smoke-config",
     phase: "Phase 1 (offline)",
     bin: "node",
