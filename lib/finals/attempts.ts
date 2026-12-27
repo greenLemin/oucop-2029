@@ -785,6 +785,7 @@ export async function launcherSummary(user: string) {
       recent: null as { id: string; course: string; title: string } | null,
       readiness: {} as Record<string, CourseReadiness>,
       study: {} as Record<string, CourseStudySummary>,
+      readinessKnown: true,
     };
   }
   const now = Date.now();
@@ -810,6 +811,7 @@ export async function launcherSummary(user: string) {
       recent,
       readiness: formatLauncherReadiness(dueRows, latestRows),
       study: formatLauncherStudy(studyRows),
+      readinessKnown: true,
     };
   } catch (error) {
     // Readiness statements should not blank resume/recent if they fail (or the
@@ -833,6 +835,7 @@ export async function launcherSummary(user: string) {
         recent,
         readiness: {} as Record<string, CourseReadiness>,
         study: {} as Record<string, CourseStudySummary>,
+        readinessKnown: false,
       };
     } catch {
       return {
@@ -840,6 +843,7 @@ export async function launcherSummary(user: string) {
         recent: null as { id: string; course: string; title: string } | null,
         readiness: {} as Record<string, CourseReadiness>,
         study: {} as Record<string, CourseStudySummary>,
+        readinessKnown: false,
       };
     }
   }

@@ -45,9 +45,14 @@ const importFromRoot = (relPath: string) =>
 let ObjectivesMatrix: typeof import("../components/finals/ObjectivesMatrix").ObjectivesMatrix;
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePicker;
+let Bookshelf: typeof import("../components/finals/Bookshelf").Bookshelf;
+let readCourseViewCookie: typeof import("../lib/finals/course-view").readCourseViewCookie;
+let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCourseViewCookie;
+
 let Materials: typeof import("../components/finals/Materials").Materials;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
 let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
+
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
 let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
@@ -58,9 +63,13 @@ try {
     objectivesMod,
     studyDeskMod,
     premadeMod,
+    bookshelfMod,
+    courseViewMod,
+
     materialsMod,
     examBuilderMod,
     statusAnnouncerMod,
+
     scrollRegionMod,
     nativeModalMod,
     citationDrawerMod,
@@ -69,9 +78,13 @@ try {
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
     importFromRoot("components/finals/PremadePicker.tsx"),
+    importFromRoot("components/finals/Bookshelf.tsx"),
+    importFromRoot("lib/finals/course-view.ts"),
+
     importFromRoot("components/finals/Materials.tsx"),
     importFromRoot("components/finals/ExamBuilderControls.tsx"),
     importFromRoot("components/ui/status-announcer.tsx"),
+
     importFromRoot("components/ui/scroll-region.tsx"),
     importFromRoot("components/ui/native-modal-dialog.tsx"),
     importFromRoot("components/finals/CitationDrawer.tsx"),
@@ -80,9 +93,14 @@ try {
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
   PremadePicker = premadeMod.PremadePicker;
+  Bookshelf = bookshelfMod.Bookshelf;
+  readCourseViewCookie = courseViewMod.readCourseViewCookie;
+  formatCourseViewCookie = courseViewMod.formatCourseViewCookie;
+
   Materials = materialsMod.Materials;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
   formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
+
   ScrollRegion = scrollRegionMod.ScrollRegion;
   NativeModalDialog = nativeModalMod.NativeModalDialog;
   CitationDrawer = citationDrawerMod.default;
@@ -342,7 +360,100 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
-// 5. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+// 5. Bookshelf: clickable readiness links, reserved covers rows, no nested <a>, and SSR initialView
+assert.equal(readCourseViewCookie("foo=bar; p2-finals-course-view=list; baz=1"), "list");
+assert.equal(readCourseViewCookie("p2-finals-course-view=books"), "books");
+assert.equal(readCourseViewCookie("p2-finals-course-view=invalid"), null);
+assert.equal(readCourseViewCookie(null), null);
+assert.equal(
+  formatCourseViewCookie("list", true),
+  "p2-finals-course-view=list; Path=/; Max-Age=31536000; SameSite=Lax; Secure",
+);
+assert.equal(
+  formatCourseViewCookie("books", false),
+  "p2-finals-course-view=books; Path=/; Max-Age=31536000; SameSite=Lax",
+);
+
+function assertNoNestedAnchors(html: string, label: string) {
+  let depth = 0;
+  for (const match of html.matchAll(/<(\/?)a\b/gi)) {
+    if (match[1] === "/") {
+      depth -= 1;
+    } else {
+      depth += 1;
+      assert.equal(depth, 1, `${label} must not contain nested <a> elements`);
+    }
+  }
+  assert.equal(depth, 0, `${label} must have balanced <a> elements`);
+}
+
+const sampleCourses = [
+  { id: "pharmacy-practice-iii", title: "Pharmacy Practice III", code: "PHAR 7214", exams: 4, documents: 12, objectives: 20 },
+  { id: "pharmacokinetics", title: "Pharmacokinetics", code: "PHAR 7834", exams: 3, documents: 9, objectives: 18 },
+  { id: "pharmaceutical-biotechnology", title: "Pharmaceutical Biotechnology", exams: 2, documents: 8, objectives: 15 },
+];
+const sampleReadiness = {
+  "pharmacy-practice-iii": { due: 6, latestPercent: 84, latestAttemptId: "att-1" },
+  pharmacokinetics: { due: 0, latestPercent: 88, latestAttemptId: "att-2" },
+};
+
+const coversHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: null,
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "books",
+  }),
+);
+assert.ok(coversHtml.includes('class="book-shelf"'), "covers SSR must render .book-shelf");
+assertNoNestedAnchors(coversHtml, "Bookshelf covers view");
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacy-practice-iii?view=review"'),
+  "due count in covers view must link to ?view=review",
+);
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacy-practice-iii?view=review&amp;section=history"'),
+  "latest score in covers view must link to ?view=review&section=history",
+);
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacokinetics?view=review&amp;section=history"'),
+  "score-only course must link to ?view=review&section=history",
+);
+assert.equal(
+  Array.from(coversHtml.matchAll(/class="book-readiness"/g)).length,
+  sampleCourses.length,
+  "every course card in covers view must reserve a .book-readiness row",
+);
+assert.ok(
+  coversHtml.includes("No reviews due"),
+  "inactive course in covers view must display quiet No reviews due text",
+);
+
+const listHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: null,
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "list",
+  }),
+);
+assert.ok(listHtml.includes('class="book-list"'), "list SSR with initialView='list' must render .book-list");
+assert.ok(!listHtml.includes('class="book-shelf"'), "list SSR must not render .book-shelf");
+assertNoNestedAnchors(listHtml, "Bookshelf list view");
+assert.ok(
+  listHtml.includes('href="/courses/pharmacy-practice-iii?view=review"'),
+  "due count in list view must link to ?view=review",
+);
+assert.ok(
+  listHtml.includes('href="/courses/pharmacy-practice-iii?view=review&amp;section=history"'),
+  "latest score in list view must link to ?view=review&section=history",
+);
+
+// 5b. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
 const myNoteFieldMatches = Array.from(
   studyDeskSource.matchAll(
     /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
@@ -847,7 +958,7 @@ assert.equal(
   ].join("\n"),
 );
 
-// 5. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
+// 5c. Anchored popover triggers expose aria-controls matching popoverTarget (WCAG 4.1.2)
 const popoverConsumerFiles = [
   "components/finals/Shell.tsx",
   "components/finals/Materials.tsx",
@@ -871,7 +982,6 @@ for (const relPath of popoverConsumerFiles) {
     );
   }
 }
-
 // 6. Home page heading order: <h1> inside <main> before GuestMerge and Bookshelf, no duplicate <h1> in Bookshelf (WCAG 1.3.1)
 const homePageSource = read("app/page.tsx");
 const homeMainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(homePageSource);
@@ -1254,7 +1364,11 @@ const studyDeskWithNotesHtml = renderToStaticMarkup(
 );
 const mistakeSectionStart = studyDeskWithNotesHtml.indexOf('data-study-desk-section="mistake-notes"');
 assert.ok(mistakeSectionStart > 0, "StudyDesk renders Mistake notes section");
-const mistakeSectionHtml = studyDeskWithNotesHtml.slice(mistakeSectionStart);
+const mistakeSectionEnd = studyDeskWithNotesHtml.indexOf("</details>", mistakeSectionStart);
+const mistakeSectionHtml = studyDeskWithNotesHtml.slice(
+  mistakeSectionStart,
+  mistakeSectionEnd > mistakeSectionStart ? mistakeSectionEnd + "</details>".length : undefined,
+);
 const mistakeStatusRegions = extractStatusRegions(mistakeSectionHtml);
 assert.equal(
   mistakeStatusRegions.length,
@@ -1271,4 +1385,5 @@ assert.equal(
 );
 
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
+
 
