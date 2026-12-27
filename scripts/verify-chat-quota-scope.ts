@@ -267,38 +267,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       );
     }
   }
-  if (url.endsWith("/rest/v1/rpc/import_tutor_threads")) {
-    const body = JSON.parse(String(init?.body ?? "{}")) as {
-      p_from_owners?: string[];
-      p_to_owners?: string[];
-      p_account_scope?: string;
-      p_active_run_cutoff?: number;
-      p_upload_cutoff?: number;
-      p_limits?: Record<string, number>;
-    };
-    try {
-      const res = await pg.query<{ out: unknown }>(
-        "select public.import_tutor_threads($1::text[], $2::text[], $3::text, $4::bigint, $5::bigint, $6::jsonb) as out",
-        [
-          body.p_from_owners ?? [],
-          body.p_to_owners ?? [],
-          body.p_account_scope ?? "",
-          body.p_active_run_cutoff ?? 0,
-          body.p_upload_cutoff ?? 0,
-          JSON.stringify(body.p_limits ?? {}),
-        ],
-      );
-      return new Response(JSON.stringify(res.rows[0].out), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    } catch (error) {
-      return new Response(
-        JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: "P0001" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
-    }
-  }
   return originalFetch(input, init);
 }) as typeof fetch;
 
@@ -399,10 +367,13 @@ await pg.query(
   [guestOwner, now],
 );
 
+const importRpcStart = importRpcCalls.length;
 const imported = await importTutorThreads(guestId, "student-gate");
 assert.equal(imported.threads, 1, "importTutorThreads must transfer 1 guest thread");
 assert.equal(imported.skills, 1, "importTutorThreads must transfer 1 guest skill");
 assert.equal(imported.imported, 2, "importTutorThreads must report exact imported total");
+assert.equal(importRpcCalls.length - importRpcStart, 1, "importTutorThreads must execute 1 import_tutor_threads RPC");
+assert.equal(importRpcCalls.at(-1)?.p_account_scope, "student-gate", "import RPC must pass indexed account scope");
 
 // Verify generated columns updated automatically after owner_id transfer
 const transferred = await pg.query<{ owner_id: string; quota_tier: string; quota_account: string }>(

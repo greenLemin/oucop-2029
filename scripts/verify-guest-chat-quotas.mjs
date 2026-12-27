@@ -1206,6 +1206,11 @@ try {
     /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
     "migration must index study.chat_attachments(user_id)",
   );
+  assert.match(
+    quotaScopeMigrationSql,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    "quota scope migration must index study.chat_attachments(user_id)",
+  );
 
   sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
     "active-guest-run",
