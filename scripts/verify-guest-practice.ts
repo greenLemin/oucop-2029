@@ -2338,6 +2338,12 @@ function pause() {
     const persistedAI = await getGuestAI(aiId);
     assert.equal(persistedAI?.title, "Clearance & Half-Life Practice");
     assert.equal((persistedAI?.build as { title: string }).title, "Clearance & Half-Life Practice");
+    const renamedSnapshot = await exportGuestMergeSnapshot();
+    assert.equal(
+      renamedSnapshot.aiBatches.find(({ id }) => id === aiId)?.title,
+      "Clearance & Half-Life Practice",
+      "guest merge snapshot carries the local renamed AI exam title",
+    );
 
     const dashboard = await guestDashboard(course.id, course.data.objectives, { revisions: {}, load: async () => { throw new Error("unused"); } });
     const linkedSummary = dashboard.attempts.find((a) => a.id === started.id);
@@ -2371,6 +2377,23 @@ function pause() {
     });
     assert.equal(savedStep?.title, "Draft After Rename", "saveGuestAIResponse preserves concurrent local rename");
     assert.equal((savedStep?.build as { title: string }).title, "Draft After Rename", "saveGuestAIResponse preserves renamed build.title");
+
+    // A rename made before the next server-signed step also survives a stale server build.title.
+    const renamedBeforeStep = await saveGuestAIResponse(
+      { ...savedStep!, updatedAt: savedStep!.updatedAt },
+      {
+        ...savedStep!,
+        continuation: "cont-3",
+        build: { title: "Draft Before Rename", status: "building" },
+        updatedAt: now + 200,
+      },
+    );
+    assert.equal(renamedBeforeStep?.title, "Draft After Rename", "renamed draft keeps its top-level title across advance");
+    assert.equal(
+      (renamedBeforeStep?.build as { title: string }).title,
+      "Draft After Rename",
+      "renamed draft keeps its build.title when the server response has the old signed title",
+    );
   } finally {
     restoreIndexedDB();
   }
