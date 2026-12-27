@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import module from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { edition, editionPages } from "../lib/finals/editions";
 
 import { existsSync, readFileSync } from "node:fs";
@@ -7,7 +12,11 @@ import { examDocumentId, featuredVersions, isMockVersion, versionTitle } from ".
 import { allQuestions, courses, drillPool, findCourse, objectiveScores, questionBank, resolveQuestions, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { balancedObjectiveTargets } from "../lib/finals/custom-types";
 import { studyPriorities, type Coverage, type StudySignal } from "../lib/finals/study-plan";
-import { mergeReviewItemsWithLocalConfidence } from "../lib/finals/review-local";
+import {
+  hasPendingLocalConfidenceForFilter,
+  isReviewItemLaunchableForFilter,
+  mergeReviewItemsWithLocalConfidence,
+} from "../lib/finals/review-local";
 import type { StudyItem } from "../lib/finals/study-items";
 import type { Answer, CourseData, Document, Objective, Question, QuestionReview, ReviewItem } from "../lib/finals/types";
 
@@ -382,8 +391,9 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   console.log(`Verified objectiveScores and studyPriorities equivalence on ${healthData.objectives.length} objectives x ${fullBank.length} questions.`);
 }
 
-// Local confidence overlay: pending Unsure ratings can materialize a queue row
-// immediately, clearing removes it, and synced study state triggers refresh.
+// Local confidence overlay: unsubmitted Unsure ratings never materialize,
+// submitted-but-unsynced Unsure ratings materialize with unsurePendingSync,
+// clearing removes rows, and offline/sync-failed states disable unlaunchable CTAs.
 {
   const localNow = 1_700_000_000_000;
   const localKey = "confidence:q-local-unsure";
@@ -399,17 +409,63 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     updatedAt: localNow,
   };
   const withLocal = new Map<string, StudyItem>([[localKey, localConfidence]]);
-  const materialized = mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow);
-  assert.equal(materialized.length, 1, "pending local Unsure confidence materializes a queue row");
+  const submittedIds = new Set(["attempt-local-1"]);
+
+  // Unsubmitted attempt (omitted or not in submittedIds) must NOT materialize
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow),
+    [],
+    "unsubmitted local Unsure rating must not materialize when submittedAttemptIds is omitted",
+  );
+  assert.deepEqual(
+    mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow, new Set(["other-submitted-attempt"])),
+    [],
+    "unsubmitted local Unsure rating must not materialize when its attempt is not submitted",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([], withLocal, true, localNow, "unsure", new Set(["other-submitted-attempt"])),
+    false,
+    "unsubmitted local Unsure rating must not trigger pending sync for unsure filter",
+  );
+
+  // Submitted-but-unsynced attempt materializes with unsurePendingSync: true
+  const materialized = mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow, submittedIds);
+  assert.equal(materialized.length, 1, "submitted local Unsure confidence materializes a queue row");
   assert.equal(materialized[0]?.id, "q-local-unsure");
   assert.equal(materialized[0]?.attemptId, "attempt-local-1");
   assert.equal(materialized[0]?.stem, "Local pending question stem");
   assert.equal(materialized[0]?.unsure, true);
+  assert.equal(materialized[0]?.unsurePendingSync, true);
   assert.equal(materialized[0]?.missed, false);
   assert.equal(materialized[0]?.flagged, false);
   assert.equal(materialized[0]?.sourceLabel, "Lecture 1");
+  assert.equal(
+    isReviewItemLaunchableForFilter(materialized[0]!, "all", localNow),
+    false,
+    "standalone unsynced local Unsure row is not server-launchable for all filter",
+  );
+  assert.equal(
+    isReviewItemLaunchableForFilter(materialized[0]!, "unsure", localNow),
+    false,
+    "standalone unsynced local Unsure row is not server-launchable for unsure filter",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([], withLocal, true, localNow, "all", submittedIds),
+    true,
+    "submitted-but-unsynced local Unsure triggers pre-launch sync for all filter",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([], withLocal, true, localNow, "unsure", submittedIds),
+    true,
+    "submitted-but-unsynced local Unsure triggers pre-launch sync for unsure filter",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([], withLocal, true, localNow, "missed", submittedIds),
+    false,
+    "submitted-but-unsynced local Unsure does not trigger sync for missed filter",
+  );
   assert.deepEqual(
-    mergeReviewItemsWithLocalConfidence([], withLocal, false, localNow),
+    mergeReviewItemsWithLocalConfidence([], withLocal, false, localNow, submittedIds),
     [],
     "local pending rows wait for study state readiness",
   );
@@ -418,7 +474,7 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     [localKey, { ...localConfidence, confidence: 3 }],
   ]);
   assert.deepEqual(
-    mergeReviewItemsWithLocalConfidence([], clearedMap, true, localNow),
+    mergeReviewItemsWithLocalConfidence([], clearedMap, true, localNow, submittedIds),
     [],
     "changing confidence away from Unsure removes the local row",
   );
@@ -426,9 +482,47 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     [localKey, { ...localConfidence, deleted: true }],
   ]);
   assert.deepEqual(
-    mergeReviewItemsWithLocalConfidence([], deletedMap, true, localNow),
+    mergeReviewItemsWithLocalConfidence([], deletedMap, true, localNow, submittedIds),
     [],
     "deleting the local confidence item removes the local row",
+  );
+
+  // Overlaying local Unsure onto an existing submitted server row (missed: true, unsure: false)
+  const missedServerRow: ReviewItem = {
+    id: "q-server-missed",
+    stem: "Server missed row",
+    missed: true,
+    flagged: false,
+    unsure: false,
+    objectiveIds: ["OBJ-A"],
+    attemptId: "attempt-server-1",
+  };
+  const overlayLocalUnsure = new Map<string, StudyItem>([
+    ["confidence:q-server-missed", { ...localConfidence, id: "confidence:q-server-missed", confidence: 1 }],
+  ]);
+  const overlaid = mergeReviewItemsWithLocalConfidence([missedServerRow], overlayLocalUnsure, true, localNow);
+  assert.equal(overlaid.length, 1);
+  assert.equal(overlaid[0]?.unsure, true, "local Unsure overlays onto existing server row");
+  assert.equal(overlaid[0]?.unsurePendingSync, true, "overlaid local Unsure marks unsurePendingSync");
+  assert.equal(
+    isReviewItemLaunchableForFilter(overlaid[0]!, "all", localNow),
+    true,
+    "missed server row with local Unsure overlay remains launchable under all filter",
+  );
+  assert.equal(
+    isReviewItemLaunchableForFilter(overlaid[0]!, "unsure", localNow),
+    false,
+    "missed server row with unsynced local Unsure overlay is not yet server-launchable under unsure filter",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([missedServerRow], overlayLocalUnsure, true, localNow, "unsure"),
+    true,
+    "local Unsure overlay triggers pre-launch sync under unsure filter",
+  );
+  assert.equal(
+    hasPendingLocalConfidenceForFilter([missedServerRow], overlayLocalUnsure, true, localNow, "all"),
+    false,
+    "local Unsure overlay on already-missed server row does not need sync under all filter",
   );
 
   const serverRow: ReviewItem = {
@@ -449,9 +543,157 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     "outdated server Unsure row is removed when local confidence is no longer Unsure",
   );
   assert.equal(
+    hasPendingLocalConfidenceForFilter([serverRow], clearedServer, true, localNow, "all"),
+    true,
+    "clearing an unsure-only server row locally triggers pre-launch sync under all filter",
+  );
+  assert.equal(
     mergeReviewItemsWithLocalConfidence([serverRow], new Map(), true, localNow)[0]?.unsure,
     true,
     "server Unsure row is preserved when no local confidence override exists",
+  );
+  assert.equal(
+    isReviewItemLaunchableForFilter(serverRow, "unsure", localNow),
+    true,
+    "synced server Unsure row is launchable under unsure filter",
+  );
+
+  // ReviewQueuePanel rendering checks for unsubmitted, submitted-unsynced online, and offline sync failure
+  const styleStubHook = module.registerHooks({
+    load(url, context, nextLoad) {
+      if (url.endsWith(".css")) {
+        return {
+          format: "module",
+          source: "export default new Proxy({}, { get: (_target, key) => String(key) });",
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  let ReviewQueuePanel: typeof import("../components/finals/ReviewQueuePanel").ReviewQueuePanel;
+  try {
+    const mod = await import(pathToFileURL(path.join(process.cwd(), "components/finals/ReviewQueuePanel.tsx")).href);
+    ReviewQueuePanel = mod.ReviewQueuePanel;
+  } finally {
+    styleStubHook.deregister();
+  }
+
+  const stubStudy = {
+    items: [] as StudyItem[],
+    itemsById: new Map<string, StudyItem>(),
+    save: () => true,
+    remove: () => {},
+    status: "Synced",
+    ready: true,
+    retry: () => {},
+  };
+  const basePanelProps = {
+    course: "pharmacokinetics",
+    hasDrills: true,
+    description: "Missed, flagged, unsure, and due questions from submitted practice.",
+    dueCount: 0,
+    hasSubmissions: false,
+    objectives: [{ id: "OBJ-A", title: "Objective A", topic: "Topic A" }],
+    onFilterChange: () => {},
+    reviewClock: localNow,
+    busy: false,
+    flagDisabled: false,
+    onStartQueuedReview: () => {},
+    onStartSpacedReview: () => {},
+    onToggleFlag: () => {},
+    reviewAnswerHref: (row: { attemptId: string; id: string }) => `/courses/pharmacokinetics?attempt=${row.attemptId}&question=${row.id}`,
+    study: stubStudy,
+  };
+
+  // 1. Unsubmitted Unsure rating -> excluded by merge -> empty state & no Start review drill button
+  const unsubmittedItems = mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow, new Set());
+  const unsubmittedHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      items: unsubmittedItems,
+      filter: "all",
+    }),
+  );
+  assert.ok(
+    unsubmittedHtml.includes("Submit a practice session to add questions to your queue."),
+    "unsubmitted Unsure rating shows empty submitted-practice prompt",
+  );
+  assert.ok(
+    !unsubmittedHtml.includes("Start review drill"),
+    "unsubmitted Unsure rating must not render Start review drill button",
+  );
+
+  // 2. Submitted-but-unsynced Unsure rating while online -> Unsure chip & Start review drill enabled
+  const onlineUnsyncedHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      hasSubmissions: true,
+      items: materialized,
+      filter: "unsure",
+      unsureSyncBlocked: false,
+      onRetrySync: () => {},
+    }),
+  );
+  assert.ok(
+    onlineUnsyncedHtml.includes("Unsure · 1"),
+    "submitted-but-unsynced Unsure item appears in Unsure chip while online",
+  );
+  assert.match(
+    onlineUnsyncedHtml,
+    /<button class="button primary" type="button">Start review drill \(1\)<\/button>/,
+    "Start review drill is enabled when online so clicking can flush study sync",
+  );
+  assert.ok(
+    !onlineUnsyncedHtml.includes("Retry sync"),
+    "online state does not show offline sync-pending notice",
+  );
+
+  // 3. Offline / sync-failed with only unsynced local Unsure item -> CTA disabled (0) + actionable notice
+  const offlineUnsyncedHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      hasSubmissions: true,
+      items: materialized,
+      filter: "unsure",
+      unsureSyncBlocked: true,
+      onRetrySync: () => {},
+    }),
+  );
+  assert.match(
+    offlineUnsyncedHtml,
+    /<button class="button primary" type="button" disabled="">Start review drill \(0\)<\/button>/,
+    "offline state disables Start review drill when no synced server items match",
+  );
+  assert.ok(
+    offlineUnsyncedHtml.includes("Unsure ratings saved on this device need to sync before starting this review drill."),
+    "offline state displays actionable sync-pending notice",
+  );
+  assert.ok(
+    offlineUnsyncedHtml.includes("Retry sync"),
+    "offline state renders Retry sync action",
+  );
+
+  // 4. Offline / sync-failed with mixed synced + unsynced items -> CTA count uses only launchable synced items
+  const offlineMixedHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      hasSubmissions: true,
+      items: [serverRow, ...materialized],
+      filter: "unsure",
+      unsureSyncBlocked: true,
+      syncError: "Sync paused while offline.",
+      onRetrySync: () => {},
+    }),
+  );
+  assert.match(
+    offlineMixedHtml,
+    /<button class="button primary" type="button">Start review drill \(1\)<\/button>/,
+    "offline mixed state sizes Start review drill CTA from launchable synced items only",
+  );
+  assert.ok(
+    offlineMixedHtml.includes("Sync paused while offline."),
+    "explicit syncError message is displayed in the notice",
   );
 
   const reviewSource = readFileSync("components/finals/Review.tsx", "utf8");
@@ -462,8 +704,13 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     reviewSource,
-    /mergeReviewItemsWithLocalConfidence\(/,
-    "Review overlays local confidence items onto server queue rows",
+    /mergeReviewItemsWithLocalConfidence\([\s\S]*?submittedAttemptIds/,
+    "Review passes submittedAttemptIds to mergeReviewItemsWithLocalConfidence",
+  );
+  assert.match(
+    reviewSource,
+    /hasPendingLocalConfidenceForFilter\([\s\S]*?syncStudyCourse\(course\)[\s\S]*?start\.start\(\{ mode: "study", focus: "review", reviewFilter: filter \}\)/,
+    "Review flushes syncStudyCourse before starting a review drill when local confidence edits affect the active filter",
   );
   const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
   assert.match(
