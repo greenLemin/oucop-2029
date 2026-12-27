@@ -374,6 +374,11 @@
     outline-offset: var(--focus-ring-offset);
   }
 
+  [data-scroll-region]:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus);
+    outline-offset: -2px;
+  }
+
   button:disabled {
     cursor: default;
     opacity: .55;

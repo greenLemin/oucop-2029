@@ -899,12 +899,15 @@
   color: var(--caution);
 }
 
-.chat-markdown table {
-  display: block;
-  width: max-content;
+.chat-markdown-table {
   max-width: 100%;
   overflow-x: auto;
   margin: 0.85rem 0;
+}
+
+.chat-markdown table {
+  width: max-content;
+  margin: 0;
   border-collapse: collapse;
   font-size: var(--type-body-sm);
 }
