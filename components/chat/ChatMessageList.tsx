@@ -22,10 +22,8 @@ import {
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
-import {
-  extractHighlightQuery,
-  filterReferencedCitations,
-} from "@/lib/chat/citations";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
+import { filterReferencedCitations } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
