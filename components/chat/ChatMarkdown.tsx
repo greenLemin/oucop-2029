@@ -24,6 +24,7 @@ import { ExternalLink, FileText } from "lucide-react";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
@@ -117,7 +118,9 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
             : "Copy"}
       </button>
       <StatusAnnouncer srOnly message={statusMessage} />
-      <pre ref={block}>{children}</pre>
+      <ScrollRegion as="pre" ref={block} role="group" aria-label="Code block">
+        {children}
+      </ScrollRegion>
     </div>
   );
 }
@@ -577,6 +580,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     } else {
       mapped.pre = ({ children }) => (
         <CopyableCodeBlock>{children}</CopyableCodeBlock>
+      );
+      mapped.table = ({ children }) => (
+        <ScrollRegion
+          className="chat-markdown-table"
+          role="group"
+          aria-label="Table"
+        >
+          <table>{children}</table>
+        </ScrollRegion>
       );
     }
 

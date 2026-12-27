@@ -32,6 +32,7 @@ import {
   LruCache,
   shouldFetchPageText,
 } from "@/lib/finals/citation-cache";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import {
   clampPageNumber,
   describeDrawerWidth,
@@ -687,7 +688,11 @@ export default function CitationDrawer({
       )}
 
       {/* Document Stage */}
-      <div className={styles.stage}>
+      <ScrollRegion
+        className={styles.stage}
+        role="region"
+        aria-label="Document viewer"
+      >
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice}>
             <div
@@ -790,7 +795,7 @@ export default function CitationDrawer({
             </p>
           )}
         </div>
-      </div>
+      </ScrollRegion>
       {isDesktop && (
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {widthAnnouncement}
