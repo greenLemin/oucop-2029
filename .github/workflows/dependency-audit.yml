@@ -2,9 +2,7 @@ name: Dependency Audit
 
 on:
   pull_request:
-    paths:
-      - "package.json"
-      - "package-lock.json"
+    branches: [main]
   push:
     branches:
       - main
@@ -24,15 +22,81 @@ jobs:
   # private repositories, so npm-audit serves as the PR, push, and scheduled gate.
   npm-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+
+      - name: Check whether dependency manifests changed
+        id: manifests
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "should_audit=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT_NAME): running dependency audit."
+            exit 0
+          fi
+
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            if ! changed_files="$(git diff --name-only --no-renames --end-of-options HEAD^1 HEAD --)"; then
+              echo "should_audit=true" >> "$GITHUB_OUTPUT"
+              echo "Failed to diff merge commit parents; running dependency audit."
+              exit 0
+            fi
+          else
+            if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "should_audit=true" >> "$GITHUB_OUTPUT"
+              echo "Invalid or missing PR base SHA; running dependency audit."
+              exit 0
+            fi
+
+            fetch_ok=0
+            if [ -n "$GH_TOKEN" ]; then
+              auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+              if GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+                GIT_CONFIG_VALUE_0="$auth_header" \
+                git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+                fetch_ok=1
+              fi
+            elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+              fetch_ok=1
+            fi
+
+            if [ "$fetch_ok" -ne 1 ]; then
+              echo "should_audit=true" >> "$GITHUB_OUTPUT"
+              echo "Failed to fetch PR base SHA; running dependency audit."
+              exit 0
+            fi
+
+            if ! changed_files="$(git diff --name-only --no-renames --end-of-options "$BASE_SHA" HEAD --)"; then
+              echo "should_audit=true" >> "$GITHUB_OUTPUT"
+              echo "Failed to diff against PR base SHA; running dependency audit."
+              exit 0
+            fi
+          fi
+
+          if printf '%s\n' "$changed_files" | grep -Eq '^(package\.json|package-lock\.json)$'; then
+            echo "should_audit=true" >> "$GITHUB_OUTPUT"
+            echo "Dependency manifest changes detected; running dependency audit."
+          else
+            echo "should_audit=false" >> "$GITHUB_OUTPUT"
+            echo "No changes to package.json or package-lock.json; skipping npm audit."
+          fi
 
       - name: Set up Node.js
+        if: steps.manifests.outputs.should_audit == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
 
       - name: Audit dependencies
+        if: steps.manifests.outputs.should_audit == 'true'
         # Audits all dependencies including devDependencies bundled into the Worker.
         run: npm run verify:audit
