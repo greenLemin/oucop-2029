@@ -9,8 +9,8 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
-const migration0014Sql = await readFile(
-  new URL("../supabase/migrations/202612180014_admit_ai_call_usage_logging.sql", import.meta.url),
+const migration0017Sql = await readFile(
+  new URL("../supabase/migrations/202612180017_admit_ai_call_usage_logging.sql", import.meta.url),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -939,9 +939,9 @@ if (!PGlite) {
       );
     }
 
-    // 9. Verify migration 0014 (folded finals_ai_calls usage logging & retention cleanup).
-    await pg.exec(migration0014Sql);
-    await pg.exec(migration0014Sql);
+    // 9. Verify migration 0017 (folded finals_ai_calls usage logging & retention cleanup).
+    await pg.exec(migration0017Sql);
+    await pg.exec(migration0017Sql);
     await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
     await pg.exec(`
       insert into study.finals_ai_calls(id, user_id, day, pool) values

@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
-import { activeCourses, findCourse, isInactiveCourseStub, loadAllQuestions, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
-import { isSharedQuestion } from "./question-subject";
+import { activeCourses, findCourse, isCourseSharedQuestion, isInactiveCourseStub, loadDrillPool } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuotes } from "./corpus";
 import { config, db, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
@@ -362,11 +361,7 @@ async function processReport(report: Report, admission?: { user?: string; client
 
 export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }, signal?: AbortSignal) {
   await gradedQuestion(scope, input.attemptId, input.qid);
-  const [drills, examBank] = await runWithCatalogRequestScope(() => Promise.all([
-    loadDrillPool(scope.course, scope.data),
-    loadAllQuestions(scope.course, scope.data),
-  ]));
-  const subject = isSharedQuestion(drills, examBank, input.qid) ? "" : scope.user;
+  const subject = (await isCourseSharedQuestion(scope.course, input.qid, scope.data)) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
   const basedOn = current.get(input.qid)?.id ?? originalRevision(scope.course, input.qid);
   const now = Date.now();
