@@ -41,11 +41,13 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
               const { total, written } = details[version];
               const attempt = activity.find(item => item.version === version);
               const status = attempt ? attempt.submittedAt ? "Done" : "Saved" : "";
-              const description = total + " questions" + (written ? " · " + written + " written" : "") + (status ? " · " + status : "");
+              const questionSummary = total + " questions" + (written ? " · " + written + " written" : "");
+              const description = questionSummary + (status ? " · " + status : "");
+              const ariaLabel = versionTitle(version) + (status ? " " + status : "") + " · " + questionSummary;
               return (
                 <label className="version-card" key={version} title={description}>
                   <input type="radio" name={name} value={version} checked={version === value}
-                    aria-label={versionTitle(version) + " " + description} onChange={() => onSelect(version)} />
+                    aria-label={ariaLabel} onChange={() => onSelect(version)} />
                   <span>{version === value && <Check size={15} aria-hidden="true" />}{bookletVersion(version)}</span>
                   {status && <small>{status}</small>}
                 </label>

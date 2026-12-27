@@ -15,11 +15,11 @@ export const mcq = z.object({
   answer: z.number().int().min(0).max(4),
   citation: z.string().regex(/^S[1-9][0-9]{0,5}$/),
 });
-export const knowledgeMcq = z.object({
+export const knowledgeMcq = z.strictObject({
   stem: z.string().trim().min(25).max(275),
   options: z.array(option).length(4),
   answer: z.number().int().min(0).max(3),
-}).strict();
+});
 const modelBatch = z.object({ items: z.array(z.unknown()).max(5) });
 export const itemIndex = z.object({ i: z.number().int().min(0).max(4) });
 export const solved = itemIndex.extend({
@@ -30,11 +30,11 @@ export const solved = itemIndex.extend({
   explanations:z.array(z.string().trim().min(6).max(350)).min(4).max(5).optional(),
 });
 export const knowledgeDecision = z.discriminatedUnion("decision", [
-  z.object({
+  z.strictObject({
     i: z.number().int().min(0).max(4), decision: z.literal("verified"), answer: z.enum(choices),
     confidence: z.number().min(0.9).max(1), rationale: z.string().trim().min(20).max(480),
-  }).strict(),
-  z.object({ i: z.number().int().min(0).max(4), decision: z.literal("reject") }).strict(),
+  }),
+  z.strictObject({ i: z.number().int().min(0).max(4), decision: z.literal("reject") }),
 ]);
 
 function questionDefinition(citation: boolean, width:number) {

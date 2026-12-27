@@ -578,6 +578,28 @@ assert.ok(
   "Retry PDF button lives outside the role=status live region",
 );
 
+// Cited passage excerpt is keyboard-focusable/scrollable and resizeHandle keeps a forced-colors focus ring.
+assert.match(
+  citationDrawerSource,
+  /<span[^>]*id="citation-excerpt-label"[^>]*className=\{styles\.excerptLabel\}/,
+  "cited passage label exposes an id for aria-labelledby",
+);
+assert.match(
+  citationDrawerSource,
+  /<p[^>]*className=\{styles\.excerptText\}[^>]*tabIndex=\{0\}[^>]*aria-labelledby="citation-excerpt-label"/,
+  "cited passage excerpt is keyboard-focusable (tabIndex=0) and linked to its label",
+);
+assert.match(
+  citationDrawerCss,
+  /\.excerptText:focus-visible\s*\{[\s\S]*?outline:\s*2px solid var\(--focus\);[\s\S]*?outline-offset:\s*2px;/,
+  "cited passage excerpt defines a visible :focus-visible outline",
+);
+assert.match(
+  citationDrawerCss,
+  /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.resizeHandle:focus-visible\s*\{[\s\S]*?outline:\s*2px solid Highlight;[\s\S]*?\.resizeHandle:focus-visible\s+\.resizePill\s*\{[\s\S]*?outline:\s*2px solid Highlight;/,
+  "resizeHandle defines a forced-colors focus outline using Highlight",
+);
+
 // PdfPageCanvas keeps #246 retryToken plus a local renderRetryKey for render retries.
 assert.ok(
   pdfPageCanvasSource.includes("const [renderRetryKey, setRenderRetryKey] = useState(0);") &&

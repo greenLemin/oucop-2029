@@ -6,6 +6,7 @@ import { ChevronDown, Search } from "lucide-react";
 import {
   commitNumericDraft,
   numericDraftValue,
+  previewNumericDraft,
   type NumericDraft,
 } from "@/lib/finals/exam-builder-state";
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
@@ -178,7 +179,11 @@ export function ExamBuilderControls({
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
-  const multipleChoice = Math.max(0, boundedTotal - boundedCalculations);
+  const previewTotal = previewNumericDraft(totalDraft, boundedTotal, 1, safeLimit);
+  const previewCalculations = showCalculations
+    ? previewNumericDraft(calcDraft, boundedCalculations, 0, previewTotal)
+    : 0;
+  const multipleChoice = Math.max(0, previewTotal - previewCalculations);
   const totalValue = numericDraftValue(totalDraft, boundedTotal);
   const calcValue = numericDraftValue(calcDraft, boundedCalculations);
 
@@ -445,7 +450,7 @@ export function ExamBuilderControls({
                 type="number"
                 inputMode="numeric"
                 min={0}
-                max={boundedTotal}
+                max={previewTotal}
                 step={1}
                 value={calcValue}
                 onChange={(event) => {
@@ -476,10 +481,10 @@ export function ExamBuilderControls({
         </div>
 
         <p className="builder-mix-summary muted">
-          {boundedCalculations > 0
-            ? `${multipleChoice} multiple choice · ${boundedCalculations} calculations`
+          {previewCalculations > 0
+            ? `${multipleChoice} multiple choice · ${previewCalculations} calculations`
             : `${multipleChoice} multiple choice`}
-          {` · ${estimateBuildTime(boundedTotal)}`}
+          {` · ${estimateBuildTime(previewTotal)}`}
         </p>
       </div>
     </>

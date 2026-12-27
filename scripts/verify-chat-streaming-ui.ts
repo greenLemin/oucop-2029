@@ -56,10 +56,10 @@ import {
   resolveFollowUpAction,
 } from "../components/chat/tutor-status";
 import {
-  extractHighlightQuery,
   filterReferencedCitations,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
+import { extractHighlightQuery } from "../lib/finals/citation-navigation";
 import { accountSignInPath } from "../lib/account-links";
 import { initialPreferences } from "../lib/chat/study";
 import {
