@@ -558,6 +558,13 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         .map((v) => ({ object_key: v.object_key }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
+    if (sql.startsWith("SELECT attachment_id, object_key FROM chat_vector_shards WHERE attachment_id IN (")) {
+      const ids = new Set(args as string[]);
+      const rows = this.chatVectorShards
+        .filter((v) => ids.has(v.attachment_id))
+        .map((v) => ({ attachment_id: v.attachment_id, object_key: v.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
     if (sql.startsWith("SELECT a.id, a.object_key FROM chat_attachments a LEFT JOIN chat_upload_sessions s")) {
       const [cutoff, limit] = args as [number, number];
       const sessionIds = new Set(this.chatUploadSessions.map((s) => s.attachment_id));
@@ -3176,6 +3183,294 @@ async function main() {
     assert.equal((await pg.query("SELECT message_id FROM chat_history_vectors WHERE thread_id='pg-exp'")).rows.length, 0);
     assert.equal((await pg.query("SELECT message_id FROM chat_history_vectors WHERE thread_id='pg-fresh'")).rows.length, 1);
     await pg.close();
+  }
+
+  // 23. sweepAbandonedChatUploads deletes vector shard R2 objects in both branches, retries partial failures, and respects subrequest caps
+  {
+    const shardNow = 1_801_200_000_000;
+    const oldTime = shardNow - CHAT_UPLOAD_LEASE_MS - 1_000;
+
+    // 23a. Abandoned-session branch: batched shard query, shard R2 deletion, partial-failure retry
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      const shardQueries: string[] = [];
+      db.onBatch = (items) => {
+        for (const stmt of items) {
+          if (stmt.sql.includes("SELECT attachment_id, object_key FROM chat_vector_shards")) {
+            shardQueries.push(stmt.sql);
+          }
+        }
+      };
+
+      const okKey = "private-chat/shards/att-ok";
+      const okShard1 = `${okKey}/vectors/qwen/0`;
+      const okShard2 = `${okKey}/vectors/qwen/1`;
+      db.chatAttachments.push({
+        id: "att-shard-ok",
+        thread_id: "t-shard",
+        user_id: "u1",
+        object_key: okKey,
+        status: "uploading",
+        created_at: oldTime,
+      });
+      db.chatUploadSessions.push({
+        attachment_id: "att-shard-ok",
+        upload_id: "up-shard-ok",
+        state: "open",
+        created_at: oldTime,
+        lease_token: null,
+        lease_at: null,
+      });
+      db.chatVectorShards.push(
+        { attachment_id: "att-shard-ok", model: "qwen", ordinal: 0, object_key: okShard1 },
+        { attachment_id: "att-shard-ok", model: "qwen", ordinal: 1, object_key: okShard2 },
+      );
+      bucket.put(okKey);
+      bucket.put(okShard1);
+      bucket.put(okShard2);
+
+      const failKey = "private-chat/shards/att-fail";
+      const failShard1 = `${failKey}/vectors/qwen/0`;
+      const failShard2 = `${failKey}/vectors/qwen/1`;
+      db.chatAttachments.push({
+        id: "att-shard-fail",
+        thread_id: "t-shard",
+        user_id: "u1",
+        object_key: failKey,
+        status: "uploading",
+        created_at: oldTime + 1,
+      });
+      db.chatUploadSessions.push({
+        attachment_id: "att-shard-fail",
+        upload_id: "up-shard-fail",
+        state: "open",
+        created_at: oldTime + 1,
+        lease_token: null,
+        lease_at: null,
+      });
+      db.chatVectorShards.push(
+        { attachment_id: "att-shard-fail", model: "qwen", ordinal: 0, object_key: failShard1 },
+        { attachment_id: "att-shard-fail", model: "qwen", ordinal: 1, object_key: failShard2 },
+      );
+      bucket.put(failKey);
+      bucket.put(failShard1);
+      bucket.put(failShard2);
+      bucket.failDeleteKeys.add(failShard2);
+
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.chatUploads);
+      const limits = { ...DEFAULT_STORAGE_GC_LIMITS, r2DeleteChunkSize: 3 };
+      const first = await sweepAbandonedChatUploads(db, bucket, shardNow, false, limits, logger, budget);
+      assert.equal(shardQueries.length, 1, "abandoned-session branch uses one batched shard query");
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.chatUploads, "respects chatUploads subrequest cap");
+      assert.equal(first.attachmentsDeleted, 1, "only row with all R2 keys deleted is removed from DB");
+      assert.equal(first.sessionsDeleted, 1);
+      assert.ok(first.errors > 0, "partial shard R2 delete error counted");
+      assert.ok(!bucket.objects.has(okKey) && !bucket.objects.has(okShard1) && !bucket.objects.has(okShard2), "all R2 keys deleted for successful row");
+      assert.ok(bucket.objects.has(failShard2), "failed shard remains in R2");
+      assert.deepEqual(db.chatAttachments.map((r) => r.id), ["att-shard-fail"], "failed row attachment preserved for retry");
+      assert.deepEqual(db.chatVectorShards.map((r) => r.attachment_id), ["att-shard-fail", "att-shard-fail"], "failed row shards preserved for retry");
+      assert.equal(db.chatUploadSessions.length, 1);
+      assert.equal(db.chatUploadSessions[0]?.state, "open", "failed row session restored to open for retry");
+
+      bucket.failDeleteKeys.clear();
+      const retryBudget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.chatUploads);
+      const retry = await sweepAbandonedChatUploads(db, bucket, shardNow + 1_000, false, limits, logger, retryBudget);
+      assert.equal(retry.errors, 0);
+      assert.equal(retry.attachmentsDeleted, 1);
+      assert.equal(retry.sessionsDeleted, 1);
+      assert.ok(!bucket.objects.has(failKey) && !bucket.objects.has(failShard1) && !bucket.objects.has(failShard2), "retry deletes remaining shard and object from R2");
+      assert.equal(db.chatAttachments.length, 0);
+      assert.equal(db.chatVectorShards.length, 0);
+      assert.equal(db.chatUploadSessions.length, 0);
+    }
+
+    // 23b. Orphan-attachment branch: batched shard query, shard R2 deletion, partial-failure retry
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      const shardQueries: string[] = [];
+      db.onBatch = (items) => {
+        for (const stmt of items) {
+          if (stmt.sql.includes("SELECT attachment_id, object_key FROM chat_vector_shards")) {
+            shardQueries.push(stmt.sql);
+          }
+        }
+      };
+
+      const okKey = "private-chat/orphans/orphan-ok";
+      const okShard1 = `${okKey}/vectors/qwen/0`;
+      const okShard2 = `${okKey}/vectors/qwen/1`;
+      db.chatAttachments.push({
+        id: "orphan-shard-ok",
+        thread_id: "t-orphan",
+        user_id: "u1",
+        object_key: okKey,
+        status: "uploading",
+        created_at: oldTime,
+      });
+      db.chatVectorShards.push(
+        { attachment_id: "orphan-shard-ok", model: "qwen", ordinal: 0, object_key: okShard1 },
+        { attachment_id: "orphan-shard-ok", model: "qwen", ordinal: 1, object_key: okShard2 },
+      );
+      bucket.put(okKey);
+      bucket.put(okShard1);
+      bucket.put(okShard2);
+
+      const failKey = "private-chat/orphans/orphan-fail";
+      const failShard1 = `${failKey}/vectors/qwen/0`;
+      const failShard2 = `${failKey}/vectors/qwen/1`;
+      db.chatAttachments.push({
+        id: "orphan-shard-fail",
+        thread_id: "t-orphan",
+        user_id: "u1",
+        object_key: failKey,
+        status: "uploading",
+        created_at: oldTime + 1,
+      });
+      db.chatVectorShards.push(
+        { attachment_id: "orphan-shard-fail", model: "qwen", ordinal: 0, object_key: failShard1 },
+        { attachment_id: "orphan-shard-fail", model: "qwen", ordinal: 1, object_key: failShard2 },
+      );
+      bucket.put(failKey);
+      bucket.put(failShard1);
+      bucket.put(failShard2);
+      bucket.failDeleteKeys.add(failShard2);
+
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.chatUploads);
+      const limits = { ...DEFAULT_STORAGE_GC_LIMITS, r2DeleteChunkSize: 3 };
+      const first = await sweepAbandonedChatUploads(db, bucket, shardNow, false, limits, logger, budget);
+      assert.equal(shardQueries.length, 1, "orphan-attachment branch uses one batched shard query");
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.chatUploads, "orphan branch respects chatUploads subrequest cap");
+      assert.equal(first.attachmentsDeleted, 1, "only orphan with all R2 keys deleted is removed");
+      assert.ok(first.errors > 0);
+      assert.ok(!bucket.objects.has(okKey) && !bucket.objects.has(okShard1) && !bucket.objects.has(okShard2), "orphan object and shards deleted from R2");
+      assert.ok(bucket.objects.has(failShard2), "failed orphan shard remains in R2");
+      assert.deepEqual(db.chatAttachments.map((r) => r.id), ["orphan-shard-fail"], "failed orphan attachment preserved for retry");
+      assert.deepEqual(db.chatVectorShards.map((r) => r.attachment_id), ["orphan-shard-fail", "orphan-shard-fail"], "failed orphan shards preserved for retry");
+
+      bucket.failDeleteKeys.clear();
+      const retryBudget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.chatUploads);
+      const retry = await sweepAbandonedChatUploads(db, bucket, shardNow + 1_000, false, limits, logger, retryBudget);
+      assert.equal(retry.errors, 0);
+      assert.equal(retry.attachmentsDeleted, 1);
+      assert.ok(!bucket.objects.has(failKey) && !bucket.objects.has(failShard1) && !bucket.objects.has(failShard2), "retry deletes remaining orphan shard from R2");
+      assert.equal(db.chatAttachments.length, 0);
+      assert.equal(db.chatVectorShards.length, 0);
+    }
+
+    // 23c. Subrequest budget limits: sessionBatchLimit reserves shard query + DB batch; tight orphan budgets never starve DB batch
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      for (let i = 0; i < 10; i++) {
+        const id = `att-cap-${i}`;
+        const key = `private-chat/cap/${id}`;
+        const shardKey = `${key}/vectors/qwen/0`;
+        db.chatAttachments.push({
+          id,
+          thread_id: "t-cap",
+          user_id: "u1",
+          object_key: key,
+          status: "uploading",
+          created_at: oldTime + i,
+        });
+        db.chatUploadSessions.push({
+          attachment_id: id,
+          upload_id: `up-cap-${i}`,
+          state: "open",
+          created_at: oldTime + i,
+          lease_token: null,
+          lease_at: null,
+        });
+        db.chatVectorShards.push({
+          attachment_id: id,
+          model: "qwen",
+          ordinal: 0,
+          object_key: shardKey,
+        });
+        bucket.put(key);
+        bucket.put(shardKey);
+      }
+
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.chatUploads);
+      const result = await sweepAbandonedChatUploads(
+        db,
+        bucket,
+        shardNow,
+        false,
+        DEFAULT_STORAGE_GC_LIMITS,
+        logger,
+        budget,
+      );
+      assert.equal(result.errors, 0);
+      assert.equal(result.sessionsAborted, 6, "sessionBatchLimit caps at budget - 5 (6 of 11)");
+      assert.equal(result.sessionsDeleted, 6, "final DB batch succeeds without budget starvation");
+      assert.equal(result.attachmentsDeleted, 6);
+      assert.equal(budget.spent, STEP_SUBREQUEST_CAPS.chatUploads, "exactly 11 subrequests spent (1 select + 1 claim + 6 aborts + 1 shard select + 1 R2 delete + 1 DB batch)");
+      assert.equal(db.requests + bucket.requests, STEP_SUBREQUEST_CAPS.chatUploads);
+      assert.equal(db.chatVectorShards.length, 4, "remaining 4 attachments untouched for next run");
+    }
+
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      const orphanKey = "private-chat/tight/orphan-tight";
+      const orphanShard = `${orphanKey}/vectors/qwen/0`;
+      db.chatAttachments.push({
+        id: "orphan-tight",
+        thread_id: "t-tight",
+        user_id: "u1",
+        object_key: orphanKey,
+        status: "uploading",
+        created_at: oldTime,
+      });
+      db.chatVectorShards.push({
+        attachment_id: "orphan-tight",
+        model: "qwen",
+        ordinal: 0,
+        object_key: orphanShard,
+      });
+      bucket.put(orphanKey);
+      bucket.put(orphanShard);
+
+      const { logger } = makeSilentLogger();
+      // With budget = 3, orphan branch cannot safely run select + shard select + R2 delete + DB batch
+      const tooTight = new StorageGcBudget(3);
+      const skipped = await sweepAbandonedChatUploads(
+        db,
+        bucket,
+        shardNow,
+        false,
+        DEFAULT_STORAGE_GC_LIMITS,
+        logger,
+        tooTight,
+      );
+      assert.equal(skipped.attachmentsDeleted, 0);
+      assert.equal(tooTight.spent, 0);
+      assert.ok(bucket.objects.has(orphanShard), "tight budget 3 preserves R2 objects and DB rows");
+
+      // With budget = 4, orphan branch runs select + shard select + R2 delete + DB batch cleanly
+      const exactBudget = new StorageGcBudget(4);
+      const cleaned = await sweepAbandonedChatUploads(
+        db,
+        bucket,
+        shardNow,
+        false,
+        DEFAULT_STORAGE_GC_LIMITS,
+        logger,
+        exactBudget,
+      );
+      assert.equal(cleaned.errors, 0);
+      assert.equal(cleaned.attachmentsDeleted, 1);
+      assert.equal(exactBudget.spent, 4);
+      assert.ok(!bucket.objects.has(orphanKey) && !bucket.objects.has(orphanShard));
+      assert.equal(db.chatAttachments.length, 0);
+      assert.equal(db.chatVectorShards.length, 0);
+    }
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
