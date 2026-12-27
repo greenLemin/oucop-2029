@@ -728,7 +728,7 @@ async function fetchIsSharedQuestionFromSupabase(
   return drillResult.data.some((row) => matchesDrillScope(row, activeSet));
 }
 
-/** Targeted single-question lookup matching isSharedQuestion(drillPool(data), allQuestions(data), qid). */
+/** Targeted single-question lookup checking exam questions and active in-scope drills via bankHasSharedQuestion and matchesDrillScope. */
 export async function isCourseSharedQuestion(
   course: string,
   questionId: string,

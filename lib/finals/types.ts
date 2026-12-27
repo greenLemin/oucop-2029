@@ -27,6 +27,12 @@ export type CourseReadiness = {
   latestPercent: number | null;
 };
 
+export type CourseStudySummary = {
+  examDate: string | null;
+  minutes: number | null;
+  dueCards: number;
+};
+
 export type PracticeFormat = {
   versions: Record<string, { total: number; written: number }>;
   suggestedMinutes?: number;

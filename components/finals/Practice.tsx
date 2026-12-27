@@ -18,6 +18,12 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 }) {
   const { hasPremade: hasPreset, hasCatalogDrills, drillableObjectiveIds, hasDrills, calculationTopics, initialTool } = capabilities;
   const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
+  const [aiActivated, setAiActivated] = useState(() => resolvePracticeTool(initialTool, capabilities) === "ai");
+  const [prevCourse, setPrevCourse] = useState(course);
+  if (prevCourse !== course) {
+    setPrevCourse(course);
+    setAiActivated(tool === "ai");
+  }
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
@@ -35,7 +41,9 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   useEffect(() => {
     const restore = () => {
       const requested = new URLSearchParams(location.search).get("tool");
-      setTool(resolvePracticeTool(requested, { hasPremade: hasPreset, hasDrills }));
+      const resolved = resolvePracticeTool(requested, { hasPremade: hasPreset, hasDrills });
+      if (resolved === "ai") setAiActivated(true);
+      setTool(resolved);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
@@ -46,6 +54,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
     const url = new URL(location.href);
     url.searchParams.set("tool", resolved);
     window.history.pushState(window.history.state, "", url);
+    if (resolved === "ai") setAiActivated(true);
     setTool(resolved);
   }
 
@@ -94,9 +103,11 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       />
     )}
 
-    <div className="ai-workspace" hidden={tool !== "ai"}>
-      <CustomExams course={course} objectives={objectives} documents={documents} customOnly={customOnly}
-        onPremade={hasPreset ? () => selectTool("premade") : undefined} />
-    </div>
+    {aiActivated && (
+      <div className="ai-workspace" hidden={tool !== "ai"}>
+        <CustomExams key={course} course={course} objectives={objectives} documents={documents} customOnly={customOnly}
+          onPremade={hasPreset ? () => selectTool("premade") : undefined} />
+      </div>
+    )}
   </div>;
 }
