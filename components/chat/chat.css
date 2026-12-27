@@ -1311,7 +1311,8 @@
 }
 
 .chat-quiz-rationale summary {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   align-items: center;
   gap: 0.45rem;
   min-height: var(--target-min, 2.75rem);

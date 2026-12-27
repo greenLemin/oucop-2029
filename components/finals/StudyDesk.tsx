@@ -1016,7 +1016,6 @@ export default function StudyDesk({
                               <label className={styles.noteField}>
                                 My note
                                 <textarea
-                                  aria-label="Edit mistake note"
                                   rows={3}
                                   value={noteBodyDraft}
                                   onChange={e => setNoteBodyDraft(e.target.value)}
