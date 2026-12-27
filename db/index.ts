@@ -30,12 +30,39 @@ function isCloudflareWorkers(): boolean {
   );
 }
 
+export const SUPABASE_FETCH_TIMEOUT_MS = 15_000;
+export const SUPABASE_AUTH_TIMEOUT_MS = 5_000;
+
+function isAbortOrTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function composeSupabaseSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): AbortSignal | undefined {
+  const timeoutSignal =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  if (callerSignal && timeoutSignal) {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal ?? timeoutSignal;
+}
+
 export function supabaseFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  timeoutMs = SUPABASE_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
+  const callerSignal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const signal = composeSupabaseSignal(callerSignal, timeoutMs);
   if (!isCloudflareWorkers()) {
-    return trackedFetch(input, init);
+    return trackedFetch(input, { ...init, signal });
   }
   const headers = new Headers(
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
@@ -43,8 +70,37 @@ export function supabaseFetch(
   if (!headers.has("Accept-Encoding")) {
     headers.set("Accept-Encoding", "gzip");
   }
-  return trackedFetch(input, { ...init, headers });
+  return trackedFetch(input, { ...init, headers, signal });
 }
+
+export async function supabaseAuthFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = SUPABASE_AUTH_TIMEOUT_MS,
+): Promise<Response> {
+  const callerSignal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  try {
+    return await supabaseFetch(input, init, timeoutMs);
+  } catch (error) {
+    // AuthClient.refreshSession retries AuthRetryableFetchError (thrown when
+    // fetch rejects) with exponential backoff for up to 30s. Converting a
+    // timeout rejection into HTTP 408 stops retry backoff immediately while
+    // preserving isAuthOutageError(error) === true.
+    if (!callerSignal?.aborted && isAbortOrTimeoutError(error)) {
+      return new Response(
+        JSON.stringify({ message: "Auth request timed out" }),
+        {
+          status: 408,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+    throw error;
+  }
+}
+
+supabaseFetch.auth = supabaseAuthFetch;
 
 function createDatabaseClient(url: string, key: string) {
   const baseUrl = normalizeSupabaseBaseUrl(url);
@@ -60,7 +116,7 @@ function createDatabaseClient(url: string, key: string) {
   const auth = new AuthClient({
     url: `${baseUrl}/auth/v1`,
     headers,
-    fetch: supabaseFetch,
+    fetch: supabaseFetch.auth,
     persistSession: false,
     autoRefreshToken: false,
     detectSessionInUrl: false,

@@ -743,7 +743,7 @@ export async function retrieveContext(input: {
         })),
       );
       signal.throwIfAborted();
-      revisions = await withAbort(currentCorpusRevisions(manifests), signal);
+      revisions = await withAbort(currentCorpusRevisions(manifests, signal), signal);
       signal.throwIfAborted();
     } catch {
       signal.throwIfAborted();

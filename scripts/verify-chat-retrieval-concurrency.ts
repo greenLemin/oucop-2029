@@ -333,20 +333,35 @@ const bundled = await build({
         builder.onLoad({ filter: /^database$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
-            const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+            const wait = (ms, signal) => {
+              if (signal?.aborted) return Promise.reject(signal.reason);
+              if (ms <= 0) return Promise.resolve();
+              return new Promise((resolve, reject) => {
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  reject(signal.reason);
+                };
+                const timer = setTimeout(() => {
+                  signal?.removeEventListener("abort", onAbort);
+                  resolve();
+                }, ms);
+                signal?.addEventListener("abort", onAbort, { once: true });
+              });
+            };
             function query(table) {
-              const spec = { table, equals: [], inValues: null };
+              const spec = { table, equals: [], inValues: null, signal: null };
               const builder = {
                 select() { return builder; },
                 eq(col, val) { spec.equals.push([col, val]); return builder; },
                 in(col, vals) { spec.inValues = [col, vals]; return builder; },
                 order() { return builder; },
                 range() { return builder; },
+                abortSignal(nextSignal) { spec.signal = nextSignal; return builder; },
                 async maybeSingle() {
                   const f = fixture();
                   if (spec.table === "courses" && f.delays.courseRevisionMs > 0) {
                     f.events.push({ kind: "revision_start", id: "courses", at: performance.now() });
-                    await wait(f.delays.courseRevisionMs);
+                    await wait(f.delays.courseRevisionMs, spec.signal);
                     f.events.push({ kind: "revision_end", id: "courses", at: performance.now() });
                   }
                   const res = resolve();
@@ -390,7 +405,9 @@ const bundled = await build({
             export function database() {
               return {
                 from(table) { return query(table); },
-                async rpc(name, args) {
+                rpc(name, args) {
+                  let signal = null;
+                  const run = async () => {
                   const f = fixture();
                   if (name === "hybrid_search" || name === "search_course_pages") {
                     const courseId = String(args.course_id);
@@ -398,7 +415,7 @@ const bundled = await build({
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
                     f.events.push({ kind: "hybrid_start", id: courseId, at: performance.now() });
                     try {
-                      await wait(f.delays.hybridSearchMs(courseId));
+                      await wait(f.delays.hybridSearchMs(courseId), signal);
                     } finally {
                       f.activeHybridSearches--;
                       f.events.push({ kind: "hybrid_end", id: courseId, at: performance.now() });
@@ -433,7 +450,7 @@ const bundled = await build({
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
                     f.events.push({ kind: "hybrid_start", id: "workspace", at: performance.now() });
                     try {
-                      await wait(delayMs);
+                      await wait(delayMs, signal);
                     } finally {
                       f.activeHybridSearches--;
                       f.events.push({ kind: "hybrid_end", id: "workspace", at: performance.now() });
@@ -459,6 +476,12 @@ const bundled = await build({
                     return { data: rows, error: null };
                   }
                   return { data: null, error: null };
+                  };
+                  const builder = {
+                    abortSignal(nextSignal) { signal = nextSignal; return builder; },
+                    then(res, rej) { return run().then(res, rej); },
+                  };
+                  return builder;
                 },
               };
             }

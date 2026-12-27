@@ -100,6 +100,7 @@ const bundled = await build({
                   spec.range = [from, to];
                   return builder;
                 },
+                abortSignal() { return builder; },
                 async maybeSingle() {
                   const result = resolve();
                   return { data: result.data?.[0] ?? null, error: null };
@@ -156,7 +157,15 @@ const bundled = await build({
             export function database() {
               return {
                 from(table) { return query(table); },
-                rpc(name, args) { return fixture().rpc(name, args); },
+                rpc(name, args) {
+                  const builder = {
+                    abortSignal() { return builder; },
+                    then(resolve, reject) {
+                      return Promise.resolve(fixture().rpc(name, args)).then(resolve, reject);
+                    },
+                  };
+                  return builder;
+                },
               };
             }
           `,
