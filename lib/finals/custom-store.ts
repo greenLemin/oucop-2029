@@ -386,10 +386,10 @@ export async function finalizeSavedPartial(scope: SavedScope, id: string, revisi
     throw new FinalsError("This build is too large to save.", 422);
   const now = Date.now();
   const result = await db().prepare(`UPDATE finals_custom_exams
-    SET state=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+    SET state=?,summary_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
       AND revision=? AND (lease IS NULL OR lease_until<=?)`)
-    .bind(json, now, id, scope.user, scope.course, revision, now).run();
+    .bind(json, serializeSummary(state), now, id, scope.user, scope.course, revision, now).run();
   if (Number(result.meta.changes ?? 0) !== 1)
     throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
   return findSaved(scope, id);

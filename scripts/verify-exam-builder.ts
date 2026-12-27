@@ -162,6 +162,7 @@ sqlite.exec(`
     title TEXT NOT NULL,
     status TEXT NOT NULL,
     state TEXT NOT NULL,
+    summary_json TEXT,
     updated_at INTEGER NOT NULL,
     revision INTEGER DEFAULT 0 NOT NULL,
     lease TEXT,
@@ -333,6 +334,27 @@ assert.equal(summary.status, "ready");
 assert.equal(summary.readyCount, 2);
 assert.equal(summary.issue, null);
 assert.equal(summary.pause, undefined);
+
+const storedSummaryRow = sqlite
+  .prepare("SELECT summary_json FROM finals_custom_exams WHERE id=?")
+  .get("draft-1") as { summary_json: string | null };
+assert.ok(storedSummaryRow.summary_json, "finalization writes materialized summary_json for listSaved");
+const storedSummary = JSON.parse(storedSummaryRow.summary_json) as {
+  hasPending: boolean;
+  settings: { total: number; calculations: number; multipleChoice: number };
+  issue: string | null;
+  pause?: unknown;
+  readyCount: number;
+  calculationsReady: number;
+};
+assert.equal(storedSummary.hasPending, false, "summary_json clears pending state");
+assert.equal(storedSummary.settings.total, 2, "summary_json settings.total stays in sync");
+assert.equal(storedSummary.settings.calculations, 1, "summary_json settings.calculations stays in sync");
+assert.equal(storedSummary.settings.multipleChoice, 1, "summary_json settings.multipleChoice stays in sync");
+assert.equal(storedSummary.issue, null, "summary_json clears issue");
+assert.equal(storedSummary.pause, undefined, "summary_json clears pause");
+assert.equal(storedSummary.readyCount, 2, "summary_json readyCount stays in sync");
+assert.equal(storedSummary.calculationsReady, 1, "summary_json calculationsReady stays in sync");
 
 const rowCount = sqlite.prepare("SELECT COUNT(*) AS count FROM finals_custom_exams").get() as { count: number };
 assert.equal(rowCount.count, 1, "no duplicate exam row is created");
