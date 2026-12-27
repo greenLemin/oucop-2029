@@ -10,6 +10,8 @@ import {
   computeRetryDelayMs,
   createGuestMergeRetryScheduler,
   dispatchGuestMergeComplete,
+  extractAttemptIdFromHref,
+  extractTutorChatAttemptIds,
   GUEST_DB_NAME,
   GUEST_MERGE_COMPLETE_EVENT,
   type GuestMergeEventDetail,
@@ -25,8 +27,11 @@ import {
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
+  remapAttemptHref,
+  remapGuestTutorChat,
   shouldRefreshForGuestMerge,
   STUDY_DB_NAME,
+  toAttemptIdMap,
   TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
@@ -680,6 +685,77 @@ assert.ok(globalsCssSrc.includes(".course-tutor-chrome .import-status"), "global
   assert.ok(reviewSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && reviewSrc.includes("shouldRefreshForGuestMerge"), "Review must subscribe to GUEST_MERGE_COMPLETE_EVENT");
   assert.ok(customExamsSrc.includes("GUEST_MERGE_COMPLETE_EVENT") && customExamsSrc.includes("shouldRefreshForGuestMerge"), "CustomExams must subscribe to GUEST_MERGE_COMPLETE_EVENT");
   assert.ok(useStudySrc.includes("GUEST_MERGE_COMPLETE_EVENT") && useStudySrc.includes("shouldRefreshForGuestMerge"), "useStudy must subscribe to GUEST_MERGE_COMPLETE_EVENT");
+}
+
+// 15. Attempt ID href/chat remapping helpers and GuestMerge ordering invariants
+{
+  const idMap = toAttemptIdMap({
+    "raw-premade-1": "srv-premade-1",
+    "raw-drill-1": "srv-drill-1",
+    "raw-ai-1": "srv-ai-1",
+  });
+  assert.equal(
+    extractAttemptIdFromHref("/courses/pharmacokinetics?view=review&attempt=raw-premade-1&question=pk-v1-q1"),
+    "raw-premade-1",
+  );
+  assert.equal(
+    extractAttemptIdFromHref("/courses/pharmacokinetics?attempt=raw-drill-1#q2"),
+    "raw-drill-1",
+  );
+  assert.equal(extractAttemptIdFromHref("/courses/pharmacokinetics?view=study"), null);
+  assert.equal(extractAttemptIdFromHref(undefined), null);
+
+  assert.equal(
+    remapAttemptHref("/courses/pharmacokinetics?view=review&attempt=raw-premade-1&question=pk-v1-q1", idMap),
+    "/courses/pharmacokinetics?view=review&attempt=srv-premade-1&question=pk-v1-q1",
+    "rewrites premade attempt query parameter while preserving other parameters",
+  );
+  assert.equal(
+    remapAttemptHref("/courses/pharmacokinetics?attempt=raw-drill-1&view=review#q2", idMap),
+    "/courses/pharmacokinetics?attempt=srv-drill-1&view=review#q2",
+    "rewrites leading drill attempt query parameter while preserving hash",
+  );
+  assert.equal(
+    remapAttemptHref("/courses/pharmacokinetics?view=review&attempt=raw-ai-1&question=custom-1", idMap),
+    "/courses/pharmacokinetics?view=review&attempt=srv-ai-1&question=custom-1",
+    "rewrites AI exam attempt query parameter",
+  );
+  assert.equal(
+    remapAttemptHref("/courses/pharmacokinetics?view=study&tab=notes", idMap),
+    "/courses/pharmacokinetics?view=study&tab=notes",
+    "leaves href without attempt= parameter untouched",
+  );
+  assert.equal(
+    remapAttemptHref("/courses/pharmacokinetics?view=review&attempt=unmapped-id&question=q1", idMap),
+    "/courses/pharmacokinetics?view=review&attempt=unmapped-id&question=q1",
+    "leaves href with non-matching attempt= parameter untouched",
+  );
+
+  const chat = {
+    id: "chat-1",
+    messages: [
+      { id: "m1", explanation: { attemptId: "raw-premade-1", qid: "q1" } },
+      { id: "m2", explanation: { attemptId: "raw-ai-1", qid: "q2" } },
+      { id: "m3" },
+    ],
+  };
+  assert.deepEqual(extractTutorChatAttemptIds(chat), ["raw-premade-1", "raw-ai-1"]);
+  const remappedChat = remapGuestTutorChat(chat, idMap);
+  assert.equal(remappedChat.messages[0]?.explanation?.attemptId, "srv-premade-1");
+  assert.equal(remappedChat.messages[1]?.explanation?.attemptId, "srv-ai-1");
+  assert.equal(remappedChat.messages[2]?.explanation, undefined);
+
+  // GuestMerge ordering: premade, drill, AI, and retry imports must precede importStudy and importChatBatch.
+  const premadeIdx = guestMergeSrc.indexOf('importBatch("/api/guest/import"');
+  const drillIdx = guestMergeSrc.indexOf('importBatch("/api/guest/import-drill"');
+  const aiIdx = guestMergeSrc.indexOf('"/api/guest/import-exam"');
+  const retryIdx = guestMergeSrc.indexOf("planRetryDrillWaves(");
+  const studyIdx = guestMergeSrc.indexOf("await importStudy(");
+  const chatIdx = guestMergeSrc.indexOf("await importChatBatch(");
+  assert.ok(premadeIdx > 0 && drillIdx > premadeIdx && aiIdx > drillIdx && retryIdx > aiIdx, "attempt imports must run in order");
+  assert.ok(studyIdx > retryIdx, "importStudy must run after all attempt imports");
+  assert.ok(chatIdx > studyIdx, "importChatBatch must run after attempt imports");
+  assert.ok(guestMergeSrc.includes("deferAttemptIds: failedAttemptIds"), "GuestMerge must defer study items referencing failed attempts");
 }
 
 console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, merge event, tutor sync, and inline banner checks passed.");

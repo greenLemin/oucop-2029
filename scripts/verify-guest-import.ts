@@ -6,7 +6,9 @@ import { gradeAnswer } from "../lib/finals/answers";
 
 register("./verify-guest-import-hooks.mjs", import.meta.url);
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
+const { importGuestRecords } = await import("../lib/finals/guest-import");
 const { importGuestDrillRecords } = await import("../lib/finals/guest-drill-import");
+const { importGuestTutorChats } = await import("../lib/finals/guest-chat-import");
 const { drillPool, findCourse } = await import("../lib/finals/catalog");
 const { SUBREQUEST_TARGET } = await import("../lib/subrequest-budget");
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
@@ -491,6 +493,14 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     dbSubrequests = 0;
     const mixedResult = await importGuestDrillRecords(batchUser, { version: 1, records: mixedRecords });
     assert.equal(mixedResult.acknowledgedIds.length, 20, "all 20 mixed catalog/calculation drills must be acknowledged");
+    assert.equal(Object.keys(mixedResult.attemptIdMap).length, 20, "attemptIdMap must include all 20 acknowledged drills");
+    for (const rec of mixedRecords) {
+      assert.equal(
+        mixedResult.attemptIdMap[rec.id],
+        await guestAttemptId(batchUser, rec.id),
+        "each acknowledged drill must map to its deterministic guestAttemptId",
+      );
+    }
     assert.ok(
       dbSubrequests <= 4 && dbSubrequests < SUBREQUEST_TARGET,
       `20-drill mixed catalog/calculation batch used ${dbSubrequests} DB subrequests (expected <= 4, target < ${SUBREQUEST_TARGET})`,
@@ -729,7 +739,133 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     });
     assert.deepEqual(partialRes.acknowledgedIds, [okRecordId1, okRecordId2],
       "legacy conflict must allow non-conflicting records in the same batch to be acknowledged");
+    assert.deepEqual(partialRes.attemptIdMap, {
+      [okRecordId1]: await guestAttemptId(batchUser, okRecordId1),
+      [okRecordId2]: await guestAttemptId(batchUser, okRecordId2),
+    }, "attemptIdMap must include only acknowledged drills and omit conflicted records");
     assert.ok(dbSubrequests <= 4, `partial conflict batch used ${dbSubrequests} DB subrequests`);
+
+    // 5. Premade exam import returns attemptIdMap for acknowledged records and omits conflicted legacy records.
+    const premadeOkId = crypto.randomUUID();
+    const premadeConflictId = crypto.randomUUID();
+    const pkExamV1 = findCourse("pharmacokinetics")!.data.exams.V1;
+    const premadeQ = pkExamV1[0]!;
+    const premadeConflictState: AttemptState = {
+      questionIds: pkExamV1.map(({ id }) => id),
+      answers: { [premadeQ.id]: premadeQ.answer === "A" ? "B" : "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: Object.fromEntries(pkExamV1.map(({ id, fields }) => [id, fields?.map(({ id: f }) => f) ?? []])),
+    };
+    insertAttempt.run(
+      premadeConflictId,
+      batchUser,
+      "pharmacokinetics",
+      "V1",
+      null,
+      "Practice Final V1",
+      "exam",
+      now - 5_000,
+      now - 4_000,
+      now - 4_000,
+      JSON.stringify(premadeConflictState),
+    );
+    const premadeRes = await importGuestRecords(batchUser, {
+      version: 1,
+      records: [
+        {
+          id: premadeOkId,
+          course: "pharmacokinetics",
+          version: "V1",
+          mode: "exam",
+          createdAt: now - 5_000,
+          updatedAt: now - 4_000,
+          deadline: null,
+          submittedAt: now - 4_000,
+          answers: { [premadeQ.id]: premadeQ.answer! },
+          flags: [],
+          checked: [],
+          cursor: 0,
+        },
+        {
+          id: premadeConflictId,
+          course: "pharmacokinetics",
+          version: "V1",
+          mode: "exam",
+          createdAt: now - 5_000,
+          updatedAt: now - 4_000,
+          deadline: null,
+          submittedAt: now - 4_000,
+          answers: { [premadeQ.id]: premadeQ.answer! },
+          flags: [],
+          checked: [],
+          cursor: 0,
+        },
+      ],
+    });
+    const premadeOkTargetId = await guestAttemptId(batchUser, premadeOkId);
+    assert.deepEqual(premadeRes.acknowledgedIds, [premadeOkId]);
+    assert.deepEqual(premadeRes.attemptIdMap, { [premadeOkId]: premadeOkTargetId });
+
+    // 6. Server-side guest tutor chat import remaps raw explanation.attemptId via guestAttemptId when derived attempt exists.
+    const alreadyRemappedAIId = crypto.randomUUID();
+    const missingGuestAttemptId = crypto.randomUUID();
+    const chatId = crypto.randomUUID();
+    const msg1Id = crypto.randomUUID();
+    const msg2Id = crypto.randomUUID();
+    const msg3Id = crypto.randomUUID();
+    const chatRes = await importGuestTutorChats(batchUser, [
+      {
+        id: chatId,
+        course: "pharmacokinetics",
+        title: "Exam explanation",
+        createdAt: now - 2_000,
+        updatedAt: now - 1_000,
+        messages: [
+          {
+            id: msg1Id,
+            role: "tutor",
+            text: "Premade explanation",
+            mode: "explain",
+            explanation: { attemptId: premadeOkId, qid: premadeQ.id },
+          },
+          {
+            id: msg2Id,
+            role: "tutor",
+            text: "Already remapped AI explanation",
+            mode: "explain",
+            explanation: { attemptId: alreadyRemappedAIId, qid: premadeQ.id },
+          },
+          {
+            id: msg3Id,
+            role: "tutor",
+            text: "Missing attempt explanation",
+            mode: "explain",
+            explanation: { attemptId: missingGuestAttemptId, qid: premadeQ.id },
+          },
+        ],
+      },
+    ]);
+    assert.deepEqual(chatRes.acknowledgedIds, [chatId], "remapped tutor chat must be acknowledged");
+    const storedChatId = await stableUuidV5(`${batchUser}\0guest-tutor-chat-v1\0${chatId}`);
+    const storedChat = sqlite.prepare("SELECT messages FROM finals_chats WHERE id=?").get(storedChatId) as { messages: string };
+    const storedMessages = JSON.parse(storedChat.messages) as Array<{ id: string; explanation?: { attemptId: string; qid: string } }>;
+    assert.equal(
+      storedMessages.find((m) => m.id === msg1Id)?.explanation?.attemptId,
+      premadeOkTargetId,
+      "raw guest premade attemptId must be remapped to derived guestAttemptId when that attempt exists for the user",
+    );
+    assert.equal(
+      storedMessages.find((m) => m.id === msg2Id)?.explanation?.attemptId,
+      alreadyRemappedAIId,
+      "already remapped AI attemptId must remain untouched",
+    );
+    assert.equal(
+      storedMessages.find((m) => m.id === msg3Id)?.explanation?.attemptId,
+      missingGuestAttemptId,
+      "unmapped attemptId without an existing derived attempt must remain untouched",
+    );
   } finally {
     delete globalTarget.__verifyGuestImportDb;
   }

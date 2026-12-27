@@ -502,3 +502,98 @@ export async function postMergeJson<T>(
 
   return { kind: "ok", data: parsed as T };
 }
+
+export function toAttemptIdMap(
+  input?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): ReadonlyMap<string, string> {
+  if (!input) return new Map();
+  if (input instanceof Map) return input;
+  const map = new Map<string, string>();
+  for (const [sourceId, targetId] of Object.entries(input)) {
+    if (sourceId && targetId && sourceId !== targetId) {
+      map.set(sourceId, targetId);
+    }
+  }
+  return map;
+}
+
+export function extractAttemptIdFromHref(href: string | undefined): string | null {
+  if (!href) return null;
+  const hashIndex = href.indexOf("#");
+  const withoutHash = hashIndex === -1 ? href : href.slice(0, hashIndex);
+  const queryIndex = withoutHash.indexOf("?");
+  if (queryIndex === -1) return null;
+  const query = withoutHash.slice(queryIndex + 1);
+  for (const part of query.split("&")) {
+    if (!part.startsWith("attempt=")) continue;
+    const raw = part.slice("attempt=".length);
+    if (!raw) continue;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function remapAttemptHref(
+  href: string | undefined,
+  attemptIdMap: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!href || !attemptIdMap.size) return href;
+  const hashIndex = href.indexOf("#");
+  const withoutHash = hashIndex === -1 ? href : href.slice(0, hashIndex);
+  const queryIndex = withoutHash.indexOf("?");
+  if (queryIndex === -1) return href;
+  const base = withoutHash.slice(0, queryIndex);
+  const query = withoutHash.slice(queryIndex + 1);
+  const hash = hashIndex === -1 ? "" : href.slice(hashIndex);
+  let changed = false;
+  const rewrittenParts = query.split("&").map((part) => {
+    if (!part.startsWith("attempt=")) return part;
+    const raw = part.slice("attempt=".length);
+    if (!raw) return part;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      return part;
+    }
+    const mapped = attemptIdMap.get(decoded);
+    if (!mapped || mapped === decoded) return part;
+    changed = true;
+    return "attempt=" + encodeURIComponent(mapped);
+  });
+  if (!changed) return href;
+  return `${base}?${rewrittenParts.join("&")}${hash}`;
+}
+
+export function extractTutorChatAttemptIds(
+  chat: { messages: ReadonlyArray<{ explanation?: { attemptId: string } }> },
+): string[] {
+  const ids = new Set<string>();
+  for (const message of chat.messages) {
+    if (message.explanation?.attemptId) ids.add(message.explanation.attemptId);
+  }
+  return [...ids];
+}
+
+export function remapGuestTutorChat<
+  T extends { messages: ReadonlyArray<{ explanation?: { attemptId: string; qid: string } }> },
+>(chat: T, attemptIdMap: ReadonlyMap<string, string>): T {
+  if (!attemptIdMap.size) return chat;
+  let changed = false;
+  const messages = chat.messages.map((message) => {
+    const attemptId = message.explanation?.attemptId;
+    if (!attemptId) return message;
+    const mapped = attemptIdMap.get(attemptId);
+    if (!mapped || mapped === attemptId) return message;
+    changed = true;
+    return {
+      ...message,
+      explanation: { ...message.explanation!, attemptId: mapped },
+    };
+  });
+  return changed ? { ...chat, messages } : chat;
+}

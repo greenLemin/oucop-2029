@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import {
   acknowledgeGuestAIArtifact,
   acknowledgeGuestAIImports,
+  acknowledgeGuestTutorChats,
   acknowledgeUnchangedGuestDrills,
   exportGuestMergeSnapshot,
   putGuestAI,
   remapGuestReviewSources,
+  remapGuestTutorChats,
   startGuestAIExam,
   startGuestDrill,
   startGuestReview,
@@ -316,5 +318,67 @@ const dueExport = (await exportGuestMergeSnapshot()).drills.find((record) => rec
 assert.ok(dueExport, "due review drill is exported");
 assert.equal(dueExport.title, "Due review drill");
 assert.equal(dueExport.dueDrill, true, "due review drill persists and exports the explicit dueDrill marker");
+
+// 8. remapGuestTutorChats updates explanation.attemptId in IndexedDB without mutating updatedAt,
+//    preserves unmapped chats, and matches acknowledgeGuestTutorChats.
+{
+  const premadeRawId = crypto.randomUUID();
+  const premadeServerId = crypto.randomUUID();
+  const drillRawId = crypto.randomUUID();
+  const drillServerId = crypto.randomUUID();
+  const failedAttemptId = crypto.randomUUID();
+  const chatMappedId = crypto.randomUUID();
+  const chatDeferredId = crypto.randomUUID();
+  const chatUpdatedAt = Date.now() - 2_000;
+
+  db.stores.get("guest-tutor")!.data.set(chatMappedId, {
+    id: chatMappedId,
+    course,
+    title: "Mapped explanation chat",
+    createdAt: chatUpdatedAt - 1_000,
+    updatedAt: chatUpdatedAt,
+    messages: [
+      { id: crypto.randomUUID(), role: "tutor", text: "Premade", mode: "explain", explanation: { attemptId: premadeRawId, qid: "q-ai-1" } },
+      { id: crypto.randomUUID(), role: "tutor", text: "Drill", mode: "explain", explanation: { attemptId: drillRawId, qid: "q-ai-2" } },
+      { id: crypto.randomUUID(), role: "tutor", text: "AI", mode: "explain", explanation: { attemptId: aiAttempt.id, qid: "q-ai-1" } },
+    ],
+  });
+  db.stores.get("guest-tutor")!.data.set(chatDeferredId, {
+    id: chatDeferredId,
+    course,
+    title: "Deferred explanation chat",
+    createdAt: chatUpdatedAt - 1_000,
+    updatedAt: chatUpdatedAt,
+    messages: [
+      { id: crypto.randomUUID(), role: "tutor", text: "Failed attempt", mode: "explain", explanation: { attemptId: failedAttemptId, qid: "q-ai-1" } },
+    ],
+  });
+
+  const remappedChatIds = await remapGuestTutorChats({
+    [premadeRawId]: premadeServerId,
+    [drillRawId]: drillServerId,
+    [aiAttempt.id]: serverRemappedAIId,
+  });
+  assert.deepEqual(remappedChatIds, [chatMappedId], "only chats with matching attempt IDs must be updated");
+
+  const { tutorChats } = await exportGuestMergeSnapshot();
+  const mappedChat = tutorChats.find((c) => c.id === chatMappedId)!;
+  const deferredChat = tutorChats.find((c) => c.id === chatDeferredId)!;
+  assert.equal(mappedChat.updatedAt, chatUpdatedAt, "remapping tutor chats must not mutate updatedAt");
+  assert.deepEqual(
+    mappedChat.messages.map((m) => m.explanation?.attemptId),
+    [premadeServerId, drillServerId, serverRemappedAIId],
+    "premade, drill, and AI explanation.attemptId values must be persisted in IndexedDB",
+  );
+  assert.equal(
+    deferredChat.messages[0]?.explanation?.attemptId,
+    failedAttemptId,
+    "chat referencing unmapped/failed attempt must remain intact",
+  );
+
+  const deletedChats = await acknowledgeGuestTutorChats([mappedChat]);
+  assert.deepEqual(deletedChats, [chatMappedId], "remapped chat must be acknowledged and deleted cleanly");
+  assert.ok(db.stores.get("guest-tutor")!.data.has(chatDeferredId), "deferred chat must remain in IndexedDB for retry");
+}
 
 console.log("Guest review drill source remapping checks passed.");

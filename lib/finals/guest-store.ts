@@ -1697,6 +1697,37 @@ export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: s
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
   });
 }
+export async function remapGuestTutorChats(attemptIdMap: Record<string, string>): Promise<string[]> {
+  const map = new Map(Object.entries(attemptIdMap).filter(([sourceId, targetId]) => sourceId && targetId && sourceId !== targetId));
+  if (!map.size) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(tutorStoreName, "readwrite");
+    const store = tx.objectStore(tutorStoreName);
+    const updated: string[] = [];
+    const request = store.getAll();
+    request.onsuccess = () => {
+      for (const chat of request.result as GuestTutorChat[]) {
+        let changed = false;
+        const messages = chat.messages.map((message) => {
+          const attemptId = message.explanation?.attemptId;
+          if (!attemptId) return message;
+          const mapped = map.get(attemptId);
+          if (!mapped || mapped === attemptId) return message;
+          changed = true;
+          return { ...message, explanation: { ...message.explanation!, attemptId: mapped } };
+        });
+        if (!changed) continue;
+        store.put({ ...chat, messages });
+        updated.push(chat.id);
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not update guest tutor chat links."));
+    tx.oncomplete = () => { db.close(); resolve(updated); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not update guest tutor chat links.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest tutor chat link update was interrupted.")); };
+  });
+}
 export async function remapGuestReviewSources(attemptIdMap: Record<string, string>): Promise<string[]> {
   const map = new Map(Object.entries(attemptIdMap).filter(([sourceId, targetId]) => sourceId && targetId && sourceId !== targetId));
   if (!map.size) return [];

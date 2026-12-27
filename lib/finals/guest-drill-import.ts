@@ -253,12 +253,14 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   const storedById = new Map(storedRows.map((row) => [row.id, row]));
 
   const acknowledgedIds: string[] = [];
+  const attemptIdMap: Record<string, string> = {};
   for (const entry of prepared) {
     const { targetId, record, catalog, state } = entry;
     if (conflictedLegacyIds.has(targetId)) continue;
     const stored = storedById.get(targetId);
     if (!stored || stored.user_id !== userId || !isSameGuestDrill(stored, { ...record, course: catalog.id }, state, targetId)) continue;
     acknowledgedIds.push(record.id);
+    attemptIdMap[record.id] = targetId;
   }
-  return { acknowledgedIds };
+  return { acknowledgedIds, attemptIdMap };
 }
