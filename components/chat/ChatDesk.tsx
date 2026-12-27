@@ -1,10 +1,7 @@
 "use client";
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
-import {
-  filterReferencedCitations,
-  normalizeCitationMarkers,
-} from "@/lib/chat/citations";
+import { finalizeCitationText } from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
@@ -1855,14 +1852,11 @@ export function ChatDesk({
       setMessages((m) =>
         m.map((x) => {
           if (x.id !== assistantId) return x;
-          const normalizedText = normalizeCitationMarkers(x.text);
-          const filteredCitations = x.citations?.length
-            ? filterReferencedCitations(normalizedText, x.citations)
-            : x.citations;
+          const finalized = finalizeCitationText(x.text, x.citations);
           return {
             ...x,
-            text: normalizedText,
-            citations: filteredCitations,
+            text: finalized.text,
+            citations: finalized.citations,
             status: "cancelled",
           };
         }),
