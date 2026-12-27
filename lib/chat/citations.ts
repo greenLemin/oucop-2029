@@ -6,6 +6,14 @@ export function normalizeCitationMarkers(text: string): string {
 }
 
 /**
+ * Remove single and grouped `[S#]` citation markers case-insensitively without
+ * mutating any source objects.
+ */
+export function stripCitationMarkers(text: string): string {
+  return text.replace(/ *\[S\d+(?:\s*,\s*S\d+)*\]/gi, "");
+}
+
+/**
  * Return only citations whose `[S#]` marker appears in `text` (case-insensitive),
  * preserving original candidate order and full metadata (`href`, `label`, `excerpt`).
  */
@@ -21,6 +29,30 @@ export function filterReferencedCitations<T extends { id: string }>(
   }
   if (!referenced.size) return [];
   return citations.filter(({ id }) => referenced.has(id.toUpperCase()));
+}
+
+/**
+ * Expand grouped markers, canonicalize valid `[s#]` markers to uppercase `[S#]`,
+ * replace unknown `[S#]` markers with `(source unverified)`, and return the
+ * referenced citations in candidate order.
+ */
+export function finalizeCitationText<T extends { id: string }>(
+  text: string,
+  candidateCitations?: readonly T[],
+): { text: string; citations: T[] } {
+  if (!text) return { text: "", citations: [] };
+  const normalized = normalizeCitationMarkers(text);
+  const available = new Set(
+    (candidateCitations ?? []).map(({ id }) => id.toUpperCase()),
+  );
+  const sanitized = normalized.replace(/\[(S\d+)\]/gi, (_marker, id: string) => {
+    const canonical = id.toUpperCase();
+    return available.has(canonical) ? `[${canonical}]` : "(source unverified)";
+  });
+  return {
+    text: sanitized,
+    citations: filterReferencedCitations(sanitized, candidateCitations),
+  };
 }
 
 /**

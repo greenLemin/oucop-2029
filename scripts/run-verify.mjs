@@ -62,6 +62,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-citation-drawer.ts"],
   },
   {
+    name: "verify:citation-sanitization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-citation-sanitization.ts"],
+  },
+  {
     name: "verify:final-sync",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -404,6 +410,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-mistake-notes.ts"],
   },
   {
+    name: "verify:study-export-clip",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-export-clip.ts"],
+  },
+  {
     name: "verify:study-plan",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -432,6 +444,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals-a11y.ts"],
+  },
+  {
+    name: "verify:lab-drawer-highlighter",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-lab-drawer-highlighter.ts"],
   },
   {
     name: "verify:custom-exams-summary",

@@ -6,7 +6,7 @@ import { gradeAnswer } from "../lib/finals/answers";
 
 register("./verify-guest-import-hooks.mjs", import.meta.url);
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
-const { importGuestDrillRecords } = await import("../lib/finals/guest-drill-import");
+const { importGuestDrillRecords, MAX_BATCH_REVIEW_SOURCES } = await import("../lib/finals/guest-drill-import");
 const { drillPool, findCourse } = await import("../lib/finals/catalog");
 const { SUBREQUEST_TARGET } = await import("../lib/subrequest-budget");
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
@@ -730,6 +730,60 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     assert.deepEqual(partialRes.acknowledgedIds, [okRecordId1, okRecordId2],
       "legacy conflict must allow non-conflicting records in the same batch to be acknowledged");
     assert.ok(dbSubrequests <= 4, `partial conflict batch used ${dbSubrequests} DB subrequests`);
+
+    // 5. Multi-record review batch exceeding MAX_BATCH_REVIEW_SOURCES rejects with HTTP 422 before querying DB,
+    //    while a single review drill with 15 unique sources still succeeds.
+    assert.ok(MAX_BATCH_REVIEW_SOURCES >= 15, "server cap must always allow a single 15-source review drill");
+    const extraSourceIds = Array.from({ length: 6 }, () => crypto.randomUUID());
+    const oversizedRecords = [
+      {
+        id: crypto.randomUUID(),
+        course: "pharmacokinetics",
+        kind: "review" as const,
+        title: "Oversized Batch Part 1",
+        mode: "study" as const,
+        createdAt: now - 2_000,
+        updatedAt: now - 1_000,
+        deadline: null,
+        submittedAt: now - 1_000,
+        questionIds: pkSourceQuestionIds,
+        reviewSources: pkSourceIds,
+        answers: { [pkSourceQuestionIds[0]]: correctedAnswer },
+        flags: [],
+        checked: [],
+        cursor: 0,
+      },
+      {
+        id: crypto.randomUUID(),
+        course: "pharmacokinetics",
+        kind: "review" as const,
+        title: "Oversized Batch Part 2",
+        mode: "study" as const,
+        createdAt: now - 2_000,
+        updatedAt: now - 1_000,
+        deadline: null,
+        submittedAt: now - 1_000,
+        questionIds: pkQuestions.slice(0, extraSourceIds.length).map((q) => q.id),
+        reviewSources: extraSourceIds,
+        answers: {},
+        flags: [],
+        checked: [],
+        cursor: 0,
+      },
+    ];
+    dbSubrequests = 0;
+    await assert.rejects(
+      () => importGuestDrillRecords(batchUser, { version: 1, records: oversizedRecords }),
+      (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status: number }).status === 422),
+      "multi-record batch with > MAX_BATCH_REVIEW_SOURCES unique review sources must reject with HTTP 422",
+    );
+    assert.equal(dbSubrequests, 0, "oversized review batch must reject before issuing any database queries");
+
+    dbSubrequests = 0;
+    const single15Res = await importGuestDrillRecords(batchUser, { version: 1, records: [oversizedRecords[0]] });
+    assert.deepEqual(single15Res.acknowledgedIds, [oversizedRecords[0].id],
+      "single review drill with 15 unique sources must always be permitted");
+    assert.ok(dbSubrequests < SUBREQUEST_TARGET, `single 15-source review drill used ${dbSubrequests} DB subrequests`);
   } finally {
     delete globalTarget.__verifyGuestImportDb;
   }
