@@ -140,6 +140,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
   const action = list ? "Show book covers" : "Show course list and counts";
 
   return <>
+    <h1 className="sr-only">Study library</h1>
     {current && course && attempt && (
       <section className="continue-study" aria-labelledby="resume-title">
         <div>
@@ -164,7 +165,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
     <div className="shelf-heading">
-      <h1 id="courses-title">Courses</h1>
+      <h2 id="courses-title">Courses</h2>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
       <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
