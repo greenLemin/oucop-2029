@@ -280,18 +280,36 @@ assert.equal(computeRetryDelayMs(0, undefined), c0, "missing Retry-After falls b
     assert.equal(hasGuestTutorMarker(), false, "marker clears after successful import");
     assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after import");
 
-    // Non-retryable 409 (without Retry-After) still throws PermanentMergeError
+    // Non-retryable 409 (without Retry-After), e.g. Tutor Chat account limit, throws PermanentMergeError
+    // and preserves the guest tutor marker for manual retry once the student frees space.
+    clearGuestTutorMarker();
     noteGuestTutorActivity();
+    const limitMessage = "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.";
     globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "Permanent conflict" }), { status: 409 })) as unknown as typeof fetch;
+      new Response(JSON.stringify({ error: limitMessage }), { status: 409 })) as unknown as typeof fetch;
     await assert.rejects(
-      () => syncGuestTutor({ force: true }),
+      () => syncGuestTutor(),
       (err: unknown) => {
         assert.ok(err instanceof PermanentMergeError, "409 without Retry-After must throw PermanentMergeError");
         assert.equal(err.status, 409);
+        assert.equal(err.message, limitMessage);
         return true;
       },
     );
+    assert.equal(hasGuestTutorMarker(), true, "marker must remain set after permanent 409 for manual retry");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), null, "session must remain unchecked after permanent 409");
+
+    // Manual retry (force: true) after freeing space imports cleanly and clears the marker
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: "imported", threads: 1, skills: 0, imported: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    const retried = await syncGuestTutor({ force: true });
+    assert.equal(retried.status, "imported");
+    assert.equal(retried.threads, 1);
+    assert.equal(hasGuestTutorMarker(), false, "marker clears after manual retry succeeds");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after manual retry succeeds");
   } finally {
     clearGuestTutorMarker();
     globalThis.fetch = prevFetch;

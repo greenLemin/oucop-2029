@@ -18,6 +18,7 @@ import {
   countUnimportableGuestAIRecords,
   exportGuestBrowserData,
   exportGuestMergeSnapshot,
+  getGuestAI,
   getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
@@ -26,15 +27,18 @@ import {
   listGuestStudyEntries,
   putGuestAI,
   reconcileGuestPreset,
+  renameGuestAI,
   reviewItems,
+  saveGuestAIResponse,
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
   startGuestReview,
+  summarizeGuestAIAttempts,
   updateGuestAttempt,
   verifyGuestAttempt,
 } from "../lib/finals/guest-store";
-import type { GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Question } from "../lib/finals/types";
 import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
@@ -2240,7 +2244,163 @@ function pause() {
   }
 }
 
-// 12. Shared objective coverage: deduplication, newest-first override, blank answers, unsubmitted study checks, duplicate objectiveIds, and stale exclusion.
+// 12. Guest AI attempt summary guestAIId, lifecycle state derivation, and local rename.
+{
+  const now = Date.now();
+  const baseSummary = (overrides: Partial<GuestAttemptSummary>): GuestAttemptSummary => ({
+    id: "att-1",
+    version: null,
+    kind: "ai",
+    guestAIId: "ai-1",
+    title: "PK Practice",
+    mode: "study",
+    createdAt: now - 5_000,
+    updatedAt: now - 4_000,
+    deadline: null,
+    submittedAt: null,
+    score: null,
+    total: 5,
+    answered: 1,
+    ...overrides,
+  });
+
+  assert.deepEqual(
+    summarizeGuestAIAttempts([], "ai-1", now),
+    { hasAttempts: false },
+    "summarizeGuestAIAttempts reports no attempts when empty",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "expired", deadline: now - 1, submittedAt: null }),
+      baseSummary({ id: "expired-exact", deadline: now, submittedAt: null }),
+    ], "ai-1", now),
+    { hasAttempts: true },
+    "expired timed attempts (deadline <= now) are non-resumable",
+  );
+  assert.deepEqual(
+    summarizeGuestAIAttempts([
+      baseSummary({ id: "sub-old", submittedAt: now - 2_000, updatedAt: now - 2_000 }),
+      baseSummary({ id: "sub-new", submittedAt: now - 1_000, updatedAt: now - 1_000 }),
+      baseSummary({ id: "open-older", submittedAt: null, updatedAt: now - 3_000, deadline: now + 60_000 }),
+      baseSummary({ id: "open-newer", submittedAt: null, updatedAt: now - 500, deadline: null }),
+      baseSummary({ id: "other-exam", guestAIId: "ai-2", submittedAt: null, updatedAt: now }),
+    ], "ai-1", now),
+    { openAttemptId: "open-newer", latestSubmittedAttemptId: "sub-new", hasAttempts: true },
+    "summarizeGuestAIAttempts selects latest open unexpired attempt and latest submitted attempt for matching guestAIId",
+  );
+
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const aiId = "guest-ai-rename-1";
+    const otherAiId = "guest-ai-rename-2";
+    const artifact = "signed-token-payload.signature";
+    await putGuestAI({
+      id: aiId,
+      course: course.id,
+      title: "Original AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact,
+      build: {
+        title: "Original AI Exam",
+        status: "ready",
+        readyCount: 1,
+        calculationsReady: 0,
+        multipleChoiceReady: 1,
+        issue: null,
+        settings: { total: 1, multipleChoice: 1, calculations: 0, focus: { kind: "all" }, mode: "study" },
+      },
+    });
+    await putGuestAI({
+      id: otherAiId,
+      course: course.id,
+      title: "Other AI Exam",
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+      status: "ready",
+      artifact: "other-token.sig",
+    });
+
+    const started = await startGuestAIExam(course.id, "Original AI Exam", [first], "study", undefined, aiId);
+    assert.equal(started.guestAIId, aiId, "startGuestAIExam summary includes guestAIId");
+    const otherStarted = await startGuestAIExam(course.id, "Other AI Exam", [first], "study", undefined, otherAiId);
+    const drill = await startGuestDrill(course.id, "Quick drill", [first], "catalog");
+
+    await assert.rejects(() => renameGuestAI(aiId, "   "), /1 and 80 characters/, "blank title rejected");
+    await assert.rejects(() => renameGuestAI(aiId, "x".repeat(81)), /1 and 80 characters/, "overlong title rejected");
+    await assert.rejects(() => renameGuestAI("missing-id", "Valid Title"), /could not be found/, "missing record rejected");
+
+    const renamed = await renameGuestAI(aiId, "  Clearance & Half-Life Practice  ");
+    assert.equal(renamed.title, "Clearance & Half-Life Practice", "renameGuestAI trims and updates record title");
+    assert.equal((renamed.build as { title: string }).title, "Clearance & Half-Life Practice", "renameGuestAI updates build.title");
+    assert.equal(renamed.artifact, artifact, "renameGuestAI preserves signed artifact untouched");
+
+    const persistedAI = await getGuestAI(aiId);
+    assert.equal(persistedAI?.title, "Clearance & Half-Life Practice");
+    assert.equal((persistedAI?.build as { title: string }).title, "Clearance & Half-Life Practice");
+    const renamedSnapshot = await exportGuestMergeSnapshot();
+    assert.equal(
+      renamedSnapshot.aiBatches.find(({ id }) => id === aiId)?.title,
+      "Clearance & Half-Life Practice",
+      "guest merge snapshot carries the local renamed AI exam title",
+    );
+
+    const dashboard = await guestDashboard(course.id, course.data.objectives, { revisions: {}, load: async () => { throw new Error("unused"); } });
+    const linkedSummary = dashboard.attempts.find((a) => a.id === started.id);
+    const otherSummary = dashboard.attempts.find((a) => a.id === otherStarted.id);
+    const drillSummary = dashboard.attempts.find((a) => a.id === drill.id);
+    assert.equal(drillSummary?.guestAIId, undefined, "non-AI attempts omit guestAIId");
+    assert.equal(linkedSummary?.guestAIId, aiId, "guestDashboard includes guestAIId on AI attempt summaries");
+    assert.equal(linkedSummary?.title, "Clearance & Half-Life Practice", "renameGuestAI updates linked attempt title in IndexedDB");
+    assert.equal(linkedSummary?.updatedAt, started.updatedAt, "renameGuestAI preserves linked attempt updatedAt");
+    assert.equal(otherSummary?.title, "Other AI Exam", "renameGuestAI leaves unrelated attempts untouched");
+
+    // saveGuestAIResponse preserves a concurrent local rename.
+    const draftId = "guest-ai-draft-rename";
+    const draftRecord = {
+      id: draftId,
+      course: course.id,
+      title: "Draft Before Rename",
+      createdAt: now,
+      updatedAt: now,
+      status: "building",
+      continuation: "cont-1",
+      build: { title: "Draft Before Rename", status: "building" },
+    };
+    await putGuestAI(draftRecord);
+    await renameGuestAI(draftId, "Draft After Rename");
+    const savedStep = await saveGuestAIResponse(draftRecord, {
+      ...draftRecord,
+      continuation: "cont-2",
+      build: { title: "Draft Before Rename", status: "building" },
+      updatedAt: now + 100,
+    });
+    assert.equal(savedStep?.title, "Draft After Rename", "saveGuestAIResponse preserves concurrent local rename");
+    assert.equal((savedStep?.build as { title: string }).title, "Draft After Rename", "saveGuestAIResponse preserves renamed build.title");
+
+    // A rename made before the next server-signed step also survives a stale server build.title.
+    const renamedBeforeStep = await saveGuestAIResponse(
+      { ...savedStep!, updatedAt: savedStep!.updatedAt },
+      {
+        ...savedStep!,
+        continuation: "cont-3",
+        build: { title: "Draft Before Rename", status: "building" },
+        updatedAt: now + 200,
+      },
+    );
+    assert.equal(renamedBeforeStep?.title, "Draft After Rename", "renamed draft keeps its top-level title across advance");
+    assert.equal(
+      (renamedBeforeStep?.build as { title: string }).title,
+      "Draft After Rename",
+      "renamed draft keeps its build.title when the server response has the old signed title",
+    );
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 13. Shared objective coverage: deduplication, newest-first override, blank answers, unsubmitted study checks, duplicate objectiveIds, and stale exclusion.
 {
   const fake = createFakeIndexedDB();
   installFakeIndexedDB(fake);
