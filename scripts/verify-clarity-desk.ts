@@ -136,7 +136,11 @@ for (const filePath of codeFiles) {
   );
   if (rel.endsWith(".tsx")) {
     for (const tag of content.match(dialogOpenTagRx) ?? []) {
-      assert.match(tag, /\bclosedby="any"/, `<dialog> missing closedby="any" in ${rel}`);
+      assert.match(
+        tag,
+        /\bclosedby=(?:"any"|\{[^}]*"any"[^}]*\})/,
+        `<dialog> missing closedby="any" in ${rel}`,
+      );
     }
   }
 }
@@ -174,12 +178,13 @@ for (const [idx, block] of supportsBlocks.entries()) {
   }
 }
 
-// CoursePage preserves focus-page and ask-course-page independently
+// CoursePage & CourseShell preserve focus-page and ask-course-page independently
 const coursePage = readRepoFile("app/courses/[course]/page.tsx");
+const courseShell = readRepoFile("components/finals/CourseShell.tsx");
 assert.ok(
   coursePage.includes('className="course-page ask-course-page"') &&
-    coursePage.includes('(inExamFocus ? " focus-page" : "")'),
-  "CoursePage must apply focus-page and ask-course-page independently",
+    courseShell.includes('(inExamFocus ? " focus-page" : "")'),
+  "CoursePage/CourseShell must apply focus-page and ask-course-page independently",
 );
 
 // Student-facing copy & placeholder invariants
