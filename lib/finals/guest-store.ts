@@ -49,7 +49,7 @@ export type GuestTutorChat = { id: string; course: string; title: string; create
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
-export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
+export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; unsure?: boolean; updatedAt: number };
 export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean; guestAIId?: string };
 
 function openDb(): Promise<IDBDatabase> {
@@ -816,10 +816,31 @@ async function currentRecord(item: GuestRecord, banks: GuestBanks) {
   return persistBank(item, bank.revision, bank.questions);
 }
 
+async function readGuestUnsureIds(course: string): Promise<Set<string>> {
+  try {
+    const entries = await listGuestStudyEntries();
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      if (
+        entry.course === course &&
+        !entry.item.deleted &&
+        entry.item.id.startsWith("confidence:") &&
+        entry.item.confidence === 1
+      ) {
+        ids.add(entry.item.id.slice(11));
+      }
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
 export async function guestDashboard(course: string, objectives: Objective[], banks: GuestBanks) {
-  const [rows, flagOverrides] = await Promise.all([
+  const [rows, flagOverrides, unsureIds] = await Promise.all([
     transact("readonly", (store) => store.index("course").getAll(course)) as Promise<GuestRecord[]>,
     readReviewFlags(course),
+    readGuestUnsureIds(course),
   ]);
   const attempts: GuestAttemptSummary[] = [];
   const reconciled: GuestRecord[] = [];
@@ -841,7 +862,14 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
-    review: computeGuestReviewItemsWithCache(reconciled, resolvedFlags(submitted, flagOverrides), Date.now(), flagOverrides, graded),
+    review: computeGuestReviewItemsWithCache(
+      reconciled,
+      resolvedFlags(submitted, flagOverrides),
+      Date.now(),
+      flagOverrides,
+      graded,
+      unsureIds,
+    ),
     coverage: computeObjectiveCoverage(objectives, submitted, {
       correctFor: (attempt, index, question) => {
         const gradedAttempt = graded.get(attempt);
@@ -1176,6 +1204,7 @@ function computeGuestReviewItemsWithCache(
   now = Date.now(),
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
   graded?: GradedAttemptMap,
+  unsureIds?: ReadonlySet<string>,
 ): GuestReviewItem[] {
   const submittedRows = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
@@ -1209,9 +1238,10 @@ function computeGuestReviewItemsWithCache(
     const state = states.get(qid)!;
     const override = flagOverrides?.get(qid);
     const flagged = override ? override.flagged : globalFlags.has(qid);
+    const unsure = Boolean(unsureIds?.has(qid));
     const updatedAt = item.submittedAt ?? item.updatedAt;
     const dueAt = resolveReviewDueAt(state, flagged, updatedAt, override);
-    if (!state.missed && !flagged && (dueAt === undefined || dueAt > now)) continue;
+    if (!state.missed && !flagged && !unsure && (dueAt === undefined || dueAt > now)) continue;
     const gradedAttempt = graded?.get(item);
     items.push({
       question,
@@ -1220,6 +1250,7 @@ function computeGuestReviewItemsWithCache(
       attemptId: item.id,
       flagged,
       missed: state.missed,
+      unsure,
       updatedAt,
     });
   }
@@ -1231,8 +1262,16 @@ export function computeGuestReviewItems(
   globalFlags: Set<string>,
   now = Date.now(),
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
+  unsureIds?: ReadonlySet<string>,
 ): GuestReviewItem[] {
-  return computeGuestReviewItemsWithCache(rows, globalFlags, now, flagOverrides);
+  return computeGuestReviewItemsWithCache(
+    rows,
+    globalFlags,
+    now,
+    flagOverrides,
+    undefined,
+    unsureIds,
+  );
 }
 
 export function computeGuestCourseReadiness(
@@ -1265,8 +1304,9 @@ export function reviewItems(
   globalFlags: Set<string>,
   now = Date.now(),
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
+  unsureIds?: ReadonlySet<string>,
 ): GuestReviewItem[] {
-  return computeGuestReviewItems(rows, globalFlags, now, flagOverrides);
+  return computeGuestReviewItems(rows, globalFlags, now, flagOverrides, unsureIds);
 }
 export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
   if (!records.length) return [];

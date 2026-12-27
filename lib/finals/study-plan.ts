@@ -1,16 +1,25 @@
 export type Coverage = { id: string; title: string; topic: string; answered: number; correct: number };
-export type StudySignal = { id: string; missed: boolean; flagged: boolean; objectiveIds: string[]; dueAt?: number };
+export type StudySignal = { id: string; missed: boolean; flagged: boolean; unsure?: boolean; objectiveIds: string[]; dueAt?: number };
+export type ConfidenceEntry = number | { confidence: number; objectiveIds?: string[] };
+
+function confidenceLevel(entry?: ConfidenceEntry): number {
+  return typeof entry === 'number' ? entry : (entry?.confidence ?? 0);
+}
+
 export function studyPriorities(
   coverage: Coverage[],
   misses: StudySignal[] = [],
-  confidence: Record<string, number> = {},
+  confidence: Record<string, ConfidenceEntry> = {},
   now = Date.now(),
 ) {
   const counts = new Map<string, { missed: number; flagged: number; lowConfidence: number; due: number }>();
+  const seenIds = new Set<string>();
   for (const m of misses) {
+    seenIds.add(m.id);
     const isMissed = m.missed ? 1 : 0;
     const isFlagged = m.flagged ? 1 : 0;
-    const isLowConfidence = confidence[m.id] === 1 ? 1 : 0;
+    const conf = confidence[m.id];
+    const isLowConfidence = (conf !== undefined ? confidenceLevel(conf) === 1 : Boolean(m.unsure)) ? 1 : 0;
     const isDue = m.dueAt && m.dueAt <= now ? 1 : 0;
     if (!isMissed && !isFlagged && !isLowConfidence && !isDue) continue;
     const objectiveIds = m.objectiveIds.length > 1 ? new Set(m.objectiveIds) : m.objectiveIds;
@@ -23,6 +32,19 @@ export function studyPriorities(
         entry.due += isDue;
       } else {
         counts.set(objectiveId, { missed: isMissed, flagged: isFlagged, lowConfidence: isLowConfidence, due: isDue });
+      }
+    }
+  }
+  for (const [questionId, conf] of Object.entries(confidence)) {
+    if (seenIds.has(questionId) || confidenceLevel(conf) !== 1) continue;
+    if (typeof conf !== 'object' || !conf?.objectiveIds?.length) continue;
+    const objectiveIds = conf.objectiveIds.length > 1 ? new Set(conf.objectiveIds) : conf.objectiveIds;
+    for (const objectiveId of objectiveIds) {
+      const entry = counts.get(objectiveId);
+      if (entry) {
+        entry.lowConfidence += 1;
+      } else {
+        counts.set(objectiveId, { missed: 0, flagged: 0, lowConfidence: 1, due: 0 });
       }
     }
   }
