@@ -60,7 +60,7 @@ const scopedBatchMigration = await readFile(
   "utf8",
 );
 const dedupJsonMigration = await readFile(
-  path.join(root, "supabase/migrations/202612180023_finals_custom_exams_dedup_json.sql"),
+  path.join(root, "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql"),
   "utf8",
 );
 await pg.exec(`
@@ -1759,3 +1759,4 @@ try {
   await pg.close();
   await rm(tempDir, { recursive: true, force: true });
 }
+

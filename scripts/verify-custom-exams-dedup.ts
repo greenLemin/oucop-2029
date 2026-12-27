@@ -258,7 +258,7 @@ try {
 
   // Apply migration twice to confirm idempotency.
   const dedupMigration = readFileSync(
-    new URL("../supabase/migrations/202612180023_finals_custom_exams_dedup_json.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql", import.meta.url),
     "utf8",
   );
   await pg.exec(dedupMigration);
@@ -795,3 +795,4 @@ try {
   globalThis.fetch = originalFetch;
   await pg.close();
 }
+
