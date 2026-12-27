@@ -7,8 +7,8 @@ import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
-import { calculationDrill } from "@/lib/finals/calculation-templates";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
+import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
+import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -100,6 +100,10 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  useEffect(() => {
+    markLocalGuestDataPresent();
+  }, []);
+
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
@@ -264,7 +268,10 @@ export function GuestPractice({
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
-      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+      "calculation", async () => {
+        const { calculationDrill } = await import("@/lib/finals/calculation-templates");
+        return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
+      },
       { kind: "calculation-drill" });
   };
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));

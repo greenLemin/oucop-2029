@@ -6,11 +6,11 @@ import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
 import { CourseShell } from "@/components/finals/CourseShell";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
-import { GuestPractice } from "@/components/finals/GuestPractice";
+import { LazyGuestPractice } from "@/components/finals/LazyGuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
-import { Materials } from "@/components/finals/Materials";
-import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
+import { LazyMaterials } from "@/components/finals/LazyMaterials";
+import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hasCourseDrillPool, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
@@ -224,10 +224,11 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const hasPremade = versions.length > 0;
   let hasDrillBank = false;
   if (!hasPremade) {
-    const drillData = guestPractice
-      ? guestData
-      : await hydrateCourseData(course, catalog.data).catch(() => null);
-    hasDrillBank = Boolean(drillData && guestDrillPool(drillData, versions).length > 0);
+    hasDrillBank = guestData
+      ? guestDrillPool(guestData, versions).length > 0
+      : guestBankUnavailable
+        ? false
+        : await hasCourseDrillPool(course, catalog.data, versions).catch(() => false);
   }
   const practiceCapabilities = resolvePracticeCapabilities({
     course,
@@ -297,9 +298,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               </p>
             )}
             {current === "materials" ? (
-              <Materials course={course} documents={documents} />
+              <LazyMaterials course={course} documents={documents} />
             ) : (
-              <GuestPractice documents={documents}
+              <LazyGuestPractice documents={documents}
                 course={course}
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}

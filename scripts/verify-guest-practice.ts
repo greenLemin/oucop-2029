@@ -16,14 +16,8 @@ import {
   computeGuestCourseReadiness,
   computeGuestReviewItems,
   countUnimportableGuestAIRecords,
-  countUnimportableGuestAttempts,
-  exportGuestAIDrafts,
-  exportGuestAIImports,
-  exportGuestAttempts,
   exportGuestBrowserData,
-  exportGuestDrillAttempts,
   exportGuestMergeSnapshot,
-  exportGuestTutorChats,
   getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
@@ -1119,7 +1113,7 @@ function pause() {
       "in-progress draft flag does not affect submitted attempts");
 
     // Exports carry authentic historical updatedAt and resolved flag overrides.
-    const exportedDrills = await exportGuestDrillAttempts(course.id);
+    const exportedDrills = (await exportGuestMergeSnapshot()).drills;
     const exportedOlder = exportedDrills.find(({ id }) => id === olderAttempt.id)!;
     const exportedNewer = exportedDrills.find(({ id }) => id === newerAttempt.id)!;
     assert.equal(exportedOlder.updatedAt, oldTime, "exported older attempt preserves original updatedAt");
@@ -1128,13 +1122,13 @@ function pause() {
     assert.deepEqual(exportedNewer.flags, [q2.id], "exported newer attempt reflects its reflag override");
 
     await updateGuestAttempt(course.id, newerAttempt.id, { qid: q2.id, flagged: false }, course.data.objectives);
-    const unflagExport = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === newerAttempt.id)!;
+    const unflagExport = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === newerAttempt.id)!;
     assert.deepEqual(unflagExport.flags, [], "unflag override removes a legacy submission-time flag from exports");
     assert.deepEqual((await guestDashboard(course.id, course.data.objectives, emptyBanks)).review.some(({ question }) => question.id === q2.id), false,
       "unflag override removes a legacy submission-time flag from guestDashboard review");
 
     await updateGuestAttempt(course.id, olderAttempt.id, { qid: q1.id, flagged: true }, course.data.objectives);
-    const draftExport = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === draft.id)!;
+    const draftExport = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === draft.id)!;
     assert.deepEqual(draftExport.flags, [q1.id], "unsubmitted draft export keeps its own draft flag isolated from submitted overrides");
   } finally {
     restoreIndexedDB();
@@ -1168,17 +1162,6 @@ function pause() {
     assert.equal(deferred?.gradingDeferred, true, "post-submission flag updates preserve gradingDeferred");
     assert.deepEqual(deferred?.flags, [q.id], "post-submission flag updates overlay flags while grading is deferred");
 
-    const exportedExams = await exportGuestAttempts(course.id);
-    assert.deepEqual(exportedExams.find(({ id }) => id === exam.id)?.flags, [q.id],
-      "exportGuestAttempts overlays post-submission flag overrides");
-    const exportedDrills = await exportGuestDrillAttempts(course.id);
-    assert.deepEqual(exportedDrills.find(({ id }) => id === drill.id)?.flags, [q.id],
-      "exportGuestDrillAttempts overlays post-submission flag overrides");
-    assert.deepEqual(exportedDrills.find(({ id }) => id === draft.id)?.flags, [],
-      "exportGuestDrillAttempts keeps unsubmitted draft flags isolated");
-    const aiBatches = await exportGuestAIImports();
-    assert.deepEqual(aiBatches.find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [q.id],
-      "exportGuestAIImports overlays post-submission flag overrides");
     const backup = await exportGuestBrowserData();
     const backupFlag = backup.reviewFlags.find(({ course: flagCourse, questionId }) => flagCourse === course.id && questionId === q.id);
     assert.equal(backupFlag?.flagged, true, "exportGuestBrowserData includes review flag overrides in the backup");
@@ -1197,9 +1180,10 @@ function pause() {
       "exportGuestMergeSnapshot overlays resolved flags on AI exports");
 
     await updateGuestAttempt(course.id, exam.id, { qid: q.id, flagged: false }, course.data.objectives, true);
-    assert.deepEqual((await exportGuestAttempts(course.id)).find(({ id }) => id === exam.id)?.flags, [],
+    const unflaggedSnapshot = await exportGuestMergeSnapshot();
+    assert.deepEqual(unflaggedSnapshot.attempts.find(({ id }) => id === exam.id)?.flags, [],
       "unflag override removes the question from exported exams");
-    assert.deepEqual((await exportGuestAIImports()).find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [],
+    assert.deepEqual(unflaggedSnapshot.aiBatches.find(({ id }) => id === aiId)?.attempts.find(({ id }) => id === aiAttempt.id)?.flags, [],
       "unflag override removes the question from exported AI attempts");
     const unflaggedBackup = await exportGuestBrowserData();
     assert.equal(unflaggedBackup.reviewFlags.find(({ course: flagCourse, questionId }) => flagCourse === course.id && questionId === q.id)?.flagged, false,
@@ -1414,7 +1398,7 @@ function pause() {
 
     const premadeId = (await startGuestAttempt(course.id, "V1", [q], "exam")).id;
     await updateGuestAttempt(course.id, premadeId, { submit: true }, course.data.objectives);
-    const exportedAttempt = (await exportGuestAttempts(course.id)).find(({ id }) => id === premadeId)!;
+    const exportedAttempt = (await exportGuestMergeSnapshot()).attempts.find(({ id }) => id === premadeId)!;
     assert.deepEqual(await acknowledgeUnchangedGuestAttempts([{ ...exportedAttempt, updatedAt: exportedAttempt.updatedAt + 1 }]), [],
       "stale merge acknowledgement must not delete the projection");
     assert.ok(readinessStore().data.has(premadeId));
@@ -1422,7 +1406,7 @@ function pause() {
     assert.equal(readinessStore().data.has(premadeId), false, "merge acknowledge removes exam projection");
 
     const drillId = await submitDrill("Exported drill");
-    const exportedDrill = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === drillId)!;
+    const exportedDrill = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === drillId)!;
     assert.deepEqual(await acknowledgeUnchangedGuestDrills([{ ...exportedDrill, title: "Stale title" }]), [],
       "stale drill merge acknowledgement must not delete the projection");
     assert.ok(readinessStore().data.has(drillId));
@@ -1438,7 +1422,7 @@ function pause() {
     const aiAttempt = await startGuestAIExam(course.id, "AI exam", [q], "exam", 30, aiId);
     await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
     assert.ok(readinessStore().data.has(aiAttempt.id));
-    const batches = await exportGuestAIImports();
+    const batches = (await exportGuestMergeSnapshot()).aiBatches;
     assert.deepEqual(await acknowledgeGuestAIImports(batches[0]!.attempts), [aiAttempt.id]);
     assert.equal(readinessStore().data.has(aiAttempt.id), false, "AI import acknowledge removes projection");
     assert.equal(await acknowledgeGuestAIArtifact(aiId, artifact), true);
@@ -1477,7 +1461,7 @@ function pause() {
     await updateGuestAttempt(course.id, sharedDraft, { qid: qShared.id, flagged: true }, course.data.objectives);
     await updateGuestAttempt(course.id, sharedA, { qid: qShared.id, flagged: true }, course.data.objectives);
     assert.deepEqual(flagKeys(), [`${course.id}\u0000${qShared.id}`], "flag override exists while submitted attempts contain the question");
-    const sharedExports = await exportGuestDrillAttempts(course.id);
+    const sharedExports = (await exportGuestMergeSnapshot()).drills;
     const exportedSharedA = sharedExports.find(({ id }) => id === sharedA)!;
     const exportedSharedB = sharedExports.find(({ id }) => id === sharedB)!;
     assert.deepEqual(exportedSharedA.flags, [qShared.id], "shared attempt export includes the resolved override");
@@ -1493,7 +1477,7 @@ function pause() {
     await updateGuestAttempt(course.id, exam.id, { qid: qExam.id, answer: qExam.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, exam.id, { submit: true }, course.data.objectives);
     await updateGuestAttempt(course.id, exam.id, { qid: qExam.id, flagged: true }, course.data.objectives);
-    const exportedExam = (await exportGuestAttempts(course.id)).find(({ id }) => id === exam.id)!;
+    const exportedExam = (await exportGuestMergeSnapshot()).attempts.find(({ id }) => id === exam.id)!;
     assert.deepEqual(exportedExam.flags, [qExam.id], "exported exam includes the resolved flag override");
     assert.deepEqual(await acknowledgeUnchangedGuestAttempts([{ ...exportedExam, flags: [] }]), [],
       "stale exam acknowledgement must not delete the attempt or override");
@@ -1503,7 +1487,7 @@ function pause() {
 
     const drill = await submitDrill("Orphan drill", qDrill);
     await updateGuestAttempt(course.id, drill, { qid: qDrill.id, flagged: true }, course.data.objectives);
-    const exportedDrill = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === drill)!;
+    const exportedDrill = (await exportGuestMergeSnapshot()).drills.find(({ id }) => id === drill)!;
     assert.deepEqual(exportedDrill.flags, [qDrill.id], "exported drill includes the resolved flag override");
     assert.deepEqual(await acknowledgeUnchangedGuestDrills([{ ...exportedDrill, flags: [] }]), [],
       "stale drill acknowledgement must not delete the attempt or override");
@@ -1520,7 +1504,7 @@ function pause() {
     await updateGuestAttempt(course.id, aiAttempt.id, { qid: qAI.id, answer: qAI.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
     await updateGuestAttempt(course.id, aiAttempt.id, { qid: qAI.id, flagged: true }, course.data.objectives);
-    const exportedAI = (await exportGuestAIImports()).find(({ id }) => id === aiId)!.attempts.find(({ id }) => id === aiAttempt.id)!;
+    const exportedAI = (await exportGuestMergeSnapshot()).aiBatches.find(({ id }) => id === aiId)!.attempts.find(({ id }) => id === aiAttempt.id)!;
     assert.deepEqual(exportedAI.flags, [qAI.id], "exported AI attempt includes the resolved flag override");
     assert.deepEqual(await acknowledgeGuestAIImports([{ ...exportedAI, flags: [] }]), [],
       "stale AI acknowledgement must not delete the attempt or override");
@@ -1918,7 +1902,7 @@ function pause() {
   }
 }
 
-// 9. Single-snapshot guest merge export parity and open-count reduction (7 -> 2 opens).
+// 9. Single-snapshot guest merge export contents and 2-open IndexedDB cap.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
@@ -1936,7 +1920,7 @@ function pause() {
       id: aiId, course: course.id, title: "AI snapshot exam", createdAt: now - 3000,
       updatedAt: now - 2000, status: "ready", artifact: "artifact.token",
     });
-    await startGuestAIExam(course.id, "AI snapshot exam", [q], "exam", 30, aiId);
+    const aiAttempt = await startGuestAIExam(course.id, "AI snapshot exam", [q], "exam", 30, aiId);
     await putGuestAI({
       id: "draft-active", course: course.id, title: "Active draft", createdAt: now - 2000,
       updatedAt: now - 1000, status: "building", continuation: encodePayload({ expiresAt: now + 60_000 }),
@@ -1980,37 +1964,27 @@ function pause() {
       openReq.onerror = () => reject(openReq.error);
     });
 
-    // Legacy 6 serial exports + 2 unimportable counts
-    fake.resetOpenCounts();
-    const legacyAttempts = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyDrills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyAI = await exportGuestAIImports();
-    const legacyDrafts = (await exportGuestAIDrafts(now)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
-    const legacyStudy = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
-    const legacyExportOpens = fake.getOpenCounts().total;
-    const legacyUnimportableAttempts = await countUnimportableGuestAttempts();
-    const legacyUnimportableAI = await countUnimportableGuestAIRecords(now);
-    const legacyMountTotalOpens = fake.getOpenCounts().total;
-    assert.equal(legacyExportOpens, 7, "legacy 6 serial exports open IndexedDB 7 times");
-    assert.equal(legacyMountTotalOpens, 10, "legacy GuestMerge mount opens IndexedDB 10 times including unimportable counts");
-
-    // New single-snapshot export
+    // Single-snapshot export opens each IndexedDB database at most once.
     fake.resetOpenCounts();
     const snapshot = await exportGuestMergeSnapshot(now);
     const snapshotOpens = fake.getOpenCounts();
     assert.equal(snapshotOpens.total, 2, "exportGuestMergeSnapshot opens IndexedDB only 2 times");
     assert.deepEqual(snapshotOpens.byDb, { "p2-finals-guest-v1": 1, "finals-study-v1": 1 },
       "exportGuestMergeSnapshot opens each database once");
-    assert.deepEqual(snapshot.attempts, legacyAttempts, "snapshot attempts match exportGuestAttempts");
-    assert.deepEqual(snapshot.drills, legacyDrills, "snapshot drills match exportGuestDrillAttempts");
-    assert.deepEqual(snapshot.aiBatches, legacyAI, "snapshot AI batches match exportGuestAIImports");
-    assert.deepEqual(snapshot.aiDrafts, legacyDrafts, "snapshot AI drafts match exportGuestAIDrafts");
-    assert.deepEqual(snapshot.tutorChats, legacyChats, "snapshot tutor chats match exportGuestTutorChats");
-    assert.deepEqual(snapshot.studyEntries, legacyStudy, "snapshot study entries match listGuestStudyEntries");
-    assert.equal(snapshot.unimportableAttempts, legacyUnimportableAttempts, "snapshot unimportableAttempts matches");
-    assert.equal(snapshot.unimportableAIRecords, legacyUnimportableAI, "snapshot unimportableAIRecords matches");
-    console.log(`Benchmark [GuestMerge mount]: IndexedDB opens ${legacyExportOpens} -> ${snapshotOpens.total} (${legacyMountTotalOpens} -> ${snapshotOpens.total} including unimportable counts).`);
+    assert.deepEqual(snapshot.attempts.map(({ id }) => id), [premade.id], "snapshot exports premade exam attempts");
+    assert.deepEqual(snapshot.drills.map(({ id }) => id), [drill.id], "snapshot exports drill attempts");
+    assert.equal(snapshot.aiBatches.length, 1, "snapshot exports ready AI batch");
+    assert.equal(snapshot.aiBatches[0]!.id, aiId, "snapshot AI batch matches seeded AI exam");
+    assert.deepEqual(snapshot.aiBatches[0]!.attempts.map(({ id }) => id), [aiAttempt.id], "snapshot AI batch links AI attempt");
+    assert.deepEqual(snapshot.aiDrafts.map(({ id }) => id), ["draft-active"], "snapshot exports non-expired AI drafts");
+    assert.deepEqual(snapshot.tutorChats.map(({ id }) => id), ["chat-1"], "snapshot exports tutor chats");
+    assert.deepEqual(snapshot.studyEntries.map(({ item }) => item.id), ["study-snap-1"], "snapshot exports guest study entries");
+    assert.equal(snapshot.unimportableAttempts, 1, "snapshot counts unimportable legacy attempts");
+    assert.equal(snapshot.unimportableAIRecords, 1, "snapshot counts expired unimportable AI records");
+    assert.deepEqual(snapshot.studyEntries, (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt),
+      "snapshot study entries match listGuestStudyEntries");
+    assert.equal(snapshot.unimportableAIRecords, await countUnimportableGuestAIRecords(now),
+      "snapshot unimportableAIRecords matches countUnimportableGuestAIRecords");
   } finally {
     restoreIndexedDB();
   }
