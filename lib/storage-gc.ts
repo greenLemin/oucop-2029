@@ -823,7 +823,7 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
 
   const sessionBatchLimit = Math.min(
     limits.chatUploadLimit,
-    Math.max(0, budget.remaining - 5),
+    Math.max(0, budget.remaining - 4),
   );
   let abandonedCount = 0;
   if (sessionBatchLimit > 0 && budget.tryConsume(1)) {

@@ -3354,10 +3354,10 @@ async function main() {
         budget,
       );
       assert.equal(result.errors, 0);
-      assert.equal(result.sessionsAborted, 6, "sessionBatchLimit caps at budget - 5 (6 of 11)");
+      assert.equal(result.sessionsAborted, 6, "sessionBatchLimit caps at budget - 4 (6 of 10)");
       assert.equal(result.sessionsDeleted, 6, "final DB batch succeeds without budget starvation");
       assert.equal(result.attachmentsDeleted, 6);
-      assert.equal(budget.spent, STEP_SUBREQUEST_CAPS.chatUploads, "exactly 11 subrequests spent (1 select + 1 claim + 6 aborts + 1 shard select + 1 R2 delete + 1 DB batch)");
+      assert.equal(budget.spent, STEP_SUBREQUEST_CAPS.chatUploads, "exactly 10 subrequests spent (1 select + 1 claim+shard batch + 6 aborts + 1 R2 delete + 1 DB batch)");
       assert.equal(db.requests + bucket.requests, STEP_SUBREQUEST_CAPS.chatUploads);
       assert.equal(db.chatVectorShards.length, 4, "remaining 4 attachments untouched for next run");
     }
