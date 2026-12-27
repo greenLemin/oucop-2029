@@ -749,6 +749,7 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     }
   }
   sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN summary_json text");
+  sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN dedup_json text");
 
   let batchCalls = 0;
   let singleQueryCalls = 0;

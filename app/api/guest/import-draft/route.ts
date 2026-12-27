@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
-import { serializeSummary, type BuildState } from "@/lib/finals/custom-store";
+import { serializeDedup, serializeSummary, type BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
@@ -42,12 +42,13 @@ export async function POST(request: Request) {
     const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
     const serialized = JSON.stringify(state);
     const summaryJson = serializeSummary(state);
+    const dedupJson = serializeDedup(state);
     const database = db();
     type StoredDraft = { user_id: string; course: string; title: string; status: string };
     const [, storedResult] = await database.batch<StoredDraft>([
-      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
-        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .bind(id, user.userId, catalog.id, examTitle, status, serialized, summaryJson, Date.now()),
+      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,dedup_json,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+        .bind(id, user.userId, catalog.id, examTitle, status, serialized, summaryJson, dedupJson, Date.now()),
       database.prepare("SELECT user_id,course,title,status FROM finals_custom_exams WHERE id=?")
         .bind(id),
     ]);
