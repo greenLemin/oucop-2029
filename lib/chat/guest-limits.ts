@@ -1,10 +1,8 @@
-import type { BatchLock } from "@/db";
+import type { BatchGate, BatchLock, Statement } from "@/db";
 import { config } from "@/lib/finals/db";
 
 export type ChatQuotaTier = "guest" | "tutor-account" | "private-chat";
 
-export const GUEST_OWNER_LIKE = "tutor:%:guest:%";
-export const TUTOR_ACCOUNT_OWNER_LIKE = "tutor:%:account:%";
 export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const GUEST_UPLOAD_RESERVATION_TTL_MS = 60 * 60 * 1000;
 
@@ -183,41 +181,52 @@ export function tutorAccountMaxReasoningChars() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_REASONING_CHARS, 64_000);
 }
 
-function escapeLike(value: string) {
-  return value.replace(/[\\%_]/g, "\\$&");
-}
-
-// Match all course-scoped tutor principals belonging to one signed-in account.
-export function tutorAccountOwnerLike(ownerOrUserId: string) {
-  const marker = ":account:";
-  const idx = ownerOrUserId.indexOf(marker);
-  const userId = idx >= 0 ? ownerOrUserId.slice(idx + marker.length) : ownerOrUserId;
-  return "tutor:%:account:" + escapeLike(userId);
+// Derive the indexed quota_account value matching the generated column:
+// - tutor-account: user ID across all courses (suffix after ":account:")
+// - guest: full course-scoped guest principal
+export function quotaAccountForTier(
+  tier: "guest" | "tutor-account",
+  ownerOrUserId: string,
+): string {
+  if (tier === "tutor-account") {
+    const marker = ":account:";
+    const idx = ownerOrUserId.indexOf(marker);
+    return idx >= 0 ? ownerOrUserId.slice(idx + marker.length) : ownerOrUserId;
+  }
+  return ownerOrUserId;
 }
 
 export type OwnerMatcher = {
   sql: string;
-  value: string;
+  values: [string, string];
 };
 
 export function ownerMatcherForTier(
   tier: "guest" | "tutor-account",
   owner: string,
-  column: string,
+  alias = "",
 ): OwnerMatcher {
-  if (tier === "tutor-account") {
-    return {
-      sql: `${column} LIKE ? ESCAPE '\\'`,
-      value: tutorAccountOwnerLike(owner),
-    };
-  }
-  return { sql: `${column} = ?`, value: owner };
+  const prefix = alias ? `${alias}.` : "";
+  return {
+    sql: `${prefix}quota_tier = ? AND ${prefix}quota_account = ?`,
+    values: [tier, quotaAccountForTier(tier, owner)],
+  };
+}
+
+export function tierMatcher(
+  tier: "guest" | "tutor-account",
+  alias = "",
+): { sql: string; values: [string] } {
+  const prefix = alias ? `${alias}.` : "";
+  return {
+    sql: `${prefix}quota_tier = ?`,
+    values: [tier],
+  };
 }
 
 export type TierQuotaPolicy = {
   tier: "guest" | "tutor-account";
   r2Prefix: "guest-chat" | "tutor-chat";
-  globalOwnerLike: string;
   maxThreads: number;
   maxGlobalThreads: number;
   maxSkills: number;
@@ -250,7 +259,6 @@ export function quotaPolicyForTier(tier: ChatQuotaTier): TierQuotaPolicy | null 
     return {
       tier: "guest",
       r2Prefix: "guest-chat",
-      globalOwnerLike: GUEST_OWNER_LIKE,
       maxThreads: GUEST_MAX_THREADS,
       maxGlobalThreads: guestMaxGlobalThreads(),
       maxSkills: GUEST_MAX_SKILLS,
@@ -281,7 +289,6 @@ export function quotaPolicyForTier(tier: ChatQuotaTier): TierQuotaPolicy | null 
   return {
     tier: "tutor-account",
     r2Prefix: "tutor-chat",
-    globalOwnerLike: TUTOR_ACCOUNT_OWNER_LIKE,
     maxThreads: tutorAccountMaxThreads(),
     maxGlobalThreads: tutorAccountMaxGlobalThreads(),
     maxSkills: tutorAccountMaxSkills(),
@@ -325,6 +332,10 @@ export function quotaLockScopeForTier(
 // check+write batches only within their own domain.
 export function guestQuotaLock(scopeKey: QuotaLockScope): BatchLock {
   return { lockKey: scopeKey };
+}
+
+export function quotaBatchGate(statement: Statement): BatchGate {
+  return { gate: statement };
 }
 
 // Stale upload reservations (abandoned direct uploads or multipart sessions
@@ -380,23 +391,24 @@ export function beginRunQuotaSql(
   incomingChars: number,
 ): QuotaSql {
   const policy = quotaPolicyForTier(tier)!;
-  const ownerMatch = ownerMatcherForTier(tier, owner, "t.owner_id");
+  const ownerMatch = ownerMatcherForTier(tier, owner, "t");
+  const globalMatch = tierMatcher(tier, "t");
   const args: unknown[] = [];
   const clauses: string[] = [];
   clauses.push(
     `(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerMatch.sql})+?<=?`,
   );
-  args.push(ownerMatch.value, incomingMessages, policy.maxMessages);
+  args.push(...ownerMatch.values, incomingMessages, policy.maxMessages);
   clauses.push(
-    `(${transcriptCharsSql(ownerMatch.sql, [ownerMatch.value], undefined, args)})+?<=?`,
+    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.values, undefined, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxTranscriptChars);
   clauses.push(
-    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id LIKE ?)+?<=?",
+    `(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globalMatch.sql})+?<=?`,
   );
-  args.push(policy.globalOwnerLike, incomingMessages, policy.maxGlobalMessages);
+  args.push(...globalMatch.values, incomingMessages, policy.maxGlobalMessages);
   clauses.push(
-    `(${transcriptCharsSql("t.owner_id LIKE ?", [policy.globalOwnerLike], undefined, args)})+?<=?`,
+    `(${transcriptCharsSql(globalMatch.sql, globalMatch.values, undefined, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxGlobalTranscriptChars);
   return { sql: clauses.join(" AND "), args };
@@ -409,15 +421,16 @@ export function saveRunQuotaSql(
   excludeMessageId: string,
 ): QuotaSql {
   const policy = quotaPolicyForTier(tier)!;
-  const ownerMatch = ownerMatcherForTier(tier, owner, "t.owner_id");
+  const ownerMatch = ownerMatcherForTier(tier, owner, "t");
+  const globalMatch = tierMatcher(tier, "t");
   const args: unknown[] = [];
   const clauses: string[] = [];
   clauses.push(
-    `(${transcriptCharsSql(ownerMatch.sql, [ownerMatch.value], excludeMessageId, args)})+?<=?`,
+    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.values, excludeMessageId, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxTranscriptChars);
   clauses.push(
-    `(${transcriptCharsSql("t.owner_id LIKE ?", [policy.globalOwnerLike], excludeMessageId, args)})+?<=?`,
+    `(${transcriptCharsSql(globalMatch.sql, globalMatch.values, excludeMessageId, args)})+?<=?`,
   );
   args.push(incomingChars, policy.maxGlobalTranscriptChars);
   return { sql: clauses.join(" AND "), args };
