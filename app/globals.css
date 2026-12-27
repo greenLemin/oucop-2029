@@ -1226,9 +1226,23 @@
     gap: .35rem;
   }
 
-  .field.narrow {
-    max-width: 17rem;
-    margin-block: .75rem;
+  .drill-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .85rem;
+    margin-top: 1rem;
+  }
+
+  .drill-form .button {
+    width: 100%;
+  }
+
+  @media (min-width: 45rem) {
+    .drill-form {
+      grid-template-columns: minmax(0, 26rem) minmax(13.5rem, max-content);
+      align-items: end;
+      gap: 1rem;
+    }
   }
 
   .field :where(input, select, textarea) {

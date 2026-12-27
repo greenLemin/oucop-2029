@@ -2,27 +2,119 @@
   --material-accent: var(--accent);
 }
 
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .65rem;
+  margin-block: 1rem 1.25rem;
+}
+
 .materials :global(.search-bar-wrap) {
+  width: 100%;
+  max-width: none;
+  margin-top: 0;
   border-radius: var(--radius-sm);
   border-color: var(--control-line);
   box-shadow: var(--shadow-card);
 }
 
 .materials :global(.search-bar-wrap input) {
+  height: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
   border-radius: inherit;
 }
 
 .groups {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  column-gap: .9rem;
-  row-gap: .35rem;
-  margin-block: 1rem;
-  font-size: .9rem;
+  width: 100%;
+  min-width: 0;
+  height: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  font-size: .875rem;
   font-weight: 500;
 }
-.groups select { width: min(100%, 24rem); min-width: 0; font-size: 1rem; font-weight: 400; }
+
+.groups:focus-within {
+  border-color: var(--accent-line);
+}
+
+.groups:has(select:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.groupLabel {
+  flex: none;
+  padding-left: .75rem;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.groups select {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2.25rem 0 .35rem;
+  border: 0;
+  border-radius: inherit;
+  background-color: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  appearance: none;
+  background-image: url("/finals/chevron-down.svg");
+  background-repeat: no-repeat;
+  background-position: right .8rem center;
+  background-size: 1rem;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.groups select:focus-visible {
+  outline: none;
+}
+
+@supports not selector(:has(*)) {
+  .groups select:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+@media (forced-colors: active) {
+  .groups select {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+@media (min-width: 45rem) {
+  .toolbar {
+    flex-direction: row;
+    align-items: center;
+    gap: .75rem;
+  }
+
+  .materials :global(.search-bar-wrap) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .groups {
+    flex: 0 0 18rem;
+    width: 18rem;
+  }
+}
 .materials :global(.material-group > summary) {
   min-height: 52px;
   gap: 10px;

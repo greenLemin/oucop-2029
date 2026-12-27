@@ -40,7 +40,7 @@ export function QuickDrillsPanel({
           </div>
           <p>Practice up to 10 questions with immediate feedback.</p>
           <form
-            className="form-stack"
+            className="drill-form"
             onSubmit={(event) => {
               event.preventDefault();
               onStartQuickDrill();
@@ -78,13 +78,13 @@ export function QuickDrillsPanel({
           </div>
           <p>Three written problems with fresh values and immediate feedback.</p>
           <form
-            className="form-stack"
+            className="drill-form"
             onSubmit={(event) => {
               event.preventDefault();
               onStartCalculationDrill();
             }}
           >
-            <label className="field narrow">
+            <label className="field">
               Calculation topic
               <select
                 value={calculationFocus}
