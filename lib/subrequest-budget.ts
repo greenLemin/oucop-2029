@@ -7,6 +7,11 @@ export const REPLAY_MIN_MS = 250;
 export const CANCELLATION_RESERVE = 12;
 export const CANCELLATION_MAX_LATENCY_MS = 15_000;
 export const TURN_TIMEOUT_MS = 120_000;
+export const POST_STREAM_SAVE_SUBREQUESTS = 1;
+export const INDEX_HISTORY_SUBREQUESTS = 4;
+export const POST_STREAM_RESERVE =
+  POST_STREAM_SAVE_SUBREQUESTS + INDEX_HISTORY_SUBREQUESTS;
+export const MAIN_TURN_RESERVE = POST_STREAM_RESERVE + 1;
 
 /**
  * Schedules a combined pending-save/cancellation poll using every subrequest

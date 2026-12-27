@@ -913,6 +913,10 @@
     white-space: nowrap;
   }
 
+  .focus-mode-pill {
+    flex: none;
+  }
+
   .focus-status-slot {
     display: flex;
     align-items: center;
@@ -2935,11 +2939,15 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--target-min);
+    padding-block: 0;
     padding-inline: .5rem;
+    border: 0;
+    background: transparent;
     color: var(--accent-ink);
     font-size: .875rem;
     font-weight: 600;
     text-decoration: none;
+    cursor: pointer;
   }
 
   .saved-exam-secondary-link:hover,
@@ -4559,6 +4567,13 @@
     .focus-masthead-left {
       width: 100%;
       flex: 1 1 100%;
+      flex-wrap: wrap;
+      row-gap: .25rem;
+    }
+
+    .focus-meta-slot {
+      flex: 1 1 auto;
+      max-width: 100%;
     }
 
     .focus-context {
@@ -4620,6 +4635,12 @@
 
     .focus-answered-pill {
       display: none;
+    }
+
+    .focus-mode-pill {
+      min-height: 1.5rem;
+      padding: .1rem .5rem;
+      font-size: .72rem;
     }
 
     .focus-formula-link span {
@@ -4728,6 +4749,58 @@
   .import-error-actions .import-remove-link:hover:not(:disabled) {
     color: var(--ink);
     background: color-mix(in srgb, var(--caution) 10%, transparent);
+  }
+  .course-tutor-chrome .import-status {
+    margin: .35rem 0 .75rem;
+    font-size: .875rem;
+  }
+  .course-tutor-chrome .import-status > p {
+    margin: 0;
+    padding-block: .2rem;
+  }
+  .course-tutor-chrome .import-error-banner {
+    gap: .65rem 1rem;
+    padding: .75rem 1rem;
+  }
+  .course-tutor-chrome .import-error-copy {
+    gap: .15rem;
+  }
+  .course-tutor-chrome .import-error-title {
+    font-size: .9375rem;
+    line-height: 1.35;
+  }
+  .course-tutor-chrome .import-error-body {
+    font-size: .8125rem;
+    line-height: 1.45;
+  }
+  .course-tutor-chrome .import-error-actions {
+    gap: .5rem .65rem;
+  }
+  .course-tutor-chrome .import-error-actions .button {
+    min-height: 2.75rem;
+    padding-inline: .95rem;
+    font-size: .875rem;
+  }
+  .course-tutor-chrome .import-error-actions .import-remove-link {
+    min-height: 2.75rem;
+    padding-inline: .35rem;
+    font-size: .8125rem;
+  }
+  @media (max-width: 42rem) {
+    .course-tutor-chrome .import-status {
+      margin: .25rem 0 .5rem;
+    }
+    .course-tutor-chrome .import-error-banner {
+      padding: .65rem .75rem;
+      gap: .5rem;
+    }
+    .course-tutor-chrome .import-error-copy {
+      flex-basis: 100%;
+    }
+    .course-tutor-chrome .import-error-actions {
+      width: 100%;
+      gap: .45rem .6rem;
+    }
   }
   .theme-trigger, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: 2.75rem; }
   .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(.75rem, 1.6vw, 1.15rem); }

@@ -2,7 +2,14 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
 import {courseApi} from "@/lib/finals/links";
-import {isPermanentHttpStatus, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
+import {
+  GUEST_MERGE_COMPLETE_EVENT,
+  isPermanentHttpStatus,
+  markLocalGuestDataPresent,
+  PermanentMergeError,
+  shouldRefreshForGuestMerge,
+  TransientMergeError,
+} from "@/lib/finals/guest-merge";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
 const guest="guest";
@@ -101,7 +108,10 @@ async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<nu
   });
 }
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
-const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
+  if(owner===guest)markLocalGuestDataPresent();
+  return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
+};
 const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
 function canonicalStudyItem(item:StudyItem):string{
   const rest:Record<string,unknown>={...item};
@@ -117,6 +127,7 @@ export type StudyImportResult={
   conflicts:number;
   errors:string[];
   transientErrors:string[];
+  courses:string[];
 };
 
 type CourseSyncResult={
@@ -366,6 +377,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
   const courses=[...new Set(rows.filter(e=>e.owner===guest).map(e=>e.course))];
   let imported=0,rejected=0,conflicts=0;
   const errors:string[]=[],transientErrors:string[]=[];
+  const importedCourses=new Set<string>();
   await Promise.all(courses.map(async(course)=>{
     try{
       const result=await serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
@@ -374,6 +386,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
         return;
       }
       imported+=result.imported;
+      if(result.imported>0)importedCourses.add(course);
       rejected+=result.rejected;
       conflicts+=result.conflicts;
       errors.push(...result.errors);
@@ -390,6 +403,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
     conflicts,
     errors:[...new Set(errors)],
     transientErrors:[...new Set(transientErrors)],
+    courses:[...importedCourses],
   };
 }
 export function useStudy(course:string){
@@ -407,9 +421,17 @@ export function useStudy(course:string){
     })).then(result=>{if(revision===dirty.current)setStatus(result.status)}).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
   },[course]);
   useEffect(()=>{
-    refresh(); window.addEventListener("online",refresh);
-    return ()=>window.removeEventListener("online",refresh);
-  },[refresh]);
+    const onGuestMerge=(event:Event)=>{
+      if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
+    };
+    refresh();
+    window.addEventListener("online",refresh);
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+    return ()=>{
+      window.removeEventListener("online",refresh);
+      window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+    };
+  },[course,refresh]);
   const retry=useCallback(()=>{
     if(!course)return;
     setStatus("Loading…");

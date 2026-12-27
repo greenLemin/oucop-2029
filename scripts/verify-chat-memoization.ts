@@ -118,6 +118,36 @@ assert.match(
   "ChatMarkdown must pass the selected rehype plugin arrays",
 );
 assert.match(
+  markdown,
+  /export const MemoizedMarkdownBlock = memo\(function MemoizedMarkdownBlock/,
+  "ChatMarkdown must render streaming blocks through a React.memo child component",
+);
+assert.match(
+  markdown,
+  /splitStreamingMarkdownBlocks\(text\)/,
+  "ChatMarkdown must partition streaming text into completed prefix blocks and tail",
+);
+assert.match(
+  markdown,
+  /key="tail"[\s\S]*?rehypePlugins=\{REHYPE_PLUGINS_PLAIN\}/,
+  "ChatMarkdown must defer rehypeHighlight on the active streaming tail block",
+);
+assert.match(
+  messageList,
+  /<ChatMarkdown[\s\S]*?streaming=\{isStreamingThis\}/,
+  "ChatMessageList must forward streaming={isStreamingThis} to ChatMarkdown",
+);
+assert.match(
+  messageList,
+  /const visibleMessageIds = useMemo\([\s\S]*?new Set\(/,
+  "ChatMessageList must index visible message IDs in a Set",
+);
+assert.doesNotMatch(
+  messageList,
+  /props\.checkpoints\s*\.filter\(\(c\) => !props\.messages\.some\(/,
+  "hiddenCheckpoints must not run an O(C * M) nested .filter()/.some() scan",
+);
+assert.match(
   lazyMarkdown,
   /export const ChatMarkdown = memo\(function ChatMarkdown/,
   "Lazy ChatMarkdown wrapper must be wrapped in React.memo",
@@ -215,6 +245,7 @@ const importFromRoot = (relPath: string) =>
 
 let ChatMessageList: MemoExport;
 let ChatMarkdown: MemoExport;
+let MemoizedMarkdownBlock: MemoExport;
 try {
   const [messageListModule, markdownModule] = await Promise.all([
     importFromRoot("components/chat/ChatMessageList.tsx"),
@@ -223,6 +254,9 @@ try {
   ChatMessageList = (messageListModule as { ChatMessageList: MemoExport })
     .ChatMessageList;
   ChatMarkdown = (markdownModule as { ChatMarkdown: MemoExport }).ChatMarkdown;
+  MemoizedMarkdownBlock = (
+    markdownModule as { MemoizedMarkdownBlock: MemoExport }
+  ).MemoizedMarkdownBlock;
 } finally {
   styleStubHook.deregister();
 }
@@ -231,6 +265,7 @@ const REACT_MEMO = Symbol.for("react.memo");
 for (const [name, component] of [
   ["ChatMessageList", ChatMessageList],
   ["ChatMarkdown", ChatMarkdown],
+  ["MemoizedMarkdownBlock", MemoizedMarkdownBlock],
 ] as const) {
   assert.equal(
     component.$$typeof,
@@ -248,5 +283,52 @@ for (const [name, component] of [
     `${name} must wrap its named component implementation`,
   );
 }
+
+// 6. Runtime regression check: completed prefix blocks remain immutable across streaming deltas
+//    so MemoizedMarkdownBlock skips re-parsing completed prefixes on subsequent frames.
+const { splitStreamingMarkdownBlocks } = (await importFromRoot(
+  "components/chat/markdown-blocks.ts",
+)) as typeof import("../components/chat/markdown-blocks");
+const prefixSnapshots: string[][] = [];
+const streamingParagraphs = [
+  "## Section 1\n\nFirst paragraph with $CL = k_e V_d$ and [S1].",
+  "```ts\nconst halfLife = (ke: number) => Math.LN2 / ke;\n```",
+  "$$\nC(t) = C_0 e^{-k_e t}\n$$",
+  "| Drug | Half-life |\n| --- | --- |\n| Vancomycin | 6 h |",
+  "Final streaming tail paragraph that keeps growing token by token.",
+];
+const fullDoc = streamingParagraphs.join("\n\n");
+const parsedCompletedKeys = new Map<number, string>();
+let completedParseCount = 0;
+
+for (let end = 10; end <= fullDoc.length; end += 15) {
+  const slice = fullDoc.slice(0, end);
+  const { completed } = splitStreamingMarkdownBlocks(slice);
+  prefixSnapshots.push(completed);
+  for (let i = 0; i < completed.length; i += 1) {
+    if (parsedCompletedKeys.get(i) !== completed[i]) {
+      // A completed prefix block must never mutate once committed.
+      assert.equal(
+        parsedCompletedKeys.has(i),
+        false,
+        `Completed prefix block ${i} mutated during streaming`,
+      );
+      parsedCompletedKeys.set(i, completed[i]);
+      completedParseCount += 1;
+    }
+  }
+}
+
+const finalCompleted = prefixSnapshots.at(-1) ?? [];
+assert.equal(
+  finalCompleted.length,
+  5,
+  "All 5 prefix blocks before the final tail must stabilize during streaming",
+);
+assert.equal(
+  completedParseCount,
+  finalCompleted.length,
+  "Each completed prefix block must be parsed exactly once across all streaming deltas",
+);
 
 console.log("All chat memoization invariants passed.");

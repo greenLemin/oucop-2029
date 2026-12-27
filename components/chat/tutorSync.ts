@@ -12,6 +12,8 @@ const marker = "p2-tutor-sync";
 const sessionCheckedKey = "p2-tutor-sync-checked";
 let checkedInMemory = false;
 let pending: Promise<TutorSyncResult> | undefined;
+const syncHosts = new Set<symbol>();
+const syncListeners = new Set<TutorSyncListener>();
 
 export type TutorSyncStatus = "imported" | "empty" | "missing_session" | "skipped";
 export type TutorSyncResult = {
@@ -21,6 +23,36 @@ export type TutorSyncResult = {
   imported: number;
   expiredSession: boolean;
 };
+export type TutorSyncListener = (result: TutorSyncResult) => void;
+
+export function registerGuestTutorSyncHost(): () => void {
+  const token = Symbol("guest-tutor-sync-host");
+  syncHosts.add(token);
+  return () => {
+    syncHosts.delete(token);
+  };
+}
+
+export function hasGuestTutorSyncHost(): boolean {
+  return syncHosts.size > 0;
+}
+
+export function subscribeGuestTutorSync(listener: TutorSyncListener): () => void {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+function notifyGuestTutorImported(result: TutorSyncResult): void {
+  for (const listener of [...syncListeners]) {
+    try {
+      listener(result);
+    } catch {
+      /* isolate subscriber errors */
+    }
+  }
+}
 
 export function hasGuestTutorMarker(): boolean {
   try { return Boolean(localStorage.getItem(marker)); } catch { return false; }
@@ -98,7 +130,9 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
       if (status === "imported" || status === "empty") {
         try { localStorage.removeItem(marker); } catch { /* optional storage */ }
         markSessionChecked();
-        return { status, threads, skills, imported, expiredSession: false };
+        const result: TutorSyncResult = { status, threads, skills, imported, expiredSession: false };
+        if (status === "imported") notifyGuestTutorImported(result);
+        return result;
       }
       throw new TransientMergeError("Guest Tutor sync returned an unexpected response. Use Retry import to try again.");
     })

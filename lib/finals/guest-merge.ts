@@ -1,6 +1,47 @@
 export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
+export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
+export const GUEST_DB_NAME = "p2-finals-guest-v1";
+export const STUDY_DB_NAME = "finals-study-v1";
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
+export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
+
+export type GuestMergeCategory = "attempts" | "study" | "ai";
+
+export type GuestMergeEventDetail = {
+  courses?: string[];
+  categories: GuestMergeCategory[];
+};
+
+export function dispatchGuestMergeComplete(
+  detail: GuestMergeEventDetail,
+  target: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): boolean {
+  if (!target) return false;
+  const categories = [...new Set(detail.categories)];
+  const normalized: GuestMergeEventDetail = {
+    ...(detail.courses !== undefined
+      ? { courses: [...new Set(detail.courses.filter((course) => typeof course === "string" && course.length > 0))] }
+      : {}),
+    categories,
+  };
+  return target.dispatchEvent(new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, { detail: normalized }));
+}
+
+export function shouldRefreshForGuestMerge(
+  event: Event,
+  course: string,
+  relevantCategories: readonly GuestMergeCategory[],
+): boolean {
+  if (!course) return false;
+  const detail = (event as CustomEvent<Partial<GuestMergeEventDetail> | undefined>).detail;
+  if (!detail || typeof detail !== "object") return true;
+  if (Array.isArray(detail.courses) && !detail.courses.includes(course)) return false;
+  if (Array.isArray(detail.categories) && !detail.categories.some((category) => relevantCategories.includes(category))) {
+    return false;
+  }
+  return true;
+}
 
 const PERMANENT_HTTP_STATUSES = new Set([400, 403, 404, 409, 413, 422]);
 const RETRY_COOLDOWNS_MS = [1_000, 4_000, 16_000];
@@ -297,6 +338,85 @@ export function clearBlockedFingerprint(storage: StorageLike | null = defaultSto
   } catch {
     // ignore storage errors
   }
+}
+
+export type LocalGuestDataMarker = "present" | "empty" | "unknown";
+
+export function readLocalGuestDataMarker(storage: StorageLike | null = defaultStorage()): LocalGuestDataMarker {
+  if (!storage) return "unknown";
+  try {
+    const raw = storage.getItem(GUEST_DATA_MARKER_KEY);
+    if (raw === "1") return "present";
+    if (raw === "0") return "empty";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+export function markLocalGuestDataPresent(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    storage.setItem(GUEST_DATA_MARKER_KEY, "1");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function markLocalGuestDataEmpty(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    storage.setItem(GUEST_DATA_MARKER_KEY, "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export type GuestDataProbeOptions = {
+  hasTutorMarker?: boolean;
+  storage?: StorageLike | null;
+  indexedDB?: Pick<IDBFactory, "databases"> | null;
+  now?: number;
+};
+
+/**
+ * Lightweight probe to decide whether `lib/finals/guest-store` needs to be
+ * dynamically imported on signed-in routes.
+ *
+ * - Returns `true` immediately when the guest tutor sync marker, a blocked
+ *   merge fingerprint, or the localStorage presence marker is set.
+ * - Short-circuits to `false` once a merge verified local storage was empty
+ *   (the marker is set back to present by guest-scoped writers).
+ * - Uses `indexedDB.databases()` when available to check for `p2-finals-guest-v1`
+ *   or `finals-study-v1` without opening or creating any database, conservatively
+ *   treating an unknown marker with either database present as candidate guest data.
+ * - Falls back to the localStorage presence marker on browsers that do not
+ *   implement `indexedDB.databases()` (older Safari/Firefox), defaulting to
+ *   `true` when unknown so pre-existing guest data is never silently skipped.
+ */
+export async function mightHaveLocalGuestData(options: GuestDataProbeOptions = {}): Promise<boolean> {
+  if (options.hasTutorMarker) return true;
+  const storage = options.storage !== undefined ? options.storage : defaultStorage();
+  if (readBlockedFingerprint(storage, options.now) !== null) return true;
+  const marker = readLocalGuestDataMarker(storage);
+  if (marker === "present") return true;
+  if (marker === "empty") return false;
+
+  const idb = options.indexedDB !== undefined
+    ? options.indexedDB
+    : (typeof indexedDB !== "undefined" ? indexedDB : null);
+  if (!idb) return false;
+
+  if (typeof idb.databases === "function") {
+    try {
+      const databases = await idb.databases();
+      return databases.some((db) => db.name === GUEST_DB_NAME || db.name === STUDY_DB_NAME);
+    } catch {
+      return true;
+    }
+  }
+
+  return true;
 }
 
 function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {

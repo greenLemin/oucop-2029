@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
 import type { CourseData, Question } from "../lib/finals/types";
@@ -111,10 +112,12 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { reviewQueue, startAttempt, objectiveCoverage, resultBrief, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts, finalizeExpired } from "./lib/finals/attempts";
+      export { syncReviewHistory } from "./lib/finals/review-state";
+      export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
-      export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
-      export { GET as finalsGET } from "./app/api/finals/[course]/route";
+      export { runWithSubrequestBudget, subrequestCount, trackSubrequest, SUBREQUEST_TARGET } from "./lib/subrequest-budget";
+      export { GET as finalsGET, POST as finalsPOST } from "./app/api/finals/[course]/route";
     `,
     resolveDir: root,
     loader: "ts",
@@ -175,20 +178,35 @@ type BundleApi = {
   }>;
   startAttempt: (
     scope: { user: string; course: string; data: CourseData },
-    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged"; minutes?: number },
+    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged" | "due"; minutes?: number },
   ) => Promise<{ id: string; title: string; questions: { id: string }[] }>;
   objectiveCoverage: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     objectives: { id: string; correct: number; total: number }[];
     coverage: { id: string; answered: number; correct: number; drillAvailable: boolean }[];
     hasSubmissions: boolean;
   }>;
-  resultBrief: (scope: { user: string; course: string; data: CourseData }, attemptId?: string) => Promise<
-    { id: string; correct: number; total: number }[]
-  >;
+  quizProgress: (scope: { user: string; course: string; data: CourseData }) => Promise<{ id: string; missed: boolean }[]>;
+  questionBank: (data: CourseData) => Question[];
+  questionBankIndex: (data: CourseData) => ReadonlyMap<string, Question>;
+  resolveQuestions: (data: CourseData, ids: string[]) => Question[];
   readySets: (scope: { user: string; course: string }, ids: string[]) => Promise<Map<string, Question[]>>;
+  listAttempts: (scope: { user: string; course: string; data: CourseData }, offset?: number) => Promise<{
+    attempts: { id: string; score: number | null; submittedAt: number | null }[];
+    more: boolean;
+  }>;
+  finalizeExpired: (scope: { user: string; course: string; data: CourseData }) => Promise<void>;
+  syncReviewHistory: (
+    scope: { user: string; course: string },
+    loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
+    preloaded?: { pending: unknown[]; legacy: unknown[] },
+    reserve?: number,
+  ) => Promise<{ more: boolean; deferred: boolean; deferredReason?: "budget" | "conflict"; progress: boolean }>;
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
+  trackSubrequest: (count?: number) => void;
+  SUBREQUEST_TARGET: number;
   finalsGET: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
+  finalsPOST: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
 };
 
 const api = (await import(bundlePath)) as BundleApi;
@@ -301,7 +319,7 @@ try {
   const day = 86_400_000;
 
   // =========================================================================
-  // 1. Steady-state reviewQueue, startAttempt (review & due), view=coverage, resultBrief
+  // 1. Steady-state reviewQueue, startAttempt (review & due), view=coverage
   // =========================================================================
   const steadyUser = "user-steady";
   const steadyAttemptId = crypto.randomUUID();
@@ -359,6 +377,44 @@ try {
   assert.equal(srIdem.subrequests, 1, `Expected idempotent startAttempt to complete in 1 RPC, got ${srIdem.subrequests}`);
   assert.equal(srIdem.result.id, startReviewId);
 
+  // 1c-due. Steady-state startAttempt (review drill filtered to due)
+  const startDueFilterId = crypto.randomUUID();
+  const srDue = await measure(() =>
+    api.startAttempt(steadyScope, { id: startDueFilterId, mode: "study", focus: "review", reviewFilter: "due" }),
+  );
+  assert.ok(srDue.subrequests <= 4, `Expected startAttempt(review, due) steady-state <= 4 RPCs, got ${srDue.subrequests}`);
+  assert.equal(srDue.result.title, "Review drill");
+  const dueFilterIds = new Set(srDue.result.questions.map((q) => q.id));
+  assert.equal(srDue.result.questions.length, 4, "due reviewFilter selects all due questions up to 15");
+  assert.ok(dueFilterIds.has(v1[3].id), "due reviewFilter includes due-only spaced-repetition questions");
+  assert.ok(!dueFilterIds.has(v1[1].id), "due reviewFilter excludes missed questions that are not yet due");
+
+  // 1c-http. HTTP POST /api/finals/[course] accepts reviewFilter: "due"
+  authState.userId = steadyUser;
+  const httpDueFilterId = crypto.randomUUID();
+  const httpDueRes = await api.finalsPOST(
+    new Request(`http://localhost/api/finals/${course}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+      },
+      body: JSON.stringify({
+        action: "start",
+        id: httpDueFilterId,
+        mode: "study",
+        focus: "review",
+        reviewFilter: "due",
+      }),
+    }),
+    { params: Promise.resolve({ course }) },
+  );
+  assert.equal(httpDueRes.status, 200, "POST /api/finals/[course] accepts reviewFilter='due'");
+  const httpDueBody = (await httpDueRes.json()) as { id: string; title: string; questions: { id: string }[] };
+  assert.equal(httpDueBody.id, httpDueFilterId);
+  assert.equal(httpDueBody.title, "Review drill");
+  assert.equal(httpDueBody.questions.length, 4, "HTTP due reviewFilter returns the 4 due questions");
+
   // 1d. Steady-state startAttempt (due drill)
   const startDueId = crypto.randomUUID();
   const sd = await measure(() =>
@@ -367,7 +423,7 @@ try {
   assert.ok(sd.subrequests <= 4, `Expected startAttempt(due) steady-state <= 4 RPCs, got ${sd.subrequests}`);
   assert.equal(sd.result.questions.length, 4, "due drill selects due questions in due_at order");
 
-  // 1e. Coverage-only callers: objectiveCoverage, GET ?view=coverage, and resultBrief
+  // 1e. Coverage-only callers: objectiveCoverage and GET ?view=coverage
   const cov = await measure(() => api.objectiveCoverage(steadyScope));
   assert.ok(cov.subrequests <= 2, `Expected objectiveCoverage <= 2 RPCs, got ${cov.subrequests}`);
   assert.deepEqual(cov.result.objectives, rq.result.objectives, "objectiveCoverage.objectives must match reviewQueue.objectives");
@@ -391,15 +447,6 @@ try {
   });
   assert.ok(httpCov.subrequests <= 2, `Expected GET ?view=coverage <= 2 RPCs, got ${httpCov.subrequests}`);
   assert.deepEqual(httpCov.result.coverage, rq.result.coverage);
-
-  const brief = await measure(() => api.resultBrief(steadyScope));
-  assert.ok(brief.subrequests <= 2, `Expected resultBrief <= 2 RPCs, got ${brief.subrequests}`);
-  assert.deepEqual(brief.result, rq.result.objectives, "resultBrief must match reviewQueue.objectives");
-  assert.equal(
-    brief.allQueries.some((q) => q.includes("finals_review_state") || q.includes("review_synced")),
-    false,
-    "resultBrief must not query finals_review_state or review_synced",
-  );
 
   // =========================================================================
   // 2. Edge case: Unsynced attempts (review_synced IN (0, 2)) without per-attempt required()
@@ -658,6 +705,476 @@ try {
   assert.ok(tutorContextSrc.includes('view: "coverage"'), "tutorContext.ts must request view=coverage");
   assert.ok(!tutorContextSrc.includes('view: "review"'), "tutorContext.ts must not request view=review");
 
+  // =========================================================================
+  // 9. listAttempts with 23 affected custom-exam attempts + 1 expired attempt (<= 10 subrequests)
+  // =========================================================================
+  const listUser = "user-list-custom";
+  const correctedQ = { ...v1[0], id: "custom-list-q0" };
+  const correctedChoice = wrongChoice(correctedQ);
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, prior, revision, proofs, created_at)
+     VALUES ($1,$2,$3,$4,'original','{}',$5,'[]',$6)`,
+    [
+      crypto.randomUUID(),
+      course,
+      listUser,
+      correctedQ.id,
+      JSON.stringify({ answer: correctedChoice, rationale: "Corrected key", sources: correctedQ.sources }),
+      now,
+    ],
+  );
+  const affectedAttemptIds: string[] = [];
+  for (let i = 0; i < 23; i++) {
+    const cid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    affectedAttemptIds.push(aid);
+    await pg.query(
+      `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+       VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+      [cid, listUser, course, `Custom List ${i}`, JSON.stringify({ questions: [correctedQ], settings: { mode: "study" } }), now - i],
+    );
+    await seedAttempt({
+      id: aid,
+      user: listUser,
+      customExamId: cid,
+      title: `Custom List ${i}`,
+      questions: [correctedQ],
+      answers: { [correctedQ.id]: correctedChoice },
+      submittedAt: now - 10_000 - i * 1000,
+      reviewSynced: 1,
+    });
+  }
+  const expiredCustomId = crypto.randomUUID();
+  const expiredListAttemptId = crypto.randomUUID();
+  await pg.query(
+    `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+     VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+    [expiredCustomId, listUser, course, "Expired Custom", JSON.stringify({ questions: [correctedQ], settings: { mode: "exam", minutes: 5 } }), now],
+  );
+  await seedAttempt({
+    id: expiredListAttemptId,
+    user: listUser,
+    customExamId: expiredCustomId,
+    title: "Expired Custom",
+    questions: [correctedQ],
+    answers: { [correctedQ.id]: correctedChoice },
+    submittedAt: null,
+    deadline: now - 10_000,
+    reviewSynced: 0,
+  });
+
+  authState.userId = listUser;
+  const listRun = await measure(async () => {
+    const res = await api.finalsGET(
+      new Request(`http://localhost/api/finals/${course}?view=attempts`),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as { attempts: { id: string; score: number | null; submittedAt: number | null }[]; more: boolean };
+  });
+  assert.ok(
+    listRun.subrequests <= 10,
+    `Expected listAttempts (23 affected custom exams + 1 expired) <= 10 subrequests, got ${listRun.subrequests}`,
+  );
+  assert.ok(listRun.subrequests < api.SUBREQUEST_TARGET, `listAttempts must stay below SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET})`);
+  assert.equal(listRun.result.attempts.length, 24);
+  for (const attempt of listRun.result.attempts) {
+    assert.equal(attempt.score, 1, `Attempt ${attempt.id} should be reconciled/finalized to score 1`);
+    assert.ok(attempt.submittedAt !== null, `Attempt ${attempt.id} should be submitted`);
+  }
+
+  // =========================================================================
+  // 10. finalizeExpired with 10 expired custom-exam attempts (<= 4 subrequests)
+  // =========================================================================
+  const expBatchUser = "user-expired-batch";
+  const expBatchIds: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const cid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    expBatchIds.push(aid);
+    const q = { ...v1[i % v1.length], id: `exp-custom-q-${i}` };
+    await pg.query(
+      `INSERT INTO study.finals_custom_exams (id, user_id, course, title, status, state, updated_at, revision)
+       VALUES ($1,$2,$3,$4,'ready',$5,$6,1)`,
+      [cid, expBatchUser, course, `Expired Custom ${i}`, JSON.stringify({ questions: [q], settings: { mode: "exam", minutes: 5 } }), now - i],
+    );
+    await seedAttempt({
+      id: aid,
+      user: expBatchUser,
+      customExamId: cid,
+      title: `Expired Custom ${i}`,
+      questions: [q],
+      answers: { [q.id]: wrongChoice(q) },
+      submittedAt: null,
+      deadline: now - 10_000 - i * 1000,
+      reviewSynced: 0,
+    });
+  }
+  const expBatchRun = await measure(() =>
+    api.finalizeExpired({ user: expBatchUser, course, data: fullCourseData }),
+  );
+  assert.ok(
+    expBatchRun.subrequests <= 4,
+    `Expected finalizeExpired (10 expired custom exams) <= 4 subrequests, got ${expBatchRun.subrequests}`,
+  );
+  const expRowsAfter = await pg.query<{ id: string; submitted_at: string | null; review_synced: number }>(
+    "SELECT id, submitted_at, review_synced FROM study.finals_attempts WHERE user_id=$1",
+    [expBatchUser],
+  );
+  assert.equal(expRowsAfter.rows.length, 10);
+  for (const row of expRowsAfter.rows) {
+    assert.ok(row.submitted_at !== null, `Expired attempt ${row.id} should be finalized`);
+    assert.equal(Number(row.review_synced), 1, `Expired attempt ${row.id} should have review_synced=1`);
+  }
+
+  // =========================================================================
+  // 11. syncReviewHistory reads existing review state in 1 subrequest across >100 questions
+  // =========================================================================
+  const wideSyncUser = "user-wide-sync";
+  const wideQuestionCount = 128; // 16 attempts x 8 unique questions each (> 50-question old chunk size)
+  const wideQuestionMap = new Map<string, Question>();
+  for (let a = 0; a < 16; a++) {
+    const qs: Question[] = [];
+    const ans: Record<string, string> = {};
+    for (let j = 0; j < 8; j++) {
+      const idx = a * 8 + j;
+      const q = { ...v1[idx % v1.length], id: `wide-q-${idx}` };
+      wideQuestionMap.set(q.id, q);
+      qs.push(q);
+      ans[q.id] = wrongChoice(q);
+    }
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: wideSyncUser,
+      title: `Wide Sync ${a}`,
+      questions: qs,
+      answers: ans,
+      submittedAt: now - 20 * day + a * 1000,
+      reviewSynced: 2,
+      snapshot: true,
+    });
+  }
+  assert.equal(wideQuestionMap.size, wideQuestionCount);
+  const wideSyncRun = await measure(() =>
+    api.syncReviewHistory(
+      { user: wideSyncUser, course },
+      async (row) => (JSON.parse(row.state) as { snapshot: Question[] }).snapshot,
+    ),
+  );
+  assert.equal(wideSyncRun.result.more, false, "All 16 attempts fit in one page");
+  assert.equal(wideSyncRun.result.deferred, false, "Wide sync completes without budget deferral");
+  assert.equal(wideSyncRun.result.progress, true, "Wide sync writes review state for imported attempts");
+  const reviewLookupQueries = wideSyncRun.allQueries.filter((q) =>
+    q.includes("SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state"),
+  );
+  assert.equal(
+    reviewLookupQueries.length,
+    1,
+    `syncReviewHistory must read existing review state in 1 query for 128 questions, ran ${reviewLookupQueries.length}`,
+  );
+  assert.ok(
+    reviewLookupQueries[0].includes("jsonb_array_elements_text"),
+    "syncReviewHistory review-state lookup must use jsonb_array_elements_text",
+  );
+
+  // =========================================================================
+  // 12. Subrequest budget guard stops rebuild/scan cleanly without a no-progress polling loop
+  // =========================================================================
+  const budgetUser = "user-budget-guard";
+  const rebuildQ = { ...v1[0], id: "budget-rebuild-q0" };
+  const newerSyncedId = crypto.randomUUID();
+  const olderPendingId = crypto.randomUUID();
+  // Seed 65 synced filler attempts so scanMatchingAttempts requires 2 pages (LIMIT 50)
+  for (let i = 0; i < 65; i++) {
+    const fq = { ...v1[1], id: `budget-filler-${i}` };
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: budgetUser,
+      title: `Filler ${i}`,
+      questions: [fq],
+      answers: { [fq.id]: fq.answer! },
+      submittedAt: now - 15 * day + i * 1000,
+      reviewSynced: 1,
+      snapshot: true,
+    });
+  }
+  // Newer synced attempt for rebuildQ (so review state has last_submission_at > olderPending)
+  await seedAttempt({
+    id: newerSyncedId,
+    user: budgetUser,
+    title: "Newer synced",
+    questions: [rebuildQ],
+    answers: { [rebuildQ.id]: rebuildQ.answer! },
+    submittedAt: now - 2 * day,
+    reviewSynced: 1,
+    snapshot: true,
+  });
+  await seedReviewState({
+    user: budgetUser,
+    questionId: rebuildQ.id,
+    attemptId: newerSyncedId,
+    missed: 0,
+    flagged: 0,
+    dueAt: null,
+    lastSubmissionAt: now - 2 * day,
+  });
+  // Older unsynced attempt for rebuildQ triggers rebuildAffectedReviewState -> scanMatchingAttempts
+  await seedAttempt({
+    id: olderPendingId,
+    user: budgetUser,
+    title: "Older pending",
+    questions: [rebuildQ],
+    answers: { [rebuildQ.id]: wrongChoice(rebuildQ) },
+    submittedAt: now - 20 * day,
+    reviewSynced: 2,
+    snapshot: true,
+  });
+
+  // Pre-spend budget so remainingSubrequests(reserve) hits 0 during scanMatchingAttempts
+  authState.userId = budgetUser;
+  const budgetExhaustedReview = await measure(async () => {
+    api.trackSubrequest(api.SUBREQUEST_TARGET - 9); // leaves 9 before SUBREQUEST_TARGET (48)
+    const res = await api.finalsGET(
+      new Request(`http://localhost/api/finals/${course}?view=review`),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as { importingHistory: boolean; hasSubmissions: boolean };
+  });
+  assert.equal(
+    budgetExhaustedReview.result.importingHistory,
+    false,
+    "Exhausted budget with zero progress must not return importingHistory=true",
+  );
+  assert.ok(
+    budgetExhaustedReview.subrequests <= api.SUBREQUEST_TARGET,
+    `GET ?view=review with exhausted budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetExhaustedReview.subrequests}`,
+  );
+
+  // Verify POST action=start (focus=review) refuses to create an incomplete drill when sync defers.
+  const budgetStartId = crypto.randomUUID();
+  const budgetStartRun = await measure(async () => {
+    api.trackSubrequest(api.SUBREQUEST_TARGET - 10);
+    const res = await api.finalsPOST(
+      new Request(`http://localhost/api/finals/${course}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost",
+          "Sec-Fetch-Site": "same-origin",
+        },
+        body: JSON.stringify({ action: "start", id: budgetStartId, mode: "study", focus: "review" }),
+      }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(res.status, 503, "Deferred review history must return a resumable 503");
+    const body = (await res.json()) as { error?: string };
+    assert.match(body.error ?? "", /review queue|history/i, "Resumable deferral error explains the review queue is still importing");
+    return res.status;
+  });
+  assert.ok(
+    budgetStartRun.subrequests <= api.SUBREQUEST_TARGET,
+    `POST action=start with tight budget must stay <= SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetStartRun.subrequests}`,
+  );
+  const skippedAttempt = await pg.query<{ id: string }>(
+    "SELECT id FROM study.finals_attempts WHERE id=$1",
+    [budgetStartId],
+  );
+  assert.equal(skippedAttempt.rows.length, 0, "Deferred review history must not create an incomplete review drill");
+
+  // Now run reviewQueue with full fresh budget — rebuild finishes cleanly and importingHistory becomes false
+  const budgetRecoveredReview = await measure(() =>
+    api.reviewQueue({ user: budgetUser, course, data: fullCourseData }),
+  );
+  assert.equal(budgetRecoveredReview.result.importingHistory, false, "Next load finishes remaining rebuild cleanly");
+  assert.ok(
+    budgetRecoveredReview.subrequests < api.SUBREQUEST_TARGET,
+    `Full rebuild reviewQueue must stay < SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET}), got ${budgetRecoveredReview.subrequests}`,
+  );
+  const rebuiltRow = await pg.query<{ streak: string; missed: string }>(
+    "SELECT streak, missed FROM study.finals_review_state WHERE user_id=$1 AND question_id=$2",
+    [budgetUser, rebuildQ.id],
+  );
+  assert.equal(Number(rebuiltRow.rows[0]?.missed), 0);
+  assert.equal(Number(rebuiltRow.rows[0]?.streak), 1, "Rebuilt review state reflects older miss -> newer correct");
+
+  // =========================================================================
+  // 13. Scale regression & CPU benchmark: 200 submitted attempts + 200 review entries
+  // =========================================================================
+  const scaleUser = "user-scale-200";
+  const examVersions = Object.keys(fullCourseData.exams);
+  const scaleReviewEntries: {
+    attemptId: string;
+    question: Question;
+    missed: boolean;
+    flagged: boolean;
+    dueAt: number;
+    subAt: number;
+  }[] = [];
+  const scaleAttempts: { id: string; questionIds: string[] }[] = [];
+  const seenScaleQuestions = new Set<string>();
+
+  for (let i = 0; i < 200; i++) {
+    const ver = examVersions[i % examVersions.length];
+    const qs = fullCourseData.exams[ver];
+    const mcqQs = qs.filter((q) => Boolean(q.answer) && !q.fields?.length);
+    const aid = crypto.randomUUID();
+    const subAt = now - (200 - i) * 1000;
+    const targetIdx = mcqQs.length - 1 - (Math.floor(i / examVersions.length) % mcqQs.length);
+    const targetQ = mcqQs[targetIdx];
+    const shouldMiss = i % 3 !== 0;
+    const shouldFlag = i % 3 === 0;
+    const answers: Record<string, string> = {};
+    for (const q of qs) {
+      if (!q.answer) continue;
+      answers[q.id] = q.id === targetQ.id && shouldMiss ? wrongChoice(q) : q.answer;
+    }
+    await seedAttempt({
+      id: aid,
+      user: scaleUser,
+      version: ver,
+      title: `Practice Exam ${ver}`,
+      questions: qs,
+      answers,
+      flags: shouldFlag ? [targetQ.id] : [],
+      submittedAt: subAt,
+      reviewSynced: 1,
+    });
+    scaleAttempts.push({ id: aid, questionIds: qs.map((q) => q.id) });
+
+    if (!seenScaleQuestions.has(targetQ.id)) {
+      seenScaleQuestions.add(targetQ.id);
+      const dueAt = now - day + i;
+      await seedReviewState({
+        user: scaleUser,
+        questionId: targetQ.id,
+        attemptId: aid,
+        missed: shouldMiss ? 1 : 0,
+        flagged: shouldFlag ? 1 : 0,
+        dueAt,
+        dueFromFlag: shouldFlag ? 1 : 0,
+        lastSubmissionAt: subAt,
+      });
+      scaleReviewEntries.push({
+        attemptId: aid,
+        question: targetQ,
+        missed: shouldMiss,
+        flagged: shouldFlag,
+        dueAt,
+        subAt,
+      });
+    }
+  }
+  assert.equal(scaleReviewEntries.length, 200, "Seeded 200 distinct review entries across 200 attempts");
+
+  function instrumentCourseData(base: CourseData) {
+    let examValueReads = 0;
+    const examsProxy = new Proxy(base.exams, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && Object.hasOwn(target, prop)) examValueReads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return {
+      data: { ...base, exams: examsProxy } as CourseData,
+      reads: () => examValueReads,
+    };
+  }
+
+  // 9a. Regression test: questionBank(data) builds at most once per CourseData across 200 attempts
+  const qpTracked = instrumentCourseData(fullCourseData);
+  const qpStart = performance.now();
+  const qpScale = await measure(() => api.quizProgress({ user: scaleUser, course, data: qpTracked.data }));
+  const qpElapsedMs = performance.now() - qpStart;
+  assert.equal(
+    qpTracked.reads(),
+    examVersions.length,
+    `quizProgress across 200 attempts must read each exam version once (${examVersions.length}), got ${qpTracked.reads()}`,
+  );
+  assert.ok(qpScale.result.length > 0, "quizProgress returns graded question progress across 200 attempts");
+
+  const rqTracked = instrumentCourseData(fullCourseData);
+  const rqStart = performance.now();
+  const rqScale = await measure(() => api.reviewQueue({ user: scaleUser, course, data: rqTracked.data }));
+  const rqElapsedMs = performance.now() - rqStart;
+  assert.ok(rqScale.subrequests <= 3, `Expected 200-attempt reviewQueue <= 3 RPCs, got ${rqScale.subrequests}`);
+  assert.ok(
+    rqTracked.reads() <= examVersions.length * 2,
+    `reviewQueue across 200 attempts must not rebuild bank Map per attempt (expected <= ${examVersions.length * 2} reads, got ${rqTracked.reads()})`,
+  );
+  assert.equal(rqScale.result.items.length, 200, "reviewQueue resolves all 200 review entries via questionsById");
+  assert.equal(rqScale.result.dueCount, 200);
+  const scaleItemById = new Map(rqScale.result.items.map((item) => [item.id, item]));
+  for (const expected of scaleReviewEntries) {
+    const actual = scaleItemById.get(expected.question.id);
+    assert.ok(actual, `reviewQueue must include ${expected.question.id}`);
+    assert.equal(actual.attemptId, expected.attemptId);
+    assert.equal(actual.missed, expected.missed, `missed outcome matches for ${expected.question.id}`);
+    assert.equal(actual.flagged, expected.flagged, `flagged outcome matches for ${expected.question.id}`);
+    assert.equal(actual.dueAt, expected.dueAt);
+  }
+
+  const covTracked = instrumentCourseData(fullCourseData);
+  const covStart = performance.now();
+  const covScale = await measure(() => api.objectiveCoverage({ user: scaleUser, course, data: covTracked.data }));
+  const covElapsedMs = performance.now() - covStart;
+  assert.ok(covScale.subrequests <= 2, `Expected 200-attempt objectiveCoverage <= 2 RPCs, got ${covScale.subrequests}`);
+  assert.ok(
+    covTracked.reads() <= examVersions.length * 2,
+    `objectiveCoverage across 200 attempts must not rebuild bank Map per attempt (expected <= ${examVersions.length * 2} reads, got ${covTracked.reads()})`,
+  );
+  assert.deepEqual(covScale.result.objectives, rqScale.result.objectives);
+  assert.deepEqual(covScale.result.coverage, rqScale.result.coverage);
+
+  // 9b. Before-vs-after CPU benchmark for 200 attempts hydration + 200 review-detail lookups
+  const benchRuns = 5;
+  let baselineCpuMs = 0;
+  let optimizedCpuMs = 0;
+  for (let run = 0; run < benchRuns; run++) {
+    // Uncached baseline: rebuilds full course bank Map per attempt + linear questions.find() per review entry
+    const baseStart = performance.now();
+    const baseAttempts = new Map<string, Question[]>();
+    for (const attempt of scaleAttempts) {
+      const bank = new Map(api.questionBank(fullCourseData).map((q) => [q.id, q]));
+      baseAttempts.set(attempt.id, attempt.questionIds.map((id) => bank.get(id)!));
+    }
+    let baseMatched = 0;
+    for (const entry of scaleReviewEntries) {
+      const found = baseAttempts.get(entry.attemptId)?.find(({ id }) => id === entry.question.id);
+      if (found) baseMatched++;
+    }
+    baselineCpuMs += performance.now() - baseStart;
+    assert.equal(baseMatched, 200);
+
+    // Optimized path: WeakMap-cached questionBankIndex + per-attempt questionsById Map
+    const freshData: CourseData = { ...fullCourseData };
+    const optStart = performance.now();
+    const optAttempts = new Map<string, ReadonlyMap<string, Question>>();
+    for (const attempt of scaleAttempts) {
+      const qs = api.resolveQuestions(freshData, attempt.questionIds);
+      const byId = new Map<string, Question>();
+      for (const q of qs) {
+        if (!byId.has(q.id)) byId.set(q.id, q);
+      }
+      optAttempts.set(attempt.id, byId);
+    }
+    let optMatched = 0;
+    for (const entry of scaleReviewEntries) {
+      const found = optAttempts.get(entry.attemptId)?.get(entry.question.id);
+      if (found) optMatched++;
+    }
+    optimizedCpuMs += performance.now() - optStart;
+    assert.equal(optMatched, 200);
+  }
+  const avgBaselineCpuMs = baselineCpuMs / benchRuns;
+  const avgOptimizedCpuMs = optimizedCpuMs / benchRuns;
+  const cpuReductionPct = ((avgBaselineCpuMs - avgOptimizedCpuMs) / avgBaselineCpuMs) * 100;
+  assert.ok(
+    cpuReductionPct >= 70,
+    `Expected >= 70% CPU reduction for 200-attempt hydration + review-detail lookup, got ${cpuReductionPct.toFixed(1)}% (baseline: ${avgBaselineCpuMs.toFixed(2)}ms, optimized: ${avgOptimizedCpuMs.toFixed(2)}ms)`,
+  );
+
   // Print benchmark summary
   console.log("Review batching & coverage benchmark (steady-state PostgREST RPCs via subrequestCount()):");
   console.log(`  reviewQueue:           ${rq.subrequests} RPCs (baseline: 10–13+, target: <= 3)`);
@@ -665,8 +1182,15 @@ try {
   console.log(`  startAttempt (due):    ${sd.subrequests} RPCs (baseline: 12+, target: <= 4)`);
   console.log(`  objectiveCoverage:     ${cov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  GET ?view=coverage:    ${httpCov.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
-  console.log(`  resultBrief:           ${brief.subrequests} RPCs (baseline: 10–13+, target: <= 2)`);
   console.log(`  readySets (65 exams):  ${chunkRun.subrequests} RPC  (baseline: 2 sequential, target: 1)`);
+  console.log(`  listAttempts (23+1):   ${listRun.subrequests} RPCs (baseline: 52, target: <= 10)`);
+  console.log(`  finalizeExpired (10):  ${expBatchRun.subrequests} RPCs (baseline: 21–31, target: <= 4)`);
+  console.log(`  syncReview (128 qs):   ${reviewLookupQueries.length} lookup RPC (baseline: 3 sequential, target: 1)`);
+  console.log("200-attempt / 200-review-entry scale benchmark (pharmacy-practice-iii, 700-question bank):");
+  console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);
+  console.log(`  end-to-end PGlite reviewQueue:       ${rqElapsedMs.toFixed(2)}ms (${rqScale.subrequests} RPCs)`);
+  console.log(`  end-to-end PGlite objectiveCoverage: ${covElapsedMs.toFixed(2)}ms (${covScale.subrequests} RPCs)`);
+  console.log(`  end-to-end PGlite quizProgress:      ${qpElapsedMs.toFixed(2)}ms (${qpScale.subrequests} RPCs)`);
   console.log("All review batching and coverage verification checks passed.");
 } finally {
   globalThis.fetch = originalFetch;

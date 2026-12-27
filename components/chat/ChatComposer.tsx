@@ -59,6 +59,52 @@ function fileIcon(name: string) {
   return <FileText size={13} aria-hidden="true" />;
 }
 
+export function ChatErrorBanner(props: {
+  error: string;
+  signInHref?: string;
+  retryAvailable?: boolean;
+  busy?: boolean;
+  onRetryError?: () => void;
+  onDismissError: () => void;
+}) {
+  if (!props.error) return null;
+  return (
+    <div role="alert" className="chat-error-banner">
+      <span className="chat-error-text">{props.error}</span>
+      <div className="chat-error-actions">
+        {props.signInHref ? (
+          <a
+            className="chat-error-retry chat-error-signin"
+            href={props.signInHref}
+            target="_top"
+          >
+            Sign in
+          </a>
+        ) : (
+          props.onRetryError &&
+          props.retryAvailable !== false && (
+            <button
+              type="button"
+              className="chat-error-retry"
+              disabled={props.busy}
+              onClick={props.onRetryError}
+            >
+              Retry
+            </button>
+          )
+        )}
+        <button
+          type="button"
+          className="chat-error-dismiss"
+          onClick={props.onDismissError}
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -140,40 +186,14 @@ export function ChatComposer(props: Props) {
 
   return (
     <div className="chat-compose-shell">
-      {props.error && (
-        <div role="alert" className="chat-error-banner">
-          <span className="chat-error-text">{props.error}</span>
-          <div className="chat-error-actions">
-            {props.signInHref ? (
-              <a
-                className="chat-error-retry chat-error-signin"
-                href={props.signInHref}
-                target="_top"
-              >
-                Sign in
-              </a>
-            ) : (
-              props.retryAvailable !== false && (
-                <button
-                  type="button"
-                  className="chat-error-retry"
-                  disabled={props.busy}
-                  onClick={props.onRetryError}
-                >
-                  Retry
-                </button>
-              )
-            )}
-            <button
-              type="button"
-              className="chat-error-dismiss"
-              onClick={props.onDismissError}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
+      <ChatErrorBanner
+        error={props.error}
+        signInHref={props.signInHref}
+        retryAvailable={props.retryAvailable}
+        busy={props.busy}
+        onRetryError={props.onRetryError}
+        onDismissError={props.onDismissError}
+      />
 
       {props.status && (
         <div role="status" className="chat-live-status">

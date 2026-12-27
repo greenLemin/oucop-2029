@@ -7,6 +7,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { PGlite } from "@electric-sql/pglite";
 import { courseData } from "./vite/course-data";
+import { runWithWaitUntil } from "../lib/worker-context";
 import type { CourseData, Question } from "../lib/finals/types";
 
 const root = process.cwd();
@@ -371,6 +372,8 @@ type CatalogModule = {
   findCourse(id: string): { id: string; data: CourseData } | undefined;
   drillPool(data: CourseData): Question[];
   allQuestions(data: CourseData): Question[];
+  questionBankIndex(data: CourseData): ReadonlyMap<string, Question>;
+  resolveQuestions(data: CourseData, ids: string[]): Question[];
   guestBankGET(request: Request, context: { params: Promise<{ course: string }> }): Promise<Response>;
   fileGET(request: Request, context: { params: Promise<{ course: string; document: string }> }): Promise<Response>;
   guestAttemptSkipsBank(params: { attemptId?: string | null; section?: string | null; result?: string | null }): boolean;
@@ -430,6 +433,8 @@ const {
   findCourse,
   drillPool,
   allQuestions,
+  questionBankIndex,
+  resolveQuestions,
   guestBankGET,
   fileGET,
   guestAttemptSkipsBank,
@@ -1167,6 +1172,12 @@ try {
         if (/SELECT \* FROM finals_question_reports WHERE id=\?/i.test(sql)) {
           return { results: [{ ...reportRow }], meta: { changes: 0 }, success: true };
         }
+        if (/UPDATE finals_question_reports\s+SET status='pending'/i.test(sql)) {
+          reportRow.status = "pending";
+          reportRow.detail = null;
+          reportRow.lease = null;
+          return { results: [{ ...reportRow }], meta: { changes: 1 }, success: true };
+        }
         if (/UPDATE finals_question_reports SET lease=\?/i.test(sql)) {
           reportRow.lease = String(values[0]);
           reportRow.status = "reviewing";
@@ -1183,9 +1194,16 @@ try {
         return { results: [], meta: { changes: 1 }, success: true };
       },
     });
-    const retried = await retryQuestionReport(reportRow.id);
-    assert.equal(retried.status, "needs_owner", "processReport returns needs_owner for stubbed course");
-    assert.equal(retried.detail, "Course material is unavailable.");
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const retried = await runWithWaitUntil(
+      (task) => waitUntilTasks.push(task),
+      () => retryQuestionReport(reportRow.id),
+    );
+    assert.equal(retried.status, "pending", "retryQuestionReport returns pending immediately");
+    assert.equal(waitUntilTasks.length, 1, "retryQuestionReport schedules processReport via waitUntil");
+    await Promise.all(waitUntilTasks);
+    assert.equal(reportRow.status, "needs_owner", "processReport settles to needs_owner for stubbed course");
+    assert.equal(reportRow.detail, "Course material is unavailable.");
     assert.equal(fixture.evidenceCalls.length, 0, "stubbed processReport skips evidence retrieval");
     assert.equal(fixture.ouCalls.length, 0, "stubbed processReport skips LiteLLM");
 
@@ -2108,7 +2126,44 @@ try {
     }
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability, bank TTL/retention, scoped figure redirects, timeout aborts, guest result view markers.");
+  // 18. questionBankIndex caches per CourseData instance and resolveQuestions reuses it.
+  {
+    const rawPk = localCourse("pharmacokinetics");
+    let examValueReads = 0;
+    const trackedExams = new Proxy(rawPk.exams, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && Object.hasOwn(target, prop)) examValueReads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const trackedCourse: CourseData = { ...rawPk, exams: trackedExams };
+    const versionCount = Object.keys(rawPk.exams).length;
+    const sampleIds = rawPk.exams.V6.slice(0, 5).map(({ id }) => id);
+
+    const firstIndex = questionBankIndex(trackedCourse);
+    const secondIndex = questionBankIndex(trackedCourse);
+    assert.equal(firstIndex, secondIndex, "questionBankIndex returns the same cached ReadonlyMap instance for the same CourseData");
+    assert.equal(examValueReads, versionCount, "questionBankIndex enumerates exam versions only once per CourseData");
+
+    for (let i = 0; i < 200; i++) {
+      const resolved = resolveQuestions(trackedCourse, sampleIds);
+      assert.deepEqual(resolved.map(({ id }) => id), sampleIds);
+    }
+    assert.equal(examValueReads, versionCount, "200 repeated resolveQuestions calls must not rebuild the question bank Map");
+
+    assert.throws(
+      () => resolveQuestions(trackedCourse, [...sampleIds, "missing-question-id"]),
+      { message: "A saved question is unavailable." },
+      "resolveQuestions preserves exact error message for unknown question IDs",
+    );
+
+    const distinctClone: CourseData = { ...rawPk };
+    const cloneIndex = questionBankIndex(distinctClone);
+    assert.notEqual(cloneIndex, firstIndex, "distinct CourseData instances get separate WeakMap entries");
+    assert.equal(cloneIndex.size, firstIndex.size);
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability, bank TTL/retention, scoped figure redirects, timeout aborts, guest result view markers, lightweight catalog lookups, questionBankIndex caching.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
