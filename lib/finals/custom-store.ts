@@ -213,9 +213,13 @@ export function customSummary(row: SavedRow): CustomSummary {
   return summaryFromStored(row, buildStoredSummary(buildState(row)));
 }
 
+function findSavedStatement(scope: SavedScope, id: string, now = Date.now()) {
+  return db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(now, id, scope.user, scope.course);
+}
+
 export async function findSaved(scope: SavedScope, id: string) {
-  const row = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
-    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(Date.now(), id, scope.user, scope.course).first<SavedRow>();
+  const row = await findSavedStatement(scope, id).first<SavedRow>();
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
   return row;
 }
@@ -265,10 +269,18 @@ export async function listSaved(scope: SavedScope, offset = 0) {
 }
 
 export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState) {
-  await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json)
-    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-    .bind(id, scope.user, scope.course, title, state.questions.length===state.settings.total ? "ready" : state.issue ? "paused" : "building", Date.now(), JSON.stringify(state), serializeSummary(state)).run();
-  return findSaved(scope, id);
+  const now = Date.now();
+  const status: CustomStatus = state.questions.length === state.settings.total ? "ready" : state.issue ? "paused" : "building";
+  const [inserted, existing] = await db().batch([
+    db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *`)
+      .bind(id, scope.user, scope.course, title, status, now, JSON.stringify(state), serializeSummary(state)),
+    findSavedStatement(scope, id, now),
+  ]);
+  const row = (existing.results[0] as unknown as SavedRow | undefined)
+    ?? (inserted.results[0] as unknown as SavedRow | undefined);
+  if (!row) throw new FinalsError("This saved exam could not be found.", 404);
+  return row;
 }
 
 export async function setSavedStatus(
@@ -320,10 +332,13 @@ export async function setSavedStatus(
 }
 
 export async function renameSaved(scope: SavedScope, id: string, title: string) {
-  await findSaved(scope, id);
-  await db().prepare("UPDATE finals_custom_exams SET title=?,updated_at=? WHERE id=? AND user_id=? AND course=?")
-    .bind(title, Date.now(), id, scope.user, scope.course).run();
-  return findSaved(scope, id);
+  const now = Date.now();
+  const row = await db().prepare(`UPDATE finals_custom_exams e SET title=?,updated_at=?
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'
+    RETURNING e.*, ${activeAttempt}`)
+    .bind(title, now, id, scope.user, scope.course, now).first<SavedRow>();
+  if (!row) throw new FinalsError("This saved exam could not be found.", 404);
+  return row;
 }
 
 export async function claimSaved(scope: SavedScope, id: string, token: string, revision?: number, clientTabId?: string) {
@@ -338,11 +353,18 @@ export async function claimSaved(scope: SavedScope, id: string, token: string, r
 export async function finishSaved(scope: SavedScope, row: SavedRow, token: string, state: BuildState, status: CustomStatus) {
   const json = JSON.stringify(state);
   if (new TextEncoder().encode(json).byteLength > 900_000) throw new FinalsError("This build is too large to save.", 422);
-  const result = await db().prepare(`UPDATE finals_custom_exams SET state=?,summary_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
-    WHERE id=? AND user_id=? AND course=? AND revision=? AND lease=? AND status='building'`)
-    .bind(json, serializeSummary(state), status, Date.now(), row.id, scope.user, scope.course, row.revision, token).run();
-  const saved = await findSaved(scope, row.id);
-  return { row: saved, committed: Number(result.meta.changes ?? 0) === 1 };
+  const now = Date.now();
+  const [updated, current] = await db().batch([
+    db().prepare(`UPDATE finals_custom_exams e SET state=?,summary_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+      WHERE e.id=? AND e.user_id=? AND e.course=? AND e.revision=? AND e.lease=? AND e.status='building'
+      RETURNING e.*, ${activeAttempt}`)
+      .bind(json, serializeSummary(state), status, now, row.id, scope.user, scope.course, row.revision, token, now),
+    findSavedStatement(scope, row.id, now),
+  ]);
+  const committedRow = updated.results[0] as unknown as SavedRow | undefined;
+  const saved = committedRow ?? (current.results[0] as unknown as SavedRow | undefined);
+  if (!saved) throw new FinalsError("This saved exam could not be found.", 404);
+  return { row: saved, committed: Boolean(committedRow) };
 }
 
 export async function releaseSaved(scope: SavedScope, id: string, token: string) {

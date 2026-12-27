@@ -62,7 +62,11 @@ function defaultStudyRun(): StudyResult {
 }
 
 function defaultStudyBatch(statements: StudyStatement[]): StudyResult[] {
-  return statements.map(() => ({ results: [], meta: { changes: 0 }, success: true }));
+  return statements.map(({ sql, values }) => {
+    if (/^\s*SELECT\b/i.test(sql)) return fixture.studyAll(sql, values);
+    const runResult = fixture.studyRun(sql, values);
+    return runResult.results.length ? runResult : fixture.studyAll(sql, values);
+  });
 }
 
 const fixture: Fixture = {
