@@ -30,16 +30,24 @@ const importFromRoot = (relPath: string) =>
 let ObjectivesMatrix: typeof import("../components/finals/ObjectivesMatrix").ObjectivesMatrix;
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let PremadePicker: typeof import("../components/finals/PremadePicker").PremadePicker;
+let Bookshelf: typeof import("../components/finals/Bookshelf").Bookshelf;
+let readCourseViewCookie: typeof import("../lib/finals/course-view").readCourseViewCookie;
+let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCourseViewCookie;
 
 try {
-  const [objectivesMod, studyDeskMod, premadeMod] = await Promise.all([
+  const [objectivesMod, studyDeskMod, premadeMod, bookshelfMod, courseViewMod] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
     importFromRoot("components/finals/PremadePicker.tsx"),
+    importFromRoot("components/finals/Bookshelf.tsx"),
+    importFromRoot("lib/finals/course-view.ts"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
   PremadePicker = premadeMod.PremadePicker;
+  Bookshelf = bookshelfMod.Bookshelf;
+  readCourseViewCookie = courseViewMod.readCourseViewCookie;
+  formatCourseViewCookie = courseViewMod.formatCourseViewCookie;
 } finally {
   styleStubHook.deregister();
 }
@@ -294,5 +302,98 @@ for (const [status, submittedAt] of [
   assert.equal(ariaLabel, `Practice exam V1 ${status} · 50 questions`);
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
+
+// 5. Bookshelf: clickable readiness links, reserved covers rows, no nested <a>, and SSR initialView
+assert.equal(readCourseViewCookie("foo=bar; p2-finals-course-view=list; baz=1"), "list");
+assert.equal(readCourseViewCookie("p2-finals-course-view=books"), "books");
+assert.equal(readCourseViewCookie("p2-finals-course-view=invalid"), null);
+assert.equal(readCourseViewCookie(null), null);
+assert.equal(
+  formatCourseViewCookie("list", true),
+  "p2-finals-course-view=list; Path=/; Max-Age=31536000; SameSite=Lax; Secure",
+);
+assert.equal(
+  formatCourseViewCookie("books", false),
+  "p2-finals-course-view=books; Path=/; Max-Age=31536000; SameSite=Lax",
+);
+
+function assertNoNestedAnchors(html: string, label: string) {
+  let depth = 0;
+  for (const match of html.matchAll(/<(\/?)a\b/gi)) {
+    if (match[1] === "/") {
+      depth -= 1;
+    } else {
+      depth += 1;
+      assert.equal(depth, 1, `${label} must not contain nested <a> elements`);
+    }
+  }
+  assert.equal(depth, 0, `${label} must have balanced <a> elements`);
+}
+
+const sampleCourses = [
+  { id: "pharmacy-practice-iii", title: "Pharmacy Practice III", code: "PHAR 7214", exams: 4, documents: 12, objectives: 20 },
+  { id: "pharmacokinetics", title: "Pharmacokinetics", code: "PHAR 7834", exams: 3, documents: 9, objectives: 18 },
+  { id: "pharmaceutical-biotechnology", title: "Pharmaceutical Biotechnology", exams: 2, documents: 8, objectives: 15 },
+];
+const sampleReadiness = {
+  "pharmacy-practice-iii": { due: 6, latestPercent: 84, latestAttemptId: "att-1" },
+  pharmacokinetics: { due: 0, latestPercent: 88, latestAttemptId: "att-2" },
+};
+
+const coversHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: null,
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "books",
+  }),
+);
+assert.ok(coversHtml.includes('class="book-shelf"'), "covers SSR must render .book-shelf");
+assertNoNestedAnchors(coversHtml, "Bookshelf covers view");
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacy-practice-iii?view=review"'),
+  "due count in covers view must link to ?view=review",
+);
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacy-practice-iii?view=review&amp;section=history"'),
+  "latest score in covers view must link to ?view=review&section=history",
+);
+assert.ok(
+  coversHtml.includes('href="/courses/pharmacokinetics?view=review&amp;section=history"'),
+  "score-only course must link to ?view=review&section=history",
+);
+assert.equal(
+  Array.from(coversHtml.matchAll(/class="book-readiness"/g)).length,
+  sampleCourses.length,
+  "every course card in covers view must reserve a .book-readiness row",
+);
+assert.ok(
+  coversHtml.includes("No reviews due"),
+  "inactive course in covers view must display quiet No reviews due text",
+);
+
+const listHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: null,
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "list",
+  }),
+);
+assert.ok(listHtml.includes('class="book-list"'), "list SSR with initialView='list' must render .book-list");
+assert.ok(!listHtml.includes('class="book-shelf"'), "list SSR must not render .book-shelf");
+assertNoNestedAnchors(listHtml, "Bookshelf list view");
+assert.ok(
+  listHtml.includes('href="/courses/pharmacy-practice-iii?view=review"'),
+  "due count in list view must link to ?view=review",
+);
+assert.ok(
+  listHtml.includes('href="/courses/pharmacy-practice-iii?view=review&amp;section=history"'),
+  "latest score in list view must link to ?view=review&section=history",
+);
 
 console.log("All finals disclosure ARIA and exam card label checks passed.");

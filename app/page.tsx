@@ -1,9 +1,11 @@
+import { headers } from "next/headers";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccountStatus } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { activeCourses, courseExamVersions, findCourse } from "@/lib/finals/catalog";
+import { readCourseViewCookie } from "@/lib/finals/course-view";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { launcherSummary } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
@@ -22,7 +24,11 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 });
 
 export default async function Launcher() {
-  const { user, authUnavailable } = await getAccountStatus();
+  const [{ user, authUnavailable }, requestHeaders] = await Promise.all([
+    getAccountStatus(),
+    headers(),
+  ]);
+  const initialView = readCourseViewCookie(requestHeaders.get("cookie"));
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
   const { resume, recent, readiness } = user
@@ -40,7 +46,14 @@ export default async function Launcher() {
       <main className="frame launcher" id="main-content">
         {authUnavailable && <AuthOutageNotice />}
         {user && <GuestMerge />}
-        <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} readiness={readiness} />
+        <Bookshelf
+          courses={courses}
+          signedIn={Boolean(user)}
+          resume={resume}
+          recent={recent}
+          readiness={readiness}
+          initialView={initialView}
+        />
         {owner && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>

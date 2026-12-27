@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import {
+  COURSE_VIEW_KEY,
+  formatCourseViewCookie,
+  parseCourseView,
+  type CourseView,
+} from "@/lib/finals/course-view";
 import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { TimeRemaining } from "./TimeRemaining";
@@ -17,7 +23,6 @@ type Book = {
   objectives: number;
 };
 type Resume = { course: string; attempt: AttemptSummary; serverTime: number };
-const viewKey = "p2-finals-course-view";
 
 const shortcuts = [
   ["Premade exams", "?tool=premade", ClipboardList],
@@ -28,22 +33,60 @@ const shortcuts = [
   ["Materials", "?view=materials", Files],
 ] as const;
 
-function ReadinessLine({ entry, inline = false }: { entry?: CourseReadiness; inline?: boolean }) {
-  if (!entry || (entry.due === 0 && entry.latestPercent === null)) return null;
-  const content = (
-    <>
-      {entry.due > 0 && <span className="book-readiness-due">{entry.due} due</span>}
-      {entry.due > 0 && entry.latestPercent !== null && (
-        <span className="book-readiness-sep" aria-hidden="true"> · </span>
+function writeCourseViewCookie(view: CourseView) {
+  try {
+    const secure = typeof window !== "undefined" && window.location.protocol === "https:";
+    document.cookie = formatCourseViewCookie(view, secure);
+  } catch {}
+}
+
+function ReadinessLine({
+  courseId,
+  courseTitle,
+  entry,
+  inline = false,
+}: {
+  courseId: string;
+  courseTitle: string;
+  entry?: CourseReadiness;
+  inline?: boolean;
+}) {
+  const hasDue = Boolean(entry && entry.due > 0);
+  const hasScore = Boolean(entry && entry.latestPercent !== null);
+  if (!hasDue && !hasScore) {
+    if (inline) return null;
+    return (
+      <div className="book-readiness">
+        <span className="book-readiness-empty">No reviews due</span>
+      </div>
+    );
+  }
+  const baseHref = courseLink(courseId);
+  return (
+    <div className={inline ? "book-readiness book-readiness-inline" : "book-readiness"}>
+      {hasDue && entry && (
+        <a
+          className="book-readiness-link book-readiness-due"
+          href={baseHref + "?view=review"}
+          aria-label={`${entry.due} due — ${courseTitle} review`}
+        >
+          {entry.due} due
+        </a>
       )}
-      {entry.latestPercent !== null && (
-        <span className="book-readiness-score">{entry.latestPercent}% latest</span>
+      {hasDue && hasScore && (
+        <span className="book-readiness-sep" aria-hidden="true">·</span>
       )}
-    </>
+      {hasScore && entry && entry.latestPercent !== null && (
+        <a
+          className="book-readiness-link book-readiness-score"
+          href={baseHref + "?view=review&section=history"}
+          aria-label={`${entry.latestPercent}% latest — ${courseTitle} review history`}
+        >
+          {entry.latestPercent}% latest
+        </a>
+      )}
+    </div>
   );
-  return inline
-    ? <span className="book-readiness book-readiness-inline">{content}</span>
-    : <p className="book-readiness">{content}</p>;
 }
 
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
@@ -72,15 +115,16 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }: {
+export function Bookshelf({ courses, signedIn, resume, recent, readiness = {}, initialView = null }: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
   readiness?: Record<string, CourseReadiness>;
+  initialView?: CourseView | null;
 }) {
   const [result, setResult] = useState(recent);
-  const [list, setList] = useState(false);
+  const [list, setList] = useState(initialView === "list");
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
   const [guestReadiness, setGuestReadiness] = useState<Record<string, CourseReadiness>>({});
@@ -95,9 +139,18 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { try { setList(localStorage.getItem(viewKey) === "list"); } catch {} }, 0);
+    if (initialView !== null) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const stored = parseCourseView(localStorage.getItem(COURSE_VIEW_KEY));
+        if (stored) {
+          setList(stored === "list");
+          writeCourseViewCookie(stored);
+        }
+      } catch {}
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [initialView]);
 
   useEffect(() => {
     if (signedIn) return;
@@ -138,8 +191,10 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
   }, [courses, signedIn]);
 
   function switchView() {
-    setList(!list);
-    try { localStorage.setItem(viewKey, list ? "books" : "list"); } catch {}
+    const nextView: CourseView = list ? "books" : "list";
+    setList(nextView === "list");
+    try { localStorage.setItem(COURSE_VIEW_KEY, nextView); } catch {}
+    writeCourseViewCookie(nextView);
   }
 
   const last = signedIn ? recent : result;
@@ -213,10 +268,9 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
               <span className={list ? "book-description" : "sr-only"}>
                 <strong>{book.title}</strong>{" "}
                 <span className="book-description-stats">{stats}</span>
-                {list && <ReadinessLine entry={entry} inline />}
               </span>
             </a>
-            {!list && <ReadinessLine entry={entry} />}
+            <ReadinessLine courseId={book.id} courseTitle={book.title} entry={entry} inline={list} />
             <StudyTools book={book} list={list} />
           </div>
         );
