@@ -157,8 +157,8 @@ registerHooks({
             export async function retrieveEvidence() {
               return [{ source: globalThis.__corpusStub.source, text: globalThis.__corpusStub.text }];
             }
-            export async function verifyTeachingQuote() {
-              return true;
+            export async function verifyTeachingQuotes(_scope, proofs) {
+              return proofs.map(() => true);
             }
           `),
         shortCircuit: true,
