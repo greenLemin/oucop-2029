@@ -316,6 +316,77 @@ for (const [status, submittedAt] of [
   assert.ok(ariaLabel?.includes(`V1 ${status}`));
 }
 
+// 5. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const myNoteFieldMatches = Array.from(
+  studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+);
+assert.ok(
+  myNoteFieldMatches.length >= 2,
+  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+);
+for (const [, textareaAttrs] of myNoteFieldMatches) {
+  assert.doesNotMatch(
+    textareaAttrs,
+    /\baria-label\s*=/,
+    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+  );
+}
+assert.doesNotMatch(
+  studyDeskSource,
+  /aria-label=["']Edit mistake note["']/,
+  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
+);
+
+const examSource = read("components/finals/Exam.tsx");
+const shortcutToggleMatch =
+  /<button\b[^>]*className=\{styles\.shortcutToggle\}[\s\S]*?<\/button>/.exec(examSource);
+assert.ok(shortcutToggleMatch, "Exam.tsx must render .shortcutToggle button");
+const shortcutToggleMarkup = shortcutToggleMatch[0];
+assert.match(
+  shortcutToggleMarkup,
+  /aria-pressed=\{shortcutsEnabled\}/,
+  "Exam.tsx .shortcutToggle must preserve aria-pressed={shortcutsEnabled}",
+);
+assert.match(
+  shortcutToggleMarkup,
+  /\btitle=\{/,
+  "Exam.tsx .shortcutToggle must preserve its descriptive title attribute",
+);
+assert.match(
+  shortcutToggleMarkup,
+  />Shortcuts</,
+  'Exam.tsx .shortcutToggle must render visible "Shortcuts" label',
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /\baria-hidden\b/,
+  "Exam.tsx .shortcutToggle must omit aria-hidden state text children",
+);
+assert.doesNotMatch(
+  shortcutToggleMarkup,
+  /shortcutsEnabled\s*\?\s*["']On["']\s*:\s*["']Off["']/,
+  'Exam.tsx .shortcutToggle must not render duplicate "On"/"Off" text',
+);
+assert.match(
+  examSource,
+  /className=\{styles\.shortcutHint\}[\s\S]*?formatExamShortcutHint\(/,
+  "Exam.tsx must keep the adjacent .shortcutHint guidance intact",
+);
+
+const examCssSource = read("components/finals/Exam.module.css");
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+  "Exam.module.css .shortcutToggle must retain min-height: var(--target-min, 2.75rem)",
+);
+assert.match(
+  examCssSource,
+  /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+  'Exam.module.css .shortcutToggle[aria-pressed="true"] must apply pressed accent background token',
+);
+
 // 5. ScrollRegion primitive and retrofitted scrollable containers (WCAG 2.1.1 / 2.4.7 / 4.1.2)
 {
   const divRegionHtml = renderToStaticMarkup(
@@ -850,9 +921,9 @@ assert.doesNotMatch(
 );
 
 // 9. Exam: focus-mode pill uses .sr-only prefix instead of prohibited aria-label on generic <span> (WCAG 4.1.2)
-const examSource = read("components/finals/Exam.tsx");
+const focusPillExamSource = read("components/finals/Exam.tsx");
 const focusModePillMatch = /<span\b[^>]*className="meta-pill focus-mode-pill"[^>]*>([\s\S]*?)<\/span>\s*\n\s*<\/>/.exec(
-  examSource,
+  focusPillExamSource,
 );
 assert.ok(focusModePillMatch, 'Exam.tsx must render <span className="meta-pill focus-mode-pill"> in focus header');
 const focusModePillOpenTag = focusModePillMatch[0].slice(0, focusModePillMatch[0].indexOf(">") + 1);
