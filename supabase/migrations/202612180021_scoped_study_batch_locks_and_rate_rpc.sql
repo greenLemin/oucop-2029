@@ -3,10 +3,13 @@
 
 -- Atomic multi-scope fixed-window rate admission RPC:
 -- 1. Runs bounded periodic cleanup (~1 in 16 calls) of expired rows in study.finals_ai_rate_counters.
--- 2. Iterates distinct scopes in deterministic sorted order (scope_key ASC) to prevent row-lock deadlocks.
--- 3. Atomically upserts (scope_key, window_start) with WHERE count < limit inside a subtransaction,
+-- 2. Accepts optional per-scope window_start and expires_at (falling back to p_window_start / p_expires_at)
+--    and validates integer bounds before casting.
+-- 3. Deduplicates and iterates scopes in deterministic sorted order (scope_key ASC, window_start ASC)
+--    with min(limit) and max(expires_at) to prevent row-lock deadlocks.
+-- 4. Atomically upserts (scope_key, window_start) with WHERE count < limit inside a subtransaction,
 --    rolling back all increments if any scope exceeds its limit.
--- 4. Acquires zero global advisory locks.
+-- 5. Acquires zero global advisory locks.
 create or replace function public.admit_rate_scopes(
   p_call_id text,
   p_scopes jsonb,
@@ -40,7 +43,15 @@ begin
     where jsonb_typeof(elem) <> 'object'
        or nullif(btrim(elem->>'scope_key'), '') is null
        or elem->>'limit' is null
-       or (elem->>'limit') !~ '^-?[0-9]+$'
+       or (elem->>'limit') !~ '^-?[0-9]{1,9}$'
+       or (
+         elem->>'window_start' is not null
+         and (elem->>'window_start') !~ '^-?[0-9]{1,18}$'
+       )
+       or (
+         elem->>'expires_at' is not null
+         and (elem->>'expires_at') !~ '^-?[0-9]{1,18}$'
+       )
   ) then
     raise exception 'Invalid rate scope entry';
   end if;
@@ -64,10 +75,14 @@ begin
     for v_scope in
       select
         btrim(elem->>'scope_key') as scope_key,
-        min((elem->>'limit')::integer) as scope_limit
+        coalesce((elem->>'window_start')::bigint, p_window_start) as scope_window_start,
+        min((elem->>'limit')::integer) as scope_limit,
+        max(coalesce((elem->>'expires_at')::bigint, p_expires_at)) as scope_expires_at
       from jsonb_array_elements(p_scopes) as elem
-      group by btrim(elem->>'scope_key')
-      order by btrim(elem->>'scope_key')
+      group by
+        btrim(elem->>'scope_key'),
+        coalesce((elem->>'window_start')::bigint, p_window_start)
+      order by 1 asc, 2 asc
     loop
       if v_scope.scope_limit <= 0 then
         v_denied_scope := v_scope.scope_key;
@@ -75,7 +90,7 @@ begin
       end if;
 
       insert into finals_ai_rate_counters(scope_key, window_start, count, expires_at)
-      values (v_scope.scope_key, p_window_start, 1, p_expires_at)
+      values (v_scope.scope_key, v_scope.scope_window_start, 1, v_scope.scope_expires_at)
       on conflict (scope_key, window_start) do update
         set count = finals_ai_rate_counters.count + 1,
             expires_at = greatest(finals_ai_rate_counters.expires_at, excluded.expires_at)
@@ -155,8 +170,8 @@ drop function if exists public.study_batch(jsonb);
 
 -- public.study_batch: acquires domain-scoped transaction advisory locks from lock_keys
 -- in deterministic sorted order using hashtextextended(key, 0), removing the legacy global
--- advisory lock. Retains a temporary scoped fallback for in-flight legacy callers during rollout
--- and preserves the SQL allowlist guard, linear jsonb[] accumulation, and lexical classifier.
+-- advisory lock. Preserves the SQL allowlist guard (including storage_gc_*), linear jsonb[]
+-- accumulation, and lexical classifier.
 create or replace function public.study_batch(
   statements jsonb,
   lock_keys text[] default null
@@ -191,7 +206,6 @@ declare
   expect_cte_body boolean;
   saw_cte_body boolean;
   v_lock_key text;
-  v_has_lock_keys boolean := false;
 begin
   if jsonb_array_length(statements) > 500 then
     raise exception 'Batch too large';
@@ -208,15 +222,8 @@ begin
       where k is not null and btrim(k) <> ''
       order by 1
     loop
-      v_has_lock_keys := true;
       perform pg_advisory_xact_lock(hashtextextended(v_lock_key, 0));
     end loop;
-  end if;
-
-  -- Temporary rolling-deploy fallback for older workers that have not yet migrated
-  -- from the legacy marker to explicit lock_keys (without reintroducing the global lock).
-  if not v_has_lock_keys and statements::text like '%INSERT INTO finals_ai_admissions%' then
-    perform pg_advisory_xact_lock(hashtextextended('quota:legacy-admissions', 0));
   end if;
 
   for item in select * from jsonb_array_elements(statements) loop
@@ -224,7 +231,7 @@ begin
     args := item->'args';
 
     if query !~* '^(select|insert into|update|delete from|with)\s' or
-       query ~ '(;|--|/\*)' or query !~* '\m(finals_[a-z_]+|chat_[a-z_]+)\M'
+       query ~ '(;|--|/\*)' or query !~* '\m(finals_[a-z_]+|chat_[a-z_]+|storage_gc_[a-z_]+)\M'
     then
       raise exception 'Invalid study operation';
     end if;

@@ -155,6 +155,7 @@ async function cleanupRejectedGuestCompletion(
   objectKey: string,
   uploadId: string,
   token: string,
+  tier: "guest" | "tutor-account" = "guest",
 ) {
   const claimed = await db()
     .prepare(
@@ -168,7 +169,7 @@ async function cleanupRejectedGuestCompletion(
     .bind(id)
     .all<{ object_key: string }>();
   await db().batch([
-    guestQuotaLock("quota:guest-chat"),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
       .bind(id),
@@ -444,6 +445,7 @@ export async function completeMultipart(
             r.object_key,
             r.upload_id,
             token,
+            policy.tier,
           );
         }
         throw error;
@@ -475,6 +477,7 @@ export async function completeMultipart(
           r.object_key,
           r.upload_id,
           token,
+          policy.tier,
         );
       }
       throw error;
@@ -495,6 +498,7 @@ export async function completeMultipart(
             r.object_key,
             r.upload_id,
             token,
+            policy.tier,
           );
         } else {
           await bucket().delete(r.object_key).catch(() => {});
