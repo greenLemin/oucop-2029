@@ -2715,6 +2715,7 @@ try {
 
     // Free one thread slot on student-1 so thread caps pass while testing message, transcript, and chunk quotas
     sqlite.prepare("DELETE FROM finals_ai_admissions").run();
+    sqlite.prepare("DELETE FROM finals_ai_rate_counters").run();
     const delImported = await tutorWorker.dispatchFetch(
       `${base}/threads/${guestImportThreadId}`,
       {
