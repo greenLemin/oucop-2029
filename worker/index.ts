@@ -289,6 +289,23 @@ const worker = {
       {
         db: study,
         bucket: env.COURSE_PDFS,
+        sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+          const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+            p_now: now,
+            p_batch_size: batchSize,
+            p_dry_run: dryRun,
+            p_calls_cutoff_day: callsCutoffDay,
+          });
+          if (error) throw new Error(error.message);
+          const row = (data ?? {}) as Record<string, unknown>;
+          return {
+            finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+            finalsAiActive: Number(row.finals_ai_active ?? 0),
+            finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+            finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+            hasMore: Boolean(row.has_more),
+          };
+        },
         loadCatalogDocumentKeys: async (courseIds) => {
           if (!courseIds.length) return { documents: [], manifests: {} };
           const client = database();
