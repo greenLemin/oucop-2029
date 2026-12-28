@@ -6,11 +6,25 @@ import { DatabaseSync } from "node:sqlite";
 import { runWithWaitUntil } from "../lib/worker-context";
 
 const BENCHMARK_DELAY_MS = Number.parseInt(process.env.BENCHMARK_DELAY_MS ?? "300", 10);
-const MAX_ASYNC_ROUTE_RESPONSE_MS = Math.max(100, Math.floor(BENCHMARK_DELAY_MS * 0.6));
 const BENCHMARK_ONLY = process.argv.includes("--benchmark-only");
+
+type Deferred = {
+  promise: Promise<void>;
+  resolve: () => void;
+};
+
+function createDeferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 type OuStubConfig = {
   delayMs: number;
+  barrier: Deferred | null;
+  onEnter?: () => void;
   expectedChoice: string;
   resolveChoice?: (stem: string) => string | undefined;
   verdictForCall?: (callNumber: number) => "supported" | "needs_owner";
@@ -25,7 +39,8 @@ type OuStubConfig = {
 };
 
 const ouStub: OuStubConfig = {
-  delayMs: BENCHMARK_DELAY_MS,
+  delayMs: BENCHMARK_ONLY ? BENCHMARK_DELAY_MS : 0,
+  barrier: null,
   expectedChoice: "B",
   existingRationaleSupported: true,
   calls: 0,
@@ -134,7 +149,10 @@ registerHooks({
               stub.maxInFlight = Math.max(stub.maxInFlight, stub.inFlight);
               const start = performance.now();
               try {
-                if (stub.delayMs > 0) {
+                stub.onEnter?.();
+                if (stub.barrier) {
+                  await stub.barrier.promise;
+                } else if (stub.delayMs > 0) {
                   await new Promise((resolve) => setTimeout(resolve, stub.delayMs));
                 }
                 const pack = JSON.parse(request.content);
@@ -473,25 +491,24 @@ async function runBenchmark() {
   ouStub.maxInFlight = 0;
   ouStub.callSpans = [];
 
-  const startReport = performance.now();
-  const reportRes = await runWithWaitUntil(
-    (p) => waitUntilTasks.push(p),
-    () =>
-      courseRoute.POST(
-        makeCoursePost("bench-user", {
-          action: "report-question",
-          attemptId,
-          qid: privateQuestion.id,
-          category: "answer_key",
-        }),
-        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
-      ),
-  );
-  const reportElapsedMs = performance.now() - startReport;
-  const reportBody = (await reportRes.json()) as { id: string; status: string; detail: string | null };
-  assert.equal(reportRes.status, 200);
-
   if (BENCHMARK_ONLY) {
+    const startReport = performance.now();
+    const reportRes = await runWithWaitUntil(
+      (p) => waitUntilTasks.push(p),
+      () =>
+        courseRoute.POST(
+          makeCoursePost("bench-user", {
+            action: "report-question",
+            attemptId,
+            qid: privateQuestion.id,
+            category: "answer_key",
+          }),
+          { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+        ),
+    );
+    const reportElapsedMs = performance.now() - startReport;
+    const reportBody = (await reportRes.json()) as { id: string; status: string; detail: string | null };
+    assert.equal(reportRes.status, 200);
     await Promise.all(waitUntilTasks);
     sqlite
       .prepare("UPDATE finals_question_reports SET status='needs_owner',detail='Seeded for retry benchmark.' WHERE id=?")
@@ -514,17 +531,48 @@ async function runBenchmark() {
     return;
   }
 
-  // Regression assertions: POST must return pending immediately before completeWithOu completes.
-  assert.equal(reportBody.status, "pending", "report-question POST must return pending immediately");
-  assert.equal(reportBody.detail, null, "report-question POST must return null detail while pending");
-  assert.ok(
-    reportElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS,
-    `report-question POST took ${reportElapsedMs.toFixed(1)}ms (expected < ${MAX_ASYNC_ROUTE_RESPONSE_MS}ms with ${BENCHMARK_DELAY_MS}ms LLM delay)`,
-  );
-  assert.equal(waitUntilTasks.length, 1, "report-question must register processReport with waitUntil");
+  // Regression assertions: POST must return pending before completeWithOu barrier resolves.
+  const reportBarrier = createDeferred();
+  ouStub.barrier = reportBarrier;
+  let reportBody: { id: string; status: string; detail: string | null };
+  try {
+    const reportRes = await runWithWaitUntil(
+      (p) => waitUntilTasks.push(p),
+      () =>
+        courseRoute.POST(
+          makeCoursePost("bench-user", {
+            action: "report-question",
+            attemptId,
+            qid: privateQuestion.id,
+            category: "answer_key",
+          }),
+          { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+        ),
+    );
+    reportBody = (await reportRes.json()) as { id: string; status: string; detail: string | null };
+    assert.equal(reportRes.status, 200);
+    assert.equal(reportBody.status, "pending", "report-question POST must return pending immediately");
+    assert.equal(reportBody.detail, null, "report-question POST must return null detail while pending");
+    assert.equal(waitUntilTasks.length, 1, "report-question must register processReport with waitUntil");
 
-  // Wait for background waitUntil promise to settle and verify DB row updated to corrected.
-  await Promise.all(waitUntilTasks);
+    let backgroundSettled = false;
+    const backgroundDone = Promise.all(waitUntilTasks).then(() => {
+      backgroundSettled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      backgroundSettled,
+      false,
+      "report-question POST must return while background completeWithOu is still blocked on barrier",
+    );
+
+    reportBarrier.resolve();
+    await backgroundDone;
+  } finally {
+    reportBarrier.resolve();
+    ouStub.barrier = null;
+  }
   assert.equal(ouStub.calls, 2, "background processReport must run both LLM judges");
   assert.equal(ouStub.maxInFlight, 1, "dual-judge review must never hold two admission slots concurrently");
   assert.equal(ouStub.callSpans.length, 2, "dual-judge review must record two sequential judge spans");
@@ -757,23 +805,38 @@ async function runBenchmark() {
   ouStub.existingRationaleSupported = true;
   ouStub.calls = 0;
   const retryTasks: Promise<unknown>[] = [];
-  const startRetry = performance.now();
-  const retryRes = await runWithWaitUntil(
-    (p) => retryTasks.push(p),
-    () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: inspectV2.updatedAt })),
-  );
-  const retryElapsedMs = performance.now() - startRetry;
-  const retryBody = (await retryRes.json()) as { id: string; status: string; detail: string | null };
-  assert.equal(retryRes.status, 200);
-  assert.equal(retryBody.id, sharedBody.id);
-  assert.equal(retryBody.status, "pending", "retry-question-report must reset needs_owner row to pending");
-  assert.equal(retryBody.detail, null, "retry-question-report must clear prior detail");
-  assert.ok(
-    retryElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS,
-    `retry-question-report POST took ${retryElapsedMs.toFixed(1)}ms (expected < ${MAX_ASYNC_ROUTE_RESPONSE_MS}ms)`,
-  );
-  assert.equal(retryTasks.length, 1, "retry-question-report must register processReport via waitUntil");
-  await Promise.all(retryTasks);
+  const retryBarrier = createDeferred();
+  ouStub.barrier = retryBarrier;
+  try {
+    const retryRes = await runWithWaitUntil(
+      (p) => retryTasks.push(p),
+      () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: inspectV2.updatedAt })),
+    );
+    const retryBody = (await retryRes.json()) as { id: string; status: string; detail: string | null };
+    assert.equal(retryRes.status, 200);
+    assert.equal(retryBody.id, sharedBody.id);
+    assert.equal(retryBody.status, "pending", "retry-question-report must reset needs_owner row to pending");
+    assert.equal(retryBody.detail, null, "retry-question-report must clear prior detail");
+    assert.equal(retryTasks.length, 1, "retry-question-report must register processReport via waitUntil");
+
+    let retrySettled = false;
+    const retryDone = Promise.all(retryTasks).then(() => {
+      retrySettled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      retrySettled,
+      false,
+      "retry-question-report POST must return while background completeWithOu is still blocked on barrier",
+    );
+
+    retryBarrier.resolve();
+    await retryDone;
+  } finally {
+    retryBarrier.resolve();
+    ouStub.barrier = null;
+  }
   assert.equal(ouStub.calls, 2, "background retry must run both LLM judges");
   const afterRetry = sqlite
     .prepare("SELECT status FROM finals_question_reports WHERE id=?")
@@ -851,29 +914,47 @@ async function runBenchmark() {
   ouStub.existingRationaleSupported = true;
   ouStub.calls = 0;
   const promoTasks: Promise<unknown>[] = [];
-  const startPromo = performance.now();
-  const promoRes = await runWithWaitUntil(
-    (p) => promoTasks.push(p),
-    () =>
-      courseRoute.POST(
-        makeCoursePost("learner-2", {
-          action: "report-question",
-          attemptId: promoAttempt,
-          qid: sharedQ4.id,
-          category: "answer_key",
-        }),
-        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
-      ),
-  );
-  const promoElapsedMs = performance.now() - startPromo;
-  const promoBody = (await promoRes.json()) as { id: string; status: string; detail: string | null };
-  assert.equal(promoRes.status, 200);
-  assert.equal(promoBody.id, guestReportId);
-  assert.equal(promoBody.status, "pending", "promoted guest report returns pending immediately");
-  assert.equal(promoBody.detail, null);
-  assert.ok(promoElapsedMs < MAX_ASYNC_ROUTE_RESPONSE_MS);
-  assert.equal(promoTasks.length, 1, "promoted guest report schedules processReport via waitUntil");
-  await Promise.all(promoTasks);
+  const promoBarrier = createDeferred();
+  ouStub.barrier = promoBarrier;
+  try {
+    const promoRes = await runWithWaitUntil(
+      (p) => promoTasks.push(p),
+      () =>
+        courseRoute.POST(
+          makeCoursePost("learner-2", {
+            action: "report-question",
+            attemptId: promoAttempt,
+            qid: sharedQ4.id,
+            category: "answer_key",
+          }),
+          { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+        ),
+    );
+    const promoBody = (await promoRes.json()) as { id: string; status: string; detail: string | null };
+    assert.equal(promoRes.status, 200);
+    assert.equal(promoBody.id, guestReportId);
+    assert.equal(promoBody.status, "pending", "promoted guest report returns pending immediately");
+    assert.equal(promoBody.detail, null);
+    assert.equal(promoTasks.length, 1, "promoted guest report schedules processReport via waitUntil");
+
+    let promoSettled = false;
+    const promoDone = Promise.all(promoTasks).then(() => {
+      promoSettled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      promoSettled,
+      false,
+      "promoted guest report POST must return while background completeWithOu is still blocked on barrier",
+    );
+
+    promoBarrier.resolve();
+    await promoDone;
+  } finally {
+    promoBarrier.resolve();
+    ouStub.barrier = null;
+  }
   const afterPromo = sqlite
     .prepare("SELECT status, reporter_id, note FROM finals_question_reports WHERE id=?")
     .get(guestReportId) as { status: string; reporter_id: string; note: string | null };
@@ -902,7 +983,7 @@ async function runBenchmark() {
   assert.equal(errRes.status, 200);
   assert.equal(errTasks.length, 1);
   await Promise.all(errTasks);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(unhandledRejections.length, 0, "background failures must never produce unhandledRejection");
   assert.ok(
     warnings.some((entry) => entry.tag === "finals_question_report_background_failed"),
@@ -1256,16 +1337,45 @@ async function runBenchmark() {
     assert.equal((await fetchAdminReports("limit=abc")).status, 400);
   }
 
-  // Test probeQuestionReport remains synchronous, runs judges sequentially, and fits within the review timeout budget.
+  // Test probeQuestionReport remains synchronous, runs judges sequentially, and skips judge(1) when judge(0) rejects.
   const allQuestions = [...(pp3Raw.drills ?? []), ...Object.values(pp3Raw.exams).flat()];
   ouStub.resolveChoice = (stem) => allQuestions.find((q) => q.stem === stem)?.answer;
   ouStub.existingRationaleSupported = false;
   ouStub.calls = 0;
   ouStub.maxInFlight = 0;
   ouStub.callSpans = [];
-  const probeStart = performance.now();
-  const probeResult = await probeQuestionReport("owner");
-  const probeElapsedMs = performance.now() - probeStart;
+  const probeBarrier = createDeferred();
+  const probeEntered = createDeferred();
+  ouStub.barrier = probeBarrier;
+  ouStub.onEnter = () => probeEntered.resolve();
+  let probeSettled = false;
+  let probeResult: { verified: boolean };
+  try {
+    const probePromise = probeQuestionReport("owner").then((res) => {
+      probeSettled = true;
+      return res;
+    });
+    await probeEntered.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      probeSettled,
+      false,
+      "probeQuestionReport must wait until completeWithOu barrier resolves",
+    );
+    assert.equal(
+      ouStub.calls,
+      1,
+      "probeQuestionReport must not start judge(1) while judge(0) is still blocked",
+    );
+    probeBarrier.resolve();
+    probeResult = await probePromise;
+  } finally {
+    probeBarrier.resolve();
+    ouStub.barrier = null;
+    ouStub.onEnter = undefined;
+  }
+  assert.equal(probeSettled, true);
   assert.deepEqual(probeResult, { verified: true });
   assert.equal(ouStub.calls, 2, "probeQuestionReport must run both judges sequentially");
   assert.equal(ouStub.maxInFlight, 1, "probeQuestionReport must never hold two admission slots concurrently");
@@ -1274,32 +1384,32 @@ async function runBenchmark() {
     ouStub.callSpans[1].startedAt >= ouStub.callSpans[0].finishedAt,
     "probeQuestionReport must await judge(0) before starting judge(1)",
   );
-  assert.ok(
-    probeElapsedMs >= BENCHMARK_DELAY_MS * 2 - 40,
-    `probeQuestionReport must run both judges sequentially (elapsed=${probeElapsedMs.toFixed(1)}ms, delay=${BENCHMARK_DELAY_MS}ms)`,
-  );
-  assert.ok(
-    probeElapsedMs < REVIEW_EVIDENCE_TIMEOUT_MS,
-    `probeQuestionReport must complete within REVIEW_EVIDENCE_TIMEOUT_MS (elapsed=${probeElapsedMs.toFixed(1)}ms, budget=${REVIEW_EVIDENCE_TIMEOUT_MS}ms)`,
+  assert.deepEqual(
+    ouStub.callSpans.map((span) => span.timeoutMs),
+    [REVIEW_JUDGE_TIMEOUT_MS, REVIEW_JUDGE_TIMEOUT_MS],
+    "probeQuestionReport must pass REVIEW_JUDGE_TIMEOUT_MS to each sequential judge",
   );
 
   // Test probeQuestionReport skips judge(1) when judge(0) rejects.
   ouStub.calls = 0;
   ouStub.maxInFlight = 0;
   ouStub.verdictForCall = (callNumber) => (callNumber === 1 ? "needs_owner" : "supported");
-  await assert.rejects(
-    () => probeQuestionReport("owner"),
-    (cause: unknown) => {
-      assert.equal((cause as { status?: number })?.status, 503);
-      return true;
-    },
-  );
-  ouStub.verdictForCall = undefined;
-  ouStub.resolveChoice = undefined;
+  try {
+    await assert.rejects(
+      () => probeQuestionReport("owner"),
+      (cause: unknown) => {
+        assert.equal((cause as { status?: number })?.status, 503);
+        return true;
+      },
+    );
+  } finally {
+    ouStub.verdictForCall = undefined;
+    ouStub.resolveChoice = undefined;
+  }
   assert.equal(ouStub.calls, 1, "probeQuestionReport must skip judge(1) when judge(0) returns null");
 
   console.log(
-    `Verified async question reports via waitUntil (delay=${BENCHMARK_DELAY_MS}ms): report-question POST=${reportElapsedMs.toFixed(1)}ms, retry-question-report POST=${retryElapsedMs.toFixed(1)}ms, probe=${probeElapsedMs.toFixed(1)}ms.`,
+    "Verified async question reports via waitUntil and synchronous probeQuestionReport using deterministic Promise barriers.",
   );
 }
 
