@@ -96,9 +96,348 @@
 }
 .more p { margin: 0; }
 .more button { justify-self: start; }
+
+.trendEmpty {
+  margin-top: 1rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--type-body-sm);
+}
+
+.trendStrip {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 1.5rem;
+  align-items: center;
+  margin-top: 1rem;
+  padding: 1.25rem 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.trendChartCol {
+  min-width: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.trendHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.trendCaption {
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.trendLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.markerExam,
+.markerStudy {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: var(--radius-pill);
+  flex: 0 0 auto;
+  display: inline-block;
+}
+
+.markerExam {
+  background: var(--accent);
+}
+
+.markerStudy {
+  background: var(--surface);
+  border: 2px solid var(--accent);
+}
+
+.trendChartWrap {
+  position: relative;
+  width: 100%;
+}
+
+.trendSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.gridLine {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+
+.axisLabel {
+  fill: var(--muted);
+  font-family: var(--font-mono), monospace;
+  font-size: var(--type-mono-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.trendLine {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.trendPoint {
+  cursor: pointer;
+  outline: none;
+}
+
+.trendPoint:focus-visible .activeHalo,
+.trendPoint:focus-visible .pointExam,
+.trendPoint:focus-visible .pointStudy {
+  stroke: var(--focus);
+  stroke-width: 2.5;
+}
+
+.hitTarget {
+  fill: transparent;
+}
+
+.activeHalo {
+  fill: var(--accent-tint);
+  stroke: var(--accent-line);
+  stroke-width: 1;
+}
+
+.pointExam {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.pointStudy {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.trendTooltip {
+  position: absolute;
+  z-index: 2;
+  max-width: min(20rem, 90%);
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  font-size: var(--type-label-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+
+.tooltipLeft {
+  transform: translate(0, -100%);
+}
+
+.tooltipCenter {
+  transform: translate(-50%, -100%);
+}
+
+.tooltipRight {
+  transform: translate(-100%, -100%);
+}
+
+.tooltipBelow.tooltipLeft {
+  transform: translate(0, 0);
+}
+
+.tooltipBelow.tooltipCenter {
+  transform: translate(-50%, 0);
+}
+
+.tooltipBelow.tooltipRight {
+  transform: translate(-100%, 0);
+}
+
+.trendSummaryCol {
+  min-width: 0;
+  display: grid;
+  gap: 1rem;
+  padding-left: 1.5rem;
+  border-left: 1px solid var(--line);
+}
+
+.trendMetrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.metricBlock {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.metricLabel {
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+}
+
+.metricRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.metricValue {
+  color: var(--ink);
+  font-size: var(--type-headline-md);
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.deltaBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.deltaGood {
+  background: var(--good-bg);
+  color: var(--good);
+}
+
+.deltaDanger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.deltaNeutral {
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.modeFilterGroup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.modeChip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
+}
+
+.modeChip:hover {
+  background: var(--surface-subtle);
+}
+
+.modeChip[aria-pressed="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.modeChipLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.modeChipStat {
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.modeChip[aria-pressed="true"] .modeChipStat {
+  color: var(--accent-ink);
+}
+
+.clearModeFilter {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
+}
+
+.clearModeFilter:hover {
+  background: var(--paper-raised);
+}
+
+@media (max-width: 56rem) {
+  .trendStrip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .trendSummaryCol {
+    padding-left: 0;
+    padding-top: 1rem;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
 @media (max-width: 42rem) {
   .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .controls label:first-child { grid-column: 1 / -1; }
+  .modeFilterGroup { grid-template-columns: minmax(0, 1fr); }
   .navWrap { width: 100%; }
   .nav {
     display: flex;

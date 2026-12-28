@@ -16,7 +16,8 @@ import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
+import { ATTEMPT_TREND_MAX_POINTS, buildAttemptTrendFromParts } from "./attempt-trend";
+import type { Answer, Attempt, AttemptState, AttemptSummary, AttemptTrend, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -408,18 +409,109 @@ async function fetchAttemptsByIds(scope: Scope, ids: string[]): Promise<Map<stri
   return byId;
 }
 
+type TrendPointRow = {
+  id: string;
+  version: string | null;
+  custom_exam_id: string | null;
+  title: string;
+  mode: "exam" | "study";
+  submitted_at: number | string;
+  score: number | string;
+  total: number | string;
+};
+
+type TrendAggregateRow = {
+  mode: "exam" | "study";
+  count: number | string;
+  correct: number | string;
+  total: number | string;
+};
+
+const ATTEMPT_TOTAL_SQL = `CASE WHEN pg_input_is_valid(state, 'jsonb') THEN
+  CASE WHEN jsonb_typeof(state::jsonb -> 'questionIds') = 'array'
+    THEN jsonb_array_length(state::jsonb -> 'questionIds')
+    ELSE 0 END
+ELSE 0 END`;
+
+function attemptTrendPointsStatement(scope: Scope) {
+  return db().prepare(`SELECT id, version, custom_exam_id, title, mode, submitted_at, score, total
+    FROM (
+      SELECT id, version, custom_exam_id, title, mode, submitted_at, score,
+        ${ATTEMPT_TOTAL_SQL} AS total
+      FROM finals_attempts
+      WHERE user_id=? AND course=? AND submitted_at IS NOT NULL AND score IS NOT NULL
+    ) AS submitted
+    WHERE total > 0
+    ORDER BY submitted_at DESC, id DESC
+    LIMIT ${ATTEMPT_TREND_MAX_POINTS}`)
+    .bind(scope.user, scope.course);
+}
+
+function attemptTrendSummaryStatement(scope: Scope) {
+  return db().prepare(`SELECT mode, COUNT(*) AS count, SUM(score) AS correct, SUM(total) AS total
+    FROM (
+      SELECT mode, score, ${ATTEMPT_TOTAL_SQL} AS total
+      FROM finals_attempts
+      WHERE user_id=? AND course=? AND submitted_at IS NOT NULL AND score IS NOT NULL
+    ) AS submitted
+    WHERE total > 0
+    GROUP BY mode`)
+    .bind(scope.user, scope.course);
+}
+
+function buildServerAttemptTrend(
+  pointRows: TrendPointRow[],
+  aggregateRows: TrendAggregateRow[],
+): AttemptTrend {
+  return buildAttemptTrendFromParts(
+    pointRows.map((row) => ({
+      id: row.id,
+      version: row.version,
+      customExamId: row.custom_exam_id,
+      title: row.title,
+      mode: row.mode,
+      submittedAt: Number(row.submitted_at),
+      score: Number(row.score),
+      total: Number(row.total),
+    })),
+    aggregateRows.map((row) => ({
+      mode: row.mode,
+      count: Number(row.count) || 0,
+      correct: Number(row.correct) || 0,
+      total: Number(row.total) || 0,
+    })),
+  );
+}
+
 export async function listAttempts(scope: Scope, offset = 0) {
-  const [expiredRes, recordsRes, correctionsRes] = await db().batch([
+  const includeTrend = offset === 0;
+  const initialStatements = [
     expiredAttemptsStatement(scope),
     listAttemptsStatement(scope, offset),
     questionCorrectionsStatement(scope),
-  ]);
+    ...(includeTrend ? [attemptTrendPointsStatement(scope), attemptTrendSummaryStatement(scope)] : []),
+  ];
+  const initialResults = await db().batch(initialStatements);
+  const [expiredRes, recordsRes, correctionsRes] = initialResults;
+  let trendPointRows = includeTrend ? (initialResults[3]?.results as unknown as TrendPointRow[] ?? []) : [];
+  let trendAggregateRows = includeTrend ? (initialResults[4]?.results as unknown as TrendAggregateRow[] ?? []) : [];
   const expiredRows = expiredRes.results as unknown as AttemptRow[];
   const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
   let records = recordsRes.results as unknown as AttemptRow[];
   if (expiredRows.length) {
     await finalizeExpiredRows(scope, expiredRows, { corrections });
-    records = (await listAttemptsStatement(scope, offset).all<AttemptRow>()).results;
+    if (includeTrend) {
+      const [refreshedRecords, refreshedPoints, refreshedSummary] = await db().batch([
+        listAttemptsStatement(scope, offset),
+        attemptTrendPointsStatement(scope),
+        attemptTrendSummaryStatement(scope),
+      ]);
+      records = refreshedRecords.results as unknown as AttemptRow[];
+      trendPointRows = refreshedPoints.results as unknown as TrendPointRow[];
+      trendAggregateRows = refreshedSummary.results as unknown as TrendAggregateRow[];
+    } else {
+      records = (await listAttemptsStatement(scope, offset).all<AttemptRow>()).results;
+    }
   }
   const page = records.slice(0, 30);
   const rows: Array<{ row: AttemptRow; state?: AttemptState }> = [];
@@ -438,6 +530,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
       affectedEntries.push({ index, id: row.id });
     }
   }
+  let reconciledAny = false;
   if (affectedEntries.length) {
     const fullRows = await fetchAttemptsByIds(scope, affectedEntries.map(({ id }) => id));
     const parsedAffected: Array<{ index: number; row: AttemptRow; state: AttemptState }> = [];
@@ -462,6 +555,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
       }
     }
     if (pendingUpdates.length) {
+      reconciledAny = true;
       const updateResults = await db().batch<AttemptRow>(pendingUpdates.map(({ statement }) => statement));
       const conflicted: Array<{ index: number; id: string }> = [];
       for (let i = 0; i < pendingUpdates.length; i++) {
@@ -482,10 +576,19 @@ export async function listAttempts(scope: Scope, offset = 0) {
       }
     }
   }
-  return {
-    attempts: await Promise.all(rows.map(({ row, state }) => summary(row, scope.course, scope.data, state))),
-    more: records.length > 30,
-  };
+  if (includeTrend && reconciledAny) {
+    const [refreshedPoints, refreshedSummary] = await db().batch([
+      attemptTrendPointsStatement(scope),
+      attemptTrendSummaryStatement(scope),
+    ]);
+    trendPointRows = refreshedPoints.results as unknown as TrendPointRow[];
+    trendAggregateRows = refreshedSummary.results as unknown as TrendAggregateRow[];
+  }
+  const attempts = await Promise.all(rows.map(({ row, state }) => summary(row, scope.course, scope.data, state)));
+  const more = records.length > 30;
+  return includeTrend
+    ? { attempts, more, trend: buildServerAttemptTrend(trendPointRows, trendAggregateRows) }
+    : { attempts, more };
 }
 
 function latestOpenStatement(scope: Scope, now = Date.now()) {

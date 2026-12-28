@@ -4,7 +4,7 @@ import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
+import type { Attempt, AttemptTrend, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { DrillPool, DrillQuestionProgress } from "@/lib/finals/drill-pool";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
@@ -150,6 +150,7 @@ export function GuestPractice({
   const [unfinished, setUnfinished] = useState<GuestAttemptSummary>();
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [history, setHistory] = useState<GuestAttemptSummary[]>([]);
+  const [historyTrend, setHistoryTrend] = useState<AttemptTrend>();
   const [reviewItems, setReviewItems] = useState<GuestReviewItem[]>([]);
   const [coverage, setCoverage] = useState<ObjectiveCoverageSummary[]>([]);
   const [staleReviewCount, setStaleReviewCount] = useState(0);
@@ -205,7 +206,16 @@ export function GuestPractice({
   }, [openAttempt]);
 
   const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
-    setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
+    setHistory((current) => {
+      const renamedIds = new Set(current.filter((item) => item.guestAIId === guestAIId).map((item) => item.id));
+      if (renamedIds.size) {
+        setHistoryTrend((trend) => trend ? {
+          ...trend,
+          points: trend.points.map((point) => renamedIds.has(point.id) ? { ...point, title: nextTitle } : point),
+        } : trend);
+      }
+      return current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item);
+    });
     setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
   }, []);
 
@@ -239,9 +249,10 @@ export function GuestPractice({
     if (selectedId) return;
     let active = true;
     const refresh = () => {
-      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, drillProgress: nextDrillProgress, coverage, staleCount }) => {
+      void guestDashboard(course, objectives, currentBanks).then(({ attempts, trend, review, drillProgress: nextDrillProgress, coverage, staleCount }) => {
         if (!active) return;
         setHistory(attempts);
+        setHistoryTrend(trend);
         setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > Date.now())));
         setReviewItems(review);
         setDrillProgress(nextDrillProgress);
@@ -861,7 +872,7 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => {
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} trend={historyTrend} action={(entry) => {
           const needsRetry = Boolean(entry.needsRefresh && (entry.submittedAt || (entry.deadline !== null && reviewClock > 0 && entry.deadline <= reviewClock)));
           return <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{needsRetry ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>;
         }} />}
