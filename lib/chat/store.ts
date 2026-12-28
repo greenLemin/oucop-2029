@@ -1415,19 +1415,6 @@ export async function saveRun(
   };
 }
 
-export async function setMessageQuizEligible(
-  threadId: string,
-  messageId: string,
-  eligible: boolean,
-) {
-  await db()
-    .prepare(
-      "UPDATE chat_messages SET quiz_eligible=? WHERE id=? AND thread_id=? AND status='complete'",
-    )
-    .bind(eligible ? 1 : 0, messageId, threadId)
-    .run();
-}
-
 export async function getMessageQuizEligibility(
   owner: string,
   threadId: string,
