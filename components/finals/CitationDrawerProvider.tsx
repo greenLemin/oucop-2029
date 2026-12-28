@@ -177,7 +177,7 @@ export function CitationDrawerProvider({
       : undefined;
 
   return (
-    <CitationDrawerContext.Provider value={contextValue}>
+    <CitationDrawerContext value={contextValue}>
       <div
         className={
           styles.workspaceShell + (isOpen && isDesktop ? ` ${styles.workspaceShellOpen}` : "")
@@ -231,6 +231,6 @@ export function CitationDrawerProvider({
           </Suspense>
         </CitationDrawerErrorBoundary>
       )}
-    </CitationDrawerContext.Provider>
+    </CitationDrawerContext>
   );
 }
