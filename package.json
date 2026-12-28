@@ -15,6 +15,7 @@
     "verify:course-figures": "npx tsx scripts/verify-course-figures.ts",
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
     "verify:exam-builder": "npx tsx scripts/verify-exam-builder.ts && npx tsx scripts/verify-exam-builder-controls.ts && npx tsx scripts/verify-custom-exam-shared.ts",
+    "verify:builder-invariants": "npx tsx scripts/verify-builder-invariants.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:guest-token-security": "npx tsx scripts/verify-guest-token-security.ts",

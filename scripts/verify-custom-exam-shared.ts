@@ -226,6 +226,20 @@ const calcQuestion: Question = {
   };
   assert.equal(deriveGuestBuildStatus(readyState), "ready");
   assert.equal(buildSummaryCore("Done", readyState).stage, "ready");
+
+  const pausedAtTotalState: BuildState = {
+    ...readyState,
+    pause: { kind: "focus-changed" },
+  };
+  assert.equal(deriveGuestBuildStatus(pausedAtTotalState), "paused");
+  assert.notEqual(buildSummaryCore("Paused at total", pausedAtTotalState).stage, "ready");
+
+  const issueAtTotalState: BuildState = {
+    ...readyState,
+    issue: "The generated exam contains duplicate question IDs.",
+  };
+  assert.equal(deriveGuestBuildStatus(issueAtTotalState), "paused");
+  assert.notEqual(buildSummaryCore("Issue at total", issueAtTotalState).stage, "ready");
 }
 
 // 5. Pause, resume, and retry-block helpers

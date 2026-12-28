@@ -22,7 +22,7 @@ import type { CourseData, Objective, Question } from "./types";
 import type { Evidence } from "./evidence";
 import {
   BuilderOutputError, calculationDecision, calculationVerificationDefinition, itemIndex, knowledgeDecision, knowledgeMcq, knowledgeVerificationDefinition, mcq,
-  parseCalculationDecisionItems, parseKnowledgeDecisionItems, parseProposalItems, parseSolvedItems, proposalDefinition, solved, verificationDefinition,
+  parseCalculationDecisionItems, parseKnowledgeDecisionItems, parseProposalItems, parseSolvedItems, proposalDefinition, solved, solvedSchema, verificationDefinition,
 } from "./builder-schemas";
 
 type Scope = SavedScope & { data: CourseData; courseTitle: string; customOnly?: boolean; anonymous?: boolean; clientIp?: string };
@@ -814,9 +814,10 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
   }
   const result = await ask(scope, content, attempt, detailed?3200:900, signal, "course-verification", budget,
     { name: "finals_course_verification", definition: verificationDefinition(items.length,width,detailed) },
-    (value) => parseSolvedItems(value, items.length));
+    (value) => parseSolvedItems(value, items.length, detailed, width));
+  const itemSchema = solvedSchema(detailed, width);
   const checked = result.data.map((candidate) => ({
-    index: itemIndex.safeParse(candidate), item: solved.safeParse(candidate),
+    index: itemIndex.safeParse(candidate), item: itemSchema.safeParse(candidate),
   }));
 
   const responses = new Map<number, z.infer<typeof solved> | null>();
@@ -1399,7 +1400,7 @@ export async function runBuildStep(
     if (activeObjectiveId) noteObjectiveFailure(state, activeObjectiveId);
   }
   const sourceExhausted = !advancedPending && !providerFailed && sourceObjectivesRemaining(state, allowed).length === 0;
-  const evidenceStall = !hardPause && sourceExhausted;
+  const evidenceStall = !hardPause && state.questions.length < settings.total && sourceExhausted;
   if (evidenceStall) {
     delete state.pending;
     delete state.recovery;
@@ -1407,7 +1408,13 @@ export async function runBuildStep(
     issue = "Generated " + state.questions.length + " of " + settings.total +
       " questions from the selected course sources. Retry to search the sources again or keep the verified questions.";
   }
-  const status = state.questions.length === settings.total ? "ready" : hardPause || evidenceStall ? "paused" : "building";
+  const status = hardPause
+    ? "paused"
+    : state.questions.length === settings.total
+      ? "ready"
+      : evidenceStall
+        ? "paused"
+        : "building";
   state.issue = status === "paused"
     ? issue ?? "This batch could not be verified. Your draft is saved. Resume to try again."
     : null;
@@ -1457,10 +1464,21 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   }
 }
 
+export type GuestBuildAdvanceResult = {
+  state: BuildState;
+  canceled: boolean;
+};
+
 /** One deterministic continuation step for a signed, client-held guest draft. */
-export async function advanceGuestBuild(scope: Scope & { anonymous: true }, state: BuildState, signal: AbortSignal) {
-  if (state.pause) return state;
+export async function advanceGuestBuild(
+  scope: Scope & { anonymous: true },
+  state: BuildState,
+  signal: AbortSignal,
+): Promise<GuestBuildAdvanceResult> {
+  if (state.pause) return { state, canceled: false };
+  if (signal.aborted) return { state, canceled: true };
+  const working = structuredClone(state);
   const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
-  const result = await runBuildStep(scope, state, signal, budget, async () => []);
-  return result.canceled ? state : state;
+  const result = await runBuildStep(scope, working, signal, budget, async () => []);
+  return result.canceled ? { state, canceled: true } : { state: working, canceled: false };
 }
