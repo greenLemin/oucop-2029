@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import type { BuildState } from "../lib/finals/custom-store";
 import { excerpt, overlappingPassages } from "../lib/finals/evidence";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue, validNormalizedQuote } from "../lib/finals/source-quote";
+import {
+  extractMatchedSourceQuote,
+  normalizedQuote,
+  quoteMatchesSource,
+  quoteQualityIssue,
+  validNormalizedQuote,
+} from "../lib/finals/source-quote";
+import { stripCitationMarkers } from "../lib/chat/citations";
 
 register("./verify-quote-quality-hooks.mjs", import.meta.url);
 
@@ -20,6 +28,7 @@ mockGlobal.__mockCorrections = [];
 const { OuError, parseOuJson } = await import("../lib/finals/ou-provider");
 const { manifestDigest, verifyTeachingQuotes } = await import("../lib/finals/corpus");
 const { parseTutorReply, validateTutorCitations } = await import("../lib/finals/tutor-output");
+const { builderBudget, runBuildStep } = await import("../lib/finals/custom-generator");
 const { isFinalsError } = await import("../lib/finals/db");
 const { jsonOutput } = await import("../lib/chat/context");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
@@ -218,8 +227,43 @@ const verifiedQuiz = await verifyQuiz(
 );
 assert.equal(verifiedQuiz.length, 1);
 assert.equal(verifiedQuiz[0].source?.id, "S1");
+assert.equal(verifiedQuiz[0].source?.excerpt, "Vancomycin Administer as a 1-hour infusion");
 assert.equal(capturedVerifierPayload?.questions[0]?.rationale, quizQuestions[0].rationale);
 assert.equal(capturedVerifierPayload?.questions[0]?.answer, undefined);
+
+// extractMatchedSourceQuote preserves original source casing across direct, pipe, and line-wrap matches
+assert.equal(
+  extractMatchedSourceQuote(
+    "Administer 5 mg IV or 10 mL oral solution every 8 hours.",
+    "administer 5 Mg iv or 10 ML oral solution",
+    { caseInsensitive: true },
+  ),
+  "Administer 5 mg IV or 10 mL oral solution",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Searches targeted controlled clinical trials, obser-\nvational studies, and meta-\nanalyses.",
+    "controlled clinical trials, observational studies, and meta-analyses",
+    { caseInsensitive: true },
+  ),
+  "controlled clinical trials, observational studies, and meta-analyses",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Evaluate first- generation antihistamines with 5 mg IV dose.",
+    "first-generation antihistamines with 5 Mg iv dose",
+    { caseInsensitive: true },
+  ),
+  "first-generation antihistamines with 5 mg IV dose",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Administer 5 mg IV over 1 hour.",
+    "administer 50 mg iv over 1 hour",
+    { caseInsensitive: true },
+  ),
+  null,
+);
 
 const isFinalsStatus = (status: number) => (error: unknown) =>
   isFinalsError(error) && error.status === status;
@@ -324,6 +368,81 @@ const validCitedQuiz = await verifyQuiz(
 );
 assert.equal(validCitedQuiz.length, 1);
 
+// verifyQuiz accepts lowercase/trimmed check.source and stores source-cased clinical units from cited.text
+const multiQuizEvidence = [
+  {
+    id: "S1",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 4",
+    text: "Administer 5 mg IV or 10 mL oral solution as a 1-\nhour infusion to reduce reactions.",
+  },
+  {
+    id: "S2",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 5",
+    text: "Monitor serum creatinine daily during therapy.",
+  },
+];
+const lowercaseSourceQuiz = await verifyQuiz(
+  [{
+    prompt: "Which dose is recommended for [15-20 mg/L] target?",
+    choices: ["5 mg IV [15-20 mg/L]", "10 mg IV", "20 mg IV", "50 mg IV"],
+    answer: 0,
+    rationale: "Give 5 mg IV to maintain [15-20 mg/L] [s1].",
+  }],
+  multiQuizEvidence,
+  async () => JSON.stringify({
+    checks: [{
+      index: 0,
+      answer: 0,
+      unambiguous: true,
+      rationaleAligned: true,
+      source: " s1 ",
+      quote: "administer 5 Mg iv or 10 ML oral solution as a 1-hour infusion",
+    }],
+  }),
+);
+assert.equal(lowercaseSourceQuiz.length, 1);
+assert.equal(lowercaseSourceQuiz[0].source?.id, "S1");
+assert.equal(
+  lowercaseSourceQuiz[0].source?.excerpt,
+  "Administer 5 mg IV or 10 mL oral solution as a 1-hour infusion",
+);
+
+// verifyQuiz rejects [S#] markers in prompts, choices, and unbound turn evidence IDs in rationales
+for (const badQuestion of [
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S99]?" },
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S1]?" },
+  { ...quizQuestions[0], choices: ["Over 1 hour [S88]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], choices: ["Over 1 hour [s1]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S2]." },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S1, S2]." },
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      [badQuestion],
+      multiQuizEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: "administer 5 Mg iv or 10 ML oral solution",
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// stripCitationMarkers removes dangling [S#] tags while preserving clinical bracket ranges
+assert.equal(
+  stripCitationMarkers("Maintain target [15-20 mg/L] during therapy [S1, S2]."),
+  "Maintain target [15-20 mg/L] during therapy.",
+);
+
 for (const badRationale of [
   "Give as a 1-hour infusion [S99].",
   "Give as a 1-hour infusion [S1, S99].",
@@ -366,23 +485,29 @@ const ungroundedVerified = await verifyQuiz(
 assert.equal(ungroundedVerified.length, 1);
 assert.equal(ungroundedVerified[0].source, undefined);
 
-await assert.rejects(
-  verifyQuiz(
-    [{ ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S99]." }],
-    [],
-    async () => JSON.stringify({
-      checks: [{
-        index: 0,
-        answer: 0,
-        unambiguous: true,
-        rationaleAligned: true,
-        source: "",
-        quote: "",
-      }],
-    }),
-  ),
-  isFinalsStatus(422),
-);
+for (const badUngrounded of [
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S99]?" },
+  { ...quizQuestions[0], choices: ["Over 1 hour [S88]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S99]." },
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      [badUngrounded],
+      [],
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "",
+          quote: "",
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
 
 // verifyQuiz rejects 20-hyphen divider quotes and pipe-separator quotes via quoteQualityIssue
 const dividerEvidence = [{
@@ -631,5 +756,163 @@ const batchMixed = await verifyTeachingQuotes(teachingScope, [
 ]);
 assert.deepEqual(batchMixed, [false, true, false]);
 assert.equal(mockGlobal.__mockPageReads, 2);
+
+// Regression tests: validateTutorCitations, parseTutorReply, and custom exam verification enforce validNormalizedQuote
+const malformedPassage =
+  "Header -------------------- Vancomycin | Inhibits cell wall synthesis. " +
+  "Give as a 1-\nhour infusion. " +
+  "Study reversed acute kidney1986-transplant rejection and reversed acute kidney１９８６-transplant rejection. " +
+  "a                      b and a          b           c.";
+const malformedQuotes = [
+  { label: "pipe splice", quote: "Vancomycin | Inhibits cell wall synthesis" },
+  { label: "20-hyphen divider", quote: "--------------------" },
+  { label: "glued metadata (ASCII)", quote: "reversed acute kidney1986-transplant rejection" },
+  { label: "glued metadata (NFKC fullwidth)", quote: "reversed acute kidney１９８６-transplant rejection" },
+  { label: "space-padded two-word fragment", quote: spacePadded24 },
+  { label: "space-padded three-word fragment", quote: spacePaddedThreeWords24 },
+];
+const malformedTutorEvidenceEntry = {
+  id: "S1",
+  text: malformedPassage,
+  source: teachingSource,
+};
+const malformedTutorEvidence = new Map([["S1", malformedTutorEvidenceEntry]]);
+const isQuoteMismatch = (error: unknown) =>
+  error instanceof OuError && error.kind === "invalid_output" && error.serviceCode === "quote_mismatch";
+
+for (const { label, quote } of malformedQuotes) {
+  assert.throws(
+    () => validateTutorCitations([{ id: "S1", quote }], "Vancomycin inhibits cell wall synthesis [S1].", malformedTutorEvidence),
+    isQuoteMismatch,
+    `validateTutorCitations must reject ${label}`,
+  );
+  assert.throws(
+    () => parseTutorReply(
+      JSON.stringify({
+        status: "grounded",
+        blocks: [{ text: "Vancomycin inhibits cell wall synthesis [S1].", citations: [{ id: "S1", quote }] }],
+      }),
+      [malformedTutorEvidenceEntry],
+      "ask",
+    ),
+    isQuoteMismatch,
+    `parseTutorReply must reject ${label}`,
+  );
+}
+
+// Valid pipe-free quote matching pipe-delimited passage and line-wrap hyphen quote continue to pass tutor checks
+const validPipeFreeQuote = "Vancomycin Inhibits cell wall synthesis";
+const validTutorCitation = validateTutorCitations(
+  [{ id: "S1", quote: validPipeFreeQuote }],
+  "Vancomycin inhibits cell wall synthesis [S1].",
+  malformedTutorEvidence,
+);
+assert.equal(validTutorCitation.length, 1);
+assert.equal(validTutorCitation[0].quote, validPipeFreeQuote);
+const validTutorReply = parseTutorReply(
+  JSON.stringify({
+    status: "grounded",
+    blocks: [{ text: "Vancomycin inhibits cell wall synthesis [S1].", citations: [{ id: "S1", quote: validPipeFreeQuote }] }],
+  }),
+  [malformedTutorEvidenceEntry],
+  "ask",
+);
+assert.equal(validTutorReply.status, "grounded");
+
+// Custom exam verification (runBuildStep) enforces validNormalizedQuote while preserving pipe-free & line-wrap matching
+const mockEnv = (mockGlobal.__mockEnv ??= {});
+const previousBaseUrl = mockEnv.OU_LITELLM_BASE_URL;
+const previousApiKey = mockEnv.OU_LITELLM_API_KEY;
+const previousRateLimitKey = mockEnv.FINALS_RATE_LIMIT_KEY;
+const originalFetch = globalThis.fetch;
+mockEnv.OU_LITELLM_BASE_URL = "https://mock.litellm.invalid";
+mockEnv.OU_LITELLM_API_KEY = "test-key";
+mockEnv.FINALS_RATE_LIMIT_KEY = "test-rate-limit-key";
+try {
+  const customCourseData: Parameters<typeof manifestDigest>[0] = {
+    ...teachingCourseData,
+    objectives: [{ id: "OBJ-1", title: "Explain vancomycin mechanism of action", topic: "Antimicrobials" }],
+  };
+  const customScope = {
+    user: "student-1",
+    course: "test-course",
+    courseTitle: "Test Course",
+    data: customCourseData,
+    customOnly: true,
+  };
+  const verifyCustomQuote = async (quote: string) => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl_quote_quality",
+          choices: [{
+            message: { content: JSON.stringify({ items: [{ i: 0, answer: "A", quote }] }) },
+            finish_reason: "stop",
+          }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+    const state: BuildState = {
+      settings: {
+        total: 1,
+        multipleChoice: 1,
+        calculations: 0,
+        focus: { kind: "all" as const },
+        mode: "study" as const,
+      },
+      questions: [],
+      pending: {
+        items: [{
+          id: "custom-q1",
+          number: 1,
+          stem: "How does vancomycin act on bacteria?",
+          options: [
+            "Inhibits cell wall synthesis",
+            "Inhibits 30S ribosomal subunit",
+            "Inhibits DNA gyrase",
+            "Inhibits folate synthesis",
+          ],
+          answer: "A" as const,
+          objectiveIds: ["OBJ-1"],
+          sources: [teachingSource],
+        }],
+        evidence: [malformedTutorEvidenceEntry],
+        provenance: "course-evidence" as const,
+        requestedCount: 1,
+      },
+      stalls: 0,
+      issue: null,
+    };
+    const budget = builderBudget(30_000, 1, 10_000, [{
+      model: "fixture-model",
+      reasoningOptions: false,
+      jsonOnly: false,
+    }]);
+    await runBuildStep(customScope, state, new AbortController().signal, budget, async () => []);
+    assert.equal(fetchCalls, 1, "Custom exam verifier must invoke provider fetch");
+    return state.questions;
+  };
+
+  for (const { label, quote } of malformedQuotes) {
+    const accepted = await verifyCustomQuote(quote);
+    assert.equal(accepted.length, 0, `Custom exam verification must reject ${label}`);
+  }
+
+  const acceptedPipeFree = await verifyCustomQuote(validPipeFreeQuote);
+  assert.equal(acceptedPipeFree.length, 1, "Custom exam verification must accept valid pipe-free quote on pipe-delimited source");
+  assert.equal(acceptedPipeFree[0].rationale, `“${validPipeFreeQuote}”`);
+
+  const acceptedLineWrap = await verifyCustomQuote("Give as a 1-hour infusion.");
+  assert.equal(acceptedLineWrap.length, 1, "Custom exam verification must preserve raw line-wrap hyphen matching");
+  assert.equal(acceptedLineWrap[0].rationale, "“Give as a 1-hour infusion.”");
+} finally {
+  globalThis.fetch = originalFetch;
+  mockEnv.OU_LITELLM_BASE_URL = previousBaseUrl;
+  mockEnv.OU_LITELLM_API_KEY = previousApiKey;
+  mockEnv.FINALS_RATE_LIMIT_KEY = previousRateLimitKey;
+}
 
 console.log("Quote quality checks passed.");
