@@ -294,18 +294,23 @@ export function resolveMistakeNoteHref(
   return buildMistakeNoteHref(course, parsed.attemptId, parsed.questionId);
 }
 
+const MAX_SOURCE_ID_LENGTH = 24;
+
 export function sanitizeStudySources(
-  sources: { label: string; href: string }[] | undefined,
-): { label: string; href: string }[] | undefined {
+  sources: { id?: string; label: string; href: string }[] | undefined,
+): { id?: string; label: string; href: string }[] | undefined {
   if (!sources?.length) return undefined;
   const seen = new Set<string>();
-  const cleaned: { label: string; href: string }[] = [];
+  const cleaned: { id?: string; label: string; href: string }[] = [];
   for (const source of sources) {
     const safeHref = sanitizeStudyHref(source.href);
-    if (!safeHref || seen.has(safeHref)) continue;
-    seen.add(safeHref);
+    if (!safeHref) continue;
+    const rawId = typeof source.id === "string" ? source.id.trim().slice(0, MAX_SOURCE_ID_LENGTH) : "";
+    const dedupeKey = rawId ? `${rawId.toUpperCase()}::${safeHref}` : safeHref;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     const label = (source.label || "Source").trim().slice(0, MAX_SOURCE_LABEL_LENGTH) || "Source";
-    cleaned.push({ label, href: safeHref });
+    cleaned.push(rawId ? { id: rawId, label, href: safeHref } : { label, href: safeHref });
     if (cleaned.length >= MAX_STUDY_SOURCES) break;
   }
   return cleaned.length ? cleaned : undefined;

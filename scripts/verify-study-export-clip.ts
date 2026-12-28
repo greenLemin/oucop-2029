@@ -23,7 +23,9 @@ import {
   formatMistakeNotesCsv,
   formatMistakeNotesMarkdown,
   neutralizeFormulaCell,
+  normalizeCardExportText,
 } from "../lib/finals/study-export";
+import { sanitizeStudySources } from "../lib/finals/mistake-notes";
 import { safeStudyLink, type StudyItem } from "../lib/finals/study-items";
 
 // 1. Rationale clipping helpers
@@ -171,6 +173,72 @@ assert.equal(tsvCols[1], `'=25-30 mg/kg for "severe" MRSA<br>Check trough`);
 assert.equal(tsvCols[2], "PK Lecture 4 · p. 12");
 assert.equal(tsvCols[3], "pk-obj-1 pk-obj-2");
 
+// 3b. Markdown, citation marker, math, and formula-neutralization card export cleanup
+assert.equal(
+  normalizeCardExportText("What is **clearance** ($CL = k_e V_d$) [S1]?"),
+  "What is clearance (CL = k_e V_d)?",
+);
+assert.equal(
+  normalizeCardExportText(
+    "## Loading Dose [S1, S2]\n- **Formula:** $D_L = C_{ss} \\times V_d$ [S1]\n- Half-life: $$t_{1/2} = \\frac{0.693}{k_e}$$\n- See [Lecture 4](/api/finals/pk/file/doc-1#page=4) and `k_e`",
+  ),
+  "Loading Dose\nFormula: D_L = C_ss × V_d\nHalf-life: t_1/2 = 0.693 / k_e\nSee Lecture 4 and k_e",
+);
+
+const richMarkdownCards: StudyItem[] = [
+  {
+    id: "card-rich-1",
+    kind: "card",
+    title: "Define **steady-state** ($C_{ss}$) [S1]?",
+    body: "- **Formula:** $CL = k_e \\times V_d$ [S1, S2]\n- Use `t_1/2` = 4–5 half-lives",
+    sources: [
+      { id: "S1", label: "PK Lecture 4 · p. 12", href: "/api/finals/pharmacokinetics/file/doc-1#page=12" },
+    ],
+    dueAt: now,
+    updatedAt: now,
+  },
+  {
+    id: "card-rich-formula",
+    kind: "card",
+    title: "**=SUM(A1:A2)** [S1]",
+    body: "_@HYPERLINK(\"x\")_ [S2]",
+    dueAt: now,
+    updatedAt: now,
+  },
+];
+
+const richCsv = formatCardsCsv(richMarkdownCards);
+assert.ok(richCsv.includes("Define steady-state (C_ss)?"), "CSV should strip markdown and [S1] while keeping math readable");
+assert.ok(richCsv.includes("Formula: CL = k_e × V_d"), "CSV should clean markdown list/bold and LaTeX math");
+assert.equal(richCsv.includes("[S1]"), false, "CSV should strip [S1] citation markers");
+assert.equal(richCsv.includes("**"), false, "CSV should strip raw bold markers");
+assert.ok(richCsv.includes("'=SUM(A1:A2)"), "CSV must preserve formula neutralization after markdown cleanup");
+assert.ok(richCsv.includes("'@HYPERLINK"), "CSV must neutralize @ formula prefix after emphasis cleanup");
+
+const richTsv = formatCardsAnkiTsv(richMarkdownCards);
+const richTsvLines = richTsv.split("\n");
+assert.equal(richTsvLines.length, 3);
+assert.equal(richTsvLines[1]!.split("\t")[0], "Define steady-state (C_ss)?");
+assert.equal(richTsvLines[1]!.split("\t")[1], "Formula: CL = k_e × V_d<br>Use t_1/2 = 4–5 half-lives");
+assert.equal(richTsvLines[2]!.split("\t")[0], "'=SUM(A1:A2)");
+assert.equal(richTsvLines[2]!.split("\t")[1], "'@HYPERLINK(\"x\")");
+
+// 3c. Citation ID round-trip through sanitizeStudySources
+assert.deepEqual(
+  sanitizeStudySources([
+    { id: " S1 ", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    { id: "S1", label: "Duplicate S1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+  ]),
+  [
+    { id: "S1", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+  ],
+  "sanitizeStudySources must preserve optional citation IDs and keep legacy sources without id intact",
+);
+
 // 4. Mistake notes exports (CSV & Markdown)
 const sampleNotes: StudyItem[] = [
   {
@@ -248,9 +316,15 @@ const styleStubHook = module.registerHooks({
 });
 
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
+let preloadChatMarkdown: typeof import("../components/chat/LazyChatMarkdown").preloadChatMarkdown;
 try {
-  const mod = await import(pathToFileURL(path.join(root, "components/finals/StudyDesk.tsx")).href);
-  StudyDesk = mod.default;
+  const [studyDeskMod, lazyMarkdownMod] = await Promise.all([
+    import(pathToFileURL(path.join(root, "components/finals/StudyDesk.tsx")).href),
+    import(pathToFileURL(path.join(root, "components/chat/LazyChatMarkdown.tsx")).href),
+  ]);
+  StudyDesk = studyDeskMod.default;
+  preloadChatMarkdown = lazyMarkdownMod.preloadChatMarkdown;
+  await preloadChatMarkdown();
 } finally {
   styleStubHook.deregister();
 }
@@ -273,13 +347,58 @@ const suspendedCard: StudyItem = {
   updatedAt: 1700000004000,
 };
 
+const markdownStudyItems: StudyItem[] = [
+  {
+    id: "card-md-cited",
+    kind: "card",
+    title: "What is **loading dose** [S1]?",
+    body: "Use `D_L = C_ss * V_d` [S1].",
+    sources: [
+      { id: "S1", label: "PK Lecture 4 · p. 12", href: "/api/finals/pharmacokinetics/file/doc-1#page=12" },
+    ],
+    dueAt: now,
+    updatedAt: now + 200,
+  },
+  {
+    id: "card-md-upcoming",
+    kind: "card",
+    title: "Upcoming **trough** timing [S1]",
+    body: "Draw 30 min prior to 4th dose.",
+    sources: [
+      { id: "S1", label: "PK Lecture 4 · p. 12", href: "/api/finals/pharmacokinetics/file/doc-1#page=12" },
+    ],
+    dueAt: Date.now() + 86_400_000 * 7,
+    updatedAt: now + 150,
+  },
+  {
+    id: "guide-md-cited",
+    kind: "guide",
+    title: "Vancomycin Dosing Guide",
+    body: "## Key Rules\n\n| Parameter | Target |\n| --- | --- |\n| Loading | **25–30 mg/kg** [S1] |\n\n```txt\nCL = ke * Vd\n```",
+    sources: [
+      { id: "S1", label: "PK Lecture 4 · p. 12", href: "/api/finals/pharmacokinetics/file/doc-1#page=12" },
+    ],
+    updatedAt: now + 100,
+  },
+  {
+    id: "guide-md-legacy",
+    kind: "guide",
+    title: "Legacy Guide Without Source ID",
+    body: "**Steady state** takes 4–5 half-lives [S1].",
+    sources: [
+      { label: "PK Lecture 2 · p. 5", href: "/api/finals/pharmacokinetics/file/doc-2#page=5" },
+    ],
+    updatedAt: now + 50,
+  },
+];
+
 const studyDeskHtml = renderToStaticMarkup(
   React.createElement(StudyDesk, {
     course: "pharmacokinetics",
     coverage: [],
     misses: [],
     study: {
-      items: [...sampleCards, futureCard, suspendedCard, ...sampleNotes],
+      items: [...markdownStudyItems, ...sampleCards, futureCard, suspendedCard, ...sampleNotes],
       itemsById: new Map(),
       ready: true,
       status: "",
@@ -295,6 +414,14 @@ assert.ok(studyDeskHtml.includes("Export Anki (.tsv)"), "StudyDesk must render E
 assert.ok(studyDeskHtml.includes("Export CSV (.csv)"), "StudyDesk must render Export CSV (.csv)");
 assert.ok(studyDeskHtml.includes("Export Markdown (.md)"), "StudyDesk must render Export Markdown (.md)");
 assert.ok(studyDeskHtml.includes('role="status"'), "StudyDesk must render StatusAnnouncer");
+assert.ok(studyDeskHtml.includes("<strong>loading dose</strong>"), "Active card prompt must render Markdown inline");
+assert.ok(studyDeskHtml.includes("<strong>trough</strong>"), "Upcoming card title must render Markdown inline");
+assert.ok(studyDeskHtml.includes("<h2>Key Rules</h2>"), "Saved guide must render Markdown headings");
+assert.ok(studyDeskHtml.includes("<table>"), "Saved guide must render Markdown tables");
+assert.ok(studyDeskHtml.includes("class=\"chat-inline-cite\""), "Saved items with source.id must render interactive inline citations");
+assert.ok(studyDeskHtml.includes("<strong>Steady state</strong>"), "Legacy saved guide without source.id must still render Markdown safely");
+assert.ok(studyDeskHtml.includes("PK Lecture 2 · p. 5"), "Legacy saved guide must still render source pill below item");
+assert.equal(studyDeskHtml.includes("class=\"pre\""), false, "Saved guides must not render inside raw pre-wrapped paragraphs");
 
 const upcomingStart = studyDeskHtml.indexOf("Upcoming cards");
 const suspendedStart = studyDeskHtml.indexOf("Suspended cards");

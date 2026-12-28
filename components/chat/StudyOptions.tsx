@@ -117,7 +117,7 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
   const firstCardSegmentIndex=segments.findIndex(segment=>segment.kind==="cards");
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
-  const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({label,href})=>({label,href}));
+  const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({id,label,href})=>({id,label,href}));
   const body=m.quiz?m.quiz.questions.map((q,i)=>{
     const result=m.quiz?.attempt?.results.find(r=>r.id===q.id);
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");

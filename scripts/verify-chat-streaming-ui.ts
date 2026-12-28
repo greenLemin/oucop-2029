@@ -523,17 +523,17 @@ const citations: NonNullable<Message["citations"]> = [
 ];
 assert.deepEqual(
   cardCitationSources(cards[0], citations),
-  [{ label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" }],
+  [{ id: "S1", label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" }],
 );
 assert.deepEqual(
   cardCitationSources(cards[1], citations),
-  [{ label: "PK Lecture 2", href: "/api/finals/pk/file/pk-2" }],
+  [{ id: "S2", label: "PK Lecture 2", href: "/api/finals/pk/file/pk-2" }],
 );
 assert.deepEqual(
   cardCitationSources(cards[2], citations),
   [
-    { label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" },
-    { label: "PK Lecture 3", href: "/api/finals/pk/file/pk-3" },
+    { id: "S1", label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" },
+    { id: "S3", label: "PK Lecture 3", href: "/api/finals/pk/file/pk-3" },
   ],
   "case-insensitive combined markers include both matching sources",
 );
