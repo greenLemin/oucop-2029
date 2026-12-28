@@ -4,7 +4,9 @@ import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
 import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
-import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
+import { buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
+import { difficultyBrief, intendedDifficulty, mcqOptionWidth, multipleChoiceObjectiveTargets } from "./assessment-blueprint";
+import { inspectMcqItem, isNovelStem, quoteConflictsWithDistractor, shuffleChoices, stemWords } from "./item-quality";
 import type { BuildPause, CustomSettings } from "./custom-types";
 import { leaseOwnerFromToken } from "./build-progress";
 import { buildState, claimSaved, customSummary, findSaved, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
@@ -286,17 +288,8 @@ function buildInvariantIssue(scope: Scope, state: BuildState, bankIds?: Readonly
   return null;
 }
 
-function stemWords(stem: string) {
-  return new Set(stem.toLowerCase().match(/[a-z0-9]+/g) ?? []);
-}
-
 function newStem(stem: string, prior: Set<string>[]) {
-  const next = stemWords(stem);
-  return !prior.some((seen) => {
-    if (Math.min(next.size, seen.size) / Math.max(next.size, seen.size) < 0.81) return false;
-    const common = [...next].filter((word) => seen.has(word)).length;
-    return common / (next.size + seen.size - common) >= 0.81;
-  });
+  return isNovelStem(stem, prior);
 }
 
 async function ask<T>(
@@ -563,9 +556,9 @@ async function proposeKnowledge(
   for (const entry of checked) {
     if (!entry.success) continue;
     const { stem, options, answer } = entry.data;
-    if (new Set(options.map((text) => text.toLowerCase().replace(/[\W_]+/g, ""))).size !== 4 || !newStem(stem, signatures)) continue;
+    if (inspectMcqItem(stem, options, answer) || !newStem(stem, signatures)) continue;
     signatures.push(stemWords(stem));
-    const arrangement = options.map((text, i) => ({ text, correct: i === answer, order: Math.random() })).sort((a, b) => a.order - b.order);
+    const arrangement = shuffleChoices(options.map((text, i) => ({ text, correct: i === answer })));
     items.push({
       id: "custom-" + crypto.randomUUID(), number: 0, stem, options: arrangement.map(({ text }) => text),
       answer: choices[arrangement.findIndex(({ correct }) => correct)], objectiveIds: [objective.id], sources: [],
@@ -595,7 +588,7 @@ async function propose(
 ) {
   const attempt = state.providerFailure?.attempts ?? 0;
   count = Math.min(count, attemptItemLimit(attempt, state.providerFailure?.serviceCode));
-  const width = state.settings.grounded && ["pharmaceutical-biotechnology","principles-of-drug-action-ii","public-health-policy"].includes(scope.course)?5:4;
+  const width = mcqOptionWidth(scope.course, state.settings.grounded);
   const objectiveSequence = state.objectiveProposalCounts?.[objective.id] ?? 0;
   const style = questionStyle(objectiveSequence + styleOffset);
   if (state.objectiveFailures?.[objective.id]) count = 1;
@@ -610,12 +603,14 @@ async function propose(
   if (recovery.singleItem) count = Math.min(count, 1);
   // Catalog and prior-exam stems are duplicate checks, not generation material.
   const draftQuestions = [...(state.excluded ?? []), ...state.questions];
-  const previousStems = [...new Set(draftQuestions.filter(({ objectiveIds }) => objectiveIds.includes(objective.id)).map(({ stem }) => stem))]
-    .slice(-7).map((stem) => stem.slice(0, 105));
+  const previousStems = [...new Set([
+    ...seen.map(({ stem }) => stem),
+    ...draftQuestions.map(({ stem }) => stem),
+  ])].slice(-10).map((stem) => stem.slice(0, 120));
   const calculationReference = scope.customOnly && scope.data.documents.some(({ kind, group }) =>
     kind === "calculation-reference" && group === objective.topic);
   const result = await ask(scope, {
-    task: "Write exactly " + count + " original " + (width===5?"five":"four") + "-option questions testing different source-supported aspects of the objective. Required question style: " + style.id + ". " + style.instruction + " Difficulty: " + (state.settings.difficulty==="mixed"?["applied","challenging","foundational"][state.questions.length%3]:state.settings.difficulty??"applied") + ". Foundational tests one principle, applied requires interpretation, challenging requires two linked inferences. The questions must be materially distinct in the fact tested and reasoning required, not paraphrases of one another. Use plausible distractors built from nearby concepts. Avoid answer-length cues, double negatives, and trivia. Do not ask what the objectives say or turn the objective into a checklist. Vary the reasoning and avoid the listed prior stems. Stems at most 230 characters; choices at most 70 characters. Choices must be concise and mutually exclusive. For each give one literal correct index (0 to " + (width-1) + ") that is fully supported by the excerpt named by its citation ID. No dosing math. " +
+    task: "Write exactly " + count + " original " + (width===5?"five":"four") + "-option questions testing different source-supported aspects of the objective. Required question style: " + style.id + ". " + style.instruction + " " + difficultyBrief[intendedDifficulty(state.settings, state.questions.filter((question) => !question.fields?.length).length)] + " The questions must be materially distinct in the fact tested and reasoning required, not paraphrases of one another. Build each distractor from a nearby misconception, reversed relationship, or closely related concept. Keep choices parallel in grammar and length. Avoid all-of-the-above, none-of-the-above, answer-length cues, double negatives, trivia, and repeating a unique stem phrase only in the correct choice. Vary openings; do not start every stem with 'A pharmacist is reviewing' or 'A patient presents'. Do not ask what the objectives say or turn the objective into a checklist. Vary the reasoning and avoid the listed prior stems. Stems at most 230 characters; choices at most 70 characters. Choices must be concise and mutually exclusive. For each give one literal correct index (0 to " + (width-1) + ") that is fully supported by the excerpt named by its citation ID. No dosing math. " +
       (calculationReference ? "Test measurement selection, setup, units or interpretation only to the extent stated. If the material only names a calculation, test choosing the appropriate calculation. Do not infer missing formulas or constants. " : "") +
       "Output {items:[{stem,options,answer,citation}]}.",
     course: scope.courseTitle, objective: objective.title, style: style.id,
@@ -633,10 +628,10 @@ async function propose(
     if (!item.success) continue;
     const { stem, options, answer, citation } = item.data;
     const source = origin.get(citation);
-    if (!source || options.length!==width || answer>=width || new Set(options.map((text) => text.toLowerCase().replace(/[\W_]+/g, ""))).size !== width || !newStem(stem, signatures)) continue;
+    if (!source || options.length!==width || answer>=width || inspectMcqItem(stem, options, answer) || !newStem(stem, signatures)) continue;
     signatures.push(stemWords(stem));
     // Shuffle the answer position independently of model habits.
-    const arrangement = options.map((text, i) => ({ text, correct: i === answer, order: Math.random() })).sort((a, b) => a.order - b.order);
+    const arrangement = shuffleChoices(options.map((text, i) => ({ text, correct: i === answer })));
     items.push({
       id: "custom-" + crypto.randomUUID(), number: 0, stem, options: arrangement.map(({ text }) => text),
       answer: choices[arrangement.findIndex(({ correct }) => correct)], objectiveIds: [objective.id], sources: [source],
@@ -731,8 +726,8 @@ async function verifyCalculations(scope: Scope, state: BuildState, signal: Abort
         method: (question.rationale ?? "").split(". Substituting")[0],
         stemGuidance: meta?.stemGuidance ?? "",
         baselinePrompt: meta?.baselinePrompt ?? "",
-        expected: question.fields?.[0]?.expected ?? "",
       };
+
     }),
   });
   let content = makeContent(batchCount);
@@ -831,6 +826,7 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
     if (!result || result.answer !== question.answer) return [];
     const quote = normalizedQuote(result.quote);
     if (quote.length < 15 || quoteQualityIssue(quote) || !quoteMatchesSource(excerpt.text, result.quote)) return [];
+    if (quoteConflictsWithDistractor(quote, question.options, result.answer)) return [];
     if(detailed&&(!result.reasoning||!result.trap||result.explanations?.length!==width))return [];
     const rationale=detailed?[result.reasoning,...result.explanations!.map((t,i)=>choices[i]+". "+t),"Common pitfall: "+result.trap,"Course evidence: “"+quote+"”"].join("\n\n"):"“"+quote+"”";
     return [{ ...question, rationale, provenance: "course-evidence" as const }];
@@ -1218,7 +1214,7 @@ function sourceObjectivesRemaining(state: BuildState, allowed: Objective[]) {
 }
 
 function nextMultipleChoiceObjective(
-  state: BuildState, allowed: Objective[], mcRemaining: number, batchSize: number,
+  scope: Scope, state: BuildState, allowed: Objective[], mcRemaining: number, batchSize: number,
 ) {
   const cooling = new Set([
     ...(state.objectiveCooldowns ?? []),
@@ -1229,7 +1225,9 @@ function nextMultipleChoiceObjective(
   if (!sourceActive.length) return { allExhausted: true as const };
   const active = sourceActive.filter(({ id }) => !cooling.has(id));
   const candidates = active.length ? active : sourceActive;
-  const targets = new Map(balancedObjectiveTargets(allowed, state.settings.multipleChoice).map(({ id, target }) => [id, target]));
+  const targets = new Map(multipleChoiceObjectiveTargets(
+    scope.data, allowed, state.settings.multipleChoice, state.settings.focus, state.settings.documentIds,
+  ).map(({ id, target }) => [id, target]));
   const ranked = candidates.map((objective) => {
     const accepted = counts(state.questions.filter(q => !q.fields?.length), objective.id);
     const target = targets.get(objective.id) ?? 0;
@@ -1316,7 +1314,7 @@ export async function runBuildStep(
       const mcRemaining = settings.multipleChoice - (state.questions.length - calculated);
       if (mcRemaining > 0 && (settings.calculations === calculated || state.questions.length % 10 < 5)) {
         const { batchSize } = buildLimits(allowed, scope.customOnly);
-        const choice = nextMultipleChoiceObjective(state, allowed, mcRemaining, batchSize);
+        const choice = nextMultipleChoiceObjective(scope, state, allowed, mcRemaining, batchSize);
         if (!choice.allExhausted) {
           proposing = choice.objective.id;
           activeObjectiveId = choice.objective.id;

@@ -641,6 +641,7 @@ export function GuestAIExams({
         <ExamBlueprint
           course={course}
           coverage={coverage}
+          canCalculate={canCalculate}
           objectives={objectives}
           settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }}
           onChange={(next) => {

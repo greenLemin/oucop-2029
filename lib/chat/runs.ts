@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { tutorQuotaTier, type TutorScope } from "./tutor";
 import { asksForHint, groundedCards, keyRequest, learningQuery, quizInstructions, teachingInstructions, withoutReviewKey } from "./learning-turn";
-import {verifyQuiz} from "./quiz-check";
+import {quizIntegrityIssues, verifyQuiz} from "./quiz-check";
+import { shuffleQuizQuestion } from "./quiz-shuffle";
 import { STORED_EXCERPT_LIMIT } from "./citation-check";
 import { isSelfContained, learnerRequest } from "./follow-up-prompts";
 import { versionTitle } from "@/lib/finals/premade";
@@ -746,7 +747,7 @@ async function startRunWithinBudget(
           );
         }
         await emit("status", { text: "Solving each question independently…" });
-        const questions: QuizInput["questions"] = await verifyQuiz(
+        const verifiedQuestions: QuizInput["questions"] = await verifyQuiz(
           parsed.data.questions,
           evidence,
           (messages) =>
@@ -761,6 +762,10 @@ async function startRunWithinBudget(
               maxTokens: 5200,
             }),
         );
+        const shuffledQuestions = verifiedQuestions.map((question) => shuffleQuizQuestion(question));
+        const questions = quizIntegrityIssues(shuffledQuestions, evidence).length
+          ? verifiedQuestions
+          : shuffledQuestions;
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
           owner,

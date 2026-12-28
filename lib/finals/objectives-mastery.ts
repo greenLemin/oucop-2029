@@ -64,6 +64,7 @@ export type AttemptObjectivesSummary = {
 
 export const MASTERY_THRESHOLD = 80;
 export const CAUTION_THRESHOLD = 60;
+export const MASTERY_MIN_ANSWERS = 3;
 
 export function objectiveAccuracy(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): number | null {
   if (item.answered <= 0) return null;
@@ -73,6 +74,7 @@ export function objectiveAccuracy(item: Pick<ObjectiveMasteryItem, "answered" | 
 export function objectiveStatus(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): ObjectiveStatus {
   const accuracy = objectiveAccuracy(item);
   if (accuracy === null) return "unpracticed";
+  if (item.answered < MASTERY_MIN_ANSWERS) return "needs-review";
   return accuracy >= MASTERY_THRESHOLD ? "mastered" : "needs-review";
 }
 
@@ -242,8 +244,8 @@ export function summarizeAttemptObjectives(
   const summaryLabel = hasWeakObjectives
     ? `${weakCount} ${weakCount === 1 ? "needs" : "need"} review · ${testedCount} tested`
     : testedCount === 1
-      ? "1 mastered"
-      : `All ${testedCount} mastered`;
+      ? "1 at or above 80%"
+      : `All ${testedCount} at or above 80%`;
 
   return {
     testedCount,

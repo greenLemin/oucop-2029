@@ -122,6 +122,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-custom-exam-shared.ts"],
   },
   {
+    name: "verify:assessment-quality",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-assessment-quality.ts"],
+  },
+  {
     name: "verify:guest-practice",
     phase: "Phase 1 (offline)",
     bin: "tsx",

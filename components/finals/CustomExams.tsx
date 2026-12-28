@@ -59,6 +59,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [form, setForm] = useState<Form>(blank);
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
+  const [coverageError, setCoverageError] = useState("");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
@@ -106,9 +107,14 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     const controller = new AbortController();
     void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }, controller.signal)
       .then((result) => {
-        if (!controller.signal.aborted) setCoverage(result.coverage);
+        if (!controller.signal.aborted) {
+          setCoverage(result.coverage);
+          setCoverageError("");
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setCoverageError("Weak-area history could not be loaded. You can still build from all materials.");
+      });
     return () => controller.abort();
   }, [course, reload]);
 
@@ -404,6 +410,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         <ExamBlueprint
           course={course}
           coverage={coverage}
+          coverageError={coverageError}
+          canCalculate={canCalculate}
           objectives={objectives}
           settings={{ ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) }}
           onChange={(next) => {

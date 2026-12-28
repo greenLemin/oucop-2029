@@ -182,11 +182,24 @@ assert.equal(
     documentIds: ["stale-doc-1", "stale-doc-2"],
   };
 
-  for (const presetName of ["quick", "weak", "challenge", "simulation"] as const) {
+  for (const presetName of ["quick", "weak", "challenge", "simulation", "focused", "review", "calculations"] as const) {
     const next = applyBlueprintPreset("pharmacokinetics", stale, presetName, ["L1-LO5"]);
     assert.equal(next.preset, presetName, `${presetName} preset sets preset name`);
     assert.equal(next.documentIds, undefined, `${presetName} preset clears stale documentIds`);
   }
+  const focused = applyBlueprintPreset("pharmacokinetics", stale, "focused", []);
+  assert.equal(focused.total, 10);
+  assert.equal(focused.mode, "study");
+  assert.deepEqual(focused.focus, stale.focus, "focused preset keeps the student's current lecture or objective focus");
+  const review = applyBlueprintPreset("pharmacokinetics", stale, "review", []);
+  assert.equal(review.total, 15);
+  assert.equal(review.difficulty, "foundational");
+  assert.deepEqual(review.focus, stale.focus, "review preset keeps the student's current lecture or objective focus");
+  const calculations = applyBlueprintPreset("pharmacokinetics", stale, "calculations", []);
+  assert.equal(calculations.multipleChoice, 0);
+  assert.ok(calculations.calculations >= 5);
+  assert.equal(calculations.total, calculations.calculations);
+  assert.deepEqual(calculations.focus, stale.focus, "calculation preset keeps the student's current lecture or objective focus");
 
   const simulation = applyBlueprintPreset("pharmacokinetics", stale, "simulation", []);
   assert.equal(simulation.total, 34);
@@ -194,6 +207,7 @@ assert.equal(
   assert.equal(simulation.multipleChoice, 23);
   assert.equal(simulation.minutes, 120);
   assert.equal(simulation.documentIds, undefined);
+  assert.deepEqual(simulation.focus, stale.focus, "simulation preset keeps the student's current lecture or objective focus");
 }
 
 // 5. Frontend-to-backend canCalculate parity with settingsIssue() template filter

@@ -528,6 +528,21 @@ for (const template of templates) {
     assert.equal(verificationCalls, 1);
     assert.ok(capturedVerifyPayload, "verifier payload must be captured");
     assert.equal((capturedVerifyPayload as { items: unknown[] }).items.length, 2);
+    assert.equal(
+      JSON.stringify(capturedVerifyPayload).includes("expected"),
+      false,
+      "calculation verifier must not receive the expected numeric answer",
+    );
+    for (const snapshot of pendingSnapshots) {
+      const expected = snapshot.fields?.[0]?.expected;
+      if (expected) {
+        assert.equal(
+          JSON.stringify(capturedVerifyPayload).includes(String(expected)),
+          false,
+          "calculation verifier payload must not leak the expected value " + expected,
+        );
+      }
+    }
     assert.equal(state.pending, undefined, "state.pending is cleared after verification");
     assert.equal(state.questions.length, 2, "both calculations committed to state.questions");
     assert.equal(state.stalls, 0);

@@ -12,10 +12,10 @@ import {
 import { Notice } from "./Shared";
 
 const categories = {
-  answer_key: "Wrong answer key",
-  rationale: "Incorrect rationale",
-  wording: "Unclear wording or choices",
-  citation: "Citation problem",
+  answer_key: "Wrong answer key, calculation, or units",
+  rationale: "Incorrect or unsupported explanation",
+  wording: "Ambiguous wording, missing information, or duplicate item",
+  citation: "Wrong, irrelevant, or out-of-scope source",
 };
 type Category = keyof typeof categories;
 type Report = { id: string; status: string; detail: string | null };

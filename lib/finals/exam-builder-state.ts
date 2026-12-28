@@ -64,17 +64,26 @@ export function applyBlueprintPreset(
   weakObjectiveIds: string[],
 ): BlueprintSettings {
   const next: BlueprintSettings = { ...settings, preset: name, documentIds: undefined };
-  if (name === "quick" || name === "weak" || name === "challenge") {
-    next.total = name === "quick" ? 5 : 10;
+  if (name === "quick" || name === "weak" || name === "challenge" || name === "focused" || name === "review") {
+    next.total = name === "quick" ? 5 : name === "review" ? 15 : 10;
     next.multipleChoice = next.total;
     next.calculations = 0;
     next.mode = "study";
     next.minutes = undefined;
-    next.difficulty = name === "challenge" ? "challenging" : "mixed";
+    next.difficulty = name === "challenge" ? "challenging" : name === "review" ? "foundational" : "mixed";
     next.focus =
       name === "weak" && weakObjectiveIds.length
         ? { kind: "objectives", ids: weakObjectiveIds }
-        : { kind: "all" };
+        : settings.focus;
+  } else if (name === "calculations") {
+    next.mode = "study";
+    next.difficulty = "applied";
+    next.minutes = undefined;
+    next.focus = settings.focus;
+    const calculations = Math.max(settings.calculations, Math.min(10, Math.max(5, settings.total)));
+    next.calculations = calculations;
+    next.multipleChoice = 0;
+    next.total = calculations;
   } else if (name === "simulation") {
     next.mode = "exam";
     next.difficulty = "mixed";
@@ -85,7 +94,7 @@ export function applyBlueprintPreset(
       next.multipleChoice = format[0] - format[1];
       next.minutes = format[2];
     }
-    next.focus = { kind: "all" };
+    next.focus = settings.focus;
     if (course === "pharmaceutical-care-i-health-module") {
       next.calculations = 0;
       next.multipleChoice = next.total;

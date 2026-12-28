@@ -386,6 +386,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
   const [scratchpadLoadedId, setScratchpadLoadedId] = useState<string | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [hintQuestionId, setHintQuestionId] = useState<string | null>(null);
   const scratchpadIdPrefix = useId();
   const shortcutsEnabled = useSyncExternalStore(
     subscribeShortcutPreference,
@@ -1920,12 +1921,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </fieldset>}
 
         {attempt.mode === "study" && !review && !submitted && (
-          <button className="button secondary check-button" type="button"
-            disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
-            onClick={checkCurrentAnswer}>
-            <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
-            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
-          </button>
+          <div className="question-controls">
+            <button className="button secondary" type="button"
+              disabled={expired || submitting}
+              onClick={() => setHintQuestionId(current.id)}>
+              Give me a hint
+            </button>
+            <button className="button secondary check-button" type="button"
+              disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
+              onClick={checkCurrentAnswer}>
+              <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
+              {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
+            </button>
+          </div>
+        )}
+        {attempt.mode === "study" && !review && !submitted && hintQuestionId === current.id && (
+          <p className="muted" role="status">
+            {current.fields?.length
+              ? "Hint: write the requested quantity and unit first, then substitute the given values into the matching formula. The numeric answer stays hidden until you check it."
+              : `Hint: “${current.stem}” Name the decision this stem requires, then eliminate one choice that cannot satisfy it. The answer stays hidden until you check it.`}
+          </p>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback key={current.id} guest={guest} course={course} review={review} question={current.id} stem={current.stem}

@@ -3242,8 +3242,14 @@ try {
         const retrySignal = new AbortController().signal;
         for (const status of [500, 502, 503, 504]) {
           let attempts = 0;
-          globalThis.fetch = (async () => {
-            attempts++;
+          globalThis.fetch = (async (input: RequestInfo | URL) => {
+            const urlString =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (urlString.includes("/chat/completions")) attempts++;
             return new Response(JSON.stringify({ error: "upstream" }), {
               status,
               headers: { "Content-Type": "application/json" },
@@ -3271,8 +3277,14 @@ try {
         // 14b. HTTP 429 retries when budget allows, and stops when remainingSubrequests(reserve) reaches 0.
         {
           let attempts = 0;
-          globalThis.fetch = (async () => {
-            attempts++;
+          globalThis.fetch = (async (input: RequestInfo | URL) => {
+            const urlString =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (urlString.includes("/chat/completions")) attempts++;
             if (attempts === 1) {
               return new Response("rate limited", {
                 status: 429,

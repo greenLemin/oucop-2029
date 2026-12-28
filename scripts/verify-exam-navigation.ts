@@ -246,7 +246,7 @@ const masteredSummary = summarizeAttemptObjectives([
 ]);
 assert.equal(masteredSummary.hasWeakObjectives, false, "all objectives >=80% keep Performance by objective collapsed");
 assert.equal(masteredSummary.weakCount, 0);
-assert.equal(masteredSummary.summaryLabel, "All 3 mastered");
+assert.equal(masteredSummary.summaryLabel, "All 3 at or above 80%");
 assert.deepEqual(
   masteredSummary.groups.map((g) => g.topic),
   ["Topic A", "Topic B", "Topic C"],
@@ -257,7 +257,7 @@ const singleMastered = summarizeAttemptObjectives([
   { id: "o-only", title: "Only objective", topic: "", correct: 5, total: 5 },
 ]);
 assert.equal(singleMastered.hasWeakObjectives, false);
-assert.equal(singleMastered.summaryLabel, "1 mastered");
+assert.equal(singleMastered.summaryLabel, "1 at or above 80%");
 assert.equal(singleMastered.groups[0].topic, "General");
 
 // 10. Verify Exam, CourseWorkspace, Practice, GuestPractice, and QuickDrillsPanel wire per-objective drill availability and CTAs.

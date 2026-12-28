@@ -58,10 +58,11 @@ export function formatElapsedTime(elapsedSeconds: number): string {
 }
 
 const providerStageLabels: Record<string, string> = {
-  "course-proposal": "Drafting questions from course slides",
+  "course-proposal": "Writing questions from selected lectures",
   "knowledge-proposal": "Drafting general knowledge questions",
-  "course-verification": "Checking questions against course evidence",
+  "course-verification": "Checking answers against course evidence",
   "knowledge-verification": "Verifying answers",
+  "lecture-read": "Reviewing selected course materials",
   builder: "Writing questions",
 };
 
@@ -76,8 +77,8 @@ export function formatProviderProgress(
       ? `${label} (attempt ${progress.attempts} of ${limit})`
       : `${label} (attempt ${progress.attempts})`;
   }
-  if (stage === "verifying") return "Checking questions against course evidence";
-  if (stage === "drafting") return "Drafting questions from course slides";
+  if (stage === "verifying") return "Checking answers against course evidence";
+  if (stage === "drafting") return "Writing questions from selected lectures";
   if (stage === "ready") return "Ready";
   return "Building your exam";
 }

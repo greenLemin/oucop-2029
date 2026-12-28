@@ -370,6 +370,25 @@ function normalizeFallbackUnit(unit: string): string {
   return result;
 }
 
+const CLINICAL_SUFFIX_RE =
+  /^(?:iv|po|im|sc|sq|sl|pr|top|inh|daily|bid|tid|qid|hs|prn|q\d+(?:h|min|d)|q\d+\s*(?:h|hr|hrs|hour|hours|min|mins|minute|minutes))$/;
+
+function clinicalQuantityUnit(canonicalExpected: string) {
+  const parts = canonicalExpected.split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return "";
+  const [quantity, ...suffix] = parts;
+  if (!quantity || suffix.some((part) => !CLINICAL_SUFFIX_RE.test(part))) return "";
+  return canonicalizeUnit(quantity) || quantity;
+}
+
+function unitsCompatible(submitted: string, expected: string) {
+  const expectedUnit = canonicalizeUnit(expected);
+  const submittedUnit = canonicalizeUnit(submitted);
+  if (!expectedUnit || !submittedUnit) return false;
+  if (submittedUnit === expectedUnit) return true;
+  return clinicalQuantityUnit(expectedUnit) === submittedUnit;
+}
+
 export function canonicalizeUnit(raw: string): string {
   const fallback = replaceSuperscripts(raw)
     .normalize("NFKC")
@@ -433,7 +452,7 @@ function normalizeNumeric(value: string, unit: string) {
     const expectedUnit = canonicalizeUnit(unit);
     if (!trailing) {
       text = numericPart;
-    } else if (expectedUnit && canonicalizeUnit(trailing) === expectedUnit) {
+    } else if (expectedUnit && unitsCompatible(trailing, unit)) {
       text = numericPart;
     }
   }

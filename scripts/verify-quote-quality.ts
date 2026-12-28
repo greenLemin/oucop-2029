@@ -218,7 +218,7 @@ const verifiedQuiz = await verifyQuiz(
 );
 assert.equal(verifiedQuiz.length, 1);
 assert.equal(verifiedQuiz[0].source?.id, "S1");
-assert.equal(capturedVerifierPayload?.questions[0]?.rationale, quizQuestions[0].rationale);
+assert.equal(capturedVerifierPayload?.questions[0]?.rationale, undefined);
 assert.equal(capturedVerifierPayload?.questions[0]?.answer, undefined);
 
 const isFinalsStatus = (status: number) => (error: unknown) =>
