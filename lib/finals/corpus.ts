@@ -501,7 +501,72 @@ function replaceCorpusError(error: unknown): FinalsError {
   return new FinalsError("Course update failed.", 503);
 }
 
-export async function importCorpus(scope: CorpusScope, request: Request) {
+const LOWERCASE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const DEFAULT_REVISION_HISTORY_LIMIT = 10;
+const MAX_REVISION_HISTORY_LIMIT = 50;
+const CORPUS_RETENTION_HOURS = 24;
+
+export type CorpusRevisionEntry = {
+  id: string;
+  courseId: string;
+  revision: string;
+  previousRevision: string | null;
+  manifest: string;
+  snapshotKey: string;
+  documentsCount: number;
+  pagesCount: number;
+  actorId: string;
+  sourceAction: "import-corpus" | "rollback-corpus";
+  createdAt: string;
+  active: boolean;
+  snapshotAvailable: boolean;
+};
+
+export type CourseCorpusRevisionsResult = {
+  activeRevision: string | null;
+  retentionHours: number;
+  revisions: CorpusRevisionEntry[];
+};
+
+async function readCurrentCourseRevision(course: string, signal?: AbortSignal): Promise<string | null> {
+  let query = database().from("courses").select("revision").eq("id", course);
+  if (signal) query = query.abortSignal(signal);
+  const { data, error } = await query.maybeSingle();
+  if (error || !data) return null;
+  const revision = typeof (data as { revision?: unknown }).revision === "string"
+    ? (data as { revision: string }).revision.trim()
+    : "";
+  return revision.length > 0 ? revision : null;
+}
+
+async function recordCourseCorpusRevision(input: {
+  courseId: string;
+  revision: string;
+  previousRevision: string | null;
+  manifest: string;
+  snapshotKey: string;
+  documentsCount: number;
+  pagesCount: number;
+  actorId: string;
+  sourceAction: "import-corpus" | "rollback-corpus";
+}): Promise<void> {
+  const { error } = await database().from("course_corpus_revisions").insert({
+    course_id: input.courseId,
+    revision: input.revision,
+    previous_revision: input.previousRevision,
+    manifest: input.manifest,
+    snapshot_key: input.snapshotKey,
+    documents_count: input.documentsCount,
+    pages_count: input.pagesCount,
+    actor_id: input.actorId,
+    source_action: input.sourceAction,
+  });
+  if (error) {
+    throw new FinalsError("Course revision history update failed.", 503);
+  }
+}
+
+export async function importCorpus(scope: CorpusScope, request: Request, actorId?: string) {
   if (!request.body || request.headers.get("Content-Type")?.split(";")[0] !== "application/json")
     throw new FinalsError("Choose the verified course corpus JSON.", 415);
   const reader = request.body.getReader();
@@ -557,6 +622,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const bytes = new TextEncoder().encode(snapshotPayload(snapshotCorpus));
   const revision = await hashBytes(bytes);
   const key = snapshotKey(scope.course, revision);
+  const previousRevision = await readCurrentCourseRevision(scope.course);
   const r2 = bucket();
   let createdSnapshot = false;
   if (r2) {
@@ -588,7 +654,178 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     if (r2 && createdSnapshot) await r2.delete(key).catch(() => {});
     throw replaceCorpusError(replaceError);
   }
-  return { documents: originals.size, pages: pageKeys.size, revision };
+  await recordCourseCorpusRevision({
+    courseId: scope.course,
+    revision,
+    previousRevision,
+    manifest,
+    snapshotKey: key,
+    documentsCount: originals.size,
+    pagesCount: pageKeys.size,
+    actorId: actorId?.trim() || "system",
+    sourceAction: "import-corpus",
+  });
+  return { documents: originals.size, pages: pageKeys.size, revision, previousRevision };
+}
+
+export async function rollbackCorpus(scope: CorpusScope, revision: string, actorId?: string) {
+  if (!LOWERCASE_SHA256_PATTERN.test(revision)) {
+    throw new FinalsError("Invalid corpus revision.", 400);
+  }
+  const r2 = bucket();
+  if (!r2) {
+    throw new FinalsError("Corpus snapshot storage is unavailable.", 503);
+  }
+  const key = snapshotKey(scope.course, revision);
+  const object = await r2.get(key);
+  if (!object) {
+    throw new FinalsError("That corpus snapshot is no longer available for rollback.", 404);
+  }
+  const rawBuffer = await object.arrayBuffer();
+  const bytes = new Uint8Array(rawBuffer);
+  const actualDigest = await hashBytes(bytes);
+  if (actualDigest !== revision) {
+    throw new FinalsError("Stored corpus snapshot failed SHA-256 verification.", 409);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new FinalsError("Stored corpus snapshot is corrupted.", 409);
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success || parsed.data.course !== scope.course) {
+    throw new FinalsError("Stored corpus snapshot does not match this course.", 409);
+  }
+  const corpus = parsed.data;
+  const manifest = await manifestDigest(scope.data);
+  if (corpus.manifest !== manifest) {
+    throw new FinalsError("Stored corpus snapshot manifest does not match the current course catalog.", 409);
+  }
+  const pages = corpus.pages.map((page) => {
+    const text = sanitizeCorpusText(page.text);
+    return text === page.text ? page : { ...page, text };
+  });
+  const catalog = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
+  const originals = new Set(corpus.documents.map(({ id }) => id));
+  const pageKeys = new Set(pages.map(({ documentId, page }) => documentId + ":" + page));
+  if (
+    catalog.size !== originals.size ||
+    originals.size !== corpus.documents.length ||
+    corpus.documents.some(
+      (doc) => catalog.get(doc.id)?.sha256 !== doc.sha256 || catalog.get(doc.id)?.pages !== doc.pages,
+    ) ||
+    pages.length !== corpus.documents.reduce((sum, doc) => sum + doc.pages, 0) ||
+    pageKeys.size !== pages.length ||
+    pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0))
+  ) {
+    throw new FinalsError("Stored corpus snapshot does not match the current course catalog.", 409);
+  }
+  const previousRevision = await readCurrentCourseRevision(scope.course);
+  let replaceError: unknown;
+  try {
+    const { error } = await database().rpc("replace_corpus", {
+      course_id: scope.course,
+      expected_manifest: manifest,
+      new_revision: revision,
+      items: pages,
+    });
+    if (error) replaceError = error;
+  } catch (error) {
+    replaceError = error;
+  }
+  if (replaceError) {
+    throw replaceCorpusError(replaceError);
+  }
+  await recordCourseCorpusRevision({
+    courseId: scope.course,
+    revision,
+    previousRevision,
+    manifest,
+    snapshotKey: key,
+    documentsCount: originals.size,
+    pagesCount: pageKeys.size,
+    actorId: actorId?.trim() || "system",
+    sourceAction: "rollback-corpus",
+  });
+  return { documents: originals.size, pages: pageKeys.size, revision, previousRevision };
+}
+
+export async function listCourseCorpusRevisions(
+  course: string,
+  options: { limit?: number; signal?: AbortSignal } = {},
+): Promise<CourseCorpusRevisionsResult> {
+  const rawLimit = options.limit ?? DEFAULT_REVISION_HISTORY_LIMIT;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1) {
+    throw new FinalsError("Invalid revision history limit.", 400);
+  }
+  const limit = Math.min(MAX_REVISION_HISTORY_LIMIT, rawLimit);
+
+  let query = database()
+    .from("course_corpus_revisions")
+    .select("id,course_id,revision,previous_revision,manifest,snapshot_key,documents_count,pages_count,actor_id,source_action,created_at")
+    .eq("course_id", course)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(limit);
+  if (options.signal) query = query.abortSignal(options.signal);
+
+  const [activeRevision, { data, error }] = await Promise.all([
+    readCurrentCourseRevision(course, options.signal),
+    query,
+  ]);
+  if (error || !Array.isArray(data)) {
+    throw new FinalsError("Corpus revision history is unavailable.", 503);
+  }
+
+  const r2 = bucket();
+  const uniqueKeys = [...new Set(
+    data
+      .map((row) => (typeof (row as Record<string, unknown>).snapshot_key === "string"
+        ? (row as Record<string, unknown>).snapshot_key as string
+        : ""))
+      .filter(Boolean),
+  )];
+  const availability = new Map<string, boolean>();
+  if (r2 && uniqueKeys.length) {
+    await Promise.all(
+      uniqueKeys.map(async (key) => {
+        try {
+          availability.set(key, Boolean(await r2.head(key)));
+        } catch {
+          availability.set(key, false);
+        }
+      }),
+    );
+  }
+
+  const revisions: CorpusRevisionEntry[] = data.map((row) => {
+    const record = row as Record<string, unknown>;
+    const rev = String(record.revision ?? "");
+    const key = String(record.snapshot_key ?? snapshotKey(course, rev));
+    const sourceAction = record.source_action === "rollback-corpus" ? "rollback-corpus" : "import-corpus";
+    return {
+      id: String(record.id ?? ""),
+      courseId: String(record.course_id ?? course),
+      revision: rev,
+      previousRevision: typeof record.previous_revision === "string" ? record.previous_revision : null,
+      manifest: String(record.manifest ?? ""),
+      snapshotKey: key,
+      documentsCount: Number(record.documents_count ?? 0),
+      pagesCount: Number(record.pages_count ?? 0),
+      actorId: String(record.actor_id ?? ""),
+      sourceAction,
+      createdAt: String(record.created_at ?? ""),
+      active: activeRevision !== null && rev === activeRevision,
+      snapshotAvailable: availability.get(key) === true,
+    };
+  });
+
+  return {
+    activeRevision,
+    retentionHours: CORPUS_RETENTION_HOURS,
+    revisions,
+  };
 }
 
 class EmbeddingError extends Error {

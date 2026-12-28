@@ -708,7 +708,7 @@ export async function retryQuestionReport(id: string, signal?: AbortSignal) {
 }
 
 
-export async function decideQuestionReport(id: string, approve: boolean) {
+export async function decideQuestionReport(id: string, approve: boolean, actorId?: string) {
   const [reportRes, proposalRes] = await db().batch([
     db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(id),
     db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id),
@@ -736,12 +736,13 @@ export async function decideQuestionReport(id: string, approve: boolean) {
     );
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();
+  const actor = actorId?.trim() || null;
   const [, updatedRes] = await db().batch([
-    db().prepare(`INSERT INTO finals_question_corrections (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
-      SELECT ?,course,subject,question_id,based_on,id,?,?,?,? FROM finals_question_reports r
+    db().prepare(`INSERT INTO finals_question_corrections (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at,actor_id)
+      SELECT ?,course,subject,question_id,based_on,id,?,?,?,?,? FROM finals_question_reports r
       WHERE r.id=? AND r.status='needs_owner' AND r.based_on=? AND r.based_on=COALESCE(
         (SELECT c.id FROM finals_question_corrections c WHERE c.course=r.course AND c.subject=r.subject AND c.question_id=r.question_id ORDER BY c.seq DESC LIMIT 1), ?)
-      ON CONFLICT DO NOTHING`).bind(correctionId, JSON.stringify(proposal.prior), JSON.stringify(proposal.revision), JSON.stringify(proposal.proofs), now, id, proposal.basedOn, originalRevision(report.course, report.question_id)),
+      ON CONFLICT DO NOTHING`).bind(correctionId, JSON.stringify(proposal.prior), JSON.stringify(proposal.revision), JSON.stringify(proposal.proofs), now, actor, id, proposal.basedOn, originalRevision(report.course, report.question_id)),
     db().prepare("UPDATE finals_question_reports SET status='corrected',detail='The owner approved the proposed correction.',updated_at=? WHERE id=? AND status='needs_owner' AND EXISTS (SELECT 1 FROM finals_question_corrections WHERE id=?) RETURNING *").bind(now, id, correctionId),
   ]);
   const result = updatedRes.results[0] as unknown as Report | undefined;
@@ -749,19 +750,20 @@ export async function decideQuestionReport(id: string, approve: boolean) {
   return publicReport(result);
 }
 
-export async function rollbackQuestionReport(id: string) {
+export async function rollbackQuestionReport(id: string, actorId?: string) {
   const report = await findReport(id);
   const correctionId = crypto.randomUUID();
   const now = Date.now();
+  const actor = actorId?.trim() || null;
   if (report.status !== "corrected") throw new FinalsError("This report has no active correction to roll back.", 409);
   const [, updatedRes] = await db().batch([
     db().prepare(`INSERT INTO finals_question_corrections
-      (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
-      SELECT ?,c.course,c.subject,c.question_id,c.id,NULL,c.revision,c.prior,'[]',?
+      (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at,actor_id)
+      SELECT ?,c.course,c.subject,c.question_id,c.id,NULL,c.revision,c.prior,'[]',?,?
       FROM finals_question_corrections c WHERE c.report_id=? AND c.seq=(
         SELECT MAX(p.seq) FROM finals_question_corrections p
         WHERE p.course=c.course AND p.subject=c.subject AND p.question_id=c.question_id)
-      ON CONFLICT DO NOTHING`).bind(correctionId, now, id),
+      ON CONFLICT DO NOTHING`).bind(correctionId, now, actor, id),
     db().prepare(`UPDATE finals_question_reports SET status='rolled_back',updated_at=?,detail=?
       WHERE id=? AND EXISTS(SELECT 1 FROM finals_question_corrections WHERE id=?) RETURNING *`)
       .bind(now, "The owner restored the prior version.", id, correctionId),

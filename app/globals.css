@@ -4945,6 +4945,108 @@
     font-size: var(--type-body-sm);
     font-weight: 400;
   }
+
+  .admin-subpanel {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--control-active-border);
+  }
+
+  .admin-subpanel h3 {
+    margin: 0 0 0.35rem;
+    font-size: var(--type-body);
+    font-weight: 600;
+  }
+
+  .admin-subpanel-note {
+    margin: 0 0 0.75rem;
+    color: var(--muted);
+    font-size: var(--type-body-sm);
+  }
+
+  .admin-revision-list,
+  .admin-audit-list {
+    display: grid;
+    gap: 0.6rem;
+    padding: 0;
+    margin: 0.75rem 0 0;
+    list-style: none;
+  }
+
+  .admin-revision-item,
+  .admin-audit-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem 1rem;
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--control-active-border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .admin-revision-main,
+  .admin-audit-main {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .admin-revision-heading,
+  .admin-audit-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .admin-revision-meta,
+  .admin-audit-meta {
+    color: var(--muted);
+    font-size: var(--type-body-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .admin-revision-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .admin-code {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: var(--type-mono-code);
+    padding: 0.1rem 0.4rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--control-active-border);
+  }
+
+  .admin-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.12rem 0.5rem;
+    border-radius: var(--radius-pill);
+    font-size: var(--type-mono-code);
+    font-weight: 600;
+    border: 1px solid var(--control-active-border);
+    background: var(--surface);
+    color: var(--muted);
+  }
+
+  .admin-badge-active {
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+    border-color: var(--accent-line);
+  }
+
+  .admin-badge-danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: var(--danger);
+  }
 }
 
 @layer responsive {

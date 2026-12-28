@@ -16,6 +16,8 @@ type Fixture = {
   courses: Map<string, { id: string; manifest: string; revision: string }>;
   documents: Map<string, { id: string; sha256: string; pages: number }[]>;
   pages: Map<string, { documentId: string; page: number; purpose: string; text: string }[]>;
+  revisions: Record<string, unknown>[];
+  auditLog: Record<string, unknown>[];
   courseQueries: number;
   pageRanges: [number, number][];
   rpc: (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: { message?: string; code?: string } | null }>;
@@ -33,6 +35,8 @@ globalFixture.__corpusFixture = {
   courses: new Map(),
   documents: new Map(),
   pages: new Map(),
+  revisions: [],
+  auditLog: [],
   courseQueries: 0,
   pageRanges: [],
   rpc: async () => ({ data: null, error: null }),
@@ -40,7 +44,7 @@ globalFixture.__corpusFixture = {
 
 const bundled = await build({
   stdin: {
-    contents: `export { fetchDocumentPages, lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';\nexport { COURSE_PROBE_QUESTIONS, courseProbeQuestion } from './lib/finals/probe';`,
+    contents: `export { fetchDocumentPages, lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, rollbackCorpus, listCourseCorpusRevisions, currentCorpusRevisions } from './lib/finals/corpus';\nexport { recordAdminAuditEvent, listAdminAuditLog, sanitizeAuditMetadata } from './lib/finals/admin-audit';\nexport { COURSE_PROBE_QUESTIONS, courseProbeQuestion } from './lib/finals/probe';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -84,13 +88,15 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__corpusFixture;
             function query(table, columns) {
-              const spec = { table, columns, options: null, equals: [], inFilters: [], notFilters: [], range: null };
+              const spec = { table, columns, options: null, equals: [], inFilters: [], notFilters: [], range: null, limitCount: null, insertPayload: null };
               const builder = {
                 select(value, options) { spec.columns = value; spec.options = options ?? null; return builder; },
+                insert(payload) { spec.insertPayload = payload; return builder; },
                 eq(column, value) { spec.equals.push([column, value]); return builder; },
                 in(column, values) { spec.inFilters.push([column, values]); return builder; },
                 not(column, op, value) { spec.notFilters.push([column, op, value]); return builder; },
                 order() { return builder; },
+                limit(count) { spec.limitCount = count; return builder; },
                 range(from, to) {
                   const docFiltered = spec.inFilters.some(([column]) => column === "document_id") ||
                     spec.equals.some(([column]) => column === "document_id");
@@ -111,6 +117,31 @@ const bundled = await build({
               };
               function resolve() {
                 const current = fixture();
+                if (spec.insertPayload !== null) {
+                  const items = Array.isArray(spec.insertPayload) ? spec.insertPayload : [spec.insertPayload];
+                  for (const item of items) {
+                    const row = { id: "row-" + Math.random().toString(16).slice(2), created_at: new Date().toISOString(), ...item };
+                    if (spec.table === "course_corpus_revisions") current.revisions.unshift(row);
+                    if (spec.table === "admin_content_audit_log") current.auditLog.unshift(row);
+                  }
+                  return { data: null, error: null };
+                }
+                if (spec.table === "course_corpus_revisions") {
+                  let rows = [...current.revisions];
+                  for (const [column, value] of spec.equals) {
+                    if (column === "course_id") rows = rows.filter((row) => row.course_id === value);
+                  }
+                  if (spec.limitCount !== null) rows = rows.slice(0, spec.limitCount);
+                  return { data: rows, error: null };
+                }
+                if (spec.table === "admin_content_audit_log") {
+                  let rows = [...current.auditLog];
+                  for (const [column, value] of spec.equals) {
+                    if (column === "course_id") rows = rows.filter((row) => row.course_id === value);
+                  }
+                  if (spec.limitCount !== null) rows = rows.slice(0, spec.limitCount);
+                  return { data: rows, error: null };
+                }
                 if (spec.table === "courses") {
                   current.courseQueries++;
                   let rows = [...current.courses.values()];
@@ -188,7 +219,17 @@ try {
   const modulePath = join(directory, "corpus.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
   const corpusModule = await import(modulePath);
-  const { manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus } = corpusModule as {
+  const {
+    manifestDigest,
+    retrieveEvidence,
+    retrieveWorkspaceCourseEvidence,
+    importCorpus,
+    rollbackCorpus,
+    listCourseCorpusRevisions,
+    recordAdminAuditEvent,
+    listAdminAuditLog,
+    sanitizeAuditMetadata,
+  } = corpusModule as {
     manifestDigest(data: unknown): Promise<string>;
     retrieveEvidence(
       scope: { course: string; data: unknown },
@@ -205,7 +246,18 @@ try {
       tutorPrompt?: string,
       knownRevision?: string | null,
     ): Promise<{ text: string; source: { documentId: string; page: number } }[]>;
-    importCorpus(scope: { course: string; data: unknown }, request: Request): Promise<{ revision: string }>;
+    importCorpus(scope: { course: string; data: unknown }, request: Request, actorId?: string): Promise<{ revision: string; previousRevision: string | null; documents: number; pages: number }>;
+    rollbackCorpus(scope: { course: string; data: unknown }, revision: string, actorId?: string): Promise<{ revision: string; previousRevision: string | null; documents: number; pages: number }>;
+    listCourseCorpusRevisions(course: string, options?: { limit?: number }): Promise<{
+      activeRevision: string | null;
+      retentionHours: number;
+      revisions: { revision: string; active: boolean; snapshotAvailable: boolean; sourceAction: string; actorId: string }[];
+    }>;
+    recordAdminAuditEvent(input: Record<string, unknown>): Promise<void>;
+    listAdminAuditLog(options?: { course?: string; limit?: number }): Promise<{
+      entries: { actorId: string; action: string; courseId: string | null; status: string; metadata: Record<string, unknown> }[];
+    }>;
+    sanitizeAuditMetadata(raw: Record<string, unknown> | undefined): Record<string, unknown>;
   };
 
   const makeData = (texts: string[], sha = "a".repeat(64)) => ({
@@ -660,6 +712,131 @@ try {
     assert.equal(revisions.has("batch-b"), false);
   }
 
+  // 4b. Corpus revision history, R2 snapshot rollback, and admin audit log verification.
+  {
+    const course = "rollback-course";
+    const dataV1 = makeData(["First version pharmacology lecture"]);
+    const dataV2 = makeData(["Second broken pharmacology lecture"]);
+    const manifest = await manifestDigest(dataV1);
+    globalFixture.__corpusFixture.revisions = [];
+    globalFixture.__corpusFixture.auditLog = [];
+    globalFixture.__corpusFixture.courses.set(course, { id: course, manifest, revision: "0".repeat(64) });
+    const stored = new Map<string, Uint8Array>();
+    let replaceCalls = 0;
+    globalFixture.__corpusFixture.bucket = {
+      head: async (key: string) => (stored.has(key) ? { key } : null),
+      get: async (key: string) => {
+        const bytes = stored.get(key);
+        return bytes ? { arrayBuffer: async () => bytes.slice().buffer } : null;
+      },
+      put: async (key: string, value: unknown) => {
+        stored.set(key, value instanceof Uint8Array ? value.slice() : new TextEncoder().encode(String(value)));
+      },
+      delete: async (key: string) => {
+        stored.delete(key);
+      },
+    };
+    globalFixture.__corpusFixture.rpc = async (name, args) => {
+      if (name === "replace_corpus") {
+        replaceCalls += 1;
+        globalFixture.__corpusFixture.courses.set(course, {
+          id: course,
+          manifest: String(args.expected_manifest),
+          revision: String(args.new_revision),
+        });
+      }
+      return { data: null, error: null };
+    };
+
+    const reqFor = (d: ReturnType<typeof makeData>) =>
+      new Request("https://example.test/api/finals-admin?action=import-corpus", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makeCorpus(course, d)),
+      });
+
+    const imp1 = await importCorpus({ course, data: dataV1 }, reqFor(dataV1), "owner-alpha");
+    assert.equal(imp1.previousRevision, "0".repeat(64));
+    const imp2 = await importCorpus({ course, data: dataV2 }, reqFor(dataV2), "owner-beta");
+    assert.equal(imp2.previousRevision, imp1.revision);
+    assert.equal(globalFixture.__corpusFixture.revisions.length, 2);
+
+    // Reject invalid revision hash (400) without calling replace_corpus
+    const callsBeforeInvalid = replaceCalls;
+    await assert.rejects(
+      () => rollbackCorpus({ course, data: dataV1 }, "not-a-sha256", "owner-alpha"),
+      (err: unknown) => Boolean(err && typeof err === "object" && (err as { status?: number }).status === 400),
+    );
+    assert.equal(replaceCalls, callsBeforeInvalid);
+
+    // Reject missing snapshot (404)
+    await assert.rejects(
+      () => rollbackCorpus({ course, data: dataV1 }, "f".repeat(64), "owner-alpha"),
+      (err: unknown) => Boolean(err && typeof err === "object" && (err as { status?: number }).status === 404),
+    );
+    assert.equal(replaceCalls, callsBeforeInvalid);
+
+    // Reject tampered snapshot bytes (409)
+    const tamperedKey = `finals/${course}/corpus-${"e".repeat(64)}.json`;
+    stored.set(tamperedKey, new TextEncoder().encode(JSON.stringify({ tampered: true })));
+    await assert.rejects(
+      () => rollbackCorpus({ course, data: dataV1 }, "e".repeat(64), "owner-alpha"),
+      (err: unknown) => Boolean(err && typeof err === "object" && (err as { status?: number }).status === 409),
+    );
+    assert.equal(replaceCalls, callsBeforeInvalid);
+
+    // Reject manifest mismatch (409)
+    const otherData = makeData(["Other doc"], "b".repeat(64));
+    await assert.rejects(
+      () => rollbackCorpus({ course, data: otherData }, imp1.revision, "owner-alpha"),
+      (err: unknown) => Boolean(err && typeof err === "object" && (err as { status?: number }).status === 409),
+    );
+    assert.equal(replaceCalls, callsBeforeInvalid);
+
+    // Roll back to V1 snapshot successfully
+    const rolled = await rollbackCorpus({ course, data: dataV1 }, imp1.revision, "owner-gamma");
+    assert.equal(rolled.revision, imp1.revision);
+    assert.equal(rolled.previousRevision, imp2.revision);
+    assert.equal(globalFixture.__corpusFixture.courses.get(course)?.revision, imp1.revision);
+    assert.equal(globalFixture.__corpusFixture.revisions[0]?.source_action, "rollback-corpus");
+    assert.equal(globalFixture.__corpusFixture.revisions[0]?.actor_id, "owner-gamma");
+
+    // Simulate expired V2 snapshot and verify listCourseCorpusRevisions flags
+    stored.delete(`finals/${course}/corpus-${imp2.revision}.json`);
+    const listed = await listCourseCorpusRevisions(course, { limit: 10 });
+    assert.equal(listed.activeRevision, imp1.revision);
+    assert.equal(listed.retentionHours, 24);
+    assert.equal(listed.revisions[0]?.active, true);
+    assert.equal(listed.revisions[0]?.snapshotAvailable, true);
+    const v2Row = listed.revisions.find((row) => row.revision === imp2.revision);
+    assert.equal(v2Row?.active, false);
+    assert.equal(v2Row?.snapshotAvailable, false);
+
+    // Audit logger sanitizes secrets/PII and lists entries
+    const cleanMeta = sanitizeAuditMetadata({
+      documents: 3,
+      pages: 42,
+      secretToken: "leaked",
+      studentEmail: "student@ou.edu",
+      ok: true,
+    });
+    assert.deepEqual(cleanMeta, { documents: 3, pages: 42, ok: true });
+    await recordAdminAuditEvent({
+      actorId: "owner-gamma",
+      action: "rollback-corpus",
+      courseId: course,
+      previousRevision: imp2.revision,
+      newRevision: imp1.revision,
+      status: "succeeded",
+      metadata: { documents: 1, pages: 1, authorization: "Bearer nope" },
+    });
+    const audit = await listAdminAuditLog({ course, limit: 10 });
+    assert.equal(audit.entries.length, 1);
+    assert.equal(audit.entries[0]?.actorId, "owner-gamma");
+    assert.equal(audit.entries[0]?.action, "rollback-corpus");
+    assert.deepEqual(audit.entries[0]?.metadata, { documents: 1, pages: 1 });
+  }
+
   // 5. Static guard: batched chat queries retain quoted dual FTS and purpose filtering.
   const retrievalSource = await (await import("node:fs/promises")).readFile(
     new URL("../lib/chat/retrieval.ts", import.meta.url),
@@ -690,6 +867,28 @@ try {
   );
   assert.match(courseSetupSource, /view=verify-files/, "CourseSetup must wire GET /api/finals-admin?view=verify-files");
   assert.match(courseSetupSource, /Verify PDF hashes/, "CourseSetup must render Verify PDF hashes button");
+  assert.match(courseSetupSource, /view=corpus-revisions/, "CourseSetup must wire GET /api/finals-admin?view=corpus-revisions");
+  assert.match(courseSetupSource, /view=audit-log/, "CourseSetup must wire GET /api/finals-admin?view=audit-log");
+  assert.match(courseSetupSource, /action=rollback-corpus/, "CourseSetup must wire POST /api/finals-admin?action=rollback-corpus");
+  assert.match(courseSetupSource, /Recent corpus revisions/, "CourseSetup must render Recent corpus revisions section");
+  assert.match(courseSetupSource, /Recent admin activity/, "CourseSetup must render Recent admin activity section");
+  const adminRouteSource = await (await import("node:fs/promises")).readFile(
+    new URL("../app/api/finals-admin/route.ts", import.meta.url),
+    "utf8",
+  );
+  for (const requiredAction of [
+    "import-corpus",
+    "rollback-corpus",
+    "embed-corpus",
+    "upload-pdf",
+    "regrade-php-q11",
+    "approve-question-report",
+    "reject-question-report",
+    "rollback-question-report",
+    "retry-question-report",
+  ]) {
+    assert.ok(adminRouteSource.includes(requiredAction), `finals-admin route must handle ${requiredAction}`);
+  }
 
   console.log("Corpus snapshot, freshness, rollback, and dual-FTS/purpose checks passed.");
 } finally {

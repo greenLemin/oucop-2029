@@ -28,6 +28,7 @@ const migrations = [
   "supabase/migrations/202612180022_study_indexes.sql",
   "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
   "supabase/migrations/202612180027_finals_question_reports_note.sql",
+  "supabase/migrations/202612180032_admin_audit_and_corpus_revisions.sql",
 ];
 
 await pg.exec(`
@@ -155,8 +156,8 @@ type BundleApi = {
     status: "ready" | "paused" | "building",
   ) => Promise<{ row: SavedRow; committed: boolean }>;
   claimSaved: (scope: { user: string; course: string }, id: string, token: string) => Promise<SavedRow | null>;
-  decideQuestionReport: (id: string, approve: boolean) => Promise<{ id: string; status: string; detail: string | null }>;
-  rollbackQuestionReport: (id: string) => Promise<{ id: string; status: string; detail: string | null }>;
+  decideQuestionReport: (id: string, approve: boolean, actorId?: string) => Promise<{ id: string; status: string; detail: string | null }>;
+  rollbackQuestionReport: (id: string, actorId?: string) => Promise<{ id: string; status: string; detail: string | null }>;
   inspectQuestionReport: (id: string) => Promise<{
     question: unknown;
     answer?: string;
@@ -406,21 +407,30 @@ try {
   assert.equal(inspected.studyBatches.length, 1, "inspectQuestionReport with snapshot must execute 1 study_batch RPC");
   assert.ok(inspected.result.proposal, "inspectQuestionReport must return proposal");
 
-  const approved = await measure(() => api.decideQuestionReport("rep-1", true));
+  const approved = await measure(() => api.decideQuestionReport("rep-1", true, "owner-1"));
   assert.equal(approved.studyBatches.length, 2, "decideQuestionReport(approve) must execute 2 study_batch RPCs");
   assert.equal(approved.result.status, "corrected");
 
   // Re-deciding an already corrected report throws 409
   await assert.rejects(
-    () => api.decideQuestionReport("rep-1", true),
+    () => api.decideQuestionReport("rep-1", true, "owner-1"),
     (err: { status?: number }) => err?.status === 409,
     "decideQuestionReport must throw 409 when report is no longer needs_owner",
   );
 
   // Rollback the correction (2 RPCs)
-  const rolledBack = await measure(() => api.rollbackQuestionReport("rep-1"));
+  const rolledBack = await measure(() => api.rollbackQuestionReport("rep-1", "owner-1"));
   assert.equal(rolledBack.studyBatches.length, 2, "rollbackQuestionReport must execute 2 study_batch RPCs");
   assert.equal(rolledBack.result.status, "rolled_back");
+
+  const correctionActors = await pg.query<{ actor_id: string | null }>(
+    "SELECT actor_id FROM study.finals_question_corrections ORDER BY seq ASC",
+  );
+  assert.deepEqual(
+    correctionActors.rows.map((row) => row.actor_id),
+    ["owner-1", "owner-1"],
+    "decideQuestionReport(approve) and rollbackQuestionReport must persist actor_id",
+  );
 
   // Reject path (2 RPCs)
   await pg.query(

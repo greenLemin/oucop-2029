@@ -162,6 +162,7 @@ export const finalsQuestionCorrections = sqliteTable("finals_question_correction
   revision: text("revision").notNull(),
   proofs: text("proofs").notNull(),
   createdAt: integer("created_at").notNull(),
+  actorId: text("actor_id"),
 }, (table) => [
   uniqueIndex("finals_question_correction_revision").on(table.course, table.subject, table.questionId, table.previousRevision),
   index("finals_question_current").on(table.course, table.subject, table.questionId, table.seq),
