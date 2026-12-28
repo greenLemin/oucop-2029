@@ -54,7 +54,6 @@ type CourseBank = { exams: Record<string, Question[]>; drills: Question[] };
 type PendingCatalog = {
   banks: Map<string, Promise<CourseBank>>;
   exams: Map<string, Promise<Question[] | undefined>>;
-  drillPoolAvailability: Map<string, Promise<boolean>>;
   drillObjectiveIds: Map<string, Promise<string[]>>;
   sharedQuestions: Map<string, Promise<boolean>>;
   drillIds: Map<string, Promise<Set<string>>>;
@@ -75,7 +74,6 @@ function emptyPendingCatalog(): PendingCatalog {
   return {
     banks: new Map(),
     exams: new Map(),
-    drillPoolAvailability: new Map(),
     drillObjectiveIds: new Map(),
     sharedQuestions: new Map(),
     drillIds: new Map(),
@@ -415,18 +413,6 @@ function matchesDrillScope(
   return objectiveIds.every((id) => typeof id === "string" && activeIds.has(id));
 }
 
-function bankHasDrillPool(
-  bank: CourseBank,
-  featured: string[],
-  activeIds: ReadonlySet<string> | null,
-): boolean {
-  for (const version of featured) {
-    const questions = Object.hasOwn(bank.exams, version) ? bank.exams[version] : [];
-    if (questions.some((question) => matchesDrillScope(question, activeIds))) return true;
-  }
-  return bank.drills.some((question) => matchesDrillScope(question, activeIds));
-}
-
 function collectScopedObjectiveIds(
   rows: readonly { archived?: unknown; objectiveIds?: unknown }[],
   activeIds: ReadonlySet<string> | null,
@@ -472,120 +458,6 @@ function isMissingRpcError(error: unknown, name: string): boolean {
     typeof record.message === "string" &&
     /could not find the function|does not exist/i.test(record.message) &&
     record.message.toLowerCase().includes(name.toLowerCase())
-  );
-}
-
-async function fetchHasDrillPoolFromSupabase(
-  course: string,
-  featured: string[],
-  activeList: string[] | null,
-  timeoutMs = BANK_FETCH_TIMEOUT_MS,
-): Promise<boolean> {
-  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
-  const client = database();
-  const signal = AbortSignal.timeout(timeoutMs);
-  const unavailable = (message = "Course drills are temporarily unavailable.") =>
-    new FinalsError(message, 503);
-
-  let rpc: { data: unknown; error: unknown };
-  try {
-    rpc = await client
-      .rpc("course_has_drill_pool", {
-        course_id: course,
-        exam_versions: featured.length ? featured : null,
-        active_objective_ids: activeList,
-      })
-      .abortSignal(signal);
-  } catch (error) {
-    if (signal.aborted) throw unavailable();
-    throw error;
-  }
-  if (signal.aborted) throw unavailable();
-  if (!rpc.error) {
-    if (typeof rpc.data === "boolean") return rpc.data;
-    throw unavailable();
-  }
-  if (!isMissingRpcError(rpc.error, "course_has_drill_pool")) throw unavailable();
-
-  // Fallback to narrow PostgREST metadata queries if the RPC has not been applied yet.
-  const activeSet = activeList ? new Set(activeList) : null;
-  for (let offset = 0; ; offset += 1000) {
-    if (signal.aborted) throw unavailable();
-    let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
-    try {
-      result = await client
-        .from("drills")
-        .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
-        .eq("course", course)
-        .order("ordinal")
-        .range(offset, offset + 999)
-        .abortSignal(signal);
-    } catch (error) {
-      if (signal.aborted) throw unavailable();
-      throw error;
-    }
-    const { data: rows, error } = result;
-    if (error || !rows || signal.aborted) throw unavailable();
-    if (rows.some((row) => matchesDrillScope(row, activeSet))) return true;
-    if (rows.length < 1000) break;
-  }
-
-  if (featured.length > 0) {
-    for (let offset = 0; ; offset += 1000) {
-      if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
-      let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
-      try {
-        result = await client
-          .from("practice_questions")
-          .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
-          .eq("course", course)
-          .in("version", featured)
-          .order("version")
-          .order("ordinal")
-          .range(offset, offset + 999)
-          .abortSignal(signal);
-      } catch (error) {
-        if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
-        throw error;
-      }
-      const { data: rows, error } = result;
-      if (error || !rows || signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
-      if (rows.some((row) => matchesDrillScope(row, activeSet))) return true;
-      if (rows.length < 1000) break;
-    }
-  }
-  return false;
-}
-
-/** Lightweight drill-availability check matching guestDrillPool without downloading full payloads. */
-export async function hasCourseDrillPool(
-  course: string,
-  data?: CourseData,
-  versions?: string[],
-  options?: { timeoutMs?: number },
-): Promise<boolean> {
-  const courseData = data ?? findCourse(course)?.data;
-  if (isInactiveCourseStub(courseData)) return false;
-  const targetVersions = versions ?? (courseData ? courseExamVersions(courseData) : []);
-  const featured = featuredVersions(targetVersions);
-  const activeList = activeObjectiveIdList(courseData);
-  const activeSet = activeList ? new Set(activeList) : null;
-  if (courseData && isHydratedCourseData(courseData)) {
-    return bankHasDrillPool({ exams: courseData.exams, drills: courseData.drills ?? [] }, featured, activeSet);
-  }
-  const now = Date.now();
-  const cached = bankCache.get(course);
-  if (cached && cached.until > now) {
-    return bankHasDrillPool(cached.bank, featured, activeSet);
-  }
-  const pendingState = pendingForCall();
-  const pendingKey = `${course}:${featured.join(",")}`;
-  const pending = pendingState.drillPoolAvailability.get(pendingKey);
-  if (pending) return pending;
-  return trackPending(
-    pendingState.drillPoolAvailability,
-    pendingKey,
-    fetchHasDrillPoolFromSupabase(course, featured, activeList, options?.timeoutMs),
   );
 }
 
