@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { Worker as NodeWorker } from "node:worker_threads";
@@ -44,8 +43,11 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
+let onDomParse: (() => void) | null = null;
+
 class NodeDOMParser {
   parseFromString(xml: string) {
+    onDomParse?.();
     const root = new NodeXmlElement("#document");
     const stack: { tag: string; node: NodeXmlElement }[] = [
       { tag: "#document", node: root },
@@ -450,7 +452,7 @@ async function runSuite(mode: "fallback" | "worker") {
           onerror: null,
           onmessageerror: null,
           postMessage() {
-            setTimeout(() => controller.abort(), 5);
+            controller.abort();
           },
           terminate() {
             abortTerminated = true;
@@ -538,38 +540,6 @@ async function runSuite(mode: "fallback" | "worker") {
   }
 }
 
-async function measureEventLoopLag(fn: () => Promise<void>): Promise<{
-  durationMs: number;
-  maxLagMs: number;
-  ticks: number;
-}> {
-  const intervalMs = 5;
-  let lastTick = performance.now();
-  let maxLagMs = 0;
-  let ticks = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    const lag = Math.max(0, now - lastTick - intervalMs);
-    if (lag > maxLagMs) maxLagMs = lag;
-    lastTick = now;
-    ticks++;
-  }, intervalMs);
-
-  const start = performance.now();
-  let durationMs = 0;
-  try {
-    await fn();
-    durationMs = performance.now() - start;
-    // Allow at least one pending timer callback to fire so synchronous freezes are measured.
-    await new Promise((resolve) => setTimeout(resolve, intervalMs * 2));
-    const trailingLag = Math.max(0, performance.now() - lastTick - intervalMs);
-    if (trailingLag > maxLagMs) maxLagMs = trailingLag;
-  } finally {
-    clearInterval(timer);
-  }
-  return { durationMs, maxLagMs, ticks };
-}
-
 function makeIncompressibleBytes(length: number, seed: number): Uint8Array {
   const out = new Uint8Array(length);
   let x = seed >>> 0 || 0x12345678;
@@ -603,82 +573,96 @@ function buildLargePptxFixture(slideCount: number, paragraphsPerSlide: number): 
   return zipSync(files, { level: 6 });
 }
 
-async function runResponsivenessBenchmark() {
+async function runOffloadAndYieldVerification() {
   const pptxBytes = buildLargePptxFixture(50, 120);
   const sizeMiB = pptxBytes.byteLength / (1024 * 1024);
   console.log(
     `Generated large PPTX fixture: ${pptxBytes.byteLength} B (${sizeMiB.toFixed(2)} MiB compressed, 50 slides)`,
   );
 
-  // Baseline (before): synchronous archive extraction + synchronous DOMParser loop on main thread.
+  // Reference synchronous extraction output for parity verification.
   const baselineFile = makeFile(pptxBytes, "large-deck.pptx");
   const baselineBuffer = await baselineFile.arrayBuffer();
-  const baseline = await measureEventLoopLag(async () => {
-    const entries = extractOfficeXmlEntries(baselineBuffer, "pptx");
-    const parser = new NodeDOMParser();
-    const pages = entries.map((entry) => {
-      const doc = parser.parseFromString(entry.xml);
-      if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
-      const content = Array.from(doc.getElementsByTagNameNS("*", "p"))
-        .map((p) =>
-          Array.from(p.getElementsByTagNameNS("*", "t"))
-            .map((t) => t.textContent || "")
-            .join(""),
-        )
-        .filter(Boolean)
-        .join("\n");
-      return { content, locator: entry.locator };
-    });
-    assert.equal(pages.length, 50);
+  const entries = extractOfficeXmlEntries(baselineBuffer, "pptx");
+  const parser = new NodeDOMParser();
+  const expectedPages = entries.map((entry) => {
+    const doc = parser.parseFromString(entry.xml);
+    if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
+    const content = Array.from(doc.getElementsByTagNameNS("*", "p"))
+      .map((p) =>
+        Array.from(p.getElementsByTagNameNS("*", "t"))
+          .map((t) => t.textContent || "")
+          .join(""),
+      )
+      .filter(Boolean)
+      .join("\n");
+    return { content, locator: entry.locator };
   });
+  assert.equal(expectedPages.length, 50);
 
-  // After: Web Worker archive extraction + time-sliced per-slide DOMParser loop.
-  // Take the median of several runs so one GC/scheduler outlier cannot make the
-  // timing comparison flaky.
+  // Deterministic worker offload + time-sliced yielding check via scheduler.yield spy
+  // and synthetic monotonic clock stepped on each DOMParser parse.
   const stats: TrackedWorkerStats = {
     created: 0,
     terminated: 0,
     transferredDetached: 0,
   };
+  let yieldCalls = 0;
+  let virtualNow = 0;
   const prevWorker = globalThis.Worker;
+  const prevSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+  const origPerfNow = globalThis.performance.now;
+
   (globalThis as unknown as { Worker: unknown }).Worker = function MockWorker() {};
   __setOfficeWorkerFactoryForTest(() => createThreadWorkerAdapter(stats));
-  const afterRuns: { durationMs: number; maxLagMs: number; ticks: number }[] = [];
+  Object.defineProperty(globalThis, "scheduler", {
+    value: {
+      yield: async () => {
+        yieldCalls++;
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  globalThis.performance.now = () => virtualNow;
+  onDomParse = () => {
+    virtualNow += 8;
+  };
+
   try {
-    for (let run = 0; run < 3; run++) {
-      const workerFile = makeFile(pptxBytes, "large-deck.pptx");
-      afterRuns.push(
-        await measureEventLoopLag(async () => {
-          const pages = await extractDocument(workerFile);
-          assert.equal(pages?.length, 50);
-        }),
-      );
-    }
+    const workerFile = makeFile(pptxBytes, "large-deck.pptx");
+    const pages = await extractDocument(workerFile);
+    assert.equal(pages?.length, 50, "Expected all 50 slides to be extracted");
+    assert.deepEqual(
+      pages,
+      expectedPages,
+      "Worker + yielded PPTX extraction must match synchronous reference output",
+    );
+    assert.equal(stats.created, 1, "Expected exactly 1 worker created for large PPTX");
+    assert.equal(stats.terminated, 1, "Expected worker to be terminated after extraction");
+    assert.equal(
+      stats.transferredDetached,
+      1,
+      "Expected ArrayBuffer to be transferred (zero-copy) to worker",
+    );
+    assert.ok(
+      yieldCalls > 0,
+      `Expected time-sliced slide parsing to invoke scheduler.yield() (got ${yieldCalls})`,
+    );
+    console.log(
+      `Verified worker offload & yielding: created=${stats.created}, terminated=${stats.terminated}, transferredDetached=${stats.transferredDetached}, scheduler.yield=${yieldCalls}`,
+    );
   } finally {
+    onDomParse = null;
+    globalThis.performance.now = origPerfNow;
+    if (prevSchedulerDesc) {
+      Object.defineProperty(globalThis, "scheduler", prevSchedulerDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).scheduler;
+    }
     __setOfficeWorkerFactoryForTest(null);
     (globalThis as unknown as { Worker: unknown }).Worker = prevWorker;
   }
-  const median = (values: number[]) =>
-    [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const after = {
-    durationMs: median(afterRuns.map((run) => run.durationMs)),
-    maxLagMs: median(afterRuns.map((run) => run.maxLagMs)),
-    ticks: median(afterRuns.map((run) => run.ticks)),
-  };
-
-  console.log(
-    `Responsiveness benchmark (5ms timer):
-  Before (sync main thread): maxLag=${baseline.maxLagMs.toFixed(1)} ms, duration=${baseline.durationMs.toFixed(1)} ms, timerTicks=${baseline.ticks}
-  After  (worker + yields) : maxLag=${after.maxLagMs.toFixed(1)} ms, duration=${after.durationMs.toFixed(1)} ms, timerTicks=${after.ticks} (median of 3)`,
-  );
-  assert.ok(
-    after.maxLagMs < baseline.maxLagMs,
-    `Expected worker + yielding max lag (${after.maxLagMs.toFixed(1)} ms) to be lower than synchronous baseline (${baseline.maxLagMs.toFixed(1)} ms)`,
-  );
-  assert.ok(
-    after.ticks > baseline.ticks,
-    `Expected more responsive timer ticks during extraction (${after.ticks} vs ${baseline.ticks})`,
-  );
 }
 
 async function main() {
@@ -686,8 +670,8 @@ async function main() {
   console.log("PASS: fallback path regression suite");
   await runSuite("worker");
   console.log("PASS: worker path regression suite");
-  await runResponsivenessBenchmark();
-  console.log("PASS: office extraction responsiveness benchmark");
+  await runOffloadAndYieldVerification();
+  console.log("PASS: office extraction offload and yielding verification");
 }
 
 await main();
