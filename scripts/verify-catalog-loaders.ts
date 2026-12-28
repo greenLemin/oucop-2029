@@ -1825,16 +1825,24 @@ try {
       hydratedBiotech,
     );
     assert.equal(fixture.databaseCalls, 0, "hydrated CourseData computes drillable objectives without touching DB");
-    assert.equal(hydratedBiotechDrillables.length, 21, "pharmaceutical-biotechnology exposes 21 drillable objectives");
-    for (const uncoveredId of ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"]) {
+    assert.equal(hydratedBiotechDrillables.length, 26, "pharmaceutical-biotechnology exposes all 26 active drillable objectives");
+    for (const coveredId of ["L28-LO1", "L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"]) {
       assert.ok(
-        !hydratedBiotechDrillables.includes(uncoveredId),
-        `loadCourseDrillObjectiveIds excludes uncovered biotech objective ${uncoveredId}`,
+        hydratedBiotechDrillables.includes(coveredId),
+        `loadCourseDrillObjectiveIds includes covered biotech objective ${coveredId}`,
       );
     }
+    const biotechWithUncovered = {
+      ...hydratedBiotech,
+      drills: (hydratedBiotech.drills ?? []).filter((q) => !q.objectiveIds.includes("L31-LO4")),
+    };
+    const partialBiotechDrillables = await loadCourseDrillObjectiveIds(
+      "pharmaceutical-biotechnology",
+      biotechWithUncovered,
+    );
     assert.ok(
-      hydratedBiotechDrillables.includes("L28-LO1"),
-      "loadCourseDrillObjectiveIds includes covered biotech objectives",
+      !partialBiotechDrillables.includes("L31-LO4"),
+      "loadCourseDrillObjectiveIds excludes uncovered objectives on hydrated CourseData",
     );
 
     reset({
