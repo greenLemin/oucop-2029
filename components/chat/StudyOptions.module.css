@@ -456,3 +456,39 @@
   font-weight: 600;
   white-space: nowrap;
 }
+
+.saveErrorRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-size: var(--type-label-md);
+  font-weight: 500;
+  color: var(--danger);
+}
+
+.saveRetryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.saveRetryBtn:hover {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.saveRetryBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}

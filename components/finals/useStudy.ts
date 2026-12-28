@@ -508,9 +508,21 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void,optio
     courses:[...importedCourses],
   };
 }
+const RETRYABLE_STUDY_ERROR_STATUSES=new Set([
+  "Study storage unavailable. Reload to retry.",
+  "Saved locally · retry when online",
+  "Could not save. Check device storage.",
+  "Sync delayed",
+]);
+
+export function isStudyRetryableError(status:string):boolean{
+  return RETRYABLE_STUDY_ERROR_STATUSES.has(status.trim());
+}
+
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
+  const retryableError=isStudyRetryableError(status);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItem>());
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
@@ -568,6 +580,14 @@ export function useStudy(course:string){
     queued.current.clear();
     for(const item of pending)saveRef.current(item);
   },[ready]);
-  function remove(id:string){const item=itemsById.get(id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,itemsById,save,remove,status,ready,retry,syncRevision};
+  function remove(id:string):boolean{
+    if(!owner.current){
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    const item=itemsById.get(id);
+    if(!item)return false;
+    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
+  }
+  return {items,itemsById,save,remove,status,ready,retryableError,retry,syncRevision};
 }

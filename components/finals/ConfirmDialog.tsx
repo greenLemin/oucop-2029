@@ -44,6 +44,7 @@ export function ConfirmDialog({
   message,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
+  confirmDisabled = false,
   tone = "danger",
   onClose,
   onConfirm,
@@ -53,6 +54,7 @@ export function ConfirmDialog({
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  confirmDisabled?: boolean;
   tone?: "danger" | "primary";
   onClose: () => void;
   onConfirm: () => Promise<void> | void;
@@ -65,6 +67,7 @@ export function ConfirmDialog({
       message={message}
       confirmLabel={confirmLabel}
       cancelLabel={cancelLabel}
+      confirmDisabled={confirmDisabled}
       tone={tone}
       onClose={onClose}
       onConfirm={onConfirm}

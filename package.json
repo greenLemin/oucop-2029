@@ -97,6 +97,7 @@
     "verify:today-study": "npx tsx scripts/verify-today-study.ts",
     "verify:mistake-notes": "npx tsx scripts/verify-mistake-notes.ts",
     "verify:study-export-clip": "npx tsx scripts/verify-study-export-clip.ts",
+    "verify:study-mutation-readiness": "npx tsx scripts/verify-study-mutation-readiness.ts",
     "verify:study-plan": "npx tsx scripts/verify-study-plan.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:lazy-ai-builders": "npx tsx scripts/verify-lazy-ai-builders.ts",
@@ -105,7 +106,8 @@
     "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts",
     "verify:request-observability": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-request-observability.ts",
     "verify:worker-observability": "npx tsx scripts/verify-worker-observability.ts",
-    "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts"
+    "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
+    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",
