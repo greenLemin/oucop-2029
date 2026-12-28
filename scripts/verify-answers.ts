@@ -807,4 +807,82 @@ const roundedAliasField = numericField("mg MME", "128", 0, {
 assert.ok(fieldCorrect(roundedAliasField, "128.4 mg"), "Expected roundEqual tolerance to accept 128.4 mg for decimals=0");
 assert.ok(!fieldCorrect(roundedAliasField, "128.6 mg"), "Expected roundEqual tolerance to reject 128.6 mg for decimals=0");
 
+// 23. Compound 1:1 mcg/mL factoring, cc volume aliases, mixed superscripts, suffixed -1 exponents, and cross-scale alias bounds
+assert.equal(canonicalizeUnit("mcg·h/mL"), canonicalizeUnit("mg·h/L"));
+assert.equal(canonicalizeUnit("mcg·h²/mL"), canonicalizeUnit("mg·h²/L"));
+assert.equal(canonicalizeUnit("mcg/mL/day"), canonicalizeUnit("mg/L/day"));
+assert.equal(canonicalizeUnit("mL/mcg"), canonicalizeUnit("L/mg"));
+assert.equal(canonicalizeUnit("mcg²/mL²"), canonicalizeUnit("mg²/L²"));
+assert.notEqual(canonicalizeUnit("mcg/L"), canonicalizeUnit("mg/L"));
+assert.notEqual(canonicalizeUnit("mg/mL"), canonicalizeUnit("mg/L"));
+assert.notEqual(canonicalizeUnit("mcg·mL"), canonicalizeUnit("mg·L"));
+assert.notEqual(canonicalizeUnit("mcg²/mL"), canonicalizeUnit("mg²/L"));
+
+for (const variant of ["480 mcg·h/mL", "480 ug*hr/mL", "480 µg·hr/mL", "480 mcg·h/cc"]) {
+  assert.ok(fieldCorrect(aucField, variant), `Expected compound AUC variant "${variant}" to pass for mg·h/L`);
+}
+for (const variant of ["120 mcg·h²/mL", "120 ug*hr^2/mL", "120 µg·h²/cc"]) {
+  assert.ok(fieldCorrect(aumcField, variant), `Expected compound AUMC variant "${variant}" to pass for mg·h²/L`);
+}
+const dailyConcField = numericField("mg/L/day", "15", 0);
+for (const variant of ["15 mg/L/day", "15 mcg/mL/day", "15 ug/mL/d", "15 mcg/cc/day"]) {
+  assert.ok(fieldCorrect(dailyConcField, variant), `Expected daily concentration variant "${variant}" to pass for mg/L/day`);
+}
+assert.ok(!fieldCorrect(dailyConcField, "15 mcg/L/day"), "Expected unpaired mcg/L/day to fail for mg/L/day");
+assert.ok(!fieldCorrect(dailyConcField, "15 mg/mL/day"), "Expected unpaired mg/mL/day to fail for mg/L/day");
+
+// cc volume alias (standalone and compound)
+assert.equal(canonicalizeUnit("cc"), "ml");
+assert.equal(canonicalizeUnit("cc/hr"), "ml/h");
+assert.equal(canonicalizeUnit("mcg/cc"), "mg/l");
+assert.equal(canonicalizeUnit("cc IV"), "ml iv");
+assert.ok(fieldCorrect(numericField("mL", "10", 0), "10 cc"));
+assert.ok(fieldCorrect(numericField("mL/hr", "125", 0), "125 cc/hr"));
+assert.ok(fieldCorrect(numericField("mg/L", "15", 0), "15 mcg/cc"));
+assert.ok(!fieldCorrect(numericField("L", "10", 0), "10 cc"));
+
+// Mixed superscript-sign + ASCII-digit exponents while preserving plain ASCII hyphens
+assert.equal(canonicalizeUnit("h⁻1"), "1/h");
+assert.equal(canonicalizeUnit("hr⁻1"), "1/h");
+assert.equal(canonicalizeUnit("mg·h⁺2/L"), canonicalizeUnit("mg·h²/L"));
+assert.equal(canonicalizeUnit("H-1"), "h-1");
+assert.equal(canonicalizeUnit("L-1"), "l-1");
+assert.ok(fieldCorrect(rateField, "0.125 h⁻1"), "Expected mixed superscript h⁻1 to pass for h⁻¹");
+assert.ok(fieldCorrect(rateField, "0.125 hr⁻1"), "Expected mixed superscript hr⁻1 to pass for h⁻¹");
+assert.ok(!fieldCorrect(rateField, "0.125 h-1"), "Expected plain ASCII hyphen h-1 to remain rejected for h⁻¹");
+
+// Negative-one exponents before whitespace and clinical suffixes
+assert.equal(canonicalizeUnit("mg*hr^-1 IV"), "mg/h iv");
+assert.equal(canonicalizeUnit("mg*hr^(-1) IV"), "mg/h iv");
+assert.equal(canonicalizeUnit("mg·hr⁻¹ IV"), "mg/h iv");
+assert.equal(canonicalizeUnit("mg*hr^-1 PO"), "mg/h po");
+assert.equal(canonicalizeUnit("mg*hr^-1 IV q12h"), "mg/h iv q12h");
+assert.equal(canonicalizeUnit("hr^-1 IV"), "1/h iv");
+assert.equal(canonicalizeUnit("mg*hr^-10 IV"), "mg*h^-10 iv");
+const ivRateField = numericField("mg/hr IV", "15", 0);
+for (const variant of ["15 mg*hr^-1 IV", "15 mg*hr^(-1) IV", "15 mg·hr⁻¹ IV", "15 mg*hr^-1 iv"]) {
+  assert.ok(fieldCorrect(ivRateField, variant), `Expected suffixed negative-exponent variant "${variant}" to pass for mg/hr IV`);
+}
+assert.ok(!fieldCorrect(ivRateField, "15 mg*hr^-1 PO"), "Expected wrong clinical suffix PO to fail for mg/hr IV");
+
+// Cross-scale numeric aliases bounded to exact decimal equality (never reusing primary field decimals)
+const crossScaleAliasField = numericField("mg", "500", 0, {
+  accepted: ["0.5 g"],
+});
+assert.ok(fieldCorrect(crossScaleAliasField, "500"), "Expected primary value 500 to pass");
+assert.ok(fieldCorrect(crossScaleAliasField, "500 mg"), "Expected primary value 500 mg to pass");
+assert.ok(fieldCorrect(crossScaleAliasField, "0.5 g"), "Expected exact cross-scale alias 0.5 g to pass");
+assert.ok(fieldCorrect(crossScaleAliasField, "0.50 g"), "Expected equivalent exact decimal 0.50 g to pass");
+assert.ok(!fieldCorrect(crossScaleAliasField, "0 g"), "Expected clinically wrong 0 g to fail for 500 mg / 0.5 g");
+assert.ok(!fieldCorrect(crossScaleAliasField, "1 g"), "Expected clinically wrong 1 g to fail for 500 mg / 0.5 g");
+assert.ok(!fieldCorrect(crossScaleAliasField, "0.54 g"), "Expected imprecise cross-scale 0.54 g to fail for 500 mg / 0.5 g");
+
+const crossScaleIntAliasField = numericField("mg", "1000", 0, {
+  accepted: ["1 g"],
+});
+assert.ok(fieldCorrect(crossScaleIntAliasField, "1 g"), "Expected exact 1 g to pass for 1000 mg / 1 g");
+assert.ok(fieldCorrect(crossScaleIntAliasField, "1.0 g"), "Expected exact 1.0 g to pass for 1000 mg / 1 g");
+assert.ok(!fieldCorrect(crossScaleIntAliasField, "0.5 g"), "Expected clinically wrong 0.5 g to fail for 1000 mg / 1 g");
+assert.ok(!fieldCorrect(crossScaleIntAliasField, "1.5 g"), "Expected clinically wrong 1.5 g to fail for 1000 mg / 1 g");
+
 console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
