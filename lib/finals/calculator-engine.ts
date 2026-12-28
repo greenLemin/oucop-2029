@@ -433,6 +433,20 @@ export function clearLastEntry(expression: string): string {
 
 export type CalculatorPosition = { left: number; top: number };
 
+export type CalculatorDockCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+export const CALCULATOR_DOCK_CORNERS: readonly CalculatorDockCorner[] = [
+  "bottom-right",
+  "bottom-left",
+  "top-right",
+  "top-left",
+];
+
+export function getNextCalculatorDockCorner(current: CalculatorDockCorner): CalculatorDockCorner {
+  const index = CALCULATOR_DOCK_CORNERS.indexOf(current);
+  return CALCULATOR_DOCK_CORNERS[(index + 1) % CALCULATOR_DOCK_CORNERS.length];
+}
+
 export function clampCalculatorPosition(params: {
   left: number;
   top: number;
@@ -449,4 +463,30 @@ export function clampCalculatorPosition(params: {
     left: Math.round(Math.min(Math.max(params.left, margin), maxLeft)),
     top: Math.round(Math.min(Math.max(params.top, margin), maxTop)),
   };
+}
+
+export function getCalculatorDockPosition(params: {
+  corner: CalculatorDockCorner;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  margin?: number;
+  topMargin?: number;
+}): CalculatorPosition {
+  const margin = params.margin ?? 16;
+  const topMargin = params.topMargin ?? margin;
+  const isLeft = params.corner === "bottom-left" || params.corner === "top-left";
+  const isTop = params.corner === "top-left" || params.corner === "top-right";
+  const targetLeft = isLeft ? margin : params.viewportWidth - params.width - margin;
+  const targetTop = isTop ? topMargin : params.viewportHeight - params.height - margin;
+  return clampCalculatorPosition({
+    left: targetLeft,
+    top: targetTop,
+    width: params.width,
+    height: params.height,
+    viewportWidth: params.viewportWidth,
+    viewportHeight: params.viewportHeight,
+    margin: Math.min(margin, 8),
+  });
 }

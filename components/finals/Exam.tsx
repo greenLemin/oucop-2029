@@ -609,6 +609,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const focusEl = resolveFocusClearanceElement(event.target);
       if (!focusEl) return;
 
+      const targetRect = focusEl.getBoundingClientRect();
       const { header, status, controls } = resolveStickyElements();
       const viewportHeight = window.innerHeight;
       let topObstructionBottom = 0;
@@ -634,8 +635,31 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         }
       }
 
+      const calculator = document.querySelector<HTMLElement>('[data-exam-calculator="true"]');
+      if (calculator && calculator.tagName !== "DIALOG") {
+        const calcPosition = window.getComputedStyle(calculator).position;
+        if (calcPosition === "fixed") {
+          const calcRect = calculator.getBoundingClientRect();
+          const horizontallyOverlaps =
+            calcRect.width > 0 &&
+            calcRect.height > 0 &&
+            calcRect.left < targetRect.right &&
+            calcRect.right > targetRect.left;
+          if (horizontallyOverlaps) {
+            const calcMidY = (calcRect.top + calcRect.bottom) / 2;
+            if (calcMidY < viewportHeight / 2) {
+              if (calcRect.bottom > 0) {
+                topObstructionBottom = Math.max(topObstructionBottom, calcRect.bottom);
+              }
+            } else if (calcRect.top < viewportHeight && calcRect.bottom > 0) {
+              bottomObstructionTop = Math.min(bottomObstructionTop, calcRect.top);
+            }
+          }
+        }
+      }
+
       const delta = computeFocusClearanceDelta({
-        targetRect: focusEl.getBoundingClientRect(),
+        targetRect,
         viewportHeight,
         topObstructionBottom,
         bottomObstructionTop,
