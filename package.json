@@ -70,6 +70,7 @@
     "verify:supabase-timeouts": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-supabase-timeouts.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
     "verify:migrations": "node scripts/verify-migrations.mjs",
+    "verify:migration-scripts": "npx tsx scripts/verify-migration-scripts.ts",
     "verify:migrations:test": "node --test scripts/verify-migrations.test.mjs",
     "verify:migrations:replay": "bash scripts/replay-supabase-migrations.sh",
     "verify:schema-parity": "node scripts/verify-schema-parity.mjs",

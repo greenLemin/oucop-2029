@@ -404,6 +404,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-migrations.mjs"],
   },
   {
+    name: "verify:migration-scripts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-migration-scripts.ts"],
+  },
+  {
     name: "verify:schema-parity:test",
     phase: "Phase 1 (offline)",
     bin: "node",
