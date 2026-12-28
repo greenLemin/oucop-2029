@@ -4,6 +4,17 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { edition, editionPages } from "../../lib/finals/editions";
 
+export function compareLexicographical(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function listCourseDataFiles(dataDir = "data"): string[] {
+  return fs
+    .readdirSync(dataDir)
+    .filter((file) => file.endsWith(".json"))
+    .sort(compareLexicographical);
+}
+
 export interface CollectOptions {
   exportDir: string;
   outDir: string;
@@ -160,7 +171,7 @@ export function findCourseCorpus(
       .readdirSync(exportDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name !== "node_modules")
       .map((entry) => entry.name)
-      .sort();
+      .sort(compareLexicographical);
     for (const entryName of entries) {
       candidates.push(path.join(exportDir, entryName, course, "corpus.json"));
     }
@@ -185,7 +196,10 @@ function readJson<T>(filePath: string): T {
 }
 
 function scanPdfs(dir: string, files: Map<string, string>): void {
-  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => compareLexicographical(a.name, b.name));
+  for (const item of entries) {
     const file = path.join(dir, item.name);
     if (item.isDirectory() && item.name !== "node_modules") {
       scanPdfs(file, files);
@@ -228,10 +242,7 @@ export function collectMigrationData(options: CollectOptions): {
   let manifestDocs = 0;
   let manifestPages = 0;
 
-  const dataFiles = fs
-    .readdirSync(options.dataDir)
-    .filter((file) => file.endsWith(".json"))
-    .sort();
+  const dataFiles = listCourseDataFiles(options.dataDir);
 
   for (const file of dataFiles) {
     const data = readJson<CourseManifest>(path.join(options.dataDir, file));
@@ -315,8 +326,8 @@ export function collectMigrationData(options: CollectOptions): {
 }
 
 const isMainModule =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMainModule) {
   const options = parseCollectArgs();

@@ -8,6 +8,10 @@ import { createPostgrestClient } from "./supabase-clients.mjs";
 
 const LEGACY_OCR_RE = /^\d+\.(?:txt|png)$/;
 
+export function pageKey(course, documentId, page) {
+  return `${course}\0${documentId}\0${page}`;
+}
+
 export function pageArtifactKey(course, documentId, page) {
   const digest = createHash("sha256")
     .update(`${course}\0${documentId}\0${page}`)
@@ -36,11 +40,103 @@ export function warnLegacyOcrArtifacts(rootDir) {
   return legacy;
 }
 
-const isMainModule =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+export const OCR_TEACHING_PAGE_OVERRIDES = [
+  { course: "pharmacokinetics", documentId: "l5-slides", page: 23 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 9 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 14 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 30 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 41 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 48 },
+  { course: "public-health-policy", documentId: "l1-government-insurance", page: 50 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 2 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 3 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 20 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 23 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 24 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 25 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 26 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 34 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 35 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 36 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 38 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 39 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 44 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 45 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 57 },
+  { course: "public-health-policy", documentId: "l2-medicare-medicaid", page: 63 },
+  { course: "public-health-policy", documentId: "l3-counter-detailing", page: 12 },
+  { course: "public-health-policy", documentId: "l3-counter-detailing", page: 19 },
+  { course: "public-health-policy", documentId: "l4-hospitals", page: 16 },
+  { course: "public-health-policy", documentId: "l4-hospitals", page: 28 },
+  { course: "public-health-policy", documentId: "l4-hospitals", page: 34 },
+  { course: "public-health-policy", documentId: "l4-hospitals", page: 55 },
+];
 
-if (isMainModule) {
+export const PAGE_TEXT_OVERRIDES = [
+  {
+    course: "pharmacy-practice-iii",
+    documentId: "l4-slides",
+    page: 31,
+    text: "Questions?",
+  },
+];
+
+const OCR_TEACHING_PAGE_KEYS = new Set(
+  OCR_TEACHING_PAGE_OVERRIDES.map(({ course, documentId, page }) =>
+    pageKey(course, documentId, page),
+  ),
+);
+
+const PAGE_TEXT_OVERRIDE_MAP = new Map(
+  PAGE_TEXT_OVERRIDES.map(({ course, documentId, page, text }) => [
+    pageKey(course, documentId, page),
+    text,
+  ]),
+);
+
+const hash = (x) =>
+  createHash("sha256").update(JSON.stringify(x)).digest("hex");
+
+export function applyPageOverrides(rows, { readOcrText } = {}) {
+  return rows.map((row, index) => {
+    const page = { ...row };
+    const key = pageKey(page.course, page.documentId, page.page);
+    const ocrText = readOcrText ? readOcrText(index, page) : null;
+    if (ocrText !== null && ocrText !== undefined) {
+      page.text = [page.text.trim(), ocrText.trim()].filter(Boolean).join("\n");
+      if (page.purpose === "noncontent" && OCR_TEACHING_PAGE_KEYS.has(key)) {
+        page.purpose = "teaching";
+      }
+    }
+    if (PAGE_TEXT_OVERRIDE_MAP.has(key)) {
+      page.text = PAGE_TEXT_OVERRIDE_MAP.get(key);
+    }
+    page.text = page.text.replaceAll(String.fromCharCode(0), " ");
+    return page;
+  });
+}
+
+export async function seedDatabase(db, tables, snapshots, { log = console.log } = {}) {
+  for (const [table, items] of Object.entries(tables)) {
+    for (let i = 0; i < items.length; i += 150) {
+      const { error } = await db.from(table).upsert(items.slice(i, i + 150));
+      if (error) throw Error(table + ": " + error.message);
+    }
+    log(table, items.length);
+  }
+  for (const { course, manifest, revision, corpus } of snapshots) {
+    const { error } = await db.rpc("replace_corpus", {
+      course_id: course,
+      expected_manifest: manifest,
+      new_revision: revision,
+      items: corpus.pages,
+    });
+    if (error) throw Error(`replace_corpus (${course}): ${error.message}`);
+    log("replace_corpus", course, corpus.pages.length);
+  }
+}
+
+export async function runSeed() {
   const db = createPostgrestClient(
     process.env.SUPABASE_URL,
     process.env.SUPABASE_SECRET_KEY,
@@ -48,54 +144,24 @@ if (isMainModule) {
   const root = "outputs/migrate/";
   warnLegacyOcrArtifacts(root);
   const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
-  const docs = read(root + "docs.json"),
-    rows = read(root + "pages.json");
-  const hash = (x) =>
-    createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const docs = read(root + "docs.json");
+  const rows = applyPageOverrides(read(root + "pages.json"), {
+    readOcrText(_i, p) {
+      const ocr = path.join(
+        root,
+        `${pageArtifactKey(p.course, p.documentId, p.page)}.txt`,
+      );
+      return fs.existsSync(ocr) ? fs.readFileSync(ocr, "utf8") : null;
+    },
+  });
   const tables = {
     courses: [],
     documents: [],
-    pages: [],
-    chunks: [],
     objectives: [],
     practice_exams: [],
     practice_questions: [],
     drills: [],
   };
-  for (const [i, p] of rows.entries()) {
-    const ocr = path.join(
-      root,
-      `${pageArtifactKey(p.course, p.documentId, p.page)}.txt`,
-    );
-    if (fs.existsSync(ocr)) {
-      p.text = [p.text.trim(), fs.readFileSync(ocr, "utf8").trim()]
-        .filter(Boolean)
-        .join("\n");
-      if (
-        p.purpose === "noncontent" &&
-        [
-          2863, 5015, 5020, 5036, 5047, 5054, 5056, 5089, 5090, 5107, 5110, 5111,
-          5112, 5113, 5121, 5122, 5123, 5125, 5126, 5131, 5132, 5144, 5150, 5176,
-          5183, 5224, 5236, 5242, 5263,
-        ].includes(i)
-      )
-        p.purpose = "teaching";
-    }
-    if (i === 3634) p.text = "Questions?";
-    p.text = p.text.replaceAll(String.fromCharCode(0), " ");
-    const ref = { course: p.course, document_id: p.documentId, page: p.page };
-    tables.pages.push({ ...ref, purpose: p.purpose, body: p.text });
-    const chars = Array.from(p.text.trim());
-    for (let j = 0; j < chars.length; j += 1640) {
-      tables.chunks.push({
-        ...ref,
-        id: tables.chunks.length + 1,
-        ordinal: j / 1640,
-        body: chars.slice(j, j + 1800).join(""),
-      });
-      if (j + 1800 >= chars.length) break;
-    }
-  }
   const snapshots = [];
   for (const course of new Set(docs.map((d) => d.course))) {
     const data = read("data/" + course + ".json");
@@ -109,7 +175,11 @@ if (isMainModule) {
     const corpus = {
       course,
       manifest,
-      documents: courseDocs.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+      documents: courseDocs.map(({ id, sha256, pages }) => ({
+        id,
+        sha256,
+        pages,
+      })),
       pages: courseRows.map(({ documentId, page, text, purpose }) => ({
         documentId,
         page,
@@ -120,7 +190,7 @@ if (isMainModule) {
     // Revision is the SHA-256 of the exact canonical snapshot uploaded to R2 so
     // readCorpus can verify content integrity against courses.revision.
     const revision = hash(corpus);
-    snapshots.push({ course, revision, corpus });
+    snapshots.push({ course, manifest, revision, corpus });
     tables.courses.push({
       id: course,
       manifest,
@@ -182,11 +252,13 @@ if (isMainModule) {
   } finally {
     fs.rmSync(snapshotDir, { recursive: true, force: true });
   }
-  for (const [table, items] of Object.entries(tables)) {
-    for (let i = 0; i < items.length; i += 150) {
-      const { error } = await db.from(table).upsert(items.slice(i, i + 150));
-      if (error) throw Error(table + ": " + error.message);
-    }
-    console.log(table, items.length);
-  }
+  await seedDatabase(db, tables, snapshots);
+}
+
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  await runSeed();
 }
