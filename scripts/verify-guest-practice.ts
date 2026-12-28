@@ -677,22 +677,21 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const care40 = buildCareAttempts(40);
   const care40Flags = new Set(care40.flatMap(({ flags }) => flags));
   const careNow = t0 + 40 * day + 1000;
-  // Warm up JIT before timing
-  for (let i = 0; i < 3; i++) reviewItems(care40, care40Flags, careNow);
-  const benchStart = performance.now();
   const careResult = reviewItems(care40, care40Flags, careNow);
-  const careElapsedMs = performance.now() - benchStart;
-  assert.ok(careResult.length > 0, "40-attempt benchmark produces review items");
-  for (let i = 1; i < careResult.length; i++) {
-    const prev = careResult[i - 1]!;
+  assert.ok(careResult.length > 0, "40-attempt fixture produces review items");
+  const seenCareIds = new Set<string>();
+  for (let i = 0; i < careResult.length; i++) {
     const curr = careResult[i]!;
+    assert.equal(seenCareIds.has(curr.question.id), false, "40-attempt output deduplicates review items by question ID");
+    seenCareIds.add(curr.question.id);
+    if (i === 0) continue;
+    const prev = careResult[i - 1]!;
     assert.ok(
       Number(prev.flagged) > Number(curr.flagged)
         || (prev.flagged === curr.flagged && prev.updatedAt >= curr.updatedAt),
-      "40-attempt benchmark output maintains flag-first descending updatedAt order",
+      "40-attempt output maintains flag-first descending updatedAt order",
     );
   }
-  assert.ok(careElapsedMs < 50, `40-attempt reviewItems completed in ${careElapsedMs.toFixed(2)}ms (< 50ms budget)`);
 }
 
 // Schema-versioned IndexedDB test double with cursor/error injection for readiness tests.

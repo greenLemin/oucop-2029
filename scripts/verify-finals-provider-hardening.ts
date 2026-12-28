@@ -52,11 +52,15 @@ registerHooks({
 });
 
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
+const { admitProviderCall } = await import("../lib/finals/ai-admission");
+const { isFinalsError } = await import("../lib/finals/db");
 const { advanceBuild } = await import("../lib/finals/custom-generator");
 const { findCourse } = await import("../lib/finals/catalog");
 const { guestSession, signGuestBuild } = await import("../lib/finals/guest-ai");
 const guestAiRoute = await import("../app/api/finals/[course]/guest-ai/route");
-const workerEnv = ((await import("cloudflare:workers")) as { env: { FINALS_LIVE_AI?: string } }).env;
+const workerEnv = ((await import("cloudflare:workers")) as {
+  env: { FINALS_LIVE_AI?: string; FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS?: string };
+}).env;
 
 const baseRequest = {
   model: "fixture-model",
@@ -967,6 +971,104 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
   }
 }
 
+async function testAdmissionDenialRetryAfterByKind() {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const previousConcurrencyRetryAfter = workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS;
+  const fixedWindowStart = Math.floor(1_700_000_000_000 / 60_000) * 60_000;
+  const fixedNow = fixedWindowStart + 5_000; // 55 seconds remaining in the minute window
+  let rpcResponse: { admitted: boolean; scope?: string; kind?: string } = {
+    admitted: false,
+    scope: "user",
+    kind: "concurrency",
+  };
+
+  Date.now = () => fixedNow;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/rest/v1/rpc/admit_ai_call")) {
+      return Response.json(rpcResponse);
+    }
+    throw new Error("Unexpected URL in admission denial test: " + url);
+  }) as typeof fetch;
+
+  try {
+    // 1. Default concurrency denial returns short bounded Retry-After (3s), not 55s minute remainder.
+    delete workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS;
+    rpcResponse = { admitted: false, scope: "user", kind: "concurrency" };
+    await assert.rejects(
+      () => admitProviderCall({ user: "student-1", pool: "learner", clientIp: "203.0.113.10" }),
+      (error: unknown) => {
+        assert.ok(isFinalsError(error), "concurrency denial must throw FinalsError");
+        assert.equal(error.status, 429);
+        assert.equal(
+          error.headers?.["Retry-After"],
+          "3",
+          "concurrency denial must use short default Retry-After instead of 55s minute remainder",
+        );
+        return true;
+      },
+    );
+
+    // 2. Configurable concurrency Retry-After honors valid positive values and clamps oversized values.
+    workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS = "4";
+    await assert.rejects(
+      () => admitProviderCall({ user: "student-1", pool: "learner" }),
+      (error: unknown) =>
+        isFinalsError(error) && error.status === 429 && error.headers?.["Retry-After"] === "4",
+    );
+
+    workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS = "60";
+    await assert.rejects(
+      () => admitProviderCall({ user: "student-1", pool: "learner" }),
+      (error: unknown) =>
+        isFinalsError(error) && error.status === 429 && error.headers?.["Retry-After"] === "5",
+    );
+
+    for (const invalid of ["0", "-2", "not-a-number"]) {
+      workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS = invalid;
+      await assert.rejects(
+        () => admitProviderCall({ user: "student-1", pool: "learner" }),
+        (error: unknown) =>
+          isFinalsError(error) && error.status === 429 && error.headers?.["Retry-After"] === "3",
+      );
+    }
+
+    // 3. Rate-window denial keeps the remaining 60-second window Retry-After (55s).
+    delete workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS;
+    rpcResponse = { admitted: false, scope: "user", kind: "rate" };
+    await assert.rejects(
+      () => admitProviderCall({ user: "student-1", pool: "learner", clientIp: "203.0.113.10" }),
+      (error: unknown) => {
+        assert.ok(isFinalsError(error), "rate denial must throw FinalsError");
+        assert.equal(error.status, 429);
+        assert.equal(
+          error.headers?.["Retry-After"],
+          "55",
+          "rate denial must return remaining seconds in the current 60s window",
+        );
+        return true;
+      },
+    );
+
+    // 4. Missing/unknown denial kind falls back safely to remaining minute window.
+    rpcResponse = { admitted: false, scope: "global" };
+    await assert.rejects(
+      () => admitProviderCall({ user: "student-1", pool: "learner" }),
+      (error: unknown) =>
+        isFinalsError(error) && error.status === 429 && error.headers?.["Retry-After"] === "55",
+    );
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+    if (previousConcurrencyRetryAfter === undefined) {
+      delete workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS;
+    } else {
+      workerEnv.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS = previousConcurrencyRetryAfter;
+    }
+  }
+}
+
 await testRetry429HonorsRetryAfterAndCancelsBody();
 await testRetryAfterHonoredUpToDeadlineBudget();
 await testNoRetryOn5xxAfterDispatch();
@@ -974,6 +1076,7 @@ await testRetryOnlyConnectBeforeDispatchNetworkErrors();
 await testNoRetryOnNonRetryableStatuses();
 await testStopOnCallerAbortAndTimeoutBudget();
 await testDefaultTrackedFetchAndSingleAdmission();
+await testAdmissionDenialRetryAfterByKind();
 await testIncrementalSseParsingAndJsonFallback();
 await testWaitUntilAndSettleCleanupLeaseGuards();
 
