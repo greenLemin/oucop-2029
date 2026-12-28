@@ -1,0 +1,309 @@
+.page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 3.5rem;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.headerInner {
+  height: 100%;
+  width: 100%;
+  max-width: 68rem;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.brandLink {
+  min-height: var(--target-min);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  padding-inline: 0.25rem;
+  align-items: center;
+}
+
+.brandLink:hover {
+  color: var(--accent-ink);
+}
+
+.brandTitle {
+  font-size: var(--type-headline-sm);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.brandSub {
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.headerGuestLink {
+  min-height: var(--target-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: var(--type-label-lg);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color var(--motion-state-change),
+    background-color var(--motion-state-change);
+}
+
+.headerGuestLink:hover {
+  background: var(--paper-raised);
+  color: var(--ink);
+}
+
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem 3rem;
+}
+
+.card {
+  width: 100%;
+  max-width: 24rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 1.75rem;
+  box-shadow: var(--shadow-card);
+}
+
+.heading {
+  font-family: var(--font-title), Palatino, serif;
+  font-size: var(--type-headline-lg);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.subtitle {
+  margin-top: 0.5rem;
+  font-size: var(--type-body-sm);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.segmented {
+  margin-top: 1.5rem;
+  padding: 0.25rem;
+  background: var(--surface-subtle);
+  border-radius: var(--radius-md);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+}
+
+.segmentButton {
+  min-height: var(--target-min);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--type-label-lg);
+  font-weight: 500;
+  text-align: center;
+  transition:
+    background-color var(--motion-tab-indicator),
+    color var(--motion-tab-indicator),
+    box-shadow var(--motion-tab-indicator);
+}
+
+.segmentButton:hover {
+  color: var(--ink);
+}
+
+.segmentButtonActive {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  border-color: var(--control-active-border);
+  box-shadow: var(--shadow-control);
+}
+
+.alert {
+  margin-top: 1.25rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: var(--type-body-sm);
+  line-height: 1.45;
+}
+
+.alertError {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.alertSuccess {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good);
+}
+
+.alertIcon {
+  flex: none;
+  margin-top: 0.125rem;
+}
+
+.form {
+  margin-top: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.labelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.label {
+  font-size: var(--type-label-lg);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.inlineLink {
+  min-height: var(--target-min);
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 0.25rem;
+  border-radius: var(--radius-sm);
+  color: var(--accent-ink);
+  font-size: var(--type-label-lg);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color var(--motion-state-change);
+}
+
+.inlineLink:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.input {
+  width: 100%;
+  min-height: var(--target-min);
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  font-size: var(--type-body-md);
+  line-height: 1.4;
+  transition: border-color var(--motion-state-change);
+}
+
+.input::placeholder {
+  color: var(--muted);
+}
+
+.input:focus-visible {
+  border-color: var(--focus);
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.submitButton {
+  width: 100%;
+  min-height: var(--target-min);
+  margin-top: 0.25rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--type-label-lg);
+  font-weight: 600;
+  transition: background-color var(--motion-state-change);
+}
+
+.submitButton:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+}
+
+.secondaryActionRow {
+  margin-top: 1rem;
+  display: flex;
+  justify-content: center;
+}
+
+.guestLink {
+  margin-top: 1.5rem;
+  min-height: var(--target-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: var(--type-body-sm);
+  font-weight: 500;
+  text-decoration: none;
+  text-align: center;
+  transition:
+    color var(--motion-state-change),
+    background-color var(--motion-state-change);
+}
+
+.guestLink:hover {
+  color: var(--ink);
+  background: var(--paper-raised);
+}
+
+@media (max-width: 30rem) {
+  .card {
+    padding: 1.25rem;
+  }
+
+  .brandSub {
+    display: none;
+  }
+}

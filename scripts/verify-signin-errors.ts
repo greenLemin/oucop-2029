@@ -124,11 +124,52 @@ async function runSigninErrorTests() {
     });
   }
 
+  async function assertSigninRedirect(
+    workerOrigin: string,
+    res: Response,
+    expectedLocation: string,
+    expectedMessage: string,
+    label: string,
+  ) {
+    assert.equal(res.status, 303, `${label} must redirect with HTTP 303`);
+    assert.equal(
+      res.headers.get("cache-control"),
+      "no-store",
+      `${label} redirect must be uncacheable`,
+    );
+    const location = res.headers.get("location") ?? "";
+    assert.equal(
+      location,
+      expectedLocation,
+      `${label} must redirect with a fixed error code`,
+    );
+    assert.equal(
+      location.includes(testEmail),
+      false,
+      "Redirect Location must never include email",
+    );
+    assert.equal(
+      location.includes(testPassword),
+      false,
+      "Redirect Location must never include password",
+    );
+    const pageRes = await fetch(`${workerOrigin}${location}`, {
+      method: "GET",
+      redirect: "manual",
+    });
+    assert.equal(pageRes.status, 200, `${label} redirect target must render`);
+    const html = await pageRes.text();
+    assert.ok(
+      html.includes(expectedMessage),
+      `Expected message "${expectedMessage}" in redirect target HTML, got: ${html}`,
+    );
+  }
+
   try {
     const workerUrl = await mf.ready;
     const workerOrigin = workerUrl.origin;
 
-    // 1. Supabase HTTP 429 during signup -> Worker returns HTTP 429 + rate-limit message + structured log
+    // 1. Supabase HTTP 429 during signup -> Worker redirects with rate_limited + structured log
     runtimeLogs = "";
     dropConnections = false;
     nextStatus = 429;
@@ -139,11 +180,12 @@ async function runSigninErrorTests() {
     };
     {
       const res = await postSignin(workerOrigin, "create");
-      const html = await res.text();
-      assert.equal(res.status, 429, "HTTP 429 from Supabase must return HTTP 429");
-      assert.ok(
-        html.includes("Too many attempts. Try again later."),
-        `Expected rate-limit message in HTML, got: ${html}`,
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?mode=create&error=rate_limited",
+        "Too many attempts. Try again later.",
+        "HTTP 429 from Supabase during signup",
       );
       const logs = await waitForLogMatch(
         () => runtimeLogs,
@@ -152,6 +194,7 @@ async function runSigninErrorTests() {
       const record = findSigninErrorLog(logs);
       assert.equal(record.action, "create");
       assert.equal(record.status, 429);
+      assert.equal(record.responseStatus, 303);
       assert.equal(record.code, "over_email_send_rate_limit");
       assert.equal(record.rateLimited, true);
       assert.equal(record.outage, false);
@@ -159,7 +202,7 @@ async function runSigninErrorTests() {
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
 
-    // 2. Supabase HTTP 500 during signup -> Worker returns HTTP 503 + outage message + structured log
+    // 2. Supabase HTTP 500 during signup -> Worker redirects with unavailable + structured log
     runtimeLogs = "";
     dropConnections = false;
     nextStatus = 500;
@@ -170,11 +213,12 @@ async function runSigninErrorTests() {
     };
     {
       const res = await postSignin(workerOrigin, "create");
-      const html = await res.text();
-      assert.equal(res.status, 503, "HTTP 500 from Supabase must return HTTP 503");
-      assert.ok(
-        html.includes("Sign-in is temporarily unavailable. Try again in a moment or continue as guest."),
-        `Expected outage message in HTML, got: ${html}`,
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?mode=create&error=unavailable",
+        "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
+        "HTTP 500 from Supabase during signup",
       );
       const logs = await waitForLogMatch(
         () => runtimeLogs,
@@ -183,13 +227,14 @@ async function runSigninErrorTests() {
       const record = findSigninErrorLog(logs);
       assert.equal(record.action, "create");
       assert.equal(record.status, 500);
+      assert.equal(record.responseStatus, 303);
       assert.equal(record.rateLimited, false);
       assert.equal(record.outage, true);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
 
-    // 3. Supabase HTTP 503 during login -> Worker returns HTTP 503 + outage message + structured log
+    // 3. Supabase HTTP 503 during login -> Worker redirects with unavailable + structured log
     runtimeLogs = "";
     dropConnections = false;
     nextStatus = 503;
@@ -199,11 +244,12 @@ async function runSigninErrorTests() {
     };
     {
       const res = await postSignin(workerOrigin, "login");
-      const html = await res.text();
-      assert.equal(res.status, 503, "HTTP 503 from Supabase must return HTTP 503");
-      assert.ok(
-        html.includes("Sign-in is temporarily unavailable. Try again in a moment or continue as guest."),
-        `Expected outage message in HTML, got: ${html}`,
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?error=unavailable",
+        "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
+        "HTTP 503 from Supabase during login",
       );
       const logs = await waitForLogMatch(
         () => runtimeLogs,
@@ -212,13 +258,14 @@ async function runSigninErrorTests() {
       const record = findSigninErrorLog(logs);
       assert.equal(record.action, "login");
       assert.equal(record.status, 503);
+      assert.equal(record.responseStatus, 303);
       assert.equal(record.rateLimited, false);
       assert.equal(record.outage, true);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
 
-    // 4. Supabase HTTP 400 invalid credentials during login -> Worker returns HTTP 400 + structured log
+    // 4. Supabase HTTP 400 invalid credentials during login -> Worker redirects with invalid_credentials + structured log
     runtimeLogs = "";
     dropConnections = false;
     nextStatus = 400;
@@ -229,11 +276,12 @@ async function runSigninErrorTests() {
     };
     {
       const res = await postSignin(workerOrigin, "login");
-      const html = await res.text();
-      assert.equal(res.status, 400, "HTTP 400 from Supabase must return HTTP 400");
-      assert.ok(
-        html.includes("Check your email and password, then try again."),
-        `Expected credentials message in HTML, got: ${html}`,
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?error=invalid_credentials",
+        "Check your email and password, then try again.",
+        "HTTP 400 from Supabase during login",
       );
       const logs = await waitForLogMatch(
         () => runtimeLogs,
@@ -242,6 +290,7 @@ async function runSigninErrorTests() {
       const record = findSigninErrorLog(logs);
       assert.equal(record.action, "login");
       assert.equal(record.status, 400);
+      assert.equal(record.responseStatus, 303);
       assert.equal(record.code, "invalid_credentials");
       assert.equal(record.rateLimited, false);
       assert.equal(record.outage, false);
@@ -249,7 +298,7 @@ async function runSigninErrorTests() {
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
 
-    console.log("Worker sign-in error logging and status tests passed.");
+    console.log("Worker sign-in error logging and redirect status tests passed.");
   } finally {
     await mf.dispose();
     await new Promise<void>((resolve) => mockSupabase.close(() => resolve()));

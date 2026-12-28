@@ -122,7 +122,7 @@ async function runWorkerObservabilityTests() {
       assert.notEqual(reqId, "invalid/id with spaces!");
     }
 
-    // 4. GET /signin and POST /signin (auth outage 503) propagate X-Request-Id
+    // 4. GET /signin and POST /signin (auth outage redirect) propagate X-Request-Id
     {
       const getRes = await mf.dispatchFetch(`${workerOrigin}/signin`, {
         headers: { "X-Request-Id": "signin-get-1" },
@@ -133,6 +133,7 @@ async function runWorkerObservabilityTests() {
       failAuthWithStatus = 503;
       const postRes = await mf.dispatchFetch(`${workerOrigin}/signin`, {
         method: "POST",
+        redirect: "manual",
         headers: {
           Origin: workerOrigin,
           "Content-Type": "application/x-www-form-urlencoded",
@@ -140,7 +141,8 @@ async function runWorkerObservabilityTests() {
         },
         body: "email=student@ou.edu&password=Password123!&action=login",
       });
-      assert.equal(postRes.status, 503);
+      assert.equal(postRes.status, 303);
+      assert.equal(postRes.headers.get("location"), "/signin?error=unavailable");
       assert.equal(postRes.headers.get("x-request-id"), "signin-post-503");
       failAuthWithStatus = null;
     }
