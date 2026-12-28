@@ -53,6 +53,14 @@ async function scopesFor(input: AdmissionInput) {
   };
 }
 
+function summarizeScopeKey(key: string) {
+  const parts = key.split(":");
+  if (parts.length >= 2 && /^[0-9a-f]{32,}$/i.test(parts[parts.length - 1])) {
+    return parts.slice(0, -1).join(":");
+  }
+  return key;
+}
+
 export async function admitProviderCall(input: AdmissionInput) {
   const now = Date.now();
   const callId = crypto.randomUUID();
@@ -98,16 +106,23 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_pool: input.pool,
   });
   if (error) {
-    console.error("admit_ai_call", error.code);
+    console.error("admit_ai_call", {
+      callId,
+      pool: input.pool,
+      code: error.code,
+    });
     throw Error(error.message);
   }
   const outcome = data as { admitted?: boolean; scope?: string; kind?: string } | null;
   if (!outcome?.admitted) {
+    const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     console.warn("finals_ai_admission_denied", {
+      callId,
+      pool: input.pool,
       scope: outcome?.scope ?? "unknown",
       kind: outcome?.kind ?? "unknown",
+      retryAfter,
     });
-    const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError("AI capacity is busy. Try again in a moment.", 429, { "Retry-After": String(retryAfter) });
   }
   return callId;
@@ -121,7 +136,11 @@ export async function releaseProviderCall(callId: string) {
         p_call_id: callId,
       });
       if (error) {
-        console.error("release_ai_call", error.code);
+        console.error("release_ai_call", {
+          callId,
+          attempt: attempt + 1,
+          code: error.code,
+        });
         throw Error(error.message);
       }
       return;
@@ -140,15 +159,20 @@ export async function admitRateScopes(input: {
   windowStart: number;
   expiresAt: number;
 }): Promise<RateScopeAdmissionOutcome | null> {
+  const callId = input.callId ?? crypto.randomUUID();
   const { data, error } = await database().rpc("admit_rate_scopes", {
-    p_call_id: input.callId ?? crypto.randomUUID(),
+    p_call_id: callId,
     p_scopes: input.scopes,
     p_now: input.now,
     p_window_start: input.windowStart,
     p_expires_at: input.expiresAt,
   });
   if (error) {
-    console.error("admit_rate_scopes", error.code);
+    console.error("admit_rate_scopes", {
+      callId,
+      scopes: input.scopes.map((entry) => summarizeScopeKey(entry.scope_key)),
+      code: error.code,
+    });
     throw Error(error.message);
   }
   return data as RateScopeAdmissionOutcome | null;
@@ -157,6 +181,7 @@ export async function admitRateScopes(input: {
 async function admitChatWrite(options: {
   user: string;
   clientIp?: string;
+  pool: "anonymous" | "tutor";
   namespacePrefix: "chat-write" | "tutor-write";
   missingIpScopeKey: string;
   userPerMinute: number;
@@ -167,6 +192,7 @@ async function admitChatWrite(options: {
   deniedMessage: string;
 }) {
   const now = Date.now();
+  const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
   const userKey = await rateLimitDigest(
@@ -197,16 +223,20 @@ async function admitChatWrite(options: {
     },
   ];
   const outcome = await admitRateScopes({
+    callId,
     scopes,
     now,
     windowStart,
     expiresAt,
   });
   if (!outcome?.admitted) {
-    console.warn(options.deniedEvent, {
-      scope: outcome?.scope?.split(":")[1],
-    });
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
+    console.warn(options.deniedEvent, {
+      callId,
+      pool: options.pool,
+      scope: outcome?.scope?.split(":")[1] ?? "unknown",
+      retryAfter,
+    });
     throw new FinalsError(options.deniedMessage, 429, {
       "Retry-After": String(retryAfter),
     });
@@ -217,6 +247,7 @@ export async function admitGuestChatWrite(input: { user: string; clientIp?: stri
   await admitChatWrite({
     user: input.user,
     clientIp: input.clientIp,
+    pool: "anonymous",
     namespacePrefix: "chat-write",
     missingIpScopeKey: "chat-write:ip:missing",
     userPerMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE, 20),
@@ -232,6 +263,7 @@ export async function admitTutorAccountWrite(input: { user: string; clientIp?: s
   await admitChatWrite({
     user: input.user,
     clientIp: input.clientIp,
+    pool: "tutor",
     namespacePrefix: "tutor-write",
     missingIpScopeKey: "tutor-write:ip:missing",
     userPerMinute: positiveLimit(config.FINALS_TUTOR_CHAT_WRITES_USER_PER_MINUTE, 60),
@@ -247,6 +279,7 @@ const guestStepDayWindowMs = 24 * 60 * 60 * 1000;
 
 export async function admitGuestStepClaim(input: { clientIp?: string }) {
   const now = Date.now();
+  const callId = crypto.randomUUID();
   const minuteWindowStart = Math.floor(now / windowMs) * windowMs;
   const minuteExpiresAt = minuteWindowStart + windowMs * 2;
   const dayWindowStart = Math.floor(now / guestStepDayWindowMs) * guestStepDayWindowMs;
@@ -261,6 +294,7 @@ export async function admitGuestStepClaim(input: { clientIp?: string }) {
   const dayLimit = ipKey ? ipPerDay : Math.min(20, ipPerDay);
 
   const outcome = await admitRateScopes({
+    callId,
     scopes: [
       {
         scope_key: minuteKey,
@@ -285,8 +319,11 @@ export async function admitGuestStepClaim(input: { clientIp?: string }) {
       ? Math.max(1, Math.ceil((dayWindowStart + guestStepDayWindowMs - now) / 1000))
       : Math.max(1, Math.ceil((minuteWindowStart + windowMs - now) / 1000));
     console.warn("finals_guest_step_claim_denied", {
+      callId,
+      pool: "anonymous",
       scope: ipKey ? "ip" : "ip-missing",
       window: hitDay ? "day" : "minute",
+      retryAfter,
     });
     throw new FinalsError(
       hitDay

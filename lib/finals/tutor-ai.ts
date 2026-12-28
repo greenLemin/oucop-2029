@@ -1,5 +1,5 @@
 import { completeWithOu, OuError, ouBytes } from "./ou-provider";
-import type { OuRequest } from "./ou-provider";
+import type { OuCompletion, OuRequest } from "./ou-provider";
 import { config, db, FinalsError } from "./db";
 import { askTerms, excerpt, tokens } from "./evidence";
 import type { Evidence } from "./evidence";
@@ -145,30 +145,86 @@ export async function generateTutorReply(input: TutorPrompt & {
   if (!evidence.length) throw new OuError("no_sources");
   const activity = input.mode === "case" || input.mode === "flashcards";
   const exactLookup = input.mode === "ask" && isExactTutorLookup(input.question);
+  const pool = input.pool ?? "learner";
+  const plan = selected
+    ? [{ ...selected, label: input.diagnosticProfile! }]
+    : profiles.map((entry, index) => ({
+        ...entry,
+        label: index === 0 ? ("primary" as const) : ("alternate" as const),
+      }));
   let attempts = 0;
   let failure: unknown;
+  let lastModel: string | undefined;
+  let lastProfile: "primary" | "alternate" | undefined;
+  let lastFallbackUsed = false;
+  let lastRetryAfterMs: number | undefined;
+  let lastRequestId: string | undefined;
+  let lastCorrelationId: string | undefined;
   const generationStarted = Date.now();
-  for (const profile of selected ? [selected] : profiles) {
+  for (const entry of plan) {
     input.signal?.throwIfAborted();
+    let answer: OuCompletion | undefined;
+    const fallbackUsed = attempts > 0;
     try {
       input.signal?.throwIfAborted();
       const request: OuRequest = {
-        ...profile, system: exactLookup ? system + " " + exactAnswerInstruction : system, content, maxTokens: activity ? 2600 : 1700,
+        model: entry.model,
+        reasoningOptions: entry.reasoningOptions,
+        jsonOnly: entry.jsonOnly,
+        system: exactLookup ? system + " " + exactAnswerInstruction : system,
+        content,
+        maxTokens: activity ? 2600 : 1700,
       };
       attempts++;
-      const answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
+      lastModel = entry.model;
+      lastProfile = entry.label;
+      lastFallbackUsed = fallbackUsed;
+      answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
         signal: input.signal,
-        admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp },
+        admission: { user: input.user, pool, clientIp: input.clientIp },
       });
+      lastRequestId = answer.requestId;
+      lastCorrelationId = answer.correlationId;
       const reply = parseTutorReply(answer.text, evidence, input.mode, exactLookup);
-      console.info("finals_tutor_ready", { elapsedMs: Date.now() - generationStarted, mode: input.mode, status: reply.status, evidence: evidence.length, attempts });
+      console.info("finals_tutor_ready", {
+        elapsedMs: Date.now() - generationStarted,
+        mode: input.mode,
+        status: reply.status,
+        evidence: evidence.length,
+        attempts,
+        providerAttempts: answer.attempts,
+        model: entry.model,
+        profile: entry.label,
+        fallbackUsed,
+        pool,
+        requestId: answer.requestId,
+        correlationId: answer.correlationId,
+      });
       return reply;
     } catch (error) {
       failure = error;
       if (error instanceof OuError) {
+        const requestId = error.requestId ?? answer?.requestId;
+        const correlationId = error.correlationId ?? answer?.correlationId;
+        lastRetryAfterMs = error.retryAfterMs;
+        lastRequestId = requestId;
+        lastCorrelationId = correlationId;
         console.warn("finals_tutor_upstream", {
-          failure: error.kind, status: error.status, code: error.serviceCode,
-          elapsedMs: Date.now() - generationStarted, evidence: evidence.length, mode: input.mode,
+          failure: error.kind,
+          status: error.status,
+          code: error.serviceCode,
+          elapsedMs: Date.now() - generationStarted,
+          evidence: evidence.length,
+          mode: input.mode,
+          attempt: attempts,
+          providerAttempts: error.attempts ?? answer?.attempts,
+          model: entry.model,
+          profile: entry.label,
+          fallbackUsed,
+          pool,
+          retryAfterMs: error.retryAfterMs,
+          requestId,
+          correlationId,
         });
         if (["credentials", "policy", "budget", "cancelled", "rate_limit"].includes(error.kind)) break;
       } else {
@@ -176,7 +232,18 @@ export async function generateTutorReply(input: TutorPrompt & {
       }
     }
   }
-  console.info("finals_tutor_no_reply", { mode: input.mode, attempts, elapsedMs: Date.now() - generationStarted });
+  console.info("finals_tutor_no_reply", {
+    mode: input.mode,
+    attempts,
+    elapsedMs: Date.now() - generationStarted,
+    model: lastModel,
+    profile: lastProfile,
+    fallbackUsed: lastFallbackUsed,
+    pool,
+    retryAfterMs: lastRetryAfterMs,
+    requestId: lastRequestId,
+    correlationId: lastCorrelationId,
+  });
   input.signal?.throwIfAborted();
   if (input.pool === "diagnostic") {
     const detail = failure instanceof OuError ? failure.kind + (failure.status ? " (" + failure.status + ")" : "") + (failure.serviceCode ? " · " + failure.serviceCode : "") : "unavailable";

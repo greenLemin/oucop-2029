@@ -302,6 +302,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-provider-transport.ts"],
   },
   {
+    name: "verify:ai-telemetry",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-ai-telemetry.ts"],
+  },
+  {
     name: "verify:branch-protection:offline",
     phase: "Phase 1 (offline)",
     bin: "node",
