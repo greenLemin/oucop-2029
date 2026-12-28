@@ -432,6 +432,72 @@ assert.ok(
   coversHtml.includes("No reviews due"),
   "inactive course in covers view must display quiet No reviews due text",
 );
+assert.ok(
+  coversHtml.includes('<p class="today-study-label">Today&#x27;s study</p>'),
+  "Today's study label must use sentence case",
+);
+assert.ok(
+  coversHtml.includes('class="button primary today-study-action"'),
+  "Today's study CTA must stay primary when no unfinished attempt exists",
+);
+
+const guestSsrHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: false,
+    resume: null,
+    recent: null,
+    readiness: {},
+    readinessKnown: false,
+    initialView: "books",
+  }),
+);
+assert.equal(
+  guestSsrHtml.includes('class="book-readiness"'),
+  false,
+  "guest SSR with readinessKnown=false must not render empty .book-readiness rows",
+);
+assert.equal(
+  guestSsrHtml.includes("—"),
+  false,
+  "guest SSR with readinessKnown=false must not render stray em-dash placeholders",
+);
+
+const resumeCoversHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: {
+      course: "pharmacy-practice-iii",
+      attempt: {
+        id: "att-resume",
+        version: null,
+        kind: "drill",
+        title: "Calculation drill",
+        mode: "study",
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deadline: null,
+        submittedAt: null,
+        score: null,
+        answered: 1,
+        total: 5,
+      },
+      serverTime: 1_700_000_000_000,
+    },
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "books",
+  }),
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button primary resume-action"'),
+  "Continue studying card must render the primary Resume CTA",
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button secondary today-study-action"'),
+  "Today's study CTA must demote to .button.secondary when Continue studying is visible",
+);
 
 const listHtml = renderToStaticMarkup(
   React.createElement(Bookshelf, {
