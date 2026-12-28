@@ -237,10 +237,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
       ),
     [review?.items, reviewClock, study.itemsById, study.ready, submittedAttemptIds],
   );
-  const studySyncFailed =
-    study.status === "Saved locally · retry when online" ||
-    study.status === "Could not save. Check device storage." ||
-    study.status === "Study storage unavailable. Reload to retry.";
+  const studySyncFailed = study.retryableError;
   const activeSyncError =
     syncError && syncError.filter === filter && study.status !== "Synced"
       ? syncError.message

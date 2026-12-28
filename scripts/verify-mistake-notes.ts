@@ -235,7 +235,7 @@ assert.match(
 );
 assert.match(
   studyDeskSource,
-  /for \(const id of deleteTarget\.ids\) remove\(id\);/,
+  /for \(const id of deleteTarget\.ids\)[\s\S]*?remove\(id\)/,
   "StudyDesk ConfirmDialog must remove every ID in deleteTarget.ids for mistake notes",
 );
 assert.match(

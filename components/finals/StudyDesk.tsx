@@ -139,7 +139,18 @@ export function NextFocusRibbon({
           <span>Answer questions to see personalized recommendations.</span>
         )}
       </div>
-      <StatusAnnouncer className={styles.ribbonStatus} message={study.status} />
+      <div className={styles.ribbonStatusWrap}>
+        <StatusAnnouncer className={styles.ribbonStatus} message={study.status} />
+        {study.retryableError && (
+          <button
+            type="button"
+            className={styles.ribbonRetry}
+            onClick={study.retry}
+          >
+            Retry
+          </button>
+        )}
+      </div>
     </section>
   );
 }
@@ -442,8 +453,8 @@ export function MistakeNoteDrawer({
       )}
       {!study.ready && (
         <div className={styles.noteLoading}>
-          <span>{study.status}</span>
-          {study.status !== 'Loading…' && (
+          <StatusAnnouncer message={study.status} />
+          {study.retryableError && (
             <button type="button" className={styles.noteRetry} onClick={study.retry}>
               Retry loading notes
             </button>
@@ -473,6 +484,7 @@ function CardInlineEditor({
   onBackChange,
   onSave,
   onCancel,
+  saveDisabled = false,
 }: {
   idPrefix: string;
   front: string;
@@ -481,10 +493,11 @@ function CardInlineEditor({
   onBackChange: (value: string) => void;
   onSave: () => void;
   onCancel: () => void;
+  saveDisabled?: boolean;
 }) {
   const frontId = `${idPrefix}-front`;
   const backId = `${idPrefix}-back`;
-  const canSave = Boolean(front.trim() && back.trim());
+  const canSave = Boolean(front.trim() && back.trim()) && !saveDisabled;
 
   return (
     <form
@@ -600,6 +613,9 @@ export default function StudyDesk({
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
+  const [planError, setPlanError] = useState('');
+  const [cardError, setCardError] = useState('');
+  const [noteSaveError, setNoteSaveError] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
   const [noteFilter, setNoteFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
   const [editingNoteQuestionId, setEditingNoteQuestionId] = useState<string | null>(null);
@@ -676,8 +692,27 @@ export default function StudyDesk({
     (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() }),
     [save],
   );
-  const setPlan = (patch: Partial<StudyItem>) =>
-    save({ id: 'study-plan', kind: 'plan', title: 'Study plan', body: '', ...plan, ...patch, updatedAt: timestamp() });
+  const setPlan = (patch: Partial<StudyItem>) => {
+    if (!study.ready) {
+      setPlanError('Study storage is not ready yet. Please wait or retry.');
+      return false;
+    }
+    const ok = save({
+      id: 'study-plan',
+      kind: 'plan',
+      title: 'Study plan',
+      body: '',
+      ...plan,
+      ...patch,
+      updatedAt: timestamp(),
+    });
+    if (!ok) {
+      setPlanError('Could not save your study plan. Try again.');
+      return false;
+    }
+    setPlanError('');
+    return true;
+  };
   const cards = useMemo(() => items.filter(i => i.kind === 'card' && !i.suspended), [items]);
   const due = useMemo(() => {
     const dueCards = cards
@@ -705,11 +740,10 @@ export default function StudyDesk({
         : { plan: true, cards: false, saved: false, notes: false }
   );
   const gradeActiveCard = useCallback((rating: CardRating) => {
-    if (!activeCard) return;
+    if (!activeCard || !study.ready) return;
     const now = timestamp();
     const scheduled = scheduleSm2Card(activeCard, rating, now);
-    setUndoSnapshot({ card: { ...activeCard }, wasRevealed: Boolean(revealed[activeCard.id]) });
-    update(activeCard, {
+    const ok = update(activeCard, {
       streak: scheduled.streak,
       ease: scheduled.ease,
       intervalDays: scheduled.intervalDays,
@@ -717,6 +751,13 @@ export default function StudyDesk({
       dueAt: scheduled.dueAt,
       lastReviewedAt: scheduled.lastReviewedAt,
     });
+    if (!ok) {
+      setCardError('Could not save your card rating. Your progress was not updated.');
+      setCardAnnouncement('Could not save your card rating. Your progress was not updated.');
+      return;
+    }
+    setCardError('');
+    setUndoSnapshot({ card: { ...activeCard }, wasRevealed: Boolean(revealed[activeCard.id]) });
     setRevealed(prev => {
       const next = { ...prev };
       delete next[activeCard.id];
@@ -729,22 +770,27 @@ export default function StudyDesk({
       setEditBack('');
     }
     setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
-  }, [activeCard, editing, revealed, update]);
+  }, [activeCard, editing, revealed, study.ready, update]);
 
   const handleUndo = useCallback(() => {
-    if (!undoSnapshot) return;
+    if (!undoSnapshot || !study.ready) return;
     const restored = undoSnapshot.card;
-    save({ ...restored, updatedAt: timestamp() });
+    if (!save({ ...restored, updatedAt: timestamp() })) {
+      setCardError('Could not restore the previous card. Try again.');
+      setCardAnnouncement('Could not restore the previous card.');
+      return;
+    }
+    setCardError('');
     setPinnedCardId(restored.id);
     setRevealed(prev => ({ ...prev, [restored.id]: undoSnapshot.wasRevealed }));
     setUndoSnapshot(null);
     setCardAnnouncement('Restored previous card.');
-  }, [save, undoSnapshot]);
+  }, [save, study.ready, undoSnapshot]);
 
   const handleCreateCard = () => {
     const front = newCardFront.trim();
     const back = newCardBack.trim();
-    if (!front || !back) return;
+    if (!front || !back || !study.ready) return;
     const now = timestamp();
     const id = `card:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : String(now)}`;
     const created: StudyItem = {
@@ -758,8 +804,13 @@ export default function StudyDesk({
       lapses: 0,
       updatedAt: now,
     };
+    if (!save(created)) {
+      setCardError('Could not save your new flashcard. Your draft was kept.');
+      setCardAnnouncement('Could not save your new flashcard. Your draft was kept.');
+      return;
+    }
+    setCardError('');
     setClock(now);
-    save(created);
     setPinnedCardId(id);
     setNewCardFront('');
     setNewCardBack('');
@@ -771,6 +822,7 @@ export default function StudyDesk({
   };
 
   const cancelNewCard = () => {
+    setCardError('');
     setCreatingCard(false);
     setNewCardFront('');
     setNewCardBack('');
@@ -870,16 +922,19 @@ export default function StudyDesk({
     setEditBack('');
   };
   const cancelEdit = (cardId: string) => {
+    setCardError('');
     clearEditDraft();
     window.requestAnimationFrame(() => {
       editButtonRefs.current[cardId]?.focus();
     });
   };
   const startEdit = (card: StudyItem) => {
+    if (!study.ready) return;
     if (editing === card.id) {
       cancelEdit(card.id);
       return;
     }
+    setCardError('');
     setCreatingCard(false);
     setEditing(card.id);
     setEditFront(card.title);
@@ -889,7 +944,12 @@ export default function StudyDesk({
     const trimmedFront = editFront.trim();
     const trimmedBack = editBack.trim();
     if (!trimmedFront || !trimmedBack) return;
-    update(card, { title: trimmedFront, body: trimmedBack });
+    if (!study.ready || !update(card, { title: trimmedFront, body: trimmedBack })) {
+      setCardError('Could not save your card changes. Your draft was kept.');
+      setCardAnnouncement('Could not save your card changes. Your draft was kept.');
+      return;
+    }
+    setCardError('');
     clearEditDraft();
     setCardAnnouncement('Saved flashcard changes.');
     window.requestAnimationFrame(() => {
@@ -897,22 +957,35 @@ export default function StudyDesk({
     });
   };
   const suspendCard = (card: StudyItem, wasRevealed = false) => {
+    if (!study.ready) return;
+    if (!update(card, { suspended: true })) {
+      setCardError('Could not suspend this card. Try again.');
+      setCardAnnouncement('Could not suspend this card.');
+      return;
+    }
+    setCardError('');
     setUndoSnapshot({ card: { ...card }, wasRevealed });
     if (editing === card.id) {
       clearEditDraft();
     }
     setPinnedCardId(prev => (prev === card.id ? null : prev));
-    update(card, { suspended: true });
     setCardAnnouncement('Card suspended.');
   };
   const resumeCard = (card: StudyItem) => {
+    if (!study.ready) return;
+    if (!update(card, { suspended: false })) {
+      setCardError('Could not resume this card. Try again.');
+      setCardAnnouncement('Could not resume this card.');
+      return;
+    }
+    setCardError('');
     if (editing === card.id) {
       clearEditDraft();
     }
-    update(card, { suspended: false });
     setCardAnnouncement('Card resumed.');
   };
   const requestDeleteCard = (card: StudyItem) => {
+    if (!study.ready) return;
     setDeleteTarget({ kind: 'card', id: card.id, title: card.title });
   };
   const deleteItemType =
@@ -1030,6 +1103,29 @@ export default function StudyDesk({
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
       <h2 className={styles.deskHeading}>Study desk</h2>
+      {!study.ready && (
+        <div
+          className={study.retryableError ? styles.storageErrorRow : styles.storageLoadingRow}
+          role={study.retryableError ? 'alert' : 'status'}
+          aria-live={study.retryableError ? undefined : 'polite'}
+        >
+          <span>{study.status || 'Loading study storage…'}</span>
+          {study.retryableError && (
+            <button
+              type="button"
+              className={styles.storageRetryBtn}
+              onClick={() => {
+                setPlanError('');
+                setCardError('');
+                setNoteSaveError('');
+                study.retry();
+              }}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       <div className={styles.disclosureGroup}>
         <details className={styles.disclosure} open={activeOpenSections.plan}>
           <summary
@@ -1043,11 +1139,27 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
+            {planError && (
+              <div className={styles.storageErrorRow} role="alert">
+                <span>{planError}</span>
+                <button
+                  type="button"
+                  className={styles.storageRetryBtn}
+                  onClick={() => {
+                    setPlanError('');
+                    study.retry();
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <label>
               Exam date
               <input
                 type="date"
                 value={plan?.examDate || ''}
+                disabled={!study.ready}
                 onChange={e => setPlan({ examDate: e.target.value })}
               />
             </label>
@@ -1064,6 +1176,7 @@ export default function StudyDesk({
               Time available
               <select
                 value={minutes}
+                disabled={!study.ready}
                 onChange={e => setPlan({ minutes: Number(e.target.value), completed: [] })}
               >
                 {[10, 20, 30, 60].map(n => (
@@ -1081,6 +1194,7 @@ export default function StudyDesk({
                       <input
                         id={checkboxId}
                         type="checkbox"
+                        disabled={!study.ready}
                         checked={(plan?.completed || []).includes(stepId(index))}
                         onChange={e =>
                           setPlan({
@@ -1101,7 +1215,7 @@ export default function StudyDesk({
                 );
               })}
             </ul>
-            <button type="button" onClick={() => setPlan({ completed: [] })}>Reset plan</button>
+            <button type="button" disabled={!study.ready} onClick={() => setPlan({ completed: [] })}>Reset plan</button>
           </div>
         </details>
 
@@ -1118,6 +1232,21 @@ export default function StudyDesk({
           </summary>
           <div className={styles.disclosureBody}>
             <StatusAnnouncer className="sr-only" message={cardAnnouncement} />
+            {cardError && (
+              <div className={styles.storageErrorRow} role="alert">
+                <span>{cardError}</span>
+                <button
+                  type="button"
+                  className={styles.storageRetryBtn}
+                  onClick={() => {
+                    setCardError('');
+                    study.retry();
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <div className={styles.exportBar} role="group" aria-label="Export review cards">
               <button
                 type="button"
@@ -1145,7 +1274,7 @@ export default function StudyDesk({
                   <button
                     type="button"
                     className={styles.toolbarBtn}
-                    disabled={!undoSnapshot}
+                    disabled={!undoSnapshot || !study.ready}
                     aria-keyshortcuts="z"
                     onClick={handleUndo}
                   >
@@ -1161,6 +1290,7 @@ export default function StudyDesk({
                         type="button"
                         className={styles.toolbarBtn}
                         aria-expanded={editing === activeCard.id}
+                        disabled={!study.ready}
                         onClick={() => startEdit(activeCard)}
                       >
                         Edit
@@ -1168,6 +1298,7 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={styles.toolbarBtn}
+                        disabled={!study.ready}
                         onClick={() => suspendCard(activeCard, isRevealed)}
                       >
                         Suspend
@@ -1175,6 +1306,7 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={styles.toolbarBtnDanger}
+                        disabled={!study.ready}
                         onClick={() => requestDeleteCard(activeCard)}
                       >
                         Delete
@@ -1186,10 +1318,12 @@ export default function StudyDesk({
                     type="button"
                     className={styles.newCardBtn}
                     aria-expanded={creatingCard}
+                    disabled={!study.ready && !creatingCard}
                     onClick={() => {
                       if (creatingCard) {
                         cancelNewCard();
                       } else {
+                        setCardError('');
                         clearEditDraft();
                         setCreatingCard(true);
                       }
@@ -1241,7 +1375,7 @@ export default function StudyDesk({
                     <button
                       type="submit"
                       className={styles.cardPrimaryBtn}
-                      disabled={!newCardFront.trim() || !newCardBack.trim()}
+                      disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
                     >
                       Save card
                     </button>
@@ -1298,6 +1432,7 @@ export default function StudyDesk({
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingAgain}`}
                         aria-keyshortcuts="1"
+                        disabled={!study.ready}
                         onClick={() => gradeActiveCard('again')}
                       >
                         <span className={styles.ratingLeft}>
@@ -1310,6 +1445,7 @@ export default function StudyDesk({
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingHard}`}
                         aria-keyshortcuts="2"
+                        disabled={!study.ready}
                         onClick={() => gradeActiveCard('hard')}
                       >
                         <span className={styles.ratingLeft}>
@@ -1322,6 +1458,7 @@ export default function StudyDesk({
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingGood}`}
                         aria-keyshortcuts="3"
+                        disabled={!study.ready}
                         onClick={() => gradeActiveCard('good')}
                       >
                         <span className={styles.ratingLeft}>
@@ -1334,6 +1471,7 @@ export default function StudyDesk({
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingEasy}`}
                         aria-keyshortcuts="4"
+                        disabled={!study.ready}
                         onClick={() => gradeActiveCard('easy')}
                       >
                         <span className={styles.ratingLeft}>
@@ -1358,6 +1496,7 @@ export default function StudyDesk({
                       onBackChange={setEditBack}
                       onSave={() => saveEdit(activeCard)}
                       onCancel={() => cancelEdit(activeCard.id)}
+                      saveDisabled={!study.ready}
                     />
                   )}
                 </div>
@@ -1429,6 +1568,7 @@ export default function StudyDesk({
                               type="button"
                               className={styles.toolbarBtn}
                               aria-expanded={editing === card.id}
+                              disabled={!study.ready}
                               onClick={() => startEdit(card)}
                             >
                               Edit
@@ -1436,6 +1576,7 @@ export default function StudyDesk({
                             <button
                               type="button"
                               className={styles.toolbarBtn}
+                              disabled={!study.ready}
                               onClick={() => suspendCard(card, false)}
                             >
                               Suspend
@@ -1443,6 +1584,7 @@ export default function StudyDesk({
                             <button
                               type="button"
                               className={styles.toolbarBtnDanger}
+                              disabled={!study.ready}
                               onClick={() => requestDeleteCard(card)}
                             >
                               Delete
@@ -1458,6 +1600,7 @@ export default function StudyDesk({
                             onBackChange={setEditBack}
                             onSave={() => saveEdit(card)}
                             onCancel={() => cancelEdit(card.id)}
+                            saveDisabled={!study.ready}
                           />
                         )}
                       </div>
@@ -1492,6 +1635,7 @@ export default function StudyDesk({
                               type="button"
                               className={styles.toolbarBtn}
                               aria-expanded={editing === card.id}
+                              disabled={!study.ready}
                               onClick={() => startEdit(card)}
                             >
                               Edit
@@ -1499,6 +1643,7 @@ export default function StudyDesk({
                             <button
                               type="button"
                               className={styles.toolbarBtn}
+                              disabled={!study.ready}
                               onClick={() => resumeCard(card)}
                             >
                               Resume
@@ -1506,6 +1651,7 @@ export default function StudyDesk({
                             <button
                               type="button"
                               className={styles.toolbarBtnDanger}
+                              disabled={!study.ready}
                               onClick={() => requestDeleteCard(card)}
                             >
                               Delete
@@ -1521,6 +1667,7 @@ export default function StudyDesk({
                             onBackChange={setEditBack}
                             onSave={() => saveEdit(card)}
                             onCancel={() => cancelEdit(card.id)}
+                            saveDisabled={!study.ready}
                           />
                         )}
                       </div>
@@ -1569,6 +1716,7 @@ export default function StudyDesk({
                     )}
                     <button
                       type="button"
+                      disabled={!study.ready}
                       onClick={() =>
                         setDeleteTarget({
                           kind: i.kind === 'guide' ? 'guide' : 'quiz',
@@ -1731,6 +1879,7 @@ export default function StudyDesk({
                                 <button
                                   type="button"
                                   className={styles.mistakeSaveBtn}
+                                  disabled={!study.ready}
                                   onClick={() => {
                                     const nextItem: StudyItem = {
                                       ...entry.item,
@@ -1746,23 +1895,44 @@ export default function StudyDesk({
                                       objectiveIds: sanitizeObjectiveIds(entry.item.objectiveIds),
                                       updatedAt: timestamp(),
                                     };
-                                    if (save(nextItem)) {
-                                      for (const legacyId of entry.legacyIds) {
-                                        if (legacyId !== entry.canonicalId) remove(legacyId);
-                                      }
-                                      setEditingNoteQuestionId(null);
+                                    if (!study.ready || !save(nextItem)) {
+                                      setNoteSaveError('Could not save your mistake note. Your edits were kept.');
+                                      return;
                                     }
+                                    setNoteSaveError('');
+                                    for (const legacyId of entry.legacyIds) {
+                                      if (legacyId !== entry.canonicalId) remove(legacyId);
+                                    }
+                                    setEditingNoteQuestionId(null);
                                   }}
                                 >
                                   Save note
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setEditingNoteQuestionId(null)}
+                                  onClick={() => {
+                                    setNoteSaveError('');
+                                    setEditingNoteQuestionId(null);
+                                  }}
                                 >
                                   Cancel
                                 </button>
                               </div>
+                              {noteSaveError && (
+                                <div className={styles.storageErrorRow} role="alert">
+                                  <span>{noteSaveError}</span>
+                                  <button
+                                    type="button"
+                                    className={styles.storageRetryBtn}
+                                    onClick={() => {
+                                      setNoteSaveError('');
+                                      study.retry();
+                                    }}
+                                  >
+                                    Retry
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           ) : (
                             entry.item.body.trim() && (
@@ -1783,7 +1953,9 @@ export default function StudyDesk({
                               <button
                                 type="button"
                                 className={styles.mistakeAction}
+                                disabled={!study.ready && !isEditingNote}
                                 onClick={() => {
+                                  setNoteSaveError('');
                                   if (isEditingNote) {
                                     setEditingNoteQuestionId(null);
                                   } else {
@@ -1803,6 +1975,7 @@ export default function StudyDesk({
                               <button
                                 type="button"
                                 className={styles.mistakeActionDanger}
+                                disabled={!study.ready}
                                 onClick={() =>
                                   setDeleteTarget({
                                     kind: 'mistake-note',
@@ -1836,16 +2009,28 @@ export default function StudyDesk({
             : ''
         }
         confirmLabel="Delete"
+        confirmDisabled={!study.ready}
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => {
           if (!deleteTarget) return;
+          if (!study.ready) {
+            throw new Error('Study storage is not ready yet. Please try again.');
+          }
           if (deleteTarget.kind === 'mistake-note') {
-            for (const id of deleteTarget.ids) remove(id);
+            let allRemoved = true;
+            for (const id of deleteTarget.ids) {
+              if (!remove(id)) allRemoved = false;
+            }
+            if (!allRemoved) {
+              throw new Error('Could not delete this mistake note. Your note was kept.');
+            }
             if (editingNoteQuestionId === deleteTarget.questionId) {
               setEditingNoteQuestionId(null);
             }
           } else {
-            remove(deleteTarget.id);
+            if (!remove(deleteTarget.id)) {
+              throw new Error(`Could not delete this ${deleteItemType}. Your item was kept.`);
+            }
             if (deleteTarget.kind === 'card') {
               if (editing === deleteTarget.id) {
                 clearEditDraft();

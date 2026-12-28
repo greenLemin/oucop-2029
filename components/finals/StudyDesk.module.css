@@ -75,10 +75,91 @@
   color: var(--accent);
 }
 
+.ribbonStatusWrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
 .ribbonStatus {
   color: var(--muted);
   font-size: var(--type-label-md);
   flex-shrink: 0;
+}
+
+.ribbonRetry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ribbonRetry:hover {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+}
+
+.ribbonRetry:focus-visible,
+.storageRetryBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.storageLoadingRow,
+.storageErrorRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md);
+  font-size: var(--type-label-md);
+}
+
+.storageLoadingRow {
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.storageErrorRow {
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.storageRetryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.storageRetryBtn:hover {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
 }
 
 .noteToggle {

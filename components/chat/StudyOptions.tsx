@@ -116,12 +116,20 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
   const cards=segments.flatMap(segment=>segment.kind==="cards"?segment.cards:[]);
   const firstCardSegmentIndex=segments.findIndex(segment=>segment.kind==="cards");
   const id="answer-"+m.id;
+  const [saveError, setSaveError] = useState("");
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
+  const storageLoading = Boolean(library && !library.ready && !library.retryableError);
+  const storageUnavailable = Boolean(library && !library.ready && library.retryableError);
+  const showSaveError = Boolean(library && (saveError || storageUnavailable));
+  const errorMessage = saveError || (storageUnavailable ? "Study storage unavailable. Retry to save." : "");
   const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({id,label,href})=>({id,label,href}));
   const body=m.quiz?m.quiz.questions.map((q,i)=>{
     const result=m.quiz?.attempt?.results.find(r=>r.id===q.id);
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");
   }).join("\n\n"):m.text;
+  const allCardsSaved = Boolean(
+    library && cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())),
+  );
   return <section className={styles.saved}>
     {cards.length > 0 && segments.map((segment, segmentIndex) =>
       segment.kind === "markdown" ? (
@@ -147,13 +155,40 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
       ),
     )}
     <div className={styles.actions}>{library&&(saved?<a href={library.review}>Saved in Study desk</a>:cards.length?<button type="button" onClick={()=>{
+      if (!library.ready) return;
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
+      let failed = false;
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){
-        library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:cardCitationSources(c,m.citations),dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);
+        const ok = library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:cardCitationSources(c,m.citations),dueAt:Date.now(),updatedAt:Date.now()});
+        if (ok) {
+          seen.add(key);
+        } else {
+          failed = true;
+        }
       }});
-    }} disabled={cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase()))}>Save cards to Review</button>:<button type="button" disabled={body.length>65000} onClick={()=>library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()})}>Save {m.quiz?"quiz":"guide"}</button>)}
+      setSaveError(failed ? "Could not save cards to Study desk. Try again." : "");
+    }} disabled={!library.ready || allCardsSaved}>{storageLoading ? "Loading study desk…" : "Save cards to Review"}</button>:<button type="button" disabled={!library.ready || body.length>65000} onClick={()=>{
+      if (!library.ready) return;
+      const ok = library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()});
+      setSaveError(ok ? "" : `Could not save ${m.quiz ? "quiz" : "guide"} to Study desk. Try again.`);
+    }}>{storageLoading ? "Loading study desk…" : `Save ${m.quiz?"quiz":"guide"}`}</button>)}
     {!m.quiz&&<><button type="button" onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button type="button" onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
     </div>
+    {showSaveError && library && (
+      <div className={styles.saveErrorRow} role="alert">
+        <span>{errorMessage}</span>
+        <button
+          type="button"
+          className={styles.saveRetryBtn}
+          onClick={() => {
+            setSaveError("");
+            library.retry();
+          }}
+        >
+          Retry
+        </button>
+      </div>
+    )}
     {!m.citations?.length&&!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
   </section>
 }
