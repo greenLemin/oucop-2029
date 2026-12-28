@@ -34,7 +34,8 @@ type RetrievalOptions = {
   materialsGroup?: string;
   documentIds?: string[];
 };
-const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
+export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
+const model = config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
@@ -168,8 +169,16 @@ function parseRequestedPage(query: string) {
   return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
-  return embedding?.alias === model && embedding.values.length >= requestedDimensions
+export function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
+  if (!embedding) return undefined;
+  if (embedding.alias !== model) {
+    console.warn("finals_workspace_embedding_alias_mismatch", {
+      chatAlias: embedding.alias,
+      corpusModel: model,
+    });
+    return undefined;
+  }
+  return embedding.values.length >= requestedDimensions
     ? Array.from(embedding.values.slice(0, requestedDimensions))
     : undefined;
 }
