@@ -411,6 +411,10 @@ export function MistakeNoteDrawer({
       </div>
       {trimmedScratchpad && (
         <div className={styles.noteScratchpadRow}>
+          <div className={styles.noteScratchpadPreview}>
+            <span className={styles.noteScratchpadLabel}>Session scratchpad</span>
+            <p className={styles.noteScratchpadText}>{trimmedScratchpad}</p>
+          </div>
           <button
             type="button"
             className={styles.noteScratchpadAction}

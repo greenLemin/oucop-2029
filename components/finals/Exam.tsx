@@ -1784,27 +1784,27 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 <span>Clear highlights</span>
               </button>
             )}
+            {(!submitted || hasCurrentScratchpad) && (
+              <button
+                type="button"
+                className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
+                aria-expanded={scratchpadOpen}
+                aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
+                disabled={!submitted && (expired || submitting)}
+                onClick={() => setScratchpadOpen((open) => !open)}
+              >
+                <NotebookPen size={14} aria-hidden="true" />
+                <span>Scratchpad</span>
+                {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
+              </button>
+            )}
             {!submitted ? (
-              <>
-                <button
-                  type="button"
-                  className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
-                  aria-expanded={scratchpadOpen}
-                  aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
-                  disabled={expired || submitting}
-                  onClick={() => setScratchpadOpen((open) => !open)}
-                >
-                  <NotebookPen size={14} aria-hidden="true" />
-                  <span>Scratchpad</span>
-                  {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
-                </button>
-                <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
-                  onClick={toggleFlagCurrent}>
-                  <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
-                  <span>{isFlagged ? "Flagged" : "Flag"}</span>
-                  {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
-                </button>
-              </>
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
+                onClick={toggleFlagCurrent}>
+                <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
+                <span>{isFlagged ? "Flagged" : "Flag"}</span>
+                {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
+              </button>
             ) : (
               <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
                 onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
@@ -1816,15 +1816,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </div>
         </div>
 
-        {!submitted && scratchpadOpen && (
+        {scratchpadOpen && (!submitted || hasCurrentScratchpad) && (
           <div id={scratchpadPanelId} className={styles.scratchpadPanel}>
             <div className={styles.scratchpadHeader}>
-              <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
-                Scratchpad · Question {index + 1}
-              </label>
+              {submitted ? (
+                <span className={styles.scratchpadLabel}>
+                  Scratchpad · Question {index + 1}
+                </span>
+              ) : (
+                <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
+                  Scratchpad · Question {index + 1}
+                </label>
+              )}
               <div className={styles.scratchpadMeta}>
-                <span className={styles.scratchpadHint}>Saved for this session</span>
-                {hasCurrentScratchpad && (
+                <span className={styles.scratchpadHint}>
+                  {submitted ? "Read-only · Saved for this session" : "Saved for this session"}
+                </span>
+                {!submitted && hasCurrentScratchpad && (
                   <button
                     type="button"
                     className={styles.scratchpadClear}
@@ -1836,15 +1844,21 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 )}
               </div>
             </div>
-            <textarea
-              id={scratchpadInputId}
-              className={styles.scratchpadTextarea}
-              rows={3}
-              value={currentScratchpad}
-              disabled={expired || submitting}
-              placeholder="Jot down formulas, lab values, or elimination notes…"
-              onChange={(event) => updateScratchpad(current.id, event.target.value)}
-            />
+            {submitted ? (
+              <div className={styles.scratchpadReadOnly}>
+                {currentScratchpad.trim()}
+              </div>
+            ) : (
+              <textarea
+                id={scratchpadInputId}
+                className={styles.scratchpadTextarea}
+                rows={3}
+                value={currentScratchpad}
+                disabled={expired || submitting}
+                placeholder="Jot down formulas, lab values, or elimination notes…"
+                onChange={(event) => updateScratchpad(current.id, event.target.value)}
+              />
+            )}
           </div>
         )}
 
