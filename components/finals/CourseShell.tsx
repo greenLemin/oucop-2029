@@ -107,7 +107,7 @@ export function CourseShell({
   const hasCourseSwitcher = courses.length > 0;
 
   return (
-    <ExamFocusContext.Provider value={contextValue}>
+    <ExamFocusContext value={contextValue}>
       <SiteHeader
         signedIn={signedIn}
         showChat={showChat}
@@ -152,6 +152,6 @@ export function CourseShell({
         )}
         {children}
       </main>
-    </ExamFocusContext.Provider>
+    </ExamFocusContext>
   );
 }
