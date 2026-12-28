@@ -254,12 +254,13 @@ const worker = {
           email: (form.get("email") ?? "").trim(),
           password: form.get("password") ?? "",
         };
+        const action = form.get("action") === "create" ? "create" : "login";
         const client = auth();
         let data: { session: Session | null } = { session: null };
         let error: { status?: number; code?: string } | null = null;
         try {
           const authResult =
-            form.get("action") === "create"
+            action === "create"
               ? await client.signUp({
                   ...credentials,
                   options: { emailRedirectTo: url.origin + "/signin" },
@@ -269,6 +270,7 @@ const worker = {
           error = authResult.error;
         } catch (authError) {
           logError("worker_signin_exception", {
+            action,
             route,
             method,
             status: 503,
@@ -280,23 +282,27 @@ const worker = {
           );
         }
         if (error) {
-          const outage = isAuthOutageError(error);
-          const status = outage ? 503 : 400;
+          const rateLimited = error.status === 429;
+          const outage = !rateLimited && isAuthOutageError(error);
+          const responseStatus = rateLimited ? 429 : outage ? 503 : 400;
           const log = outage ? logError : logWarn;
           log("worker_signin_error", {
+            action,
             route,
             method,
-            status,
+            status: typeof error.status === "number" ? error.status : null,
+            responseStatus,
             code: error.code ?? error.status ?? "unknown",
+            rateLimited,
             outage,
           });
           return loginForm(
-            error.status === 429
+            rateLimited
               ? "Too many attempts. Try again later."
               : outage
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            status,
+            responseStatus,
           );
         }
         if (!data.session)
