@@ -47,6 +47,47 @@ export function parseShortcutPreference(value: string | null | undefined): boole
   return value !== "off";
 }
 
+let shortcutPreferenceFallback: boolean | null = null;
+
+export function getDefaultShortcutPreference(): boolean {
+  return true;
+}
+
+export function readShortcutPreference(): boolean {
+  if (shortcutPreferenceFallback !== null) return shortcutPreferenceFallback;
+  if (typeof window === "undefined") return getDefaultShortcutPreference();
+  try {
+    return parseShortcutPreference(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY));
+  } catch {
+    return getDefaultShortcutPreference();
+  }
+}
+
+export function writeShortcutPreference(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (enabled) window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
+    else window.localStorage.setItem(EXAM_SHORTCUTS_STORAGE_KEY, "off");
+    shortcutPreferenceFallback = null;
+  } catch {
+    shortcutPreferenceFallback = enabled;
+  }
+  window.dispatchEvent(new Event(EXAM_SHORTCUTS_CHANGE_EVENT));
+}
+
+export function subscribeShortcutPreference(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === EXAM_SHORTCUTS_STORAGE_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  };
+}
+
 export type ExamShortcutAction =
   | { type: "prev" }
   | { type: "next" }

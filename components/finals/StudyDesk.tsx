@@ -1,7 +1,13 @@
 'use client';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
+import {
+  getDefaultShortcutPreference,
+  readShortcutPreference,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
+} from '@/lib/finals/exam-shortcuts';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
@@ -630,6 +636,18 @@ export default function StudyDesk({
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cardWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const revealButtonRef = useRef<HTMLButtonElement | null>(null);
+  const firstRatingButtonRef = useRef<HTMLButtonElement | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
+  const shortcutsEnabled = useSyncExternalStore(
+    subscribeShortcutPreference,
+    readShortcutPreference,
+    getDefaultShortcutPreference,
+  );
+  const toggleShortcuts = useCallback(() => {
+    writeShortcutPreference(!shortcutsEnabled);
+  }, [shortcutsEnabled]);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -770,7 +788,29 @@ export default function StudyDesk({
       setEditBack('');
     }
     setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
+    window.requestAnimationFrame(() => {
+      if (revealButtonRef.current) {
+        revealButtonRef.current.focus();
+      } else if (firstRatingButtonRef.current) {
+        firstRatingButtonRef.current.focus();
+      } else {
+        undoButtonRef.current?.focus();
+      }
+    });
   }, [activeCard, editing, revealed, study.ready, update]);
+
+  const toggleActiveCardReveal = useCallback(() => {
+    if (!activeCard) return;
+    const nextRevealed = !revealed[activeCard.id];
+    setRevealed(prev => ({ ...prev, [activeCard.id]: nextRevealed }));
+    window.requestAnimationFrame(() => {
+      if (nextRevealed) {
+        firstRatingButtonRef.current?.focus();
+      } else {
+        revealButtonRef.current?.focus();
+      }
+    });
+  }, [activeCard, revealed]);
 
   const handleUndo = useCallback(() => {
     if (!undoSnapshot || !study.ready) return;
@@ -834,8 +874,15 @@ export default function StudyDesk({
   useEffect(() => {
     if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!shortcutsEnabled || event.repeat) return;
       if (event.defaultPrevented || event.altKey) return;
       if (document.querySelector('dialog[open]')) return;
+      const workspace = cardWorkspaceRef.current;
+      if (!workspace) return;
+      const targetInWorkspace = event.target instanceof Node && workspace.contains(event.target);
+      const activeInWorkspace =
+        document.activeElement instanceof Node && workspace.contains(document.activeElement);
+      if (!targetInWorkspace && !activeInWorkspace) return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
       const key = event.key;
       if ((key === 'z' || key === 'Z') && !event.shiftKey) {
@@ -849,7 +896,7 @@ export default function StudyDesk({
         if (!activeCard) return;
         if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
         event.preventDefault();
-        setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }));
+        toggleActiveCardReveal();
         return;
       }
       if (!activeCard || !isRevealed) return;
@@ -876,6 +923,8 @@ export default function StudyDesk({
     gradeActiveCard,
     handleUndo,
     isRevealed,
+    shortcutsEnabled,
+    toggleActiveCardReveal,
     undoSnapshot,
   ]);
   const mistakeFilterStatus = useFilterStatusAnnouncement({
@@ -1265,20 +1314,21 @@ export default function StudyDesk({
                 Export CSV (.csv)
               </button>
             </div>
-            <div className={styles.cardWorkspace}>
+            <div ref={cardWorkspaceRef} className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
                   {due.length > 0 ? `Card 1 of ${due.length}` : 'No cards due right now.'}
                 </span>
                 <div className={styles.cardToolbarActions}>
                   <button
+                    ref={undoButtonRef}
                     type="button"
                     className={styles.toolbarBtn}
                     disabled={!undoSnapshot || !study.ready}
-                    aria-keyshortcuts="z"
+                    aria-keyshortcuts={shortcutsEnabled ? 'z' : undefined}
                     onClick={handleUndo}
                   >
-                    Undo (Z)
+                    {shortcutsEnabled ? 'Undo (Z)' : 'Undo'}
                   </button>
                   {activeCard && (
                     <>
@@ -1410,14 +1460,13 @@ export default function StudyDesk({
                   {!isRevealed ? (
                     <div className={styles.revealRow}>
                       <button
+                        ref={revealButtonRef}
                         type="button"
                         className={styles.revealBtn}
                         aria-expanded={isRevealed}
                         aria-controls={isRevealed ? answerId : undefined}
-                        aria-keyshortcuts="Space"
-                        onClick={() =>
-                          setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
-                        }
+                        aria-keyshortcuts={shortcutsEnabled ? 'Space' : undefined}
+                        onClick={toggleActiveCardReveal}
                       >
                         Reveal answer
                       </button>
@@ -1429,14 +1478,15 @@ export default function StudyDesk({
                       aria-label="Recall grading options"
                     >
                       <button
+                        ref={firstRatingButtonRef}
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingAgain}`}
-                        aria-keyshortcuts="1"
+                        aria-keyshortcuts={shortcutsEnabled ? '1' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('again')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>1</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">1</kbd>}
                           <span className={styles.ratingLabel}>Again</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
@@ -1444,12 +1494,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingHard}`}
-                        aria-keyshortcuts="2"
+                        aria-keyshortcuts={shortcutsEnabled ? '2' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('hard')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>2</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">2</kbd>}
                           <span className={styles.ratingLabel}>Hard</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
@@ -1457,12 +1507,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingGood}`}
-                        aria-keyshortcuts="3"
+                        aria-keyshortcuts={shortcutsEnabled ? '3' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('good')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>3</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">3</kbd>}
                           <span className={styles.ratingLabel}>Good</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
@@ -1470,22 +1520,18 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingEasy}`}
-                        aria-keyshortcuts="4"
+                        aria-keyshortcuts={shortcutsEnabled ? '4' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('easy')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>4</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">4</kbd>}
                           <span className={styles.ratingLabel}>Easy</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
                       </button>
                     </div>
                   ) : null}
-
-                  <p className={styles.shortcutHint}>
-                    Space to flip · 1–4 to grade · Z to undo
-                  </p>
 
                   {editing === activeCard.id && (
                     <CardInlineEditor
@@ -1499,6 +1545,25 @@ export default function StudyDesk({
                       saveDisabled={!study.ready}
                     />
                   )}
+                </div>
+              )}
+
+              {(activeCard || undoSnapshot) && (
+                <div className={styles.shortcutControls}>
+                  <p className={styles.shortcutHint}>
+                    {shortcutsEnabled
+                      ? 'Space to flip · 1–4 to grade · Z to undo'
+                      : 'Single-key shortcuts off'}
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.shortcutToggle}
+                    aria-pressed={shortcutsEnabled}
+                    title={shortcutsEnabled ? 'Turn off single-key shortcuts' : 'Turn on single-key shortcuts'}
+                    onClick={toggleShortcuts}
+                  >
+                    <span>Shortcuts</span>
+                  </button>
                 </div>
               )}
 
