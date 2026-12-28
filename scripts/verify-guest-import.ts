@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { DatabaseSync } from "node:sqlite";
+import { STUDY_SCHEMA_SQL } from "./lib/supabase-worker-fixture.mjs";
 import { gradeAnswer } from "../lib/finals/answers";
 
 register("./verify-guest-import-hooks.mjs", import.meta.url);
@@ -340,12 +341,7 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
 // Batched guest drill import subrequest-budget and edge-case verification
 {
   const sqlite = new DatabaseSync(":memory:");
-  for (const file of readdirSync(new URL("../drizzle/", import.meta.url)).filter((name) => name.endsWith(".sql")).sort()) {
-    const sql = readFileSync(new URL("../drizzle/" + file, import.meta.url), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
-      sqlite.exec(statement);
-    }
-  }
+  sqlite.exec(STUDY_SCHEMA_SQL);
 
   let dbSubrequests = 0;
   const runSql = (sql: string, values: unknown[]) => {
@@ -932,14 +928,7 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
 // Atomic single-batch guest exam & draft import, pre-write 422 validation, owned retries, and 409 conflict checks
 {
   const sqlite = new DatabaseSync(":memory:");
-  for (const file of readdirSync(new URL("../drizzle/", import.meta.url)).filter((name) => name.endsWith(".sql")).sort()) {
-    const sql = readFileSync(new URL("../drizzle/" + file, import.meta.url), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
-      sqlite.exec(statement);
-    }
-  }
-  sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN summary_json text");
-  sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN dedup_json text");
+  sqlite.exec(STUDY_SCHEMA_SQL);
 
   let batchCalls = 0;
   let singleQueryCalls = 0;

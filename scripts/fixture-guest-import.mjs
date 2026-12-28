@@ -1,6 +1,6 @@
-import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
+import { STUDY_SCHEMA_SQL } from "./lib/supabase-worker-fixture.mjs";
 
 const sqlite = new DatabaseSync(":memory:");
 
@@ -88,12 +88,7 @@ const database = { prepare: (sql) => new Statement(sql) };
 
 export async function createGuestStudyFixture() {
   let beforeStudyBatch = null;
-  for (const file of (await readdir(new URL("../drizzle/", import.meta.url))).filter((name) => name.endsWith(".sql")).sort()) {
-    const sql = await readFile(new URL("../drizzle/" + file, import.meta.url), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
-      sqlite.exec(statement);
-    }
-  }
+  sqlite.exec(STUDY_SCHEMA_SQL);
   return {
     sqlite,
     database,
