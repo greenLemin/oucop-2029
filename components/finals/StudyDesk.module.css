@@ -223,17 +223,44 @@
 }
 
 .noteScratchpadRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
   gap: .5rem;
   margin-top: .65rem;
+}
+
+.noteScratchpadPreview {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.noteScratchpadLabel {
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.noteScratchpadText {
+  margin: 0;
+  max-height: 6.5rem;
+  overflow-y: auto;
+  font-size: var(--type-body-sm);
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .noteScratchpadAction {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  justify-self: start;
   min-height: var(--target-min, 2.75rem);
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-line);

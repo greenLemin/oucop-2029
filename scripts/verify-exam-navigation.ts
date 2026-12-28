@@ -513,7 +513,7 @@ try {
       React.createElement(studyDeskMod.MistakeNoteDrawer, {
         questionId: "q1",
         stem: "Calculate loading dose",
-        scratchpadText: "LD = Cp * Vd",
+        scratchpadText: "  LD = Cp * Vd\nCp = 10 mg/L  ",
         study: {
           items: [],
           itemsById: new Map(),
@@ -530,6 +530,34 @@ try {
       drawerWithScratchpadHtml,
       /Copy scratchpad to note/,
       "MistakeNoteDrawer renders explicit Copy scratchpad to note button when scratchpad text is provided",
+    );
+    assert.match(
+      drawerWithScratchpadHtml,
+      /noteScratchpadPreview[\s\S]*Session scratchpad[\s\S]*noteScratchpadText[^>]*>LD = Cp \* Vd\nCp = 10 mg\/L</,
+      "MistakeNoteDrawer renders trimmed scratchpad preview when notes exist",
+    );
+
+    const drawerWithoutScratchpadHtml = renderToStaticMarkup(
+      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+        questionId: "q1",
+        stem: "Calculate loading dose",
+        scratchpadText: "   ",
+        study: {
+          items: [],
+          itemsById: new Map(),
+          ready: true,
+          status: "",
+          syncRevision: 0,
+          save: () => true,
+          remove: () => {},
+          retry: () => {},
+        },
+      }),
+    );
+    assert.doesNotMatch(
+      drawerWithoutScratchpadHtml,
+      /noteScratchpadPreview|noteScratchpadRow|Copy scratchpad to note/,
+      "MistakeNoteDrawer omits scratchpad preview and copy button when scratchpad text is empty or whitespace",
     );
   } finally {
     styleStubHook.deregister();
@@ -552,6 +580,27 @@ assert.match(examSource, /useSyncExternalStore\(\s*subscribeTimerHiddenPreferenc
 assert.match(examSource, /SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:"/);
 assert.match(examSource, /aria-expanded=\{scratchpadOpen\}[\s\S]*aria-controls=\{scratchpadOpen \? scratchpadPanelId : undefined\}/);
 assert.match(examSource, /scratchpadText=\{currentScratchpad\}/);
+assert.match(
+  examSource,
+  /\{\(!submitted \|\| hasCurrentScratchpad\) && \([\s\S]*?className=\{`button secondary small \$\{styles\.scratchpadToggle\}[\s\S]*?disabled=\{!submitted && \(expired \|\| submitting\)\}/,
+  "Exam.tsx renders an enabled Scratchpad toggle during submitted review when hasCurrentScratchpad is true",
+);
+assert.match(
+  examSource,
+  /\{scratchpadOpen && \(!submitted \|\| hasCurrentScratchpad\) && \([\s\S]*?submitted \? "Read-only · Saved for this session" : "Saved for this session"[\s\S]*?\{!submitted && hasCurrentScratchpad && \([\s\S]*?Clear[\s\S]*?\{submitted \? \([\s\S]*?className=\{styles\.scratchpadReadOnly\}/,
+  "Exam.tsx renders a read-only scratchpad panel without Clear during submitted review when hasCurrentScratchpad is true",
+);
+assert.match(
+  examCss,
+  /\.scratchpadReadOnly\s*\{[\s\S]*?white-space:\s*pre-wrap;[\s\S]*?resize:\s*none;/,
+  "Exam.module.css styles .scratchpadReadOnly with preserved line breaks and no resize handle",
+);
+const studyDeskCss = source("../components/finals/StudyDesk.module.css");
+assert.match(
+  studyDeskCss,
+  /\.noteScratchpadText\s*\{[\s\S]*?max-height:\s*[^;]+;[\s\S]*?overflow-y:\s*auto;[\s\S]*?white-space:\s*pre-wrap;/,
+  "StudyDesk.module.css styles .noteScratchpadText with preserved line breaks and bounded vertical scrolling",
+);
 
 const bookshelfSource = source("../components/finals/Bookshelf.tsx");
 assert.match(
