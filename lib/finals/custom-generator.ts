@@ -33,6 +33,7 @@ const providerTimeoutMs = 75_000;
 const stepWorkMs = 85_000;
 const persistenceReserveMs = 7_000;
 const minRetryBudgetMs = 12_000;
+const failoverJitterMs = 500;
 const maxProviderCallsPerStep = 2;
 const objectiveFailureLimit = 2;
 const questionStyles = [
@@ -73,10 +74,17 @@ function repairableOutput(code?: string) {
   return code !== "output_limit" && code !== "proposal_empty" && code !== "knowledge_proposal_empty";
 }
 
-function generationPlan(attempt: number, profiles: BuilderProfile[]) {
+function failoverEligibleError(error: OuError) {
+  return error.serviceCode !== "step_budget" && (
+    error.kind === "timeout" || error.kind === "unavailable" || error.kind === "connection" ||
+    error.kind === "model_access" || error.kind === "rate_limit"
+  );
+}
+
+export function generationPlan(attempt: number, profiles: BuilderProfile[]) {
   const primary = profiles[0];
   const alternate = profiles[1];
-  const useAlternate = Boolean(alternate) && attempt >= 2 && attempt !== 4;
+  const useAlternate = Boolean(alternate) && attempt >= 2;
   const profile = useAlternate ? alternate! : primary;
   const useSchema = attempt < 4 && attempt % 2 === 0;
   return {
@@ -87,6 +95,21 @@ function generationPlan(attempt: number, profiles: BuilderProfile[]) {
     label: useAlternate ? "alternate" as const : "primary" as const,
     strategy: useSchema ? "json-schema" : referenceStrategy(attempt),
     itemLimit: attempt >= 4 ? 1 : undefined,
+  };
+}
+
+export function repairPlanFor(plan: ReturnType<typeof generationPlan>, profiles: BuilderProfile[]) {
+  const alternate = profiles[1];
+  const useAlternate = plan.label === "primary" && plan.attempt >= 1 && Boolean(alternate);
+  return {
+    ...plan,
+    ...(useAlternate ? {
+      model: alternate!.model,
+      reasoningOptions: plan.attempt < 4 ? alternate!.reasoningOptions : false,
+      label: "alternate" as const,
+    } : {}),
+    jsonOnly: true,
+    strategy: "same-request-repair",
   };
 }
 
@@ -147,14 +170,21 @@ function outputOuError(meta: AttemptMeta, failure: BuilderOutputError) {
     undefined, undefined, meta.correlationId, meta.finishReason);
 }
 
-async function runBuilderCall(
+export async function runBuilderCall(
   scope: Scope, content: object, plan: ReturnType<typeof generationPlan>, stage: BuilderStage,
   tokens: number, signal: AbortSignal, budget: BuilderBudget, schema?: { name: string; definition: object },
 ): Promise<ModelResult> {
   signal.throwIfAborted();
   const body = JSON.stringify(content);
   if (ouBytes(body) > batchBytes) throw new FinalsError("This batch is too large to check. Your draft is saved.", 422);
-  const timeoutMs = Math.min(budget.providerTimeoutMs, remainingProviderMs(budget));
+  const remainingMs = remainingProviderMs(budget);
+  const reserveForFailover = plan.label === "primary" && Boolean(budget.profiles[1]) &&
+    budget.calls + 1 < budget.maxCalls;
+  const failoverCapMs = remainingMs - minRetryBudgetMs - failoverJitterMs;
+  const timeoutMs = Math.min(
+    budget.providerTimeoutMs,
+    reserveForFailover && failoverCapMs >= 1_000 ? failoverCapMs : remainingMs,
+  );
   if (budget.calls >= budget.maxCalls || timeoutMs < 1_000)
     throw new OuError("timeout", undefined, undefined, "step_budget");
   budget.calls++;
@@ -299,7 +329,7 @@ function newStem(stem: string, prior: Set<string>[]) {
   });
 }
 
-async function ask<T>(
+export async function ask<T>(
   scope: Scope, content: object, attempt: number, tokens: number, signal: AbortSignal, stage: BuilderStage,
   budget: BuilderBudget, schema: { name: string; definition: object }, validate: (value: unknown) => T,
 ): Promise<{ data: T; meta: AttemptMeta }> {
@@ -331,21 +361,29 @@ async function ask<T>(
       return validated(await runBuilderCall(scope, content, compatibilityPlan, stage, tokens, signal,
         budget, plan.strategy === "json-schema" ? schema : undefined));
     }
+    const alternate = budget.profiles[1];
+    if (plan.label === "primary" && alternate && retryBudgetAvailable(budget) && failoverEligibleError(cause)) {
+      const failoverPlan = {
+        ...plan,
+        model: alternate.model,
+        reasoningOptions: plan.attempt < 4 ? alternate.reasoningOptions : false,
+        label: "alternate" as const,
+        strategy: plan.strategy + "-failover",
+      };
+      return validated(await runBuilderCall(scope, content, failoverPlan, stage, tokens, signal,
+        budget, plan.strategy === "json-schema" ? schema : undefined));
+    }
     if (!retryBudgetAvailable(budget) || !repairableOutput(cause.serviceCode) ||
         cause.kind !== "invalid_output" && !(cause.kind === "parameter" && cause.parameter === "response_format"))
       throw cause;
-    const repairPlan = {
-      ...plan, jsonOnly: true, strategy: "same-request-repair", itemLimit: undefined,
-    };
+    const repairPlan = repairPlanFor(plan, budget.profiles);
     return validated(await runBuilderCall(scope, repairContent(content), repairPlan, stage, tokens, signal, budget));
   }
   try {
     return validated(first);
   } catch (cause) {
     if (!(cause instanceof OuError) || !retryBudgetAvailable(budget) || !repairableOutput(cause.serviceCode)) throw cause;
-    const repairPlan = {
-      ...plan, jsonOnly: true, strategy: "same-request-repair", itemLimit: undefined,
-    };
+    const repairPlan = repairPlanFor(plan, budget.profiles);
     return validated(await runBuilderCall(scope, repairContent(content), repairPlan, stage, tokens, signal, budget));
   }
 }
