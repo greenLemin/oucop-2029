@@ -706,7 +706,7 @@ const bundled = await build({
     contents: `
       export { startRun } from './lib/chat/runs';
       export { beginRun, cancelRun, getMessage } from './lib/chat/store';
-      export { runWithWaitUntil } from './lib/worker-context';
+      export { runWithRequestSignal, runWithWaitUntil } from './lib/worker-context';
       export { database } from './db/index';
       export { clearCapabilityCache } from './lib/chat/models';
       export { manifestDigest } from './lib/finals/corpus';
@@ -798,6 +798,7 @@ try {
     startRun,
     beginRun,
     cancelRun,
+    runWithRequestSignal,
     runWithWaitUntil,
     getMessage,
     manifestDigest,
@@ -835,6 +836,7 @@ try {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, tier?: string, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
+    runWithRequestSignal<T>(signal: AbortSignal | undefined, fn: () => T): T;
     runWithWaitUntil<T>(waitUntilFn: (promise: Promise<unknown>) => void, fn: () => T): T;
     getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
     manifestDigest(data: unknown): Promise<string>;
@@ -995,6 +997,16 @@ try {
                 controller.enqueue(encoder.encode(
                   `data: ${JSON.stringify({ choices: [{ delta: { content: chunk }, finish_reason: null }] })}\n\n`,
                 ));
+              } catch {
+                /* aborted/closed */
+              }
+            };
+            state.finishProvider = () => {
+              try {
+                controller.enqueue(encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+                ));
+                controller.close();
               } catch {
                 /* aborted/closed */
               }
@@ -2319,12 +2331,14 @@ try {
   );
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
 
-  // 12. Same-tab abort via request.signal stops immediately, awaits in-flight checkpoint, and saves cancelled.
+  // 12a. Client disconnect (request.signal abort + SSE reader close) detaches the
+  // writer without aborting upstream generation, persists complete under waitUntil
+  // inside a detached Supabase context, and replays without a second provider call.
   {
     state.courses.length = 0;
-    const [course] = await addCourses("same-tab-abort", 1);
-    const owner = `tutor:${course.id}:account:owner-same-tab`;
-    const threadId = "thread-same-tab";
+    const [course] = await addCourses("disconnect-resume", 1);
+    const owner = `tutor:${course.id}:account:owner-disconnect-resume`;
+    const threadId = "thread-disconnect-resume";
     const runId = crypto.randomUUID();
     state.attachments = [];
     state.chunks = [];
@@ -2334,6 +2348,7 @@ try {
     state.providerMode = "slow";
     resetCounters();
     state.deferPending = true;
+    const backgroundTasks: Promise<unknown>[] = [];
     const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
       if (typeof timeout === "number" && timeout >= 4_000) {
         return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
@@ -2342,49 +2357,224 @@ try {
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
-      await runWithSubrequestBudget(async () => {
-        const abortController = new AbortController();
-        const request = new Request("https://example.test/api/chat/runs", {
-          method: "POST",
-          body: JSON.stringify({ id: runId }),
-          signal: abortController.signal,
-        });
-        const response = await startRun(
-          request,
-          owner,
-          threadId,
-          { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-same-tab", guest: false },
-        );
-        const bodyPromise = response.text().catch(() => "");
-        const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && state.deferredPendingStarted < 1) {
-          await new Promise((resolve) => realSetTimeout(resolve, 5));
-        }
-        assert.ok(state.deferredPendingStarted >= 1, "in-flight pending checkpoint should start");
-        state.pushProviderChunk?.(" final partial");
-        await new Promise((resolve) => realSetTimeout(resolve, 5));
-        abortController.abort();
-        await new Promise((resolve) => realSetTimeout(resolve, 40));
-        assert.equal(state.cancelledSavesSent, 0, "terminal cancelled save must await in-flight pending checkpoint");
-        state.releaseDeferredPending?.();
-        await bodyPromise;
-        const deadline2 = Date.now() + 2_000;
-        while (Date.now() < deadline2 && state.runs.get(runId)?.status !== "cancelled") {
-          await new Promise((resolve) => realSetTimeout(resolve, 5));
-        }
-        assert.equal(state.runs.get(runId)?.status, "cancelled");
-        assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "cancelled");
-        assert.ok(
-          state.messages.get(state.runs.get(runId)!.assistantId)?.text.includes("final partial"),
-          "terminal cancelled save preserves latest partial text after in-flight pending checkpoint",
-        );
-        assert.equal(state.threads.get(threadId)?.activeRunId, null);
-      });
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const abortController = new AbortController();
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              body: JSON.stringify({ id: runId }),
+              signal: abortController.signal,
+            });
+            const runInput = {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+            };
+            const tutorScope = {
+              course: course.id,
+              title: `Course ${course.id}`,
+              user: "owner-disconnect-resume",
+              guest: false,
+            };
+            const response = await runWithRequestSignal(abortController.signal, () =>
+              startRun(request, owner, threadId, runInput, tutorScope),
+            );
+            const reader = response.body!.getReader();
+            const decoder = new TextDecoder();
+            let seen = "";
+            while (!seen.includes("event: delta")) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              seen += decoder.decode(value, { stream: true });
+            }
+            assert.ok(seen.includes("event: delta"), "initial SSE delta emitted before disconnect");
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.deferredPendingStarted < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(state.deferredPendingStarted >= 1, "in-flight pending checkpoint should start");
+            // Simulate abrupt client disconnect: abort request.signal AND cancel SSE reader.
+            abortController.abort();
+            await reader.cancel().catch(() => {});
+            await new Promise((resolve) => realSetTimeout(resolve, 30));
+            // Upstream stream must still be alive after client disconnect.
+            assert.equal(state.runs.get(runId)?.status, "running", "disconnect must not cancel active run");
+            assert.equal(state.cancelledSavesSent, 0, "disconnect must not save cancelled");
+            const completionsBeforeFinish = state.completionCalls;
+            // Push more tokens after disconnect, release deferred checkpoint, and finish upstream.
+            state.deferPending = false;
+            state.pushProviderChunk?.(" continued after disconnect");
+            state.releaseDeferredPending?.();
+            await new Promise((resolve) => realSetTimeout(resolve, 10));
+            state.finishProvider?.();
+            await drainBackground(backgroundTasks);
+            assert.equal(
+              state.runs.get(runId)?.status,
+              "complete",
+              "detached run must persist complete after client disconnect",
+            );
+            const assistant = state.messages.get(state.runs.get(runId)!.assistantId);
+            assert.equal(assistant?.status, "complete");
+            assert.ok(
+              assistant?.text.includes("continued after disconnect"),
+              "persisted answer must include tokens generated after client disconnect",
+            );
+            assert.equal(state.threads.get(threadId)?.activeRunId, null);
+
+            // Reconnecting with the same runId replays the persisted answer without a 409/502 or second provider call.
+            const replayResponse = await startRun(
+              new Request("https://example.test/api/chat/runs", { method: "POST" }),
+              owner,
+              threadId,
+              runInput,
+              tutorScope,
+            );
+            assert.equal(replayResponse.status, 200);
+            const replayBody = await replayResponse.text();
+            assert.ok(replayBody.includes("event: start"), "replay must emit start");
+            assert.ok(replayBody.includes("continued after disconnect"), "replay must stream persisted text");
+            assert.ok(replayBody.includes("event: done"), "replay must emit done");
+            assert.ok(!replayBody.includes("event: error"), "replay must not emit error");
+            assert.equal(
+              state.completionCalls,
+              completionsBeforeFinish,
+              "replay must not trigger a second upstream model call",
+            );
+          }),
+      );
     } finally {
       globalThis.setTimeout = realSetTimeout;
       state.providerMode = "fast";
       state.deferPending = false;
+    }
+  }
+
+  // 12b. Explicit cancelRun during an in-flight pending checkpoint awaits the
+  // checkpoint, aborts stopper, and saves cancelled with latest partial text.
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("explicit-cancel-checkpoint", 1);
+    const owner = `tutor:${course.id}:account:owner-explicit-cancel`;
+    const threadId = "thread-explicit-cancel";
+    const runId = crypto.randomUUID();
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+    state.providerMode = "slow";
+    resetCounters();
+    state.deferPending = true;
+    const backgroundTasks: Promise<unknown>[] = [];
+    const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      if (typeof timeout === "number" && timeout >= 4_000) {
+        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
+      }
+      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+    }) as unknown as typeof setTimeout;
+    globalThis.setTimeout = scaledSetTimeout;
+    try {
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const abortController = new AbortController();
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              body: JSON.stringify({ id: runId }),
+              signal: abortController.signal,
+            });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-explicit-cancel", guest: false },
+            );
+            const bodyPromise = response.text().catch(() => "");
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.deferredPendingStarted < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(state.deferredPendingStarted >= 1, "in-flight pending checkpoint should start");
+            state.pushProviderChunk?.(" final partial");
+            await new Promise((resolve) => realSetTimeout(resolve, 5));
+            // Simulate user clicking Stop: abort local stream and call DELETE /runs/:runId.
+            abortController.abort();
+            await cancelRun(owner, threadId, runId);
+            await new Promise((resolve) => realSetTimeout(resolve, 40));
+            assert.equal(state.cancelledSavesSent, 0, "terminal cancelled save must await in-flight pending checkpoint");
+            state.deferPending = false;
+            state.releaseDeferredPending?.();
+            await bodyPromise;
+            await drainBackground(backgroundTasks);
+            assert.equal(state.runs.get(runId)?.status, "cancelled");
+            assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "cancelled");
+            assert.ok(
+              state.messages.get(state.runs.get(runId)!.assistantId)?.text.includes("final partial"),
+              "terminal cancelled save preserves latest partial text after in-flight pending checkpoint",
+            );
+            assert.equal(state.threads.get(threadId)?.activeRunId, null);
+          }),
+      );
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      state.providerMode = "fast";
+      state.deferPending = false;
+    }
+  }
+
+  // 12c. Turn timeout fallback aborts upstream generation and persists status interrupted (not cancelled).
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("timeout-fallback", 1);
+    const owner = `tutor:${course.id}:account:owner-timeout`;
+    const threadId = "thread-timeout-fallback";
+    const runId = crypto.randomUUID();
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+    state.providerMode = "slow";
+    resetCounters();
+    const backgroundTasks: Promise<unknown>[] = [];
+    const realAbortTimeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ((ms: number) =>
+      realAbortTimeout(ms === TURN_TIMEOUT_MS ? 60 : ms)) as typeof AbortSignal.timeout;
+    try {
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const response = await startRun(
+              new Request("https://example.test/api/chat/runs", { method: "POST" }),
+              owner,
+              threadId,
+              { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-timeout", guest: false },
+            );
+            const body = await response.text();
+            await drainBackground(backgroundTasks);
+            assert.ok(body.includes("event: error"), "timed-out run must emit SSE error event");
+            assert.equal(
+              state.runs.get(runId)?.status,
+              "interrupted",
+              "turn timeout must persist status interrupted, not cancelled",
+            );
+            assert.equal(
+              state.messages.get(state.runs.get(runId)!.assistantId)?.status,
+              "interrupted",
+            );
+            assert.equal(state.threads.get(threadId)?.activeRunId, null);
+          }),
+      );
+    } finally {
+      AbortSignal.timeout = realAbortTimeout;
+      state.providerMode = "fast";
     }
   }
 
@@ -2887,50 +3077,64 @@ try {
         }),
     );
 
-    // 16b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
+    // 16b. Explicitly cancelled turn persists normalized partial text and referenced citations.
     state.providerMode = "slowCited";
     resetCounters();
-    await runWithSubrequestBudget(async () => {
-      const runId = crypto.randomUUID();
-      const abortController = new AbortController();
-      const request = new Request("https://example.test/api/chat/runs", {
-        method: "POST",
-        signal: abortController.signal,
-      });
-      const response = await startRun(request, owner, threadId, {
-        id: runId,
-        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
-        model: "deepseek",
-        effort: "low",
-      });
-      const reader = response.body!.getReader();
-      const decoder = new TextDecoder();
-      let seen = "";
-      while (!seen.includes("event: delta")) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        seen += decoder.decode(value, { stream: true });
+    const citeCancelBackground: Promise<unknown>[] = [];
+    const scaledCiteTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      if (typeof timeout === "number" && timeout >= 4_000) {
+        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
       }
-      assert.ok(seen.includes("event: citations"), "citations arrived before abort");
-      assert.ok(seen.indexOf("event: citations") < seen.indexOf("event: delta"), "citations arrived before delta");
-      abortController.abort();
-      await reader.cancel().catch(() => {});
-      const deadline = Date.now() + 2_000;
-      const assistantId = state.runs.get(runId)!.assistantId;
-      while (Date.now() < deadline && state.messages.get(assistantId)?.status !== "cancelled") {
-        await new Promise((resolve) => realSetTimeout(resolve, 10));
-      }
-      const cancelledMsg = state.messages.get(assistantId);
-      assert.equal(cancelledMsg?.status, "cancelled", "aborted turn persists cancelled status");
-      assert.ok(cancelledMsg?.text.includes("[S1][S2]"), "grouped markers normalized before cancelled save");
-      const cancelledCitations = JSON.parse(cancelledMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
-      assert.deepEqual(
-        cancelledCitations.map((c) => c.id),
-        ["S1", "S2"],
-        "cancelled turn persists only referenced citations (excluding unreferenced S3)",
+      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+    }) as unknown as typeof setTimeout;
+    globalThis.setTimeout = scaledCiteTimeout;
+    try {
+      await runWithWaitUntil(
+        (promise) => citeCancelBackground.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const runId = crypto.randomUUID();
+            const abortController = new AbortController();
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              signal: abortController.signal,
+            });
+            const response = await startRun(request, owner, threadId, {
+              id: runId,
+              text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+              model: "deepseek",
+              effort: "low",
+            });
+            const reader = response.body!.getReader();
+            const decoder = new TextDecoder();
+            let seen = "";
+            while (!seen.includes("event: delta")) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              seen += decoder.decode(value, { stream: true });
+            }
+            assert.ok(seen.includes("event: citations"), "citations arrived before cancel");
+            assert.ok(seen.indexOf("event: citations") < seen.indexOf("event: delta"), "citations arrived before delta");
+            abortController.abort();
+            await reader.cancel().catch(() => {});
+            await cancelRun(owner, threadId, runId);
+            await drainBackground(citeCancelBackground);
+            const assistantId = state.runs.get(runId)!.assistantId;
+            const cancelledMsg = state.messages.get(assistantId);
+            assert.equal(cancelledMsg?.status, "cancelled", "explicitly cancelled turn persists cancelled status");
+            assert.ok(cancelledMsg?.text.includes("[S1][S2]"), "grouped markers normalized before cancelled save");
+            const cancelledCitations = JSON.parse(cancelledMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+            assert.deepEqual(
+              cancelledCitations.map((c) => c.id),
+              ["S1", "S2"],
+              "cancelled turn persists only referenced citations (excluding unreferenced S3)",
+            );
+            assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
+          }),
       );
-      assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
-    });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
 
     // 16c. Interrupted turn persists normalized partial text and referenced citations.
     state.providerMode = "interruptCited";

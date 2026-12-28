@@ -119,6 +119,7 @@ type MockScenario = {
   capturedFitHistory?: HistoryTurn[];
   capturedSystem?: string;
   capturedMessages?: Array<{ role: string; content: unknown }>;
+  cancelled?: boolean;
   saved: SavedState[];
 };
 
@@ -239,9 +240,9 @@ registerHooks({
               text: state.text,
               citations: state.citations ?? [],
             });
-            return { saved: true, completed: state.status === "complete", cancelled: state.status === "cancelled", rejected: false, status: state.status };
+            return { saved: true, completed: state.status === "complete", cancelled: Boolean(s.cancelled) || state.status === "cancelled", rejected: false, status: state.status };
           }
-          export async function runCancelled() { return false; }
+          export async function runCancelled() { return Boolean(globalThis.__GET_CITATION_SCENARIO__().cancelled); }
           export async function getMessage() { return null; }
           export async function saveQuiz() { return null; }
           export async function snapshotRunSkills() { return true; }
@@ -451,25 +452,47 @@ const baseOptions = {
       },
     ],
     contextHistory: [],
-    stream: async (_messages, callbacks) => {
+    cancelled: false,
+    stream: async (_messages, callbacks, signal) => {
       await callbacks.delta("Half-life is 0.693 / ke [s1] and also see [S99]");
-      ac.abort();
-      throw new DOMException("Aborted", "AbortError");
+      activeScenario.cancelled = true;
+      return await new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
     },
     saved: [],
   };
 
-  const res = await startRun(
-    new Request("https://example.test/api/chat/threads/t2/runs", {
-      method: "POST",
-      signal: ac.signal,
-    }),
-    "owner-1",
-    "t2",
-    { ...baseOptions, id: "run-2" },
-    undefined,
-  );
-  await drainResponse(res);
+  const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    if (typeof timeout === "number" && timeout >= 4_000) {
+      return realSetTimeout(handler as (...values: unknown[]) => void, 10, ...args);
+    }
+    return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+  }) as unknown as typeof setTimeout;
+  try {
+    const res = await startRun(
+      new Request("https://example.test/api/chat/threads/t2/runs", {
+        method: "POST",
+        signal: ac.signal,
+      }),
+      "owner-1",
+      "t2",
+      { ...baseOptions, id: "run-2" },
+      undefined,
+    );
+    await drainResponse(res);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 
   const lastSaved = activeScenario.saved.at(-1);
   assert.ok(lastSaved, "cancelled run saved partial state");
