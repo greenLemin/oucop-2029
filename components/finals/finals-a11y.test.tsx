@@ -1,0 +1,1015 @@
+import fs from "node:fs";
+import path from "node:path";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import ts from "typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SignInForm } from "@/components/auth/SignInForm";
+import { ChatMarkdown } from "@/components/chat/ChatMarkdown";
+import { Bookshelf } from "@/components/finals/Bookshelf";
+import CitationDrawer from "@/components/finals/CitationDrawer";
+import { ExamBuilderControls } from "@/components/finals/ExamBuilderControls";
+import { Materials } from "@/components/finals/Materials";
+import { ObjectivesMatrix } from "@/components/finals/ObjectivesMatrix";
+import { PremadePicker } from "@/components/finals/PremadePicker";
+import { QuestionReportAdmin } from "@/components/finals/QuestionReportAdmin";
+import StudyDesk from "@/components/finals/StudyDesk";
+import { NativeModalDialog } from "@/components/ui/native-modal-dialog";
+import { ScrollRegion } from "@/components/ui/scroll-region";
+import { formatFilterStatusMessage } from "@/components/ui/status-announcer";
+import {
+  formatCourseViewCookie,
+  readCourseViewCookie,
+} from "@/lib/finals/course-view";
+
+const root = process.cwd();
+const readSource = (relPath: string) =>
+  fs.readFileSync(path.join(root, relPath), "utf8");
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("ObjectivesMatrix accordion ARIA (WCAG 4.1.2)", () => {
+  it("guards aria-controls on collapsed accordions and updates dynamically when toggled", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ObjectivesMatrix
+        course="pharmacokinetics"
+        canPracticeDrill={true}
+        onPractice={() => {}}
+        items={[
+          {
+            id: "obj-1",
+            title: "Calculate half-life from elimination rate constant",
+            topic: "Clearance & Half-life",
+            answered: 4,
+            correct: 3,
+            drillAvailable: true,
+          },
+          {
+            id: "obj-2",
+            title: "Determine loading dose from volume of distribution",
+            topic: "Dosing Regimens",
+            answered: 0,
+            correct: 0,
+            drillAvailable: true,
+          },
+        ]}
+      />,
+    );
+
+    const triggers = container.querySelectorAll<HTMLButtonElement>("button.topicTrigger");
+    expect(triggers).toHaveLength(2);
+
+    const [firstTrigger, secondTrigger] = triggers;
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("true");
+    const firstControlsId = firstTrigger.getAttribute("aria-controls");
+    expect(firstControlsId).toBeTruthy();
+    expect(container.querySelector(`ul#${CSS.escape(firstControlsId!)}`)).not.toBeNull();
+
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(secondTrigger.getAttribute("aria-controls")).toBeNull();
+
+    // Expanding the second topic mounts its controlled list and binds aria-controls
+    await user.click(secondTrigger);
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("true");
+    const secondControlsId = secondTrigger.getAttribute("aria-controls");
+    expect(secondControlsId).toBeTruthy();
+    expect(container.querySelector(`ul#${CSS.escape(secondControlsId!)}`)).not.toBeNull();
+
+    // Collapsing it again removes the dangling aria-controls IDREF
+    await user.click(secondTrigger);
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(secondTrigger.getAttribute("aria-controls")).toBeNull();
+  });
+});
+
+describe("StudyDesk disclosures, labels, and live regions (WCAG 2.5.3 / 4.1.2 / 4.1.3)", () => {
+  it("toggles aria-expanded and guards aria-controls when revealing a flashcard answer", async () => {
+    const user = userEvent.setup();
+    render(
+      <StudyDesk
+        course="pharmacokinetics"
+        coverage={[]}
+        misses={[]}
+        study={{
+          items: [
+            {
+              id: "card-1",
+              kind: "card",
+              title: "What is first-order elimination?",
+              body: "A constant fraction of drug is eliminated per unit time.",
+              updatedAt: 1,
+            },
+          ],
+          itemsById: new Map(),
+          ready: true,
+          retryableError: false,
+          status: "",
+          save: () => true,
+          remove: () => true,
+          retry: () => {},
+          syncRevision: 0,
+        }}
+      />,
+    );
+
+    const revealButton = screen.getByRole("button", { name: "Reveal answer" });
+    expect(revealButton.getAttribute("aria-expanded")).toBe("false");
+    expect(revealButton.getAttribute("aria-controls")).toBeNull();
+
+    await user.click(revealButton);
+    expect(
+      await screen.findByText(/A constant fraction of drug is eliminated per unit time\./),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("group", { name: "Recall grading options" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reveal answer" })).toBeNull();
+  });
+
+  it("pre-mounts polite FilterStatusRegion and labels mistake-note textareas via wrapping <label>", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <StudyDesk
+        course="pharmacokinetics"
+        coverage={[]}
+        misses={[]}
+        study={{
+          items: [
+            {
+              id: "mistake:q-1",
+              kind: "note",
+              title: "Vancomycin trough timing",
+              body: "Draw 30 minutes before fourth dose.",
+              category: "Calculation",
+              updatedAt: 1760000000000,
+            },
+            {
+              id: "mistake:q-2",
+              kind: "note",
+              title: "Loading dose formula",
+              body: "Depends on volume of distribution.",
+              category: "Knowledge gap",
+              updatedAt: 1760000001000,
+            },
+          ],
+          itemsById: new Map(),
+          ready: true,
+          retryableError: false,
+          status: "",
+          syncRevision: 0,
+          save: () => true,
+          remove: () => true,
+          retry: () => {},
+        }}
+      />,
+    );
+
+    const mistakeSection = container.querySelector<HTMLElement>(
+      '[data-study-desk-section="mistake-notes"]',
+    );
+    expect(mistakeSection).not.toBeNull();
+
+    const statusRegions = within(mistakeSection!).getAllByRole("status");
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0].getAttribute("aria-live")).toBe("polite");
+    expect(statusRegions[0].getAttribute("aria-atomic")).toBe("true");
+    expect(statusRegions[0].className).toBe("sr-only");
+    expect(statusRegions[0].textContent?.trim()).toBe("");
+
+    // Clicking Edit reveals the "My note" textarea without an overriding aria-label
+    const editButtons = within(mistakeSection!).getAllByRole("button", { name: /^Edit\b/i });
+    expect(editButtons.length).toBeGreaterThan(0);
+    await user.click(editButtons[0]);
+
+    const noteTextarea = within(mistakeSection!).getByLabelText("My note");
+    expect(noteTextarea.tagName).toBe("TEXTAREA");
+    expect(noteTextarea.getAttribute("aria-label")).toBeNull();
+  });
+});
+
+describe("QuestionReportAdmin inspect toggle (WCAG 4.1.2)", () => {
+  it("guards aria-controls until detail panel is mounted after clicking Inspect question", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("view=question-reports")) {
+        return new Response(
+          JSON.stringify({
+            autoPublish: false,
+            nextCursor: null,
+            totalCount: 1,
+            reports: [
+              {
+                id: "rep-1",
+                course: "pharmacokinetics",
+                question_id: "q-1",
+                category: "wrong-answer",
+                note: "Check half-life equation",
+                status: "needs_owner",
+                detail: null,
+                shared: 1,
+                hasProposal: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("view=question-report&id=rep-1")) {
+        return new Response(
+          JSON.stringify({
+            question: {
+              id: "q-1",
+              number: 1,
+              stem: "Calculate the elimination half-life.",
+              options: ["2 h", "4 h", "6 h", "8 h"],
+            },
+            rationale: "t1/2 = 0.693 / ke",
+            answer: "A",
+            sources: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    render(<QuestionReportAdmin />);
+
+    const inspectButton = await screen.findByRole("button", { name: "Inspect question" });
+    expect(inspectButton.getAttribute("aria-expanded")).toBe("false");
+    expect(inspectButton.getAttribute("aria-controls")).toBeNull();
+
+    await user.click(inspectButton);
+
+    const hideButton = await screen.findByRole("button", { name: "Hide question" });
+    expect(hideButton.getAttribute("aria-expanded")).toBe("true");
+    const detailId = hideButton.getAttribute("aria-controls");
+    expect(detailId).toBeTruthy();
+    const detailPanel = document.getElementById(detailId!);
+    expect(detailPanel).not.toBeNull();
+    expect(detailPanel?.textContent).toContain("Calculate the elimination half-life.");
+
+    expect(fetchMock).toHaveBeenCalled();
+  });
+});
+
+describe("PremadePicker accessible names (WCAG 2.5.3)", () => {
+  it("keeps contiguous visible labels inside radio aria-labels without extra spaces or .sr-only", () => {
+    const { container } = render(
+      <PremadePicker
+        course="pharmacokinetics"
+        name="version"
+        value="V1"
+        onSelect={() => {}}
+        documents={[]}
+        versions={["V1", "V2", "V3", "V6", "V7", "V8"]}
+        details={{
+          V1: { total: 50, written: 0 },
+          V2: { total: 50, written: 0 },
+          V3: { total: 50, written: 0 },
+          V6: { total: 60, written: 5 },
+          V7: { total: 60, written: 5 },
+          V8: { total: 60, written: 5 },
+        }}
+        activity={[
+          { id: "a-v2", version: "V2", submittedAt: 1760000000000 },
+          { id: "a-v3", version: "V3", submittedAt: null },
+          { id: "a-v7", version: "V7", submittedAt: 1760000100000 },
+          { id: "a-v8", version: "V8", submittedAt: null },
+        ]}
+      />,
+    );
+
+    const versionCards = container.querySelectorAll<HTMLLabelElement>("label.version-card");
+    expect(versionCards).toHaveLength(6);
+
+    const expectedCards = [
+      {
+        version: "V1",
+        visible: "V1",
+        ariaLabel: "Practice exam V1 · 50 questions",
+        title: "50 questions",
+      },
+      {
+        version: "V2",
+        visible: "V2 Done",
+        ariaLabel: "Practice exam V2 Done · 50 questions",
+        title: "50 questions · Done",
+      },
+      {
+        version: "V3",
+        visible: "V3 Saved",
+        ariaLabel: "Practice exam V3 Saved · 50 questions",
+        title: "50 questions · Saved",
+      },
+      {
+        version: "V6",
+        visible: "V1",
+        ariaLabel: "Mock exam V1 · 60 questions · 5 written",
+        title: "60 questions · 5 written",
+      },
+      {
+        version: "V7",
+        visible: "V2 Done",
+        ariaLabel: "Mock exam V2 Done · 60 questions · 5 written",
+        title: "60 questions · 5 written · Done",
+      },
+      {
+        version: "V8",
+        visible: "V3 Saved",
+        ariaLabel: "Mock exam V3 Saved · 60 questions · 5 written",
+        title: "60 questions · 5 written · Saved",
+      },
+    ];
+
+    expectedCards.forEach((expected, index) => {
+      const card = versionCards[index];
+      const radio = within(card).getByRole("radio");
+      const ariaLabel = radio.getAttribute("aria-label") ?? "";
+      const visibleText = Array.from(card.children)
+        .map((child) => child.textContent?.trim() ?? "")
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      expect(visibleText).toBe(expected.visible);
+      expect(ariaLabel).toBe(expected.ariaLabel);
+      expect(card.getAttribute("title")).toBe(expected.title);
+      expect(ariaLabel).toContain(visibleText);
+      expect(ariaLabel).not.toContain("  ");
+      expect(card.querySelector(".sr-only")).toBeNull();
+    });
+  });
+
+  it.each([
+    ["Done", 1760000000000],
+    ["Saved", null],
+  ] as const)("exposes V1 %s status in radio aria-label", (status, submittedAt) => {
+    render(
+      <PremadePicker
+        course="pharmacokinetics"
+        name="version"
+        value="V1"
+        onSelect={() => {}}
+        documents={[]}
+        versions={["V1"]}
+        details={{ V1: { total: 50, written: 0 } }}
+        activity={[{ id: "a-v1", version: "V1", submittedAt }]}
+      />,
+    );
+
+    const radio = screen.getByRole("radio");
+    const ariaLabel = radio.getAttribute("aria-label") ?? "";
+    expect(ariaLabel).toBe(`Practice exam V1 ${status} · 50 questions`);
+    expect(ariaLabel).toContain(`V1 ${status}`);
+  });
+});
+
+describe("Bookshelf course views, links, and cookies", () => {
+  const sampleCourses = [
+    {
+      id: "pharmacy-practice-iii",
+      title: "Pharmacy Practice III",
+      code: "PHAR 7214",
+      exams: 4,
+      documents: 12,
+      objectives: 20,
+    },
+    {
+      id: "pharmacokinetics",
+      title: "Pharmacokinetics",
+      code: "PHAR 7834",
+      exams: 3,
+      documents: 9,
+      objectives: 18,
+    },
+    {
+      id: "pharmaceutical-biotechnology",
+      title: "Pharmaceutical Biotechnology",
+      exams: 2,
+      documents: 8,
+      objectives: 15,
+    },
+  ];
+  const sampleReadiness = {
+    "pharmacy-practice-iii": { due: 6, latestPercent: 84, latestAttemptId: "att-1" },
+    pharmacokinetics: { due: 0, latestPercent: 88, latestAttemptId: "att-2" },
+  };
+
+  function expectNoNestedAnchors(rootEl: HTMLElement) {
+    const anchors = rootEl.querySelectorAll("a");
+    for (const anchor of anchors) {
+      expect(anchor.parentElement?.closest("a")).toBeNull();
+    }
+  }
+
+  it("parses and formats course-view cookies", () => {
+    expect(readCourseViewCookie("foo=bar; p2-finals-course-view=list; baz=1")).toBe("list");
+    expect(readCourseViewCookie("p2-finals-course-view=books")).toBe("books");
+    expect(readCourseViewCookie("p2-finals-course-view=invalid")).toBeNull();
+    expect(readCourseViewCookie(null)).toBeNull();
+    expect(formatCourseViewCookie("list", true)).toBe(
+      "p2-finals-course-view=list; Path=/; Max-Age=31536000; SameSite=Lax; Secure",
+    );
+    expect(formatCourseViewCookie("books", false)).toBe(
+      "p2-finals-course-view=books; Path=/; Max-Age=31536000; SameSite=Lax",
+    );
+  });
+
+  it("renders covers view with clickable readiness links, reserved rows, and no nested anchors", () => {
+    const { container } = render(
+      <Bookshelf
+        courses={sampleCourses}
+        signedIn={true}
+        resume={null}
+        recent={null}
+        readiness={sampleReadiness}
+        initialView="books"
+      />,
+    );
+
+    expect(container.querySelector(".book-shelf")).not.toBeNull();
+    expect(container.querySelector("h1")).toBeNull();
+    expectNoNestedAnchors(container);
+
+    const hrefs = Array.from(container.querySelectorAll("a")).map((a) =>
+      a.getAttribute("href"),
+    );
+    expect(hrefs).toContain("/courses/pharmacy-practice-iii?view=review");
+    expect(hrefs).toContain("/courses/pharmacy-practice-iii?view=review&section=history");
+    expect(hrefs).toContain("/courses/pharmacokinetics?view=review&section=history");
+
+    expect(container.querySelectorAll(".book-readiness")).toHaveLength(sampleCourses.length);
+    expect(container.textContent).toContain("No reviews due");
+  });
+
+  it("renders list view with initialView='list' and no nested anchors", () => {
+    const { container } = render(
+      <Bookshelf
+        courses={sampleCourses}
+        signedIn={true}
+        resume={null}
+        recent={null}
+        readiness={sampleReadiness}
+        initialView="list"
+      />,
+    );
+
+    expect(container.querySelector(".book-list")).not.toBeNull();
+    expect(container.querySelector(".book-shelf")).toBeNull();
+    expectNoNestedAnchors(container);
+
+    const hrefs = Array.from(container.querySelectorAll("a")).map((a) =>
+      a.getAttribute("href"),
+    );
+    expect(hrefs).toContain("/courses/pharmacy-practice-iii?view=review");
+    expect(hrefs).toContain("/courses/pharmacy-practice-iii?view=review&section=history");
+  });
+});
+
+describe("ScrollRegion primitive and scrollable containers (WCAG 2.1.1 / 2.4.7 / 4.1.2)", () => {
+  it("renders ScrollRegion as <div> and <pre> with tabIndex=0 and data-scroll-region", () => {
+    const { container: divContainer } = render(
+      <ScrollRegion role="region" aria-label="Sample pane" className="sample-pane">
+        Scrollable content
+      </ScrollRegion>,
+    );
+    const divEl = divContainer.firstElementChild as HTMLElement;
+    expect(divEl.tagName).toBe("DIV");
+    expect(divEl.getAttribute("tabindex")).toBe("0");
+    expect(divEl.getAttribute("role")).toBe("region");
+    expect(divEl.getAttribute("aria-label")).toBe("Sample pane");
+    expect(divEl.hasAttribute("data-scroll-region")).toBe(true);
+
+    const { container: preContainer } = render(
+      <ScrollRegion as="pre" role="group" aria-label="Sample code">
+        const x = 1;
+      </ScrollRegion>,
+    );
+    const preEl = preContainer.firstElementChild as HTMLElement;
+    expect(preEl.tagName).toBe("PRE");
+    expect(preEl.getAttribute("tabindex")).toBe("0");
+    expect(preEl.getAttribute("role")).toBe("group");
+    expect(preEl.getAttribute("aria-label")).toBe("Sample code");
+    expect(preEl.hasAttribute("data-scroll-region")).toBe(true);
+  });
+
+  it.each([
+    ["app", "app-dialog-body"],
+    ["chat", "chat-dialog-body"],
+  ] as const)(
+    "mounts NativeModalDialog (%s) with labelled keyboard-scrollable body",
+    (variant, bodyClass) => {
+      const { container } = render(
+        <NativeModalDialog
+          open={true}
+          title="Earlier conversation summary"
+          variant={variant}
+          onClose={() => {}}
+        >
+          <p>Long summary text</p>
+        </NativeModalDialog>,
+      );
+
+      const heading = container.querySelector("h2");
+      expect(heading?.id).toBeTruthy();
+      const body = container.querySelector<HTMLElement>(`.${bodyClass}`);
+      expect(body).not.toBeNull();
+      expect(body?.getAttribute("tabindex")).toBe("0");
+      expect(body?.getAttribute("role")).toBe("region");
+      expect(body?.getAttribute("aria-labelledby")).toBe(heading?.id);
+      expect(body?.hasAttribute("data-scroll-region")).toBe(true);
+    },
+  );
+
+  it("mounts CitationDrawer .stage as a keyboard-scrollable Document viewer region", () => {
+    const { container } = render(
+      <CitationDrawer
+        activeCitation={{
+          course: "pharmacokinetics",
+          documentId: "pk-lecture-1",
+          page: 1,
+          label: "Lecture 1 · p. 1",
+        }}
+        currentPage={1}
+        openNonce={1}
+        isDesktop={false}
+        drawerWidthPct={45}
+        onPageChange={() => {}}
+        onDrawerWidthChange={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    const stage = container.querySelector<HTMLElement>(".stage");
+    expect(stage).not.toBeNull();
+    expect(stage?.getAttribute("tabindex")).toBe("0");
+    expect(stage?.getAttribute("role")).toBe("region");
+    expect(stage?.getAttribute("aria-label")).toBe("Document viewer");
+    expect(stage?.hasAttribute("data-scroll-region")).toBe(true);
+  });
+
+  it("renders ChatMarkdown code blocks and tables inside keyboard-scrollable ScrollRegions", () => {
+    const { container } = render(
+      <ChatMarkdown
+        text={[
+          "```ts",
+          "const clearance = dose / auc;",
+          "```",
+          "",
+          "| Parameter | Formula | Units |",
+          "| --- | --- | --- |",
+          "| Clearance | Dose / AUC | L/h |",
+        ].join("\n")}
+        highlight={false}
+        className="chat-markdown"
+      />,
+    );
+
+    const codePre = container.querySelector<HTMLElement>(".chat-code pre");
+    expect(codePre).not.toBeNull();
+    expect(codePre?.getAttribute("tabindex")).toBe("0");
+    expect(codePre?.getAttribute("role")).toBe("group");
+    expect(codePre?.getAttribute("aria-label")).toBeTruthy();
+    expect(codePre?.hasAttribute("data-scroll-region")).toBe(true);
+
+    const tableWrap = container.querySelector<HTMLElement>(".chat-markdown-table");
+    expect(tableWrap).not.toBeNull();
+    expect(tableWrap?.querySelector("table")).not.toBeNull();
+    expect(tableWrap?.getAttribute("tabindex")).toBe("0");
+    expect(tableWrap?.getAttribute("role")).toBe("group");
+    expect(tableWrap?.getAttribute("aria-label")).toBeTruthy();
+    expect(tableWrap?.hasAttribute("data-scroll-region")).toBe(true);
+  });
+});
+
+describe("Polite status live regions (WCAG 4.1.3)", () => {
+  it("formats singular, plural, and empty filter status messages", () => {
+    expect(
+      formatFilterStatusMessage({ count: 1, singular: "PDF", plural: "PDFs" }),
+    ).toBe("Showing 1 PDF.");
+    expect(
+      formatFilterStatusMessage({ count: 4, singular: "PDF", plural: "PDFs" }),
+    ).toBe("Showing 4 PDFs.");
+    expect(
+      formatFilterStatusMessage({
+        count: 0,
+        singular: "PDF",
+        plural: "PDFs",
+        emptyMessage: "No matching PDFs.",
+      }),
+    ).toBe("No matching PDFs.");
+  });
+
+  it("pre-mounts two empty polite status regions in Materials", () => {
+    render(
+      <Materials
+        course="pharmacokinetics"
+        documents={[
+          {
+            id: "doc-1",
+            title: "Vancomycin Dosing Slides",
+            group: "Lectures",
+            kind: "slide",
+            pages: 24,
+          },
+          {
+            id: "doc-2",
+            title: "Renal Clearance Handout",
+            group: "Handouts",
+            kind: "handout",
+            pages: 8,
+          },
+        ]}
+      />,
+    );
+
+    const statusRegions = screen.getAllByRole("status");
+    expect(statusRegions).toHaveLength(2);
+    for (const region of statusRegions) {
+      expect(region.getAttribute("aria-live")).toBe("polite");
+      expect(region.getAttribute("aria-atomic")).toBe("true");
+      expect(region.className).toBe("sr-only");
+      expect(region.textContent?.trim()).toBe("");
+    }
+  });
+
+  it("pre-mounts two empty polite status regions in ExamBuilderControls", () => {
+    render(
+      <ExamBuilderControls
+        course="pharmacokinetics"
+        objectives={[
+          { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+          { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+        ]}
+        documents={[
+          {
+            id: "doc-1",
+            title: "Vancomycin Dosing Slides",
+            group: "Lectures",
+            kind: "slide",
+            pages: 24,
+          },
+        ]}
+        scope="all"
+        ids={[]}
+        documentIds={[]}
+        total={15}
+        calculations={3}
+        difficulty="mixed"
+        limit={50}
+        showCalculations={true}
+        onScopeChange={() => {}}
+        onToggleId={() => {}}
+        onToggleDocument={() => {}}
+        onClearFilters={() => {}}
+        onTotalChange={() => {}}
+        onCalculationsChange={() => {}}
+        onDifficultyChange={() => {}}
+      />,
+    );
+
+    const statusRegions = screen.getAllByRole("status");
+    expect(statusRegions).toHaveLength(2);
+    for (const region of statusRegions) {
+      expect(region.getAttribute("aria-live")).toBe("polite");
+      expect(region.getAttribute("aria-atomic")).toBe("true");
+      expect(region.className).toBe("sr-only");
+      expect(region.textContent?.trim()).toBe("");
+    }
+  });
+});
+
+describe("SignInForm accessibility behavior", () => {
+  it("renders error feedback in role='alert' and binds guest return link to returnTo", () => {
+    render(
+      <SignInForm
+        initialMode="signin"
+        initialEmail="student@ou.edu"
+        initialError="invalid_credentials"
+        initialStatus={null}
+        initialTokenHash=""
+        returnTo="/courses/pharmacokinetics"
+        guestLabel="Continue as guest"
+      />,
+    );
+
+    expect(screen.getByRole("alert")).not.toBeNull();
+    const guestLinks = screen.getAllByRole("link", { name: "Continue as guest" });
+    expect(guestLinks.length).toBeGreaterThan(0);
+    for (const link of guestLinks) {
+      expect(link.getAttribute("href")).toBe("/courses/pharmacokinetics");
+    }
+  });
+});
+
+describe("Chat lucide-react decorative icon AST guardrail (WCAG 1.1.1 / F38)", () => {
+  type IconViolation = { file: string; line: number; icon: string };
+
+  function getJsxAttribute(
+    attributes: ts.JsxAttributes,
+    name: string,
+  ): ts.JsxAttribute | undefined {
+    for (const prop of attributes.properties) {
+      if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === name) {
+        return prop;
+      }
+    }
+    return undefined;
+  }
+
+  function getStaticStringValue(attr: ts.JsxAttribute): string | undefined {
+    if (!attr.initializer) return undefined;
+    if (ts.isStringLiteral(attr.initializer)) return attr.initializer.text;
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      const expr = attr.initializer.expression;
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        return expr.text;
+      }
+    }
+    return undefined;
+  }
+
+  function isAriaHiddenTrue(attributes: ts.JsxAttributes): boolean {
+    const attr = getJsxAttribute(attributes, "aria-hidden");
+    if (!attr) return false;
+    if (!attr.initializer) return true;
+    if (ts.isStringLiteral(attr.initializer)) return attr.initializer.text === "true";
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      const expr = attr.initializer.expression;
+      if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        return expr.text === "true";
+      }
+    }
+    return false;
+  }
+
+  function hasNonEmptyAccessibleLabel(attributes: ts.JsxAttributes): boolean {
+    for (const name of ["aria-label", "aria-labelledby"] as const) {
+      const attr = getJsxAttribute(attributes, name);
+      if (!attr || !attr.initializer) continue;
+      if (ts.isStringLiteral(attr.initializer)) {
+        if (attr.initializer.text.trim().length > 0) return true;
+        continue;
+      }
+      if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+        const expr = attr.initializer.expression;
+        if (
+          expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+          expr.kind === ts.SyntaxKind.NullKeyword ||
+          expr.kind === ts.SyntaxKind.FalseKeyword
+        ) {
+          continue;
+        }
+        if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+          if (expr.text.trim().length > 0) return true;
+          continue;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasInformativeIconLabel(attributes: ts.JsxAttributes): boolean {
+    const roleAttr = getJsxAttribute(attributes, "role");
+    if (!roleAttr || getStaticStringValue(roleAttr) !== "img") return false;
+    return hasNonEmptyAccessibleLabel(attributes);
+  }
+
+  function findUnhiddenLucideIconsInSource(
+    relPath: string,
+    sourceText: string,
+  ): IconViolation[] {
+    const scriptKind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.TSX;
+    const sourceFile = ts.createSourceFile(
+      relPath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      scriptKind,
+    );
+    const namedIcons = new Set<string>();
+    const namespaceImports = new Set<string>();
+
+    for (const stmt of sourceFile.statements) {
+      if (
+        !ts.isImportDeclaration(stmt) ||
+        !ts.isStringLiteral(stmt.moduleSpecifier) ||
+        stmt.moduleSpecifier.text !== "lucide-react"
+      ) {
+        continue;
+      }
+      const clause = stmt.importClause;
+      if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
+      if (ts.isNamedImports(clause.namedBindings)) {
+        for (const spec of clause.namedBindings.elements) {
+          if (!spec.isTypeOnly) namedIcons.add(spec.name.text);
+        }
+      } else if (ts.isNamespaceImport(clause.namedBindings)) {
+        namespaceImports.add(clause.namedBindings.name.text);
+      }
+    }
+
+    if (namedIcons.size === 0 && namespaceImports.size === 0) return [];
+    const violations: IconViolation[] = [];
+
+    function matchIconName(tagName: ts.JsxTagNameExpression): string | undefined {
+      if (ts.isIdentifier(tagName) && namedIcons.has(tagName.text)) return tagName.text;
+      if (
+        ts.isPropertyAccessExpression(tagName) &&
+        ts.isIdentifier(tagName.expression) &&
+        namespaceImports.has(tagName.expression.text)
+      ) {
+        return tagName.getText(sourceFile);
+      }
+      return undefined;
+    }
+
+    function checkElement(
+      element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+      hiddenByAncestor: boolean,
+    ) {
+      const iconName = matchIconName(element.tagName);
+      if (!iconName) return;
+      if (
+        hiddenByAncestor ||
+        isAriaHiddenTrue(element.attributes) ||
+        hasInformativeIconLabel(element.attributes)
+      ) {
+        return;
+      }
+      const { line } = sourceFile.getLineAndCharacterOfPosition(element.getStart(sourceFile));
+      violations.push({ file: relPath, line: line + 1, icon: iconName });
+    }
+
+    function visit(node: ts.Node, hiddenByAncestor: boolean) {
+      if (ts.isJsxSelfClosingElement(node)) {
+        checkElement(node, hiddenByAncestor);
+        ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+        return;
+      }
+      if (ts.isJsxElement(node)) {
+        checkElement(node.openingElement, hiddenByAncestor);
+        const nextHidden =
+          hiddenByAncestor || isAriaHiddenTrue(node.openingElement.attributes);
+        ts.forEachChild(node.openingElement, (child) => visit(child, hiddenByAncestor));
+        for (const child of node.children) visit(child, nextHidden);
+        return;
+      }
+      ts.forEachChild(node, (child) => visit(child, hiddenByAncestor));
+    }
+
+    visit(sourceFile, false);
+    return violations;
+  }
+
+  function collectJsxFiles(relDir: string): string[] {
+    const absDir = path.join(root, relDir);
+    const files: string[] = [];
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const childRel = path.posix.join(relDir, entry.name);
+      if (entry.isDirectory()) {
+        files.push(...collectJsxFiles(childRel));
+      } else if (
+        (entry.name.endsWith(".tsx") || entry.name.endsWith(".jsx")) &&
+        !entry.name.endsWith(".test.tsx")
+      ) {
+        files.push(childRel);
+      }
+    }
+    return files.sort();
+  }
+
+  it("flags unhidden lucide-react icons on fixtures and passes across components/chat/", () => {
+    const fixtureViolations = findUnhiddenLucideIconsInSource(
+      "components/chat/__fixture__.tsx",
+      [
+        'import { Check, Image as ImageIcon, Pin, X } from "lucide-react";',
+        "export function Fixture({ selected }: { selected: boolean }) {",
+        "  return (",
+        "    <div>",
+        '      <X size={16} aria-hidden="true" />',
+        '      <span aria-hidden="true">{selected ? <Check size={15} /> : null}</span>',
+        '      <Pin size={13} role="img" aria-label="Pinned" />',
+        "      <X size={16} />",
+        '      <ImageIcon size={14} aria-hidden="false" />',
+        "    </div>",
+        "  );",
+        "}",
+      ].join("\n"),
+    );
+    expect(fixtureViolations).toEqual([
+      { file: "components/chat/__fixture__.tsx", line: 8, icon: "X" },
+      { file: "components/chat/__fixture__.tsx", line: 9, icon: "ImageIcon" },
+    ]);
+
+    const chatViolations = collectJsxFiles("components/chat").flatMap((relPath) =>
+      findUnhiddenLucideIconsInSource(relPath, readSource(relPath)),
+    );
+    expect(chatViolations).toEqual([]);
+  });
+});
+
+describe("CSS target-size tokens, popover pairing, and page-level structural invariants", () => {
+  it("enforces 44px target sizing and inset focus-visible rules in stylesheets", () => {
+    const globalsCss = readSource("app/globals.css");
+    expect(globalsCss).toMatch(
+      /\[data-scroll-region\]:focus-visible\s*\{[^}]*outline-offset:\s*-2px;/,
+    );
+
+    const examCss = readSource("components/finals/Exam.module.css");
+    expect(examCss).toMatch(
+      /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    );
+    expect(examCss).toMatch(
+      /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+    );
+
+    const chatCss = readSource("components/chat/chat.css");
+    expect(chatCss).toMatch(/\.chat-markdown-table\s*\{[^}]*overflow-x:\s*auto;/);
+    const tableRuleMatch = /\.chat-markdown table\s*\{([^}]*)\}/.exec(chatCss);
+    expect(tableRuleMatch).not.toBeNull();
+    expect(tableRuleMatch![1]).not.toMatch(/\bdisplay\s*:\s*block\b/);
+
+    const quizSummaryRule = /\.chat-quiz-rationale\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+    expect(quizSummaryRule).not.toBeNull();
+    expect(quizSummaryRule![1]).toMatch(/min-height:\s*var\(--target-min,\s*2\.75rem\)/);
+    expect(quizSummaryRule![1]).toMatch(/display:\s*flex\b/);
+    expect(quizSummaryRule![1]).not.toMatch(/display:\s*inline-flex\b/);
+
+    const archiveSummaryRule = /\.chat-archive-turn\s+summary\s*\{([^}]*)\}/.exec(chatCss);
+    expect(archiveSummaryRule).not.toBeNull();
+    expect(archiveSummaryRule![1]).toMatch(/min-height:\s*var\(--target-min,\s*2\.75rem\)/);
+    expect(archiveSummaryRule![1]).toMatch(/display:\s*inline-flex\b/);
+
+    const signInCss = readSource("components/auth/SignInForm.module.css");
+    for (const selector of [
+      ".headerGuestLink",
+      ".segmentButton",
+      ".inlineLink",
+      ".input",
+      ".submitButton",
+      ".guestLink",
+    ]) {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ruleMatch = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(signInCss);
+      expect(ruleMatch, `SignInForm.module.css must define ${selector}`).not.toBeNull();
+      expect(ruleMatch![1]).toMatch(/min-height:\s*var\(--target-min\)/);
+    }
+  });
+
+  it("pairs popoverTarget with aria-controls on anchored popover triggers", () => {
+    const popoverConsumerFiles = [
+      "components/finals/Shell.tsx",
+      "components/finals/Materials.tsx",
+      "components/finals/Appearance.tsx",
+      "components/finals/Bookshelf.tsx",
+      "components/finals/SavedExamActions.tsx",
+      "components/chat/ComposerPlusMenu.tsx",
+      "components/chat/ModelThinkingPicker.tsx",
+      "components/chat/ChatComposer.tsx",
+    ];
+
+    for (const relPath of popoverConsumerFiles) {
+      const source = readSource(relPath);
+      const targetMatches = Array.from(source.matchAll(/popoverTarget=\{([^}]+)\}/g));
+      expect(targetMatches.length, `${relPath} should declare popoverTarget`).toBeGreaterThan(0);
+      for (const match of targetMatches) {
+        const idExpr = match[1].trim();
+        expect(source).toContain(`aria-controls={${idExpr}}`);
+      }
+    }
+  });
+
+  it("preserves home heading order, GuestMerge flat live regions, and worker signin removal", () => {
+    const homePageSource = readSource("app/page.tsx");
+    const homeMainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(homePageSource);
+    expect(homeMainMatch).not.toBeNull();
+    const homeMainBody = homeMainMatch![1];
+    const h1Index = homeMainBody.indexOf('<h1 className="sr-only">Study library</h1>');
+    expect(h1Index).toBeGreaterThanOrEqual(0);
+    expect(homeMainBody.indexOf("<AuthOutageNotice")).toBeGreaterThan(h1Index);
+    expect(homeMainBody.indexOf("<GuestMerge")).toBeGreaterThan(h1Index);
+    expect(homeMainBody.indexOf("<Bookshelf")).toBeGreaterThan(h1Index);
+
+    const guestAiExamsSource = readSource("components/finals/GuestAIExams.tsx");
+    expect(guestAiExamsSource).toContain(
+      '<h2 id="guest-ai-list-title">Saved AI exams &amp; drafts</h2>',
+    );
+    expect(guestAiExamsSource).not.toMatch(/<h3\b[^>]*id="guest-ai-list-title"/);
+
+    const workerSource = readSource("worker/index.ts");
+    expect(workerSource).not.toMatch(/function loginForm\(/);
+    expect(workerSource).not.toMatch(new RegExp(`#${"782c37"}\\b`, "i"));
+
+    const signInPageSource = readSource("app/signin/page.tsx");
+    expect(signInPageSource).toMatch(/safeRelativeReturnPath\(/);
+  });
+});

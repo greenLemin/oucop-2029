@@ -15,6 +15,7 @@ const LOCAL_JS_BINS = new Map([
   ["tsc", ["node_modules", "typescript", "bin", "tsc"]],
   ["eslint", ["node_modules", "eslint", "bin", "eslint.js"]],
   ["tsx", ["node_modules", "tsx", "dist", "cli.mjs"]],
+  ["vitest", ["node_modules", "vitest", "vitest.mjs"]],
   ["vite", ["node_modules", "vite", "bin", "vite.js"]],
   ["wrangler", ["node_modules", "wrangler", "bin", "wrangler.js"]],
 ]);
@@ -49,6 +50,12 @@ export const STATIC_CHECKS = [
 ];
 
 export const OFFLINE_CHECKS = [
+  {
+    name: "test:coverage",
+    phase: "Phase 1 (offline)",
+    bin: "vitest",
+    args: ["run", "--coverage"],
+  },
   {
     name: "verify:contrast",
     phase: "Phase 1 (offline)",
@@ -210,18 +217,6 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-chat-streaming-ui.ts"],
-  },
-  {
-    name: "verify:chat-memoization",
-    phase: "Phase 1 (offline)",
-    bin: "tsx",
-    args: ["scripts/verify-chat-memoization.ts"],
-  },
-  {
-    name: "verify:exam-memoization",
-    phase: "Phase 1 (offline)",
-    bin: "tsx",
-    args: ["scripts/verify-exam-memoization.ts"],
   },
   {
     name: "verify:chat-security-headers",
@@ -516,12 +511,6 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals.ts"],
-  },
-  {
-    name: "verify:finals-a11y",
-    phase: "Phase 1 (offline)",
-    bin: "tsx",
-    args: ["scripts/verify-finals-a11y.ts"],
   },
   {
     name: "verify:lab-drawer-highlighter",
