@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import {
+  advanceCitationScan,
+  createCitationScanState,
   filterReferencedCitations,
   finalizeCitationText,
   normalizeCitationMarkers,
@@ -90,6 +92,83 @@ import {
   // normalizeCitationMarkers & filterReferencedCitations remain intact
   assert.equal(normalizeCitationMarkers("[S1, S2]"), "[S1][S2]");
   assert.deepEqual(filterReferencedCitations("[s2]", candidates), [candidates[1]]);
+
+  // Unified spacing, delimiter, padding, and range normalization
+  assert.equal(normalizeCitationMarkers("[ S99 ]"), "[S99]");
+  assert.equal(normalizeCitationMarkers("[S99 , S100]"), "[S99][S100]");
+  assert.equal(normalizeCitationMarkers("[S1; S99]"), "[S1][S99]");
+  assert.equal(normalizeCitationMarkers("[S1-S3]"), "[S1][S2][S3]");
+  assert.equal(normalizeCitationMarkers("[S1–S3]"), "[S1][S2][S3]");
+  assert.equal(normalizeCitationMarkers("[S1 - S3]"), "[S1][S2][S3]");
+  assert.equal(normalizeCitationMarkers("[S1-S99]"), "[S1][S99]");
+  assert.equal(normalizeCitationMarkers("[S1-S99999]"), "[S1][S99999]");
+  assert.equal(normalizeCitationMarkers("[S3-S1]"), "[S3][S1]");
+  assert.equal(normalizeCitationMarkers("[S2-S2]"), "[S2]");
+  assert.equal(normalizeCitationMarkers("[S1 , S2]"), "[S1][S2]");
+  assert.equal(
+    normalizeCitationMarkers("Keep [Section 1] and [5-10 mg] intact."),
+    "Keep [Section 1] and [5-10 mg] intact.",
+  );
+
+  // Unified stripCitationMarkers coverage
+  assert.equal(
+    stripCitationMarkers(
+      "A [ S99 ] B [S99 , S100] C [S1; S99] D [S1-S3] E [S1–S3] F [S1-S99] G [S1 , S2] H [5-10 mg] I [Section 1].",
+    ),
+    "A B C D E F G H [5-10 mg] I [Section 1].",
+    "stripCitationMarkers removes padded, semicolon, space-padded comma, and range markers while keeping non-citation brackets",
+  );
+
+  // Unified finalizeCitationText coverage
+  const paddedUnknown = finalizeCitationText("Claim [ S99 ] here.", candidates);
+  assert.equal(paddedUnknown.text, "Claim (source unverified) here.");
+  assert.deepEqual(paddedUnknown.citations, []);
+
+  const spacedCommaUnknown = finalizeCitationText("Claim [S99 , S100].", candidates);
+  assert.equal(
+    spacedCommaUnknown.text,
+    "Claim (source unverified)(source unverified).",
+  );
+  assert.deepEqual(spacedCommaUnknown.citations, []);
+
+  const semicolonMixed = finalizeCitationText("Claim [S1; S99].", candidates);
+  assert.equal(semicolonMixed.text, "Claim [S1](source unverified).");
+  assert.deepEqual(semicolonMixed.citations, [candidates[0]]);
+
+  const validRange = finalizeCitationText("Claim [S1-S3] and [S1–S3].", candidates);
+  assert.equal(validRange.text, "Claim [S1][S2][S3] and [S1][S2][S3].");
+  assert.deepEqual(validRange.citations, [...candidates]);
+
+  const oversizedRange = finalizeCitationText("Claim [S1-S99].", candidates);
+  assert.equal(oversizedRange.text, "Claim [S1](source unverified).");
+  assert.deepEqual(oversizedRange.citations, [candidates[0]]);
+
+  const spacedCommaValid = finalizeCitationText("Claim [S1 , S2].", candidates);
+  assert.equal(spacedCommaValid.text, "Claim [S1][S2].");
+  assert.deepEqual(spacedCommaValid.citations, [candidates[0], candidates[1]]);
+  assert.deepEqual(
+    finalizeCitationText(spacedCommaValid.text, candidates),
+    spacedCommaValid,
+    "finalizeCitationText remains idempotent for unified markers",
+  );
+
+  // Incremental partial marker scanning with padding, semicolons, and ranges
+  for (const [prefix, suffix, expected] of [
+    ["[ S1;", "S2 ]", ["S1", "S2"]],
+    ["[S1 -", "S3]", ["S1", "S2", "S3"]],
+    ["[S1–", "S3]", ["S1", "S2", "S3"]],
+  ] as const) {
+    const partialState = createCitationScanState();
+    const base = "Intro ".repeat(5) + prefix + " ".repeat(160);
+    advanceCitationScan(partialState, base);
+    assert.deepEqual([...partialState.referencedIds], []);
+    advanceCitationScan(partialState, base + suffix);
+    assert.deepEqual(
+      [...partialState.referencedIds].sort(),
+      [...expected],
+      `partial citation marker ${prefix}...${suffix} extends rescan boundary`,
+    );
+  }
 }
 
 // 2. End-to-end offline verification of lib/chat/runs.ts paths via module hooks
@@ -110,6 +189,10 @@ type MockScenario = {
   history: HistoryTurn[];
   evidence: Array<{ id: string; label: string; href: string; text: string }>;
   contextHistory: string[];
+  precursor?: {
+    text: string;
+    citations?: Array<{ id: string; label: string; href: string }>;
+  } | null;
   stream: (
     messages: Array<{ role: string; content: unknown }>,
     callbacks: { delta: (text: string) => Promise<void> },
@@ -119,9 +202,11 @@ type MockScenario = {
     messages: Array<{ role: string; content: unknown }>,
   ) => Promise<string>;
   capturedRetrieveHistory?: HistoryTurn[];
+  capturedRetrieveQuery?: string;
   capturedFitHistory?: HistoryTurn[];
   capturedSystem?: string;
   capturedMessages?: Array<{ role: string; content: unknown }>;
+  cancelled?: boolean;
   saved: SavedState[];
 };
 
@@ -230,7 +315,7 @@ registerHooks({
               history: s.history,
               attachments: [],
               checkpoints: [],
-              precursor: null,
+              precursor: s.precursor ?? null,
               missed: null,
               skillSnapshot: [],
             };
@@ -242,9 +327,9 @@ registerHooks({
               text: state.text,
               citations: state.citations ?? [],
             });
-            return { saved: true, completed: state.status === "complete", cancelled: state.status === "cancelled", rejected: false, status: state.status };
+            return { saved: true, completed: state.status === "complete", cancelled: Boolean(s.cancelled) || state.status === "cancelled", rejected: false, status: state.status };
           }
-          export async function runCancelled() { return false; }
+          export async function runCancelled() { return Boolean(globalThis.__GET_CITATION_SCENARIO__().cancelled); }
           export async function getMessage() { return null; }
           export async function saveQuiz() { return null; }
           export async function snapshotRunSkills() { return true; }
@@ -259,6 +344,7 @@ registerHooks({
           export async function retrieveContext(input) {
             const s = globalThis.__GET_CITATION_SCENARIO__();
             s.capturedRetrieveHistory = input.history;
+            s.capturedRetrieveQuery = input.query;
             return {
               evidence: s.evidence,
               history: s.contextHistory,
@@ -458,25 +544,47 @@ const baseOptions = {
       },
     ],
     contextHistory: [],
-    stream: async (_messages, callbacks) => {
+    cancelled: false,
+    stream: async (_messages, callbacks, signal) => {
       await callbacks.delta("Half-life is 0.693 / ke [s1] and also see [S99]");
-      ac.abort();
-      throw new DOMException("Aborted", "AbortError");
+      activeScenario.cancelled = true;
+      return await new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
     },
     saved: [],
   };
 
-  const res = await startRun(
-    new Request("https://example.test/api/chat/threads/t2/runs", {
-      method: "POST",
-      signal: ac.signal,
-    }),
-    "owner-1",
-    "t2",
-    { ...baseOptions, id: "run-2" },
-    undefined,
-  );
-  await drainResponse(res);
+  const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    if (typeof timeout === "number" && timeout >= 4_000) {
+      return realSetTimeout(handler as (...values: unknown[]) => void, 10, ...args);
+    }
+    return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+  }) as unknown as typeof setTimeout;
+  try {
+    const res = await startRun(
+      new Request("https://example.test/api/chat/threads/t2/runs", {
+        method: "POST",
+        signal: ac.signal,
+      }),
+      "owner-1",
+      "t2",
+      { ...baseOptions, id: "run-2" },
+      undefined,
+    );
+    await drainResponse(res);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 
   const lastSaved = activeScenario.saved.at(-1);
   assert.ok(lastSaved, "cancelled run saved partial state");
@@ -608,6 +716,98 @@ const baseOptions = {
     lastSaved.citations.map((c) => c.id),
     ["S1"],
     "Tutor cards mode retains S1 citation",
+  );
+}
+
+// Scenario E: quizFromId strips stale [S#] markers from precursor.text in both
+// the retrieval query and systemPrompt focus without mutating precursor.text.
+{
+  const originalPrecursor = {
+    text: "Clearance equals ke * Vd [S1] while half-life is 0.693 / ke [S1, S2] and dosing [5-10 mg] uses [ S3 ] plus [S4; S5] and [S6-S8].",
+    citations: [],
+  };
+  let collectCall = 0;
+  activeScenario = {
+    history: [{ id: "u1", role: "user", text: "Quiz me on that answer", status: "complete" }],
+    evidence: [
+      {
+        id: "S1",
+        label: "PK Lecture 4 · p. 2",
+        href: "/api/finals/pk/file/pk4#page=2",
+        text: "Half-life is 0.693 divided by the elimination rate constant ke.",
+      },
+    ],
+    contextHistory: [],
+    precursor: originalPrecursor,
+    stream: async () => ({ finish: "stop" }),
+    collect: async () => {
+      collectCall += 1;
+      if (collectCall === 1) {
+        return JSON.stringify({
+          title: "Half-life quiz",
+          questions: [
+            {
+              prompt: "How is elimination half-life calculated?",
+              choices: ["0.693 / ke", "ke / 0.693"],
+              answer: 0,
+              rationale: "Half-life equals 0.693 divided by ke [S1].",
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        checks: [
+          {
+            index: 0,
+            answer: 0,
+            unambiguous: true,
+            rationaleAligned: true,
+            source: "S1",
+            quote: "Half-life is 0.693 divided by the elimination rate constant ke.",
+          },
+        ],
+      });
+    },
+    saved: [],
+  };
+
+  const res = await startRun(
+    new Request("https://example.test/api/chat/threads/t5/runs", { method: "POST" }),
+    "owner-1",
+    "t5",
+    {
+      ...baseOptions,
+      id: "run-5",
+      quizFromId: "a-prev",
+    },
+    undefined,
+  );
+  await drainResponse(res);
+
+  const expectedCleanedPrecursor =
+    "Clearance equals ke * Vd while half-life is 0.693 / ke and dosing [5-10 mg] uses plus and.";
+
+  assert.equal(
+    originalPrecursor.text,
+    "Clearance equals ke * Vd [S1] while half-life is 0.693 / ke [S1, S2] and dosing [5-10 mg] uses [ S3 ] plus [S4; S5] and [S6-S8].",
+    "quizFromId must not mutate precursor.text in place",
+  );
+  assert.equal(
+    activeScenario.capturedRetrieveQuery,
+    expectedCleanedPrecursor,
+    "quizFromId strips stale [S#] markers from precursor.text before retrieval query",
+  );
+  assert.ok(activeScenario.capturedSystem, "quizFromId captured systemPrompt");
+  const focusSection =
+    activeScenario.capturedSystem.split("Make a quiz based on this finished answer:\n")[1] ?? "";
+  assert.ok(
+    focusSection.includes(expectedCleanedPrecursor),
+    "quizFromId systemPrompt focus contains stripped precursor.text",
+  );
+  assert.doesNotMatch(
+    focusSection,
+    /\[S\d+/i,
+    "quizFromId systemPrompt focus contains zero prior [S#] tags",
   );
 }
 
