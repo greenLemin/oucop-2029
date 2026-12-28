@@ -10,8 +10,15 @@ export const publicHealthRepair = {
 
 export type CorrectionValue = { answer: Choice; rationale: string; sources: Source[] };
 type Scope = { course: string; user: string };
-export type ActiveCorrection = { id: string; question_id: string; revision: string };
-export type Corrections = Map<string, ActiveCorrection>;
+export type ActiveCorrection = { seq?: number | string; id: string; question_id: string; revision: string };
+export type ParsedActiveCorrection = {
+  seq: number;
+  id: string;
+  question_id: string;
+  revision: string;
+  parsed: CorrectionValue;
+};
+export type Corrections = Map<string, ParsedActiveCorrection>;
 
 export function originalRevision(course: string, questionId: string) {
   return course === publicHealthRepair.course && questionId === publicHealthRepair.questionId
@@ -20,7 +27,7 @@ export function originalRevision(course: string, questionId: string) {
 }
 
 export function questionCorrectionsStatement(scope: Scope) {
-  return db().prepare(`SELECT c.id,c.question_id,c.revision FROM finals_question_corrections c
+  return db().prepare(`SELECT c.seq,c.id,c.question_id,c.revision FROM finals_question_corrections c
     WHERE c.course=? AND c.subject IN ('',?)
       AND c.seq=(SELECT MAX(p.seq) FROM finals_question_corrections p
         WHERE p.course=c.course AND p.subject=c.subject AND p.question_id=c.question_id)
@@ -28,7 +35,23 @@ export function questionCorrectionsStatement(scope: Scope) {
 }
 
 export function correctionsMap(rows: ActiveCorrection[]): Corrections {
-  return new Map(rows.map((row) => [row.question_id, row]));
+  const map: Corrections = new Map();
+  for (const row of rows) {
+    map.set(row.question_id, {
+      ...row,
+      seq: Number(row.seq ?? 0) || 0,
+      parsed: JSON.parse(row.revision) as CorrectionValue,
+    });
+  }
+  return map;
+}
+
+export function maxCorrectionSeq(corrections: Corrections): number {
+  let max = 0;
+  for (const correction of corrections.values()) {
+    if (correction.seq > max) max = correction.seq;
+  }
+  return max;
 }
 
 export async function loadQuestionCorrections(scope: Scope): Promise<Corrections> {
@@ -43,12 +66,12 @@ export async function applyQuestionCorrections(scope: Scope, questions: Question
     const correction = current.get(question.id);
     if (correction && !question.fields?.length) {
       revisions[question.id] = correction.id;
-      return { ...question, ...JSON.parse(correction.revision) as CorrectionValue };
+      return { ...question, ...correction.parsed };
     }
     const baseline = originalRevision(scope.course, question.id);
     if (baseline === "original") return question;
     revisions[question.id] = baseline;
     return { ...question, answer: publicHealthRepair.answer };
   });
-  return { questions: effective, revisions };
+  return { questions: effective, revisions, correctionSeq: maxCorrectionSeq(current) };
 }

@@ -30,7 +30,8 @@
     { "version": "202612180028", "filename": "202612180028_bound_workspace_hybrid_page_match.sql" },
     { "version": "202612180029", "filename": "202612180029_search_course_pages_semantic_similarity.sql" },
     { "version": "202612180030", "filename": "202612180030_schema_parity_status_rpc.sql" },
-    { "version": "202612180031", "filename": "202612180031_incremental_replace_corpus.sql" }
+    { "version": "202612180031", "filename": "202612180031_incremental_replace_corpus.sql" },
+    { "version": "202612180032", "filename": "202612180032_finals_attempts_review_summary.sql" }
   ],
   "expectedOutOfBandRemoteMigrations": {
     "20261218075810": "chat_passages",
@@ -132,6 +133,19 @@
       "table": "finals_custom_exams",
       "column": "summary_json",
       "description": "materialized custom exam library summary (202612180017)"
+    },
+    {
+      "schema": "study",
+      "table": "finals_attempts",
+      "column": "review_summary_json",
+      "description": "materialized per-attempt grading summary (202612180032)"
+    },
+    {
+      "schema": "study",
+      "table": "finals_attempts",
+      "column": "correction_seq",
+      "dataType": "bigint",
+      "description": "max active question correction seq at attempt grading time (202612180032)"
     }
   ],
   "requiredIndexes": [

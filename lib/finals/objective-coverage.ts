@@ -1,10 +1,14 @@
 import { answerComplete, gradeAnswer } from "./answers";
 import type { Answer, Objective, Question } from "./types";
 
-export type ObjectiveCoverageAttempt = {
+export type ObjectiveCoverageQuestion = Pick<Question, "id" | "objectiveIds">;
+
+export type ObjectiveCoverageAttempt<
+  Q extends ObjectiveCoverageQuestion = Question,
+> = {
   id: string;
   submittedAt: number | null;
-  questions: readonly Question[];
+  questions: readonly Q[];
   answers: Readonly<Record<string, Answer>>;
 };
 
@@ -27,18 +31,24 @@ function compareNewestSubmitted(
  * deduplicates repeated objective IDs on a single question.
  */
 export type ObjectiveCoverageOptions<
-  T extends ObjectiveCoverageAttempt = ObjectiveCoverageAttempt,
+  T extends ObjectiveCoverageAttempt<ObjectiveCoverageQuestion> = ObjectiveCoverageAttempt,
 > = {
+  completeFor?: (
+    attempt: T,
+    index: number,
+    question: T["questions"][number],
+    answer: Answer | undefined,
+  ) => boolean;
   correctFor?: (
     attempt: T,
     index: number,
-    question: Question,
+    question: T["questions"][number],
     answer: Answer | undefined,
   ) => boolean;
 };
 
 export function computeObjectiveCoverage<
-  T extends ObjectiveCoverageAttempt = ObjectiveCoverageAttempt,
+  T extends ObjectiveCoverageAttempt<ObjectiveCoverageQuestion> = ObjectiveCoverageAttempt,
 >(
   objectives: readonly Objective[],
   attempts: readonly T[],
@@ -56,12 +66,15 @@ export function computeObjectiveCoverage<
       const question = attempt.questions[index]!;
       if (seenQuestions.has(question.id)) continue;
       const answer = attempt.answers[question.id];
-      if (!answerComplete(question, answer)) continue;
+      const isComplete = options?.completeFor
+        ? options.completeFor(attempt, index, question, answer)
+        : answerComplete(question as Question, answer);
+      if (!isComplete) continue;
       seenQuestions.add(question.id);
       const isCorrect = (
         options?.correctFor
           ? options.correctFor(attempt, index, question, answer)
-          : gradeAnswer(question, answer)
+          : gradeAnswer(question as Question, answer)
       ) ? 1 : 0;
       const objectiveIds = question.objectiveIds.length > 1 ? new Set(question.objectiveIds) : question.objectiveIds;
       for (const objectiveId of objectiveIds) {

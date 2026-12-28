@@ -320,7 +320,9 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
       CREATE TABLE study.finals_attempts (
         id text PRIMARY KEY,
         course text NOT NULL,
-        submitted_at bigint
+        submitted_at bigint,
+        review_summary_json text,
+        correction_seq bigint
       );
       CREATE INDEX finals_attempts_course_submitted_id
         ON study.finals_attempts (course, id)

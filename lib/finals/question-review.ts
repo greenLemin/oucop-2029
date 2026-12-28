@@ -46,7 +46,10 @@ export function reviewQuestion(question: Question, state: AttemptState): Questio
   return reviewAnswer(question, state.answers[question.id]);
 }
 
-export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+export function objectiveScores(
+  objectives: Objective[],
+  reviews: readonly Pick<QuestionReview, "objectiveIds" | "correct">[],
+) {
   const counts = new Map<string, { total: number; correct: number }>();
   for (const item of reviews) {
     const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;

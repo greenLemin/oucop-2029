@@ -1,5 +1,13 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
+import {
+  buildAttemptReviewSummary,
+  isAttemptReviewSummaryStale,
+  parseAttemptReviewSummary,
+  serializeAttemptReviewSummary,
+  type AttemptReviewSummary,
+  type AttemptReviewSummaryQuestion,
+} from "./attempt-review-summary";
 import { activeCourses, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
 import { finalObjectives } from "./final-scope";
@@ -32,6 +40,8 @@ type AttemptRow = {
   score: number | null;
   revision: number;
   state: string;
+  review_summary_json?: string | null;
+  correction_seq?: number | string | null;
 };
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
@@ -95,16 +105,17 @@ function prepareReconcileUpdate(
   grading: Awaited<ReturnType<typeof questionsFor>>,
 ) {
   if (row.submitted_at === null) return null;
-  const { questions, revisions } = grading;
+  const { questions, revisions, correctionSeq } = grading;
   if (state.questionIds.length > 0 && questions.length === 0) return null;
   if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) {
     return null;
   }
-  const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
+  const reviewSummary = buildAttemptReviewSummary(questions, state);
+  const score = reviewSummary.questions.filter((question) => question.correct).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
-  return db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
+  return db().prepare(`UPDATE finals_attempts SET score=?,state=?,review_summary_json=?,correction_seq=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
-    .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision);
+    .bind(score, JSON.stringify(state), serializeAttemptReviewSummary(reviewSummary), correctionSeq, row.id, scope.user, scope.course, row.revision);
 }
 
 export async function reconcileScore(
@@ -327,13 +338,14 @@ async function buildFinalizationStatements(
   now = Date.now(),
 ) {
   const state = parse(row);
-  const { questions, revisions } = await questionsFor(scope, row, state, ctx);
-  const score = questions.filter((q) => gradeAnswer(q, state.answers[q.id])).length;
+  const { questions, revisions, correctionSeq } = await questionsFor(scope, row, state, ctx);
+  const reviewSummary = buildAttemptReviewSummary(questions, state);
+  const score = reviewSummary.questions.filter((q) => q.correct).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   return [
-    db().prepare(`UPDATE finals_attempts SET submitted_at=?,score=?,updated_at=?,state=?,review_synced=2,revision=revision+1
+    db().prepare(`UPDATE finals_attempts SET submitted_at=?,score=?,updated_at=?,state=?,review_summary_json=?,correction_seq=?,review_synced=2,revision=revision+1
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=? RETURNING *`)
-      .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
+      .bind(now, score, now, JSON.stringify(state), serializeAttemptReviewSummary(reviewSummary), correctionSeq, row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, {
       id: row.id,
       submittedAt: now,
@@ -852,9 +864,17 @@ function expiredAttemptsStatement(scope: Scope, now = Date.now()) {
     .bind(scope.user, scope.course, now - FINAL_SYNC_MS);
 }
 
+type SubmittedAttemptSummaryRow = {
+  id: string;
+  submitted_at: number | null;
+  review_summary_json: string | null;
+  correction_seq: number | string | null;
+};
+
 function submittedAttemptsStatement(scope: Scope) {
   return db().prepare(`
-    SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+    SELECT id, submitted_at, review_summary_json, correction_seq FROM finals_attempts
+    WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
     ORDER BY submitted_at DESC, id DESC LIMIT 200
   `).bind(scope.user, scope.course);
 }
@@ -958,6 +978,7 @@ class ReviewLoader {
   private readonly loadedCustomExamIds = new Set<string>();
   readonly attempts = new Map<string, HydratedAttempt>();
   readonly rawAttempts = new Map<string, AttemptLike>();
+  private readonly gradeCache = new Map<string, boolean>();
   hydratedData?: CourseData;
   private courseDataPromise?: Promise<CourseData>;
 
@@ -968,6 +989,15 @@ class ReviewLoader {
   ) {
     this.corrections = corrections;
     this.courseDataPromise = courseDataPromise;
+  }
+
+  grade(attemptId: string, question: Question, answer: Answer | undefined): boolean {
+    const key = `${attemptId}:${question.id}`;
+    const cached = this.gradeCache.get(key);
+    if (cached !== undefined) return cached;
+    const correct = gradeAnswer(question, answer);
+    this.gradeCache.set(key, correct);
+    return correct;
   }
 
   registerRawAttempts(rows: AttemptLike[]) {
@@ -1043,26 +1073,14 @@ class ReviewLoader {
       else missingIds.push(id);
     }
     if (missingIds.length) {
-      const statements = [];
-      for (let offset = 0; offset < missingIds.length; offset += 50) {
-        const chunk = missingIds.slice(offset, offset + 50);
-        statements.push(
-          db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
-            AND id IN (${chunk.map(() => "?").join(",")})`).bind(this.scope.user, this.scope.course, ...chunk),
-        );
-      }
-      const fetched: AttemptRow[] = [];
-      for (let offset = 0; offset < statements.length; offset += 500) {
-        const batches = await db().batch<AttemptRow>(statements.slice(offset, offset + 500));
-        for (const { results } of batches) fetched.push(...results);
-      }
+      const fetched = await fetchAttemptHydrationRows(this.scope, missingIds);
       fromRaw.push(...fetched);
     }
     if (fromRaw.length) await this.hydrateAttempts(fromRaw);
     return entries.flatMap((entry) => {
       const attempt = this.attempts.get(entry.attempt_id);
       const question = attempt?.questionsById.get(entry.question_id);
-      return question && attempt ? [{ entry, question, response: attempt.state.answers[question.id], missed: !gradeAnswer(question, attempt.state.answers[question.id]) }] : [];
+      return question && attempt ? [{ entry, question, response: attempt.state.answers[question.id], missed: !this.grade(entry.attempt_id, question, attempt.state.answers[question.id]) }] : [];
     });
   }
 }
@@ -1100,7 +1118,7 @@ async function loadReviewContext(
   ]);
   const expiredRows = initialResults[0].results as unknown as AttemptRow[];
   let submittedRows = submittedIndex >= 0
-    ? (initialResults[submittedIndex].results as unknown as AttemptRow[])
+    ? (initialResults[submittedIndex].results as unknown as SubmittedAttemptSummaryRow[])
     : [];
   const corrections = correctionsMap(initialResults[correctionsIndex].results as unknown as ActiveCorrection[]);
   let pending = initialResults[pendingIndex].results as unknown as PendingAttempt[];
@@ -1138,42 +1156,115 @@ async function loadReviewContext(
 
     const refreshResults = await db().batch(refreshStatements);
     submittedRows = refreshSubmittedIndex >= 0
-      ? (refreshResults[refreshSubmittedIndex].results as unknown as AttemptRow[])
+      ? (refreshResults[refreshSubmittedIndex].results as unknown as SubmittedAttemptSummaryRow[])
       : [];
     pending = refreshResults[refreshPendingIndex].results as unknown as PendingAttempt[];
     legacy = refreshResults[refreshLegacyIndex].results as unknown as PendingAttempt[];
     correctedCandidates = refreshResults[refreshCorrectedIndex].results as unknown as ReviewStateRow[];
   }
 
-  if (submittedRows.length) loader.registerRawAttempts(submittedRows);
   return { loader, existing: null, submittedRows, pending, legacy, correctedCandidates };
 }
 
-function summarizeSubmittedRecords(rows: AttemptRow[], loader: ReviewLoader) {
-  const byQuestion = new Map<string, { question: Question; state: AttemptState; attemptId: string }>();
-  const submittedAttempts: ObjectiveCoverageAttempt[] = [];
-  for (const row of rows) {
-    const attempt = loader.attempts.get(row.id);
-    if (!attempt) continue;
-    const { questions, state } = attempt;
-    submittedAttempts.push({
+function attemptHydrationStatements(scope: Scope, ids: string[]) {
+  const unique = [...new Set(ids)];
+  const statements: import("@/db").Statement[] = [];
+  for (let offset = 0; offset < unique.length; offset += 50) {
+    const chunk = unique.slice(offset, offset + 50);
+    statements.push(
+      db().prepare(`SELECT id, version, custom_exam_id, state FROM finals_attempts
+        WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+        AND id IN (${chunk.map(() => "?").join(",")})`)
+        .bind(scope.user, scope.course, ...chunk),
+    );
+  }
+  return statements;
+}
+
+async function fetchAttemptHydrationRows(scope: Scope, ids: string[]): Promise<AttemptLike[]> {
+  const statements = attemptHydrationStatements(scope, ids);
+  if (!statements.length) return [];
+  const fetched: AttemptLike[] = [];
+  for (let offset = 0; offset < statements.length; offset += 500) {
+    const batches = await db().batch<AttemptLike>(statements.slice(offset, offset + 500));
+    for (const { results } of batches) fetched.push(...results);
+  }
+  return fetched;
+}
+
+const EMPTY_COVERAGE_ANSWERS: Readonly<Record<string, Answer>> = Object.freeze({});
+type SummarizedCoverageAttempt = ObjectiveCoverageAttempt<AttemptReviewSummaryQuestion>;
+
+function planSubmittedAttemptSummaries(
+  rows: SubmittedAttemptSummaryRow[],
+  loader: ReviewLoader,
+) {
+  const parsedByRow: Array<AttemptReviewSummary | null> = new Array(rows.length);
+  const staleIds: string[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const parsed = parseAttemptReviewSummary(row.review_summary_json);
+    if (isAttemptReviewSummaryStale(parsed, row.correction_seq, loader.corrections)) {
+      parsedByRow[i] = null;
+      if (!loader.attempts.has(row.id)) staleIds.push(row.id);
+    } else {
+      parsedByRow[i] = parsed;
+    }
+  }
+  return { parsedByRow, staleIds };
+}
+
+function finalizeSubmittedAttemptSummaries(
+  rows: SubmittedAttemptSummaryRow[],
+  parsedByRow: Array<AttemptReviewSummary | null>,
+  loader: ReviewLoader,
+) {
+  const seenQuestions = new Set<string>();
+  const latestQuestions: AttemptReviewSummaryQuestion[] = [];
+  const coverageAttempts: SummarizedCoverageAttempt[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    let summary = parsedByRow[i];
+    if (!summary) {
+      const attempt = loader.attempts.get(row.id);
+      if (!attempt) continue;
+      summary = buildAttemptReviewSummary(attempt.questions, attempt.state, {
+        gradeFor: (question, answer) => loader.grade(row.id, question, answer),
+      });
+    }
+    coverageAttempts.push({
       id: row.id,
       submittedAt: row.submitted_at === null ? null : Number(row.submitted_at),
-      questions,
-      answers: state.answers,
+      questions: summary.questions,
+      answers: EMPTY_COVERAGE_ANSWERS,
     });
-    for (const question of questions) {
-      if (!byQuestion.has(question.id)) byQuestion.set(question.id, { question, state, attemptId: row.id });
+    for (const question of summary.questions) {
+      if (seenQuestions.has(question.id)) continue;
+      seenQuestions.add(question.id);
+      latestQuestions.push(question);
     }
   }
   return {
-    records: [...byQuestion.values()],
-    submittedAttempts,
+    latestQuestions,
+    coverageAttempts,
     hasSubmissions: rows.length > 0,
   };
 }
 
-async function reviewRecords(scope: Scope, courseDataPromise?: Promise<CourseData>) {
+async function resolveSubmittedAttemptSummaries(
+  scope: Scope,
+  rows: SubmittedAttemptSummaryRow[],
+  loader: ReviewLoader,
+) {
+  const { parsedByRow, staleIds } = planSubmittedAttemptSummaries(rows, loader);
+  if (staleIds.length) {
+    const hydrationRows = await fetchAttemptHydrationRows(scope, staleIds);
+    if (hydrationRows.length) await loader.hydrateAttempts(hydrationRows);
+  }
+  return finalizeSubmittedAttemptSummaries(rows, parsedByRow, loader);
+}
+
+async function loadSubmittedAttemptSummaries(scope: Scope, courseDataPromise?: Promise<CourseData>) {
   const [initialResults] = await Promise.all([
     db().batch([
       expiredAttemptsStatement(scope),
@@ -1183,7 +1274,7 @@ async function reviewRecords(scope: Scope, courseDataPromise?: Promise<CourseDat
     courseDataPromise ?? Promise.resolve(undefined),
   ]);
   const expiredRows = initialResults[0].results as unknown as AttemptRow[];
-  let submittedRows = initialResults[1].results as unknown as AttemptRow[];
+  let submittedRows = initialResults[1].results as unknown as SubmittedAttemptSummaryRow[];
   const corrections = correctionsMap(initialResults[2].results as unknown as ActiveCorrection[]);
   const loader = new ReviewLoader(scope, corrections, courseDataPromise);
   if (courseDataPromise) loader.hydratedData = await courseDataPromise;
@@ -1193,10 +1284,9 @@ async function reviewRecords(scope: Scope, courseDataPromise?: Promise<CourseDat
       hydratedData: loader.hydratedData,
       customExams: loader.customExams,
     });
-    submittedRows = (await submittedAttemptsStatement(scope).all<AttemptRow>()).results;
+    submittedRows = (await submittedAttemptsStatement(scope).all<SubmittedAttemptSummaryRow>()).results;
   }
-  await loader.hydrateAttempts(submittedRows);
-  return summarizeSubmittedRecords(submittedRows, loader);
+  return resolveSubmittedAttemptSummaries(scope, submittedRows, loader);
 }
 
 function isUnresolvedQuestionError(error: unknown) {
@@ -1289,29 +1379,16 @@ async function refreshCorrectedReviewEntries(
   }
 }
 
-type ReviewRecord = { question: Question; state: AttemptState; attemptId: string };
-type CachedReview = (record: ReviewRecord) => ReturnType<typeof reviewQuestion>;
-
-function reviewCache(): CachedReview {
-  const cache = new Map<string, ReturnType<typeof reviewQuestion>>();
-  return (record) => {
-    const key = `${record.attemptId}:${record.question.id}`;
-    let reviewed = cache.get(key);
-    if (!reviewed) {
-      reviewed = reviewQuestion(record.question, record.state);
-      cache.set(key, reviewed);
-    }
-    return reviewed;
-  };
+function buildObjectivePerformance(scope: Scope, questions: readonly AttemptReviewSummaryQuestion[]) {
+  return objectiveScores(scope.data.objectives, questions);
 }
 
-function buildObjectivePerformance(scope: Scope, records: ReviewRecord[], cachedReview: CachedReview = reviewCache()) {
-  return objectiveScores(scope.data.objectives, records.map(cachedReview));
-}
-
-function buildCoverage(scope: Scope, submittedAttempts: ObjectiveCoverageAttempt[], pool: Question[]) {
+function buildCoverage(scope: Scope, submittedAttempts: readonly SummarizedCoverageAttempt[], pool: Question[]) {
   const available = new Set(pool.flatMap(({ objectiveIds }) => objectiveIds));
-  return computeObjectiveCoverage(scope.data.objectives, submittedAttempts).map((objective) => ({
+  return computeObjectiveCoverage(scope.data.objectives, submittedAttempts, {
+    completeFor: (attempt, index) => attempt.questions[index]!.complete,
+    correctFor: (attempt, index) => attempt.questions[index]!.correct,
+  }).map((objective) => ({
     ...objective,
     drillAvailable: available.has(objective.id),
   }));
@@ -1319,15 +1396,14 @@ function buildCoverage(scope: Scope, submittedAttempts: ObjectiveCoverageAttempt
 
 export async function objectiveCoverage(scope: Scope) {
   const courseDataPromise = hydrateCourseData(scope.course, scope.data);
-  const [{ records, submittedAttempts, hasSubmissions }, hydratedData] = await Promise.all([
-    reviewRecords(scope, courseDataPromise),
+  const [{ latestQuestions, coverageAttempts, hasSubmissions }, hydratedData] = await Promise.all([
+    loadSubmittedAttemptSummaries(scope, courseDataPromise),
     courseDataPromise,
   ]);
   const pool = drillPool(hydratedData);
-  const cachedReview = reviewCache();
   return {
-    objectives: buildObjectivePerformance(scope, records, cachedReview),
-    coverage: buildCoverage(scope, submittedAttempts, pool),
+    objectives: buildObjectivePerformance(scope, latestQuestions),
+    coverage: buildCoverage(scope, coverageAttempts, pool),
     hasSubmissions,
   };
 }
@@ -1349,17 +1425,30 @@ export async function reviewQueue(scope: Scope) {
     prehydrateBank: true,
     includeSubmittedAttempts: true,
   });
-  await loader.hydrateAttempts(submittedRows);
-  const { records, submittedAttempts, hasSubmissions } = summarizeSubmittedRecords(submittedRows, loader);
   const history = await importReviewHistory(scope, loader, { pending, legacy });
   const importingHistory = history.importingHistory;
   await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
+  const { parsedByRow, staleIds } = planSubmittedAttemptSummaries(submittedRows, loader);
+  const staleStatements = attemptHydrationStatements(scope, staleIds);
   const now = Date.now();
-  const [, reviewRows] = await db().batch([
+  const batchResults = await db().batch([
     reconcileStaleReviewStateStatement(scope),
     listReviewStateStatement(scope, now),
+    ...staleStatements,
   ]);
-  const all = reviewRows.results as unknown as ReviewStateRow[];
+  const all = batchResults[1].results as unknown as ReviewStateRow[];
+  if (staleStatements.length) {
+    const fetchedStale: AttemptLike[] = [];
+    for (let i = 2; i < batchResults.length; i += 1) {
+      fetchedStale.push(...(batchResults[i].results as unknown as AttemptLike[]));
+    }
+    if (fetchedStale.length) await loader.hydrateAttempts(fetchedStale);
+  }
+  const { latestQuestions, coverageAttempts, hasSubmissions } = finalizeSubmittedAttemptSummaries(
+    submittedRows,
+    parsedByRow,
+    loader,
+  );
   const dueCount = all.filter((entry) => entry.due_at !== null && entry.due_at <= now).length;
   const details = await loader.reviewDetails(all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
@@ -1371,10 +1460,9 @@ export async function reviewQueue(scope: Scope) {
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
-  const cachedReview = reviewCache();
-  const objectivePerformance = buildObjectivePerformance(scope, records, cachedReview);
+  const objectivePerformance = buildObjectivePerformance(scope, latestQuestions);
   const pool = drillPool(await loader.ensureCourseData());
-  const coverage = buildCoverage(scope, submittedAttempts, pool);
+  const coverage = buildCoverage(scope, coverageAttempts, pool);
   const submittedAttemptIds = submittedRows.map((row) => row.id);
   return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount, submittedAttemptIds };
 }
@@ -1383,16 +1471,17 @@ async function drillProgress(
   scope: Scope,
   courseDataPromise?: Promise<CourseData>,
 ): Promise<Map<string, DrillQuestionProgress>> {
-  const [{ records }, reviewStateRows] = await Promise.all([
-    reviewRecords(scope, courseDataPromise),
+  const [{ latestQuestions }, reviewStateRows] = await Promise.all([
+    loadSubmittedAttemptSummaries(scope, courseDataPromise),
     listAllReviewStateStatement(scope).all<DrillReviewStateRow>(),
   ]);
   const map = new Map<string, DrillQuestionProgress>();
-  for (const { question, state } of records) {
-    const answered = state.answers[question.id] !== undefined;
-    const missed = !gradeAnswer(question, state.answers[question.id]);
-    const flagged = state.flags.includes(question.id);
-    map.set(question.id, { answered, missed, flagged });
+  for (const question of latestQuestions) {
+    map.set(question.id, {
+      answered: question.answered,
+      missed: !question.correct,
+      flagged: question.flagged,
+    });
   }
   for (const row of reviewStateRows.results) {
     const existing = map.get(row.question_id);
@@ -1751,15 +1840,16 @@ export async function backfillPublicHealthScores(cursor?: string) {
       }
       throw error;
     }
-    const { questions, revisions } = grading;
+    const { questions, revisions, correctionSeq } = grading;
     if (state.questionIds.length > 0 && questions.length === 0) continue;
     if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) continue;
-    const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
+    const reviewSummary = buildAttemptReviewSummary(questions, state);
+    const score = reviewSummary.questions.filter((question) => question.correct).length;
     if (Object.keys(revisions).length) state.gradingRevisions = revisions;
     attemptStatements.push(
-      db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
+      db().prepare(`UPDATE finals_attempts SET score=?,state=?,review_summary_json=?,correction_seq=?,revision=revision+1
         WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING id, revision`)
-        .bind(score, JSON.stringify(state), row.id, row.user_id, course.id, row.revision),
+        .bind(score, JSON.stringify(state), serializeAttemptReviewSummary(reviewSummary), correctionSeq, row.id, row.user_id, course.id, row.revision),
     );
     const repairedQuestion = questions.find((question) => question.id === publicHealthRepair.questionId);
     if (repairedQuestion) {

@@ -33,6 +33,10 @@ const batchMigration = await readFile(
   path.join(root, "supabase/migrations/202612180007_ai_admission_and_study_batch.sql"),
   "utf8",
 );
+const reviewSummaryMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180032_finals_attempts_review_summary.sql"),
+  "utf8",
+);
 await pg.exec(`
   CREATE ROLE anon;
   CREATE ROLE authenticated;
@@ -40,6 +44,7 @@ await pg.exec(`
 `);
 await pg.exec(studyMigration);
 await pg.exec(batchMigration);
+await pg.exec(reviewSummaryMigration);
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
