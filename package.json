@@ -12,6 +12,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
+    "verify:course-figures": "npx tsx scripts/verify-course-figures.ts",
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
     "verify:exam-builder": "npx tsx scripts/verify-exam-builder.ts && npx tsx scripts/verify-exam-builder-controls.ts && npx tsx scripts/verify-custom-exam-shared.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
