@@ -170,15 +170,14 @@ registerHooks({
         shortCircuit: true,
         source: `
           const pending = [];
+          export function waitUntil(promise) { pending.push(promise); return promise; }
           export function runWithDetachedSupabaseContext(fn) { return fn(); }
-          export function waitUntil(promise) { pending.push(promise); }
           export async function settleCleanup(taskOrFactory) {
-            try {
-              const task = typeof taskOrFactory === "function" ? taskOrFactory() : taskOrFactory;
-              return await task;
-            } catch {
-              return undefined;
-            }
+            const task =
+              typeof taskOrFactory === "function"
+                ? Promise.resolve().then(() => taskOrFactory())
+                : Promise.resolve(taskOrFactory);
+            return await task.catch(() => undefined);
           }
           export async function __drainWaitUntil() {
             while (pending.length) {
