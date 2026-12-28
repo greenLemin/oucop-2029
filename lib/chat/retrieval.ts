@@ -1,4 +1,4 @@
-import { courses, findCourse } from "@/lib/finals/catalog";
+import { activeCourses, findActiveCourse } from "@/lib/finals/catalog";
 import {
   currentCorpusRevisions,
   manifestDigest,
@@ -96,13 +96,15 @@ async function mapWithConcurrency<T, R>(
 }
 
 export function courseSources(course?: string) {
-  return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
-      id: id + ":" + document.id,
-      course: title,
-      label: document.title,
-    })),
-  );
+  return activeCourses
+    .filter(({ id }) => !course || id === course)
+    .flatMap(({ id, title }) =>
+      (findActiveCourse(id)?.data.documents ?? []).map((document) => ({
+        id: id + ":" + document.id,
+        course: title,
+        label: document.title,
+      })),
+    );
 }
 
 export async function attachmentRows(
@@ -637,7 +639,7 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  const activeCourses = courses.flatMap(({ id }) => {
+  const candidateCourses = activeCourses.flatMap(({ id }) => {
     if (input.course && id !== input.course) return [];
     const include = restrict
       ? new Set(
@@ -648,7 +650,7 @@ export async function retrieveContext(input: {
       : undefined;
     if ((include && !include.size) || (!hasSearchableQuery && !include?.size))
       return [];
-    const scope = findCourse(id);
+    const scope = findActiveCourse(id);
     return scope ? [{ id, scope, include }] : [];
   });
 
@@ -714,12 +716,12 @@ export async function retrieveContext(input: {
   };
 
   const coursesPromise = (async () => {
-    if (!activeCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
+    if (!candidateCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
     signal.throwIfAborted();
     let revisions: Map<string, string> | undefined;
     try {
       const manifests = await Promise.all(
-        activeCourses.map(async ({ id, scope }) => ({
+        candidateCourses.map(async ({ id, scope }) => ({
           course: id,
           manifest: await manifestDigest(scope.data),
         })),
@@ -732,10 +734,10 @@ export async function retrieveContext(input: {
       notifyCourseUnavailable();
       return [] as PromiseSettledResult<Candidate[]>[];
     }
-    if (activeCourses.length > 1 && !restrict && !input.tutorPrompt) {
+    if (candidateCourses.length > 1 && !restrict && !input.tutorPrompt) {
       if (!revisions) return [] as PromiseSettledResult<Candidate[]>[];
-      const readyCourses = activeCourses.filter(({ id }) => Boolean(revisions.get(id)));
-      if (readyCourses.length < activeCourses.length) {
+      const readyCourses = candidateCourses.filter(({ id }) => Boolean(revisions.get(id)));
+      if (readyCourses.length < candidateCourses.length) {
         notifyCourseUnavailable();
       }
       if (!readyCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
@@ -763,7 +765,7 @@ export async function retrieveContext(input: {
       }
     }
     return mapWithConcurrency(
-      activeCourses,
+      candidateCourses,
       maxConcurrentCourses,
       signal,
       async ({ id, scope, include }) => {
