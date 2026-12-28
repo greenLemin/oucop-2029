@@ -17,6 +17,17 @@ const MATH_SYNTAX_RE =
 // (optionally indented or inside blockquotes).
 const FENCED_CODE_BLOCK_RE = /(?:^|\n)[ \t>]*(?:`{3,}|~{3,})/;
 
+// Matches CommonMark/GFM opening code fences along with their info string on the same line.
+const FENCED_CODE_INFO_RE = /(?:^|\r?\n)[ \t>]*(`{3,}|~{3,})[ \t]*([^\r\n]*)/g;
+
+const NON_HIGHLIGHT_LANGUAGES = new Set([
+  "plaintext",
+  "text",
+  "txt",
+  "no-highlight",
+  "nohighlight",
+]);
+
 export function hasMathSyntax(text: string): boolean {
   if (!text) return false;
   return MATH_SYNTAX_RE.test(text);
@@ -25,6 +36,26 @@ export function hasMathSyntax(text: string): boolean {
 export function hasFencedCodeBlock(text: string): boolean {
   if (!text) return false;
   return FENCED_CODE_BLOCK_RE.test(text);
+}
+
+export function hasHighlightableCodeBlock(text: string): boolean {
+  if (!text) return false;
+  FENCED_CODE_INFO_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = FENCED_CODE_INFO_RE.exec(text)) !== null) {
+    const fence = match[1];
+    const info = match[2] ?? "";
+    // CommonMark forbids backticks in the info string of a backtick code fence
+    // (e.g. ```inline``` is a code span, not a fenced block).
+    if (fence.startsWith("`") && info.includes("`")) {
+      continue;
+    }
+    const lang = info.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+    if (lang && !NON_HIGHLIGHT_LANGUAGES.has(lang)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const defaultLoadMathPlugins: MathPluginsLoader = () =>

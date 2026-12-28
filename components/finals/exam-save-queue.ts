@@ -188,6 +188,11 @@ export class ExamSaveQueue {
       this.pendingCursor = input.cursor;
     }
 
+    if (this.pauseReason === "conflict") {
+      this.emit();
+      return;
+    }
+
     this.paused = false;
     this.pauseReason = null;
     this.error = "";
@@ -199,6 +204,19 @@ export class ExamSaveQueue {
   clearError() {
     if (!this.error) return;
     this.error = "";
+    this.emit();
+  }
+
+  discardPending() {
+    if (this.disposed) return;
+    this.pendingQuestions.clear();
+    this.pendingCursor = undefined;
+    this.optimisticAnswers = {};
+    this.optimisticFlags = {};
+    this.paused = false;
+    this.pauseReason = null;
+    this.error = "";
+    this.saveStatus = this.inFlight ? "Saving…" : "";
     this.emit();
   }
 
@@ -217,6 +235,7 @@ export class ExamSaveQueue {
 
   async drain(): Promise<boolean> {
     if (this.disposed) return false;
+    if (this.pauseReason === "conflict") return false;
     this.paused = false;
     this.pauseReason = null;
     this.scheduleFlush();
@@ -406,12 +425,14 @@ export class ExamSaveQueue {
             this.emit();
             return;
           }
-          // Revision changed elsewhere or server rejected stale revision: restore batch so Retry save can replay on next.revision.
+          // Revision changed elsewhere or server rejected stale revision: restore batch so explicit retry can replay on next.revision.
           this.restoreBatchToFront(batch);
+          this.optimisticAnswers = {};
+          this.optimisticFlags = {};
           this.paused = true;
           this.pauseReason = "conflict";
           this.saveStatus = "Not saved";
-          this.error = "This attempt changed on another device. Your latest saved progress is shown. Retry save to apply your pending changes.";
+          this.error = "This attempt changed on another device. Your latest saved progress is shown. Apply your changes or keep the latest saved state.";
           this.emit();
           return;
         }
