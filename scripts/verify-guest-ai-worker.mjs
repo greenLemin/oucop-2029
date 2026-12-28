@@ -318,30 +318,22 @@ try {
 
   const cookieValue = cookieA.split("=")[1];
   const [, , nonce] = cookieValue.split(".");
-  const oldIssuedAt = Date.now() - 25 * 60 * 60 * 1000;
-  const sessionText = `p2-finals-guest-session-v1:${oldIssuedAt}.${nonce}`;
-  const derived = createHash("sha256").update(`P2 Finals HMAC v1\0guest-session-v1\0${signingSecret}`).digest();
-  const oldSignature = await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(sessionText));
-  const expiredCookie = `p2_finals_guest=${oldIssuedAt}.${nonce}.${Buffer.from(oldSignature).toString("base64url")}`;
+  const oldIssuedAt = Date.now() - (365 * 24 * 60 * 60 * 1000 + 60_000);
+  const sessionText = `p2-finals-guest-session-v2:${oldIssuedAt}.${nonce}`;
+  const derivedV2 = createHash("sha256").update(`P2 Finals HMAC v1\0guest-session-v2\0${signingSecret}`).digest();
+  const oldSignature = await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", derivedV2, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(sessionText));
+  const expiredCookie = `p2_finals_guest=v2.${oldIssuedAt}.${nonce}.${Buffer.from(oldSignature).toString("base64url")}`;
   const expired = await post(guestEndpoint("pharmacokinetics"), { action: "advance", continuation: createdA.body.continuation }, { cookie: expiredCookie, status: 403 });
   assert.equal(expired.response.status, 403, "expired signed sessions cannot resume a continuation");
 
-  // A still-valid legacy session and continuation are upgraded without losing the draft.
+  // Obsolete v1 session cookies are rejected.
   const legacyIssued = Date.now() - 60_000;
   const legacyBody = `p2-finals-guest-session-v1:${legacyIssued}.${nonce}`;
-  const legacySignature = await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(legacyBody));
+  const derivedV1 = createHash("sha256").update(`P2 Finals HMAC v1\0guest-session-v1\0${signingSecret}`).digest();
+  const legacySignature = await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", derivedV1, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(legacyBody));
   const legacyCookie = `p2_finals_guest=${legacyIssued}.${nonce}.${Buffer.from(legacySignature).toString("base64url")}`;
-  const legacyBuild = JSON.parse(decoded);
-  legacyBuild.expiresAt = legacyIssued + 24 * 60 * 60 * 1000;
-  const legacyText = canonical(legacyBuild);
-  const buildKey = createHash("sha256").update(`P2 Finals HMAC v1\0guest-continuation-v1\0${signingSecret}`).digest();
-  const buildMac = await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", buildKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(legacyText));
-  const legacyToken = Buffer.from(legacyText).toString("base64url") + "." + Buffer.from(buildMac).toString("base64url");
-  const upgraded = await post(guestEndpoint("pharmacokinetics"), { action: "resume", continuation: legacyToken }, { cookie: legacyCookie, status: 200 });
-  assert.match(cookieFrom(upgraded.response), /^p2_finals_guest=v2\./);
-  const upgradedBuild = JSON.parse(Buffer.from(upgraded.body.continuation.split(".")[0], "base64url").toString("utf8"));
-  assert.ok(upgradedBuild.expiresAt > Date.now() + 300 * 24 * 60 * 60 * 1000, "guest capability renews beyond 24 hours");
-  assert.equal(upgradedBuild.id, artifactId);
+  const rejectedLegacy = await post(guestEndpoint("pharmacokinetics"), { action: "resume", continuation: createdA.body.continuation }, { cookie: legacyCookie, status: 403 });
+  assert.equal(rejectedLegacy.response.status, 403, "obsolete v1 session cookies are rejected");
 
   const tooLarge = await post(guestEndpoint("pharmacokinetics"), "{" + " ".repeat(2_000_001), { cookie: cookieA, status: 413 });
   assert.equal(tooLarge.response.status, 413, "oversized bodies are rejected before parsing");

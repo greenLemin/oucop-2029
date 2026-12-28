@@ -4,7 +4,6 @@ import type { CustomSettings } from "./custom-types";
 import type { Question } from "./types";
 
 export const GUEST_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-const LEGACY_GUEST_TTL_MS = 24 * 60 * 60 * 1000;
 const cookieName = "p2_finals_guest";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -135,16 +134,14 @@ export async function readGuestSession(request: Request): Promise<GuestSession |
   const value = cookie(request);
   if (!value) return null;
   const parts = value.split(".");
-  const modern = parts[0] === "v2";
-  const [issued, nonce, signature, extra] = modern ? parts.slice(1) : parts;
+  if (parts.length !== 4 || parts[0] !== "v2") return null;
+  const [, issued, nonce, signature] = parts;
   const issuedAt = Number(issued);
   const now = Date.now();
-  const domain = modern ? "guest-session-v2" : "guest-session-v1";
-  const body = `p2-finals-guest-session-${modern ? "v2" : "v1"}:${issued}.${nonce}`;
-  const ttl = modern ? GUEST_TTL_MS : LEGACY_GUEST_TTL_MS;
-  const valid = !extra && Number.isSafeInteger(issuedAt) && issuedAt <= now + 60_000 && now < issuedAt + ttl &&
-    /^[A-Za-z0-9_-]{43}$/.test(nonce ?? "") && await verified(domain, body, signature ?? "");
-  return valid ? { id: nonce!, expiresAt: issuedAt + ttl } : null;
+  const body = `p2-finals-guest-session-v2:${issued}.${nonce}`;
+  const valid = Number.isSafeInteger(issuedAt) && issuedAt <= now + 60_000 && now < issuedAt + GUEST_TTL_MS &&
+    /^[A-Za-z0-9_-]{43}$/.test(nonce) && await verified("guest-session-v2", body, signature);
+  return valid ? { id: nonce, expiresAt: issuedAt + GUEST_TTL_MS } : null;
 }
 
 export async function guestSession(request: Request): Promise<GuestSession> {
