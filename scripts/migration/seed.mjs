@@ -6,8 +6,38 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createPostgrestClient } from "./supabase-clients.mjs";
 
+const LEGACY_OCR_RE = /^\d+\.(?:txt|png)$/;
+
 export function pageKey(course, documentId, page) {
   return `${course}\0${documentId}\0${page}`;
+}
+
+export function pageArtifactKey(course, documentId, page) {
+  const digest = createHash("sha256")
+    .update(`${course}\0${documentId}\0${page}`)
+    .digest("hex")
+    .slice(0, 12);
+  const slug = `${course}__${documentId}__p${page}`
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `${slug}__${digest}`;
+}
+
+export function warnLegacyOcrArtifacts(rootDir) {
+  if (!fs.existsSync(rootDir)) return [];
+  const legacy = fs
+    .readdirSync(rootDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && LEGACY_OCR_RE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  if (legacy.length > 0) {
+    const preview = legacy.slice(0, 5).join(", ");
+    const suffix = legacy.length > 5 ? ` (+${legacy.length - 5} more)` : "";
+    console.warn(
+      `[seed] warning: found ${legacy.length} legacy positional OCR artifact(s) in ${rootDir} (${preview}${suffix}); ignoring them in favor of content-keyed artifacts.`,
+    );
+  }
+  return legacy;
 }
 
 export const OCR_TEACHING_PAGE_OVERRIDES = [
@@ -112,11 +142,15 @@ export async function runSeed() {
     process.env.SUPABASE_SECRET_KEY,
   );
   const root = "outputs/migrate/";
+  warnLegacyOcrArtifacts(root);
   const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
   const docs = read(root + "docs.json");
   const rows = applyPageOverrides(read(root + "pages.json"), {
-    readOcrText(i) {
-      const ocr = root + i + ".txt";
+    readOcrText(_i, p) {
+      const ocr = path.join(
+        root,
+        `${pageArtifactKey(p.course, p.documentId, p.page)}.txt`,
+      );
       return fs.existsSync(ocr) ? fs.readFileSync(ocr, "utf8") : null;
     },
   });

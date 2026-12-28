@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { requestError } from "../components/finals/client";
 import {
   MAX_POLL_ATTEMPTS,
   MAX_POLL_DURATION_MS,
   POLL_BACKOFF_MS,
+  POLL_TIMEOUT_NOTICE,
   isAbortError,
   isPendingReportStatus,
   nextPollDelayMs,
@@ -496,6 +498,37 @@ assert.equal(isPendingReportStatus(undefined), false);
   await env.flushMicrotasks();
   assert.equal(env.activeTimerCount(), 0, "late resolution after cleanup must not reschedule");
   assert.equal(fatalCalls, 0);
+}
+
+// 14. Verify QuestionReportAdmin wires onTimeout, hides Dismiss report for proposals, and confirms dismissal via ConfirmDialog
+{
+  assert.match(POLL_TIMEOUT_NOTICE, /paused/i, "POLL_TIMEOUT_NOTICE must explain that automatic refresh paused");
+  assert.match(POLL_TIMEOUT_NOTICE, /Refresh reports/, "POLL_TIMEOUT_NOTICE must instruct clicking Refresh reports");
+
+  const adminSource = readFileSync(
+    new URL("../components/finals/QuestionReportAdmin.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    adminSource,
+    /startQuestionReportPolling\(\{[\s\S]*onTimeout:\s*\(\)\s*=>\s*\{\s*setMessage\(POLL_TIMEOUT_NOTICE\);/,
+    "QuestionReportAdmin must pass onTimeout to startQuestionReportPolling and display POLL_TIMEOUT_NOTICE",
+  );
+  assert.match(
+    adminSource,
+    /const hasPendingProposal = Boolean\(report\.hasProposal \|\| detail\?\.proposal\);/,
+    "QuestionReportAdmin must derive proposal presence from report.hasProposal before collapsing/expanding",
+  );
+  assert.match(
+    adminSource,
+    /\{report\.status === "needs_owner" && !hasPendingProposal && <button[\s\S]*onClick=\{\(\) => setDismissId\(report\.id\)\}>Dismiss report<\/button>\}/,
+    "QuestionReportAdmin must hide Dismiss report when hasProposal is true and open ConfirmDialog via setDismissId",
+  );
+  assert.match(
+    adminSource,
+    /<ConfirmDialog[\s\S]*open=\{Boolean\(dismissId\)\}[\s\S]*reportAction\("reject-question-report", dismissId\)/,
+    "QuestionReportAdmin must confirm Dismiss report in ConfirmDialog before calling reject-question-report",
+  );
 }
 
 console.log("Question report polling policy and controller verified.");

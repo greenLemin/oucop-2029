@@ -74,6 +74,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-final-exam-sync.ts"],
   },
   {
+    name: "verify:course-figures",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-course-figures.ts"],
+  },
+  {
     name: "verify:exam-queue",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -266,6 +272,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-corpus-snapshots.ts"],
   },
   {
+    name: "verify:corpus-text-quality",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-corpus-text-quality.ts"],
+  },
+  {
     name: "verify:chat-subrequests",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -300,6 +312,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-provider-transport.ts"],
+  },
+  {
+    name: "verify:ai-telemetry",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-ai-telemetry.ts"],
   },
   {
     name: "verify:branch-protection:offline",
@@ -420,6 +438,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["--test", "scripts/verify-schema-parity.test.mjs"],
+  },
+  {
+    name: "verify:runtime-schema-parity",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-runtime-schema-parity.ts"],
   },
   {
     name: "verify:chat-thread-detail",

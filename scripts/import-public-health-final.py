@@ -21,10 +21,19 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import tempfile
 from typing import Any, Final
 import unicodedata
 
 from pypdf import PdfReader
+
+from lib.pdf_text import (
+    OCR_MIN_ALNUM_CHARS,
+    alnum_count,
+    filter_ocr_text,
+    normalize_pua_text,
+    recognize_pages,
+)
 
 
 QUESTION: Final = re.compile(r"^\s*(\d{1,2})\.\s{2,}")
@@ -103,7 +112,10 @@ def clean_objective_title(value: str) -> str:
 def page_text(path: Path) -> list[str]:
     with path.open("rb") as handle:
         reader = PdfReader(handle)
-        return [(page.extract_text(extraction_mode="layout") or "") for page in reader.pages]
+        return [
+            normalize_pua_text(page.extract_text(extraction_mode="layout") or "")
+            for page in reader.pages
+        ]
 
 
 def clean_lines(text: str) -> list[str]:
@@ -356,7 +368,13 @@ def validate_course(data: dict[str, Any]) -> None:
     require(covered == objective_ids, f"Uncovered objectives: {sorted(objective_ids - covered)}")
 
 
-def main(source: Path, output: Path, report_path: Path | None) -> None:
+def main(
+    source: Path,
+    output: Path,
+    report_path: Path | None,
+    node_modules: Path | None = None,
+    renderer: str = "pdftoppm",
+) -> None:
     source = source.resolve()
     output = output.resolve()
     require(source.is_dir(), f"Source folder not found: {source}")
@@ -375,12 +393,28 @@ def main(source: Path, output: Path, report_path: Path | None) -> None:
     require(notes["pages"] == 30, f"Expected 30 notes pages, got {notes['pages']}")
 
     pages = []
+    ocr_jobs: dict[str, tuple[Path, int]] = {}
     for document in documents:
         if document["kind"] in {"exam", "exam-key"}:
             continue
         path = source / document["relativePath"]
         for page_number, text in enumerate(page_text(path), 1):
             pages.append({"documentId": document["id"], "page": page_number, "text": text})
+            if alnum_count(text) < OCR_MIN_ALNUM_CHARS:
+                ocr_jobs[f"{document['id']}-{page_number}"] = (path, page_number)
+
+    ocr_results: dict[str, dict[str, Any]] = {}
+    if node_modules and ocr_jobs:
+        with tempfile.TemporaryDirectory(prefix="public-health-ocr-") as temporary:
+            ocr_results = recognize_pages(ocr_jobs, Path(temporary), node_modules.resolve(), renderer)
+    ocr_supplemented = 0
+    for page in pages:
+        key = f"{page['documentId']}-{page['page']}"
+        if key in ocr_results:
+            extra = filter_ocr_text(page["text"], ocr_results[key])
+            if extra:
+                page["text"] = f"{page['text']}\n\n{extra}" if page["text"].strip() else extra
+                ocr_supplemented += 1
 
     exams: dict[str, list[dict[str, Any]]] = {}
     keys: dict[str, list[dict[str, Any]]] = {}
@@ -498,6 +532,8 @@ def main(source: Path, output: Path, report_path: Path | None) -> None:
         "practiceExams": 5,
         "answerKeys": 5,
         "indexedPages": len(pages),
+        "ocrCandidates": len(ocr_jobs),
+        "pagesSupplementedByOcr": ocr_supplemented,
         "objectives": len(objectives),
         "versions": {
             version: {
@@ -529,5 +565,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--node-modules", type=Path, help="Installed repository modules with local Tesseract assets")
+    parser.add_argument("--pdftoppm", default="pdftoppm")
     args = parser.parse_args()
-    main(args.source, args.output, args.report)
+    main(args.source, args.output, args.report, args.node_modules, args.pdftoppm)

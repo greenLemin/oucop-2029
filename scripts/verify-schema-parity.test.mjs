@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gin as btreeGin } from "@electric-sql/pglite/contrib/btree_gin";
@@ -217,8 +218,34 @@ test("warns on unexpected remote-only migrations by default and fails with stric
   assert.ok(strict.errors.some((e) => e.includes("20261299999999")));
 });
 
-test("SCHEMA_SNAPSHOT_SQL and APPLIED_MIGRATIONS_SQL execute cleanly against real PostgreSQL (PGlite)", async () => {
+test("lib/schema-parity-contract.json expectedMigrations matches supabase/migrations/ 1-to-1", async () => {
   const localMigrations = await loadLocalMigrations();
+  const contract = JSON.parse(
+    await readFile(
+      new URL("../lib/schema-parity-contract.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(
+    contract.expectedMigrations,
+    localMigrations,
+    "lib/schema-parity-contract.json expectedMigrations must match supabase/migrations/*.sql",
+  );
+  assert.ok(
+    localMigrations.some((m) => m.version === "202612180030"),
+    "Expected migration 202612180030_schema_parity_status_rpc.sql to exist",
+  );
+});
+
+test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_status() execute cleanly against real PostgreSQL (PGlite)", async () => {
+  const localMigrations = await loadLocalMigrations();
+  const parityRpcMigrationSql = await readFile(
+    new URL(
+      "../supabase/migrations/202612180030_schema_parity_status_rpc.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
   const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
   try {
     await pg.exec(`
@@ -338,6 +365,7 @@ test("SCHEMA_SNAPSHOT_SQL and APPLIED_MIGRATIONS_SQL execute cleanly against rea
       REVOKE ALL ON FUNCTION public.sweep_expired_ai_admissions(bigint, integer, boolean, text) FROM public, anon, authenticated;
       GRANT EXECUTE ON FUNCTION public.sweep_expired_ai_admissions(bigint, integer, boolean, text) TO service_role;
     `);
+    await pg.exec(parityRpcMigrationSql);
 
     for (const migration of localMigrations) {
       await pg.query(
@@ -358,6 +386,12 @@ test("SCHEMA_SNAPSHOT_SQL and APPLIED_MIGRATIONS_SQL execute cleanly against rea
       return snapshot;
     };
 
+    const queryRpcSnapshot = async () => {
+      const rpcRes = await pg.query("SELECT public.schema_parity_status() AS snapshot");
+      const raw = rpcRes.rows[0].snapshot;
+      return typeof raw === "string" ? JSON.parse(raw) : raw;
+    };
+
     const rawResult = await verifySchemaParity({
       querySnapshot,
       requireVectorExtension: false,
@@ -374,28 +408,49 @@ test("SCHEMA_SNAPSHOT_SQL and APPLIED_MIGRATIONS_SQL execute cleanly against rea
       `Expected zero non-HNSW errors in PGlite snapshot, got: ${nonHnswErrors.join("; ")}`,
     );
 
+    const rpcResult = await verifySchemaParity({
+      querySnapshot: queryRpcSnapshot,
+      requireVectorExtension: false,
+    });
+    const nonHnswRpcErrors = rpcResult.errors.filter(
+      (e) => !e.includes("chunks_embedding_"),
+    );
+    assert.deepEqual(
+      nonHnswRpcErrors,
+      [],
+      `Expected zero non-HNSW errors from public.schema_parity_status(), got: ${nonHnswRpcErrors.join("; ")}`,
+    );
+
     // Negative check against real Postgres: granting EXECUTE to anon and
-    // deleting migration 202612180022 must be detected by the real SQL query.
+    // deleting migration 202612180022 must be detected by both the CLI SQL query
+    // and the runtime public.schema_parity_status() RPC.
     await pg.exec(`
       GRANT EXECUTE ON FUNCTION public.admit_rate_scopes(text, jsonb, bigint, bigint, bigint) TO anon;
       DELETE FROM supabase_migrations.schema_migrations WHERE version = '202612180022';
     `);
-    const failingResult = await verifySchemaParity({
-      querySnapshot,
-      requireVectorExtension: false,
-    });
-    assert.equal(failingResult.ok, false);
-    assert.ok(
-      failingResult.errors.some((e) =>
-        e.includes("anon must not have EXECUTE on") &&
-        e.includes("admit_rate_scopes"),
-      ),
-    );
-    assert.ok(
-      failingResult.errors.some((e) =>
-        e.includes("Missing applied migration 202612180022"),
-      ),
-    );
+    for (const [label, fn] of [
+      ["CLI snapshot", querySnapshot],
+      ["schema_parity_status() RPC", queryRpcSnapshot],
+    ]) {
+      const failingResult = await verifySchemaParity({
+        querySnapshot: fn,
+        requireVectorExtension: false,
+      });
+      assert.equal(failingResult.ok, false, `${label} must report drift`);
+      assert.ok(
+        failingResult.errors.some((e) =>
+          e.includes("anon must not have EXECUTE on") &&
+          e.includes("admit_rate_scopes"),
+        ),
+        `${label} must detect anon EXECUTE privilege violation`,
+      );
+      assert.ok(
+        failingResult.errors.some((e) =>
+          e.includes("Missing applied migration 202612180022"),
+        ),
+        `${label} must detect missing migration 202612180022`,
+      );
+    }
   } finally {
     await pg.close();
   }

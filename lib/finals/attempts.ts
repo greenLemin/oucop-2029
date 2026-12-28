@@ -4,7 +4,7 @@ import { activeCourses, drillPool, drillPoolItems, findCourse, hasCourseExams, h
 import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
 import { finalObjectives } from "./final-scope";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
-import { db, FinalsError } from "./db";
+import { db, FinalsError, isFinalsError } from "./db";
 import { buildState, readySet, readySets } from "./custom-store";
 import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
@@ -1685,7 +1685,7 @@ export async function backfillPublicHealthScores(cursor?: string) {
     ORDER BY id LIMIT 26`).bind(course.id, cursor ?? "", publicHealthRepair.questionId)
     .all<AttemptRow & { user_id: string }>();
   const batch = rows.results.slice(0, 25);
-  if (!batch.length) return { updated: 0, scanned: 0, next: null };
+  if (!batch.length) return { updated: 0, scanned: 0, skipped: 0, skippedIds: [] as string[], next: null };
 
   const uniqueUsers = [...new Set(batch.map((row) => row.user_id))];
   const customByUser = new Map<string, Set<string>>();
@@ -1734,32 +1734,74 @@ export async function backfillPublicHealthScores(cursor?: string) {
     customExamsByUser.set(user, map);
   });
 
-  const updateStatements: import("@/db").Statement[] = [];
+  const attemptStatements: import("@/db").Statement[] = [];
+  const reviewStatements: import("@/db").Statement[] = [];
+  let skipped = 0;
+  const skippedIds: string[] = [];
+  const now = Date.now();
   for (const row of batch) {
     const state = parse(row);
+    const userCustomExams = customExamsByUser.get(row.user_id);
+    if (row.custom_exam_id && !state.snapshot && !userCustomExams?.has(row.custom_exam_id)) {
+      skipped++;
+      skippedIds.push(row.id);
+      continue;
+    }
     const scope: Scope = { course: course.id, user: row.user_id, data: hydratedData };
-    const { questions, revisions } = await questionsFor(scope, row, state, {
-      corrections: correctionsByUser.get(row.user_id),
-      hydratedData,
-      customExams: customExamsByUser.get(row.user_id),
-    });
+    let grading: Awaited<ReturnType<typeof questionsFor>>;
+    try {
+      grading = await questionsFor(scope, row, state, {
+        corrections: correctionsByUser.get(row.user_id),
+        hydratedData,
+        customExams: userCustomExams,
+      });
+    } catch (error) {
+      if (isFinalsError(error) && error.status === 404) {
+        skipped++;
+        skippedIds.push(row.id);
+        continue;
+      }
+      throw error;
+    }
+    const { questions, revisions } = grading;
     if (state.questionIds.length > 0 && questions.length === 0) continue;
     if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) continue;
     const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
     if (Object.keys(revisions).length) state.gradingRevisions = revisions;
-    updateStatements.push(
+    attemptStatements.push(
       db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
         WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING id, revision`)
         .bind(score, JSON.stringify(state), row.id, row.user_id, course.id, row.revision),
     );
+    const repairedQuestion = questions.find((question) => question.id === publicHealthRepair.questionId);
+    if (repairedQuestion) {
+      const missed = Number(!gradeAnswer(repairedQuestion, state.answers[repairedQuestion.id]));
+      reviewStatements.push(
+        db().prepare(`UPDATE finals_review_state SET missed=?,
+          due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+            WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+          streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+          due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
+        WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed<>?`)
+          .bind(missed, missed, now, now, missed, missed,
+            row.user_id, course.id, publicHealthRepair.questionId, row.id, missed),
+      );
+    }
   }
 
+  const updateStatements = [...attemptStatements, ...reviewStatements];
   let updated = 0;
   if (updateStatements.length) {
     const updateResults = await db().batch(updateStatements);
-    for (const res of updateResults) {
-      if (res.results.length > 0) updated++;
+    for (let i = 0; i < attemptStatements.length; i++) {
+      if (updateResults[i].results.length > 0) updated++;
     }
   }
-  return { updated, scanned: batch.length, next: rows.results.length > 25 ? batch.at(-1)?.id : null };
+  return {
+    updated,
+    scanned: batch.length,
+    skipped,
+    skippedIds,
+    next: rows.results.length > 25 ? (batch.at(-1)?.id ?? null) : null,
+  };
 }
