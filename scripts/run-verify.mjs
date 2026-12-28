@@ -386,6 +386,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-auth-outage.ts"],
   },
   {
+    name: "verify:auth-readiness:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-auth-readiness.test.mjs"],
+  },
+  {
     name: "verify:supabase-timeouts",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -552,6 +558,12 @@ export const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "tsx",
     args: ["scripts/verify-signout-revocation.ts"],
+  },
+  {
+    name: "verify:signin-errors",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-signin-errors.ts"],
   },
   {
     name: "wrangler:dry-run",
