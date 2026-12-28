@@ -357,7 +357,6 @@ type CatalogModule = {
   loadDrillPool(course: string, data: CourseData): Promise<Question[]>;
   loadResolveQuestions(course: string, data: CourseData, ids: string[], version?: string | null): Promise<Question[]>;
   loadDrillQuestions(course: string, data: CourseData, objective: string, count?: number, progress?: ReadonlyMap<string, boolean>): Promise<Question[]>;
-  hasCourseDrillPool(course: string, data?: CourseData, versions?: string[], options?: { timeoutMs?: number }): Promise<boolean>;
   loadCourseDrillObjectiveIds(course: string, data?: CourseData, versions?: string[], options?: { timeoutMs?: number }): Promise<string[]>;
   isCourseSharedQuestion(course: string, questionId: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<boolean>;
   loadDrillQuestionIds(course: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<Set<string>>;
@@ -417,7 +416,6 @@ const {
   loadDrillPool,
   loadResolveQuestions,
   loadDrillQuestions,
-  hasCourseDrillPool,
   loadCourseDrillObjectiveIds,
   isCourseSharedQuestion,
   loadDrillQuestionIds,
@@ -1736,7 +1734,7 @@ try {
       "view without an attempt still hydrates the guest bank");
   }
 
-  // 17. Lightweight catalog lookups: hasCourseDrillPool, isCourseSharedQuestion, reportQuestion, loadDrillQuestionIds, and SQL RPCs.
+  // 17. Lightweight catalog lookups: loadCourseDrillObjectiveIds, isCourseSharedQuestion, reportQuestion, loadDrillQuestionIds, and SQL RPCs.
   {
     const scopedData: CourseData = {
       documents: [{
@@ -1753,62 +1751,6 @@ try {
       examMeta: {},
       finalScope: { teaching: { "doc-1": true }, excludedObjectiveIds: ["O2"], topics: [] },
     };
-
-    // 17a. hasCourseDrillPool: RPC path, PostgREST fallback, warm bankCache shortcut, and inactive stub.
-    reset();
-    assert.equal(await hasCourseDrillPool("public-health-policy", findCourse("public-health-policy")?.data, []), false,
-      "inactive course stub reports no drill pool without touching DB");
-    assert.equal(fixture.databaseCalls, 0);
-
-    reset({
-      rpc: async (name, args) => {
-        assert.equal(name, "course_has_drill_pool");
-        assert.deepEqual(args, {
-          course_id: "fixture-has-drill-rpc",
-          exam_versions: null,
-          active_objective_ids: ["O1"],
-        });
-        return { data: true, error: null };
-      },
-    });
-    assert.equal(await hasCourseDrillPool("fixture-has-drill-rpc", scopedData, []), true,
-      "hasCourseDrillPool uses course_has_drill_pool RPC without calling course_question_bank");
-    assert.equal(fixture.rpcCalls.length, 1);
-    assert.equal(fixture.selectCalls.length, 0);
-
-    // PostgREST fallback when RPC is missing: skips archived and excluded-objective drills.
-    reset({
-      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
-      select: async (spec) => {
-        assert.equal(spec.table, "drills");
-        assert.equal(spec.columns, "archived:payload->archived,objectiveIds:payload->objectiveIds");
-        return {
-          data: [
-            { archived: true, objectiveIds: ["O1"] },
-            { archived: false, objectiveIds: ["O2"] },
-          ],
-          error: null,
-        };
-      },
-    });
-    assert.equal(await hasCourseDrillPool("fixture-has-drill-fallback-false", scopedData, []), false,
-      "PostgREST fallback excludes archived and out-of-scope drills");
-
-    reset({
-      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "missing" } }),
-      select: async (spec) => {
-        assert.equal(spec.table, "drills");
-        return {
-          data: [
-            { archived: true, objectiveIds: ["O1"] },
-            { archived: false, objectiveIds: ["O1"] },
-          ],
-          error: null,
-        };
-      },
-    });
-    assert.equal(await hasCourseDrillPool("fixture-has-drill-fallback-true", scopedData, []), true,
-      "PostgREST fallback returns true when an active in-scope drill exists");
 
     // 17a2. loadCourseDrillObjectiveIds: inactive stub, hydrated data, PostgREST narrow metadata queries, and warm bankCache.
     reset();
@@ -2008,7 +1950,7 @@ try {
     assert.ok(fallbackIds.has("d-1") && fallbackIds.has("d-1001"));
     assert.deepEqual(drillRanges, [[0, 999], [1000, 1999]]);
 
-    // Warm bankCache shortcut: hasCourseDrillPool, isCourseSharedQuestion, and loadDrillQuestionIds avoid DB calls.
+    // Warm bankCache shortcut: loadCourseDrillObjectiveIds, isCourseSharedQuestion, and loadDrillQuestionIds avoid DB calls.
     const warmCourse = "fixture-warm-cache";
     reset({
       rpc: async (name) => {
@@ -2028,7 +1970,6 @@ try {
     });
     await loadCourseBank(warmCourse, scopedData);
     reset();
-    assert.equal(await hasCourseDrillPool(warmCourse, scopedData, []), true);
     assert.deepEqual(await loadCourseDrillObjectiveIds(warmCourse, scopedData, []), ["O1"]);
     assert.equal(await isCourseSharedQuestion(warmCourse, "warm-e1", scopedData), true);
     assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d1", scopedData), true);
@@ -2144,7 +2085,6 @@ try {
 
     // 17f. Transient non-missing RPC errors must surface as 503 without falling back to PostgREST scans.
     for (const [label, fn] of [
-      ["hasCourseDrillPool", () => hasCourseDrillPool("fixture-err-pool", scopedData, [])],
       ["isCourseSharedQuestion", () => isCourseSharedQuestion("fixture-err-shared", "q1", scopedData)],
       ["loadDrillQuestionIds", () => loadDrillQuestionIds("fixture-err-ids", scopedData)],
     ] as const) {
