@@ -23,7 +23,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 0.25rem;
-  padding: 0 0.4rem;
+  padding: 0 0.5rem;
   border-radius: var(--radius-sm);
   font-family: var(--font-mono, monospace);
   font-size: var(--type-mono-code);
@@ -52,7 +52,7 @@
 .maskTargetRevealed {
   justify-content: flex-end;
   align-items: flex-start;
-  padding: 0.2rem;
+  padding: 0.25rem;
   background: transparent;
   border: 2px dashed var(--caution);
   color: var(--caution);
