@@ -44,6 +44,7 @@
     "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:corpus-text-quality": "npx tsx scripts/verify-corpus-text-quality.ts",
+    "verify:finals-page-revision": "npx tsx scripts/verify-finals-page-revision.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
     "verify:audit": "npm audit --audit-level=high",
@@ -91,6 +92,7 @@
     "verify:custom-exams-summary": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-summary.ts",
     "verify:custom-exams-dedup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-dedup.ts",
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
+    "verify:builder-failover": "tsx scripts/verify-builder-failover.ts",
     "verify:ai-telemetry": "tsx scripts/verify-ai-telemetry.ts",
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
@@ -106,7 +108,8 @@
     "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts",
     "verify:request-observability": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-request-observability.ts",
     "verify:worker-observability": "npx tsx scripts/verify-worker-observability.ts",
-    "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts"
+    "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
+    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",
