@@ -2,6 +2,8 @@ import { study } from "@/db";
 import { env } from "cloudflare:workers";
 import { getAccount } from "@/app/account";
 import { meteredBucket } from "@/lib/subrequest-budget";
+import { getErrorName, logError, logWarn } from "@/lib/observability/logger";
+import { getRequestId, REQUEST_ID_HEADER } from "@/lib/worker-context";
 import { FinalsError, isFinalsError } from "./errors";
 
 export { FinalsError, isFinalsError };
@@ -46,15 +48,30 @@ export async function requireOwner(request: Request) {
 }
 
 export function json<T>(value: T, status = 200) {
-  return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
+  const headers: Record<string, string> = { "Cache-Control": "private, no-store" };
+  const requestId = getRequestId();
+  if (requestId) {
+    headers[REQUEST_ID_HEADER] = requestId;
+  }
+  return Response.json(value, { status, headers });
 }
 
 export function errorResponse(error: unknown) {
   if (isFinalsError(error)) {
+    const log = error.status >= 500 ? logError : logWarn;
+    log("finals_request_error", {
+      status: error.status,
+      errorName: getErrorName(error),
+      errorKind: "finals_error",
+    });
     const response = json({ error: error.message }, error.status);
     for (const [name, value] of Object.entries(error.headers ?? {})) response.headers.set(name, value);
     return response;
   }
-  console.error("finals_request_error", { name: error instanceof Error ? error.name : "Unknown" });
+  logError("finals_request_error", {
+    status: 503,
+    errorName: getErrorName(error),
+    errorKind: "unexpected_error",
+  });
   return json({ error: "This request couldn’t be completed. Please try again." }, 503);
 }

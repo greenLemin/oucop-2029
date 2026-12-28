@@ -11,6 +11,8 @@ import unicodedata
 
 from pypdf import PdfReader
 
+from lib.pdf_text import normalize_pua_text
+
 
 TOPICS = {
     1: "Vancomycin",
@@ -106,7 +108,7 @@ def document(path, root, reader, content):
 def index_text(page, number):
     text = page.extract_text()
     return "\n".join(
-        EMAIL.sub("[email omitted]", line).replace("\uf075", "•")
+        normalize_pua_text(EMAIL.sub("[email omitted]", line))
         for raw in text.splitlines()
         if (line := compact(raw)) and line != str(number) and not FOOTER.fullmatch(line)
     )

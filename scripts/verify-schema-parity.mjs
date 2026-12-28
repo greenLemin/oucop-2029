@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,184 +9,37 @@ const DEFAULT_MIGRATIONS_DIR = fileURLToPath(
   new URL("../supabase/migrations", import.meta.url),
 );
 
+const SCHEMA_PARITY_CONTRACT = JSON.parse(
+  readFileSync(
+    new URL("../lib/schema-parity-contract.json", import.meta.url),
+    "utf8",
+  ),
+);
+
 /**
  * Known out-of-band remote migrations already recorded on production project
  * `yeixenfglbqgzbyxfsoe` that predate automated CI/CD deploys. These are
  * acknowledged as expected remote-only entries rather than missing local files.
  */
-export const EXPECTED_OUT_OF_BAND_REMOTE_MIGRATIONS = new Map([
-  ["20261218075810", "chat_passages"],
-  ["20261218080606", "chat_term_ranking"],
-]);
+export const EXPECTED_OUT_OF_BAND_REMOTE_MIGRATIONS = new Map(
+  Object.entries(SCHEMA_PARITY_CONTRACT.expectedOutOfBandRemoteMigrations),
+);
 
 /**
  * Required RPC signatures that active Cloudflare Worker code depends on.
  * Argument types are matched against PostgreSQL `format_type(proargtypes, NULL)`.
  */
-export const REQUIRED_RPCS = [
-  {
-    schema: "public",
-    name: "study_batch",
-    argTypes: ["jsonb", "text[]"],
-    description: "2-argument study_batch with scoped lock_keys (202612180021)",
-  },
-  {
-    schema: "public",
-    name: "admit_ai_call",
-    argTypes: [
-      "text",
-      "text",
-      "integer",
-      "integer",
-      "text",
-      "integer",
-      "integer",
-      "integer",
-      "integer",
-      "bigint",
-      "bigint",
-      "bigint",
-      "bigint",
-      "text",
-      "integer",
-      "integer",
-      "integer",
-      "integer",
-      "text",
-      "text",
-      "text",
-    ],
-    description: "21-argument admit_ai_call with usage logging (202612180019)",
-  },
-  {
-    schema: "public",
-    name: "admit_rate_scopes",
-    argTypes: ["text", "jsonb", "bigint", "bigint", "bigint"],
-    description: "atomic multi-scope rate admission RPC (202612180021)",
-  },
-  {
-    schema: "public",
-    name: "course_has_drill_pool",
-    argTypes: ["text", "text[]", "text[]"],
-    description: "lightweight drill pool lookup RPC (202612180016)",
-  },
-  {
-    schema: "public",
-    name: "sweep_expired_ai_admissions",
-    argTypes: ["bigint", "integer", "boolean", "text"],
-    description: "atomic AI storage sweep RPC (202612180018)",
-  },
-];
+export const REQUIRED_RPCS = SCHEMA_PARITY_CONTRACT.requiredRpcs;
 
 /**
  * Legacy RPC overloads that must be dropped so callers resolve unambiguously
  * to the current signatures.
  */
-export const FORBIDDEN_LEGACY_RPCS = [
-  {
-    schema: "public",
-    name: "study_batch",
-    argTypes: ["jsonb"],
-    description: "legacy 1-argument study_batch with global lock 290010",
-  },
-];
+export const FORBIDDEN_LEGACY_RPCS = SCHEMA_PARITY_CONTRACT.forbiddenLegacyRpcs;
 
-export const REQUIRED_COLUMNS = [
-  {
-    schema: "public",
-    table: "chunks",
-    column: "purpose",
-    description: "denormalized chunk purpose (202612180011)",
-  },
-  {
-    schema: "study",
-    table: "chat_messages",
-    column: "search",
-    dataType: "tsvector",
-    isGenerated: "ALWAYS",
-    description: "stored generated FTS tsvector on chat_messages (202612180015)",
-  },
-  {
-    schema: "study",
-    table: "chat_attachment_chunks",
-    column: "search",
-    dataType: "tsvector",
-    isGenerated: "ALWAYS",
-    description:
-      "stored generated FTS tsvector on chat_attachment_chunks (202612180015)",
-  },
-  {
-    schema: "study",
-    table: "finals_custom_exams",
-    column: "summary_json",
-    description: "materialized custom exam library summary (202612180017)",
-  },
-];
+export const REQUIRED_COLUMNS = SCHEMA_PARITY_CONTRACT.requiredColumns;
 
-export const REQUIRED_INDEXES = [
-  {
-    schema: "public",
-    table: "pages",
-    name: "pages_course_purpose_search_gin",
-    accessMethod: "gin",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_pharmaceutical_biotechnology",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_pharmaceutical_care_i_health_module",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_pharmacokinetics",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_pharmacy_practice_iii",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_principles_of_drug_action_ii",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "public",
-    table: "chunks",
-    name: "chunks_embedding_public_health_policy",
-    accessMethod: "hnsw",
-  },
-  {
-    schema: "study",
-    table: "finals_ai_admissions",
-    name: "finals_ai_admissions_expires_at",
-  },
-  {
-    schema: "study",
-    table: "finals_question_reports",
-    name: "finals_question_reports_reporter_created_at",
-  },
-  {
-    schema: "study",
-    table: "finals_question_corrections",
-    name: "finals_question_corrections_report_id",
-  },
-  {
-    schema: "study",
-    table: "finals_attempts",
-    name: "finals_attempts_course_submitted_id",
-  },
-];
+export const REQUIRED_INDEXES = SCHEMA_PARITY_CONTRACT.requiredIndexes;
 
 export const SCHEMA_SNAPSHOT_SQL = `
 SELECT json_build_object(

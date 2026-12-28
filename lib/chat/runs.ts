@@ -412,6 +412,9 @@ async function startRunWithinBudget(
   let lastSavedReasoning = "";
   let lastSavedReasoningSummary = "";
   let usage: Usage | undefined;
+  let lastRequestId: string | undefined;
+  let lastRetries: number | undefined;
+  const pool = tutor ? (tutor.guest ? "anonymous" : "tutor") : "private-chat";
   let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
   const finalizePartialCitations = () => {
@@ -800,7 +803,16 @@ async function startRunWithinBudget(
             },
           },
         });
-        if (!text.trim()) throw new ProviderError("empty_answer");
+        lastRequestId = result.requestId;
+        lastRetries = result.retries;
+        if (!text.trim())
+          throw new ProviderError(
+            "empty_answer",
+            undefined,
+            undefined,
+            result.requestId,
+            result.retries,
+          );
         ({ text, citations } = finalizeCitationText(text, candidateCitations));
         if (tutor && preference?.mode === "cards") {
           const cards = text
@@ -914,8 +926,26 @@ async function startRunWithinBudget(
       }
       if (!stopped) {
         console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
-          status: failure instanceof ProviderError ? failure.status : undefined,
+          status:
+            failure instanceof ProviderError
+              ? failure.status
+              : failure instanceof FinalsError
+                ? failure.status
+                : undefined,
           kind: failure instanceof ProviderError ? failure.code : "interrupted",
+          code: failure instanceof ProviderError ? failure.code : undefined,
+          model: model.alias,
+          pool,
+          retries:
+            failure instanceof ProviderError
+              ? (failure.retries ?? lastRetries)
+              : lastRetries,
+          inputTokens: usage?.input,
+          outputTokens: usage?.output,
+          usageEstimated: usage?.estimated,
+          requestId:
+            (failure instanceof ProviderError ? failure.requestId : undefined) ??
+            lastRequestId,
         });
         await settleCleanup(() =>
           writer.write(
