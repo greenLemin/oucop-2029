@@ -2479,6 +2479,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const { items, save, remove, ready } = study;
+  const { retry, retryableError } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const [confidenceNotice, setConfidenceNotice] = useState<{
     question: string;
@@ -2493,7 +2494,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
     left: number;
   } | null>(null);
   const [clipFallbackQuestion, setClipFallbackQuestion] = useState<string | null>(null);
-  const [clipStatus, setClipStatus] = useState<{ question: string; message: string } | null>(null);
+  const [clipStatus, setClipStatus] = useState<{ question: string; message: string; error?: boolean } | null>(null);
   const clipMenuId = useId();
   const rationaleWrapRef = useRef<HTMLDivElement | null>(null);
   const rationaleTextRef = useRef<HTMLParagraphElement | null>(null);
@@ -2517,7 +2518,14 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const noteOpen = Boolean(openNotes[noteId]);
   const activeClipPopover = clipPopover?.question === question ? clipPopover : null;
   const fallbackOpen = clipFallbackQuestion === question;
-  const activeClipStatus = clipStatus?.question === question ? clipStatus.message : "";
+  const activeClipStatusEntry = clipStatus?.question === question ? clipStatus : null;
+  const clipStorageError = !ready && retryableError;
+  const activeClipStatus = activeClipStatusEntry?.message
+    || (clipStorageError ? "Study storage unavailable. Retry to clip explanations." : "");
+  const showClipRetry = Boolean(activeClipStatusEntry?.error || clipStorageError);
+  const clipDisabledTitle = !ready
+    ? (retryableError ? "Study storage unavailable. Retry to clip." : "Loading study storage…")
+    : undefined;
   const noteSources = review.sources.map((source) => ({
     label: source.label,
     href: sourceLink(course, source),
@@ -2531,7 +2539,14 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
     if (!ready) return;
     const { value, label } = level;
     if (activeConfidence === value) {
-      remove(confidenceId);
+      if (!remove(confidenceId)) {
+        setConfidenceNotice({
+          question,
+          cleared: false,
+          announcement: "Could not clear confidence rating. Try again.",
+        });
+        return;
+      }
       setConfidenceNotice({
         question,
         cleared: true,
@@ -2541,7 +2556,14 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       });
       return;
     }
-    save({ kind: "note", id: confidenceId, confidence: value, title: stem.slice(0, 4000), body: label, href: noteHref, sources: noteSources.slice(0, 3), objectiveIds: review.objectiveIds, updatedAt });
+    if (!save({ kind: "note", id: confidenceId, confidence: value, title: stem.slice(0, 4000), body: label, href: noteHref, sources: noteSources.slice(0, 3), objectiveIds: review.objectiveIds, updatedAt })) {
+      setConfidenceNotice({
+        question,
+        cleared: false,
+        announcement: "Could not save confidence rating. Try again.",
+      });
+      return;
+    }
     setConfidenceNotice({
       question,
       cleared: false,
@@ -2648,16 +2670,22 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       objectiveIds: review.objectiveIds,
     });
     if (!nextItem) return;
-    if (save(nextItem)) {
-      for (const legacyId of resolvedNote.legacyIds) {
-        if (legacyId !== nextItem.id) remove(legacyId);
-      }
+    if (!ready || !save(nextItem)) {
+      setClipStatus({
+        question,
+        message: "Could not save explanation to mistake note. Your selection was kept.",
+        error: true,
+      });
+      return;
+    }
+    for (const legacyId of resolvedNote.legacyIds) {
+      if (legacyId !== nextItem.id) remove(legacyId);
     }
     setOpenNotes((prev) => ({ ...prev, [noteId]: true }));
     setClipPopover(null);
     setClipFallbackQuestion(null);
     clearTextSelection();
-    setClipStatus({ question, message: "Clipped explanation to mistake note." });
+    setClipStatus({ question, message: "Clipped explanation to mistake note.", error: false });
   };
 
   const handleClipToCard = (excerpt: string) => {
@@ -2670,11 +2698,18 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       objectiveIds: review.objectiveIds,
     });
     if (!cardItem) return;
-    save(cardItem);
+    if (!ready || !save(cardItem)) {
+      setClipStatus({
+        question,
+        message: "Could not save flashcard to Study desk. Your selection was kept.",
+        error: true,
+      });
+      return;
+    }
     setClipPopover(null);
     setClipFallbackQuestion(null);
     clearTextSelection();
-    setClipStatus({ question, message: "Saved flashcard to Study desk." });
+    setClipStatus({ question, message: "Saved flashcard to Study desk.", error: false });
   };
 
   return <div className={"feedback " + tone}>
@@ -2707,6 +2742,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
               type="button"
               className={styles.clipPrimaryBtn}
               disabled={!ready}
+              title={clipDisabledTitle}
               onClick={() => handleClipToNote(activeClipPopover.text)}
             >
               Clip to Note
@@ -2715,6 +2751,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
               type="button"
               className={styles.clipSecondaryBtn}
               disabled={!ready}
+              title={clipDisabledTitle}
               onClick={() => handleClipToCard(activeClipPopover.text)}
             >
               Clip to Card
@@ -2787,6 +2824,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
               aria-expanded={fallbackOpen}
               aria-controls={fallbackOpen ? clipMenuId : undefined}
               disabled={!ready}
+              title={clipDisabledTitle}
               onClick={() => setClipFallbackQuestion(fallbackOpen ? null : question)}
             >
               <Scissors size={14} aria-hidden="true" />
@@ -2824,7 +2862,24 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
         ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, note) => guestReport({ qid, category, ...(note ? { note } : {}) })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
-    <StatusAnnouncer message={activeClipStatus} className={styles.clipStatus} />
+    <div className={showClipRetry ? styles.clipStatusRow : undefined}>
+      <StatusAnnouncer
+        message={activeClipStatus}
+        className={showClipRetry ? styles.clipStatusError : styles.clipStatus}
+      />
+      {showClipRetry && (
+        <button
+          type="button"
+          className={styles.clipRetryBtn}
+          onClick={() => {
+            setClipStatus(null);
+            retry();
+          }}
+        >
+          Retry
+        </button>
+      )}
+    </div>
     {noteOpen && (
       <div className={styles.feedbackNote}>
         <MistakeNoteDrawer

@@ -1,0 +1,524 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import module from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { isStudyRetryableError } from "../components/finals/useStudy";
+import type { StudyState } from "../components/finals/StudyDesk";
+import type { Library } from "../components/chat/StudyOptions";
+import type { Message } from "../components/chat/types";
+import type { StudyItem } from "../lib/finals/study-items";
+
+// 1. Shared retryable-error signal classification
+for (const retryableStatus of [
+  "Study storage unavailable. Reload to retry.",
+  "Saved locally · retry when online",
+  "Could not save. Check device storage.",
+  "Sync delayed",
+]) {
+  assert.equal(
+    isStudyRetryableError(retryableStatus),
+    true,
+    `Expected "${retryableStatus}" to be classified as a retryable study error`,
+  );
+}
+
+for (const nonRetryableStatus of [
+  "",
+  "Loading…",
+  "Saving…",
+  "Synced",
+  "Saved on this device",
+  "Still loading. Your changes will save when ready.",
+]) {
+  assert.equal(
+    isStudyRetryableError(nonRetryableStatus),
+    false,
+    `Expected "${nonRetryableStatus}" NOT to be classified as a retryable study error`,
+  );
+}
+
+// 2. Load React components with CSS module stub hook
+const root = process.cwd();
+const styleStubHook = module.registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return {
+        format: "module",
+        source: "export default new Proxy({}, { get: (_target, key) => String(key) });",
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+let StudyDesk: typeof import("../components/finals/StudyDesk").default;
+let NextFocusRibbon: typeof import("../components/finals/StudyDesk").NextFocusRibbon;
+let MistakeNoteDrawer: typeof import("../components/finals/StudyDesk").MistakeNoteDrawer;
+let SaveResponse: typeof import("../components/chat/StudyOptions").SaveResponse;
+
+try {
+  const studyDeskMod = await import(
+    pathToFileURL(path.join(root, "components/finals/StudyDesk.tsx")).href
+  );
+  StudyDesk = studyDeskMod.default;
+  NextFocusRibbon = studyDeskMod.NextFocusRibbon;
+  MistakeNoteDrawer = studyDeskMod.MistakeNoteDrawer;
+
+  const studyOptionsMod = await import(
+    pathToFileURL(path.join(root, "components/chat/StudyOptions.tsx")).href
+  );
+  SaveResponse = studyOptionsMod.SaveResponse;
+} finally {
+  styleStubHook.deregister();
+}
+
+const now = 1_760_000_000_000;
+const sampleItems: StudyItem[] = [
+  {
+    id: "card-1",
+    kind: "card",
+    title: "What is steady-state time?",
+    body: "4 to 5 half-lives.",
+    updatedAt: now,
+  },
+  {
+    id: "card-suspended",
+    kind: "card",
+    title: "Suspended card",
+    body: "Hidden from active queue.",
+    suspended: true,
+    updatedAt: now,
+  },
+  {
+    id: "guide-1",
+    kind: "guide",
+    title: "PK Summary Guide",
+    body: "Clearance and half-life formulas.",
+    updatedAt: now,
+  },
+  {
+    id: "mistake:q-1",
+    kind: "note",
+    title: "Vancomycin loading dose",
+    body: "Use 25-30 mg/kg for serious MRSA infections.",
+    category: "Calculation",
+    updatedAt: now,
+  },
+];
+
+function makeStudy(overrides: Partial<StudyState> = {}): StudyState {
+  const status = overrides.status ?? "Synced";
+  const items = overrides.items ?? sampleItems;
+  return {
+    items,
+    itemsById: new Map(items.map((item) => [item.id, item])),
+    save: () => true,
+    remove: () => true,
+    status,
+    ready: true,
+    retryableError: isStudyRetryableError(status),
+    retry: () => {},
+    syncRevision: 0,
+    ...overrides,
+  };
+}
+
+// 3. NextFocusRibbon inline retry control behavior
+{
+  const healthyRibbon = renderToStaticMarkup(
+    React.createElement(NextFocusRibbon, {
+      coverage: [],
+      misses: [],
+      study: makeStudy({ status: "Synced", ready: true }),
+      clock: now,
+    }),
+  );
+  assert.ok(healthyRibbon.includes("Synced"));
+  assert.equal(
+    healthyRibbon.includes(">Retry<"),
+    false,
+    "NextFocusRibbon must hide Retry button when storage is healthy",
+  );
+
+  const loadingRibbon = renderToStaticMarkup(
+    React.createElement(NextFocusRibbon, {
+      coverage: [],
+      misses: [],
+      study: makeStudy({ status: "Loading…", ready: false }),
+      clock: now,
+    }),
+  );
+  assert.ok(loadingRibbon.includes("Loading…"));
+  assert.equal(
+    loadingRibbon.includes(">Retry<"),
+    false,
+    "NextFocusRibbon must hide Retry button while loading",
+  );
+
+  const initErrorRibbon = renderToStaticMarkup(
+    React.createElement(NextFocusRibbon, {
+      coverage: [],
+      misses: [],
+      study: makeStudy({
+        status: "Study storage unavailable. Reload to retry.",
+        ready: false,
+      }),
+      clock: now,
+    }),
+  );
+  assert.ok(initErrorRibbon.includes("Study storage unavailable. Reload to retry."));
+  assert.ok(
+    initErrorRibbon.includes(">Retry<"),
+    "NextFocusRibbon must render inline Retry button when storage initialization fails",
+  );
+
+  const syncErrorRibbon = renderToStaticMarkup(
+    React.createElement(NextFocusRibbon, {
+      coverage: [],
+      misses: [],
+      study: makeStudy({
+        status: "Saved locally · retry when online",
+        ready: true,
+      }),
+      clock: now,
+    }),
+  );
+  assert.ok(syncErrorRibbon.includes("Saved locally · retry when online"));
+  assert.ok(
+    syncErrorRibbon.includes(">Retry<"),
+    "NextFocusRibbon must render inline Retry button when sync fails",
+  );
+}
+
+// 4. MistakeNoteDrawer uses shared retryableError signal
+{
+  const loadingDrawer = renderToStaticMarkup(
+    React.createElement(MistakeNoteDrawer, {
+      questionId: "q-1",
+      stem: "Vancomycin loading dose",
+      study: makeStudy({ status: "Loading…", ready: false }),
+    }),
+  );
+  assert.equal(
+    loadingDrawer.includes("Retry loading notes"),
+    false,
+    "MistakeNoteDrawer must hide Retry loading notes while loading",
+  );
+
+  const errorDrawer = renderToStaticMarkup(
+    React.createElement(MistakeNoteDrawer, {
+      questionId: "q-1",
+      stem: "Vancomycin loading dose",
+      study: makeStudy({
+        status: "Study storage unavailable. Reload to retry.",
+        ready: false,
+      }),
+    }),
+  );
+  assert.ok(
+    errorDrawer.includes("Retry loading notes"),
+    "MistakeNoteDrawer must render Retry loading notes when storage fails",
+  );
+}
+
+// 5. StudyDesk disables write controls when unready and shows loading vs retryable error
+{
+  const loadingDesk = renderToStaticMarkup(
+    React.createElement(StudyDesk, {
+      course: "pharmacokinetics",
+      coverage: [],
+      misses: [],
+      study: makeStudy({ status: "Loading…", ready: false }),
+    }),
+  );
+  assert.ok(
+    loadingDesk.includes("Loading…"),
+    "StudyDesk must indicate loading status when storage is loading",
+  );
+  assert.equal(
+    loadingDesk.includes(">Retry<"),
+    false,
+    "StudyDesk must not show Retry button while loading",
+  );
+  assert.match(
+    loadingDesk,
+    /<button[^>]*disabled=""[^>]*>Reset plan<\/button>/,
+    "StudyDesk must disable Reset plan when storage is unready",
+  );
+  assert.match(
+    loadingDesk,
+    /<button[^>]*disabled=""[^>]*>Suspend<\/button>/,
+    "StudyDesk must disable Suspend when storage is unready",
+  );
+  assert.match(
+    loadingDesk,
+    /<button[^>]*disabled=""[^>]*>\+ New card<\/button>/,
+    "StudyDesk must disable + New card when storage is unready",
+  );
+  assert.match(
+    loadingDesk,
+    /<button[^>]*disabled=""[^>]*>Resume<\/button>/,
+    "StudyDesk must disable Resume when storage is unready",
+  );
+  assert.match(
+    loadingDesk,
+    /<button[^>]*disabled=""[^>]*>Delete<\/button>/,
+    "StudyDesk must disable Delete triggers when storage is unready",
+  );
+
+  const errorDesk = renderToStaticMarkup(
+    React.createElement(StudyDesk, {
+      course: "pharmacokinetics",
+      coverage: [],
+      misses: [],
+      study: makeStudy({
+        status: "Study storage unavailable. Reload to retry.",
+        ready: false,
+      }),
+    }),
+  );
+  assert.ok(
+    errorDesk.includes('role="alert"'),
+    "StudyDesk must render an alert region when storage initialization fails",
+  );
+  assert.ok(
+    errorDesk.includes(">Retry<"),
+    "StudyDesk must render an inline Retry button when storage initialization fails",
+  );
+
+  const healthyDesk = renderToStaticMarkup(
+    React.createElement(StudyDesk, {
+      course: "pharmacokinetics",
+      coverage: [],
+      misses: [],
+      study: makeStudy({ status: "Synced", ready: true }),
+    }),
+  );
+  assert.equal(
+    healthyDesk.includes("storageErrorRow"),
+    false,
+    "StudyDesk must not render storage error banner when storage is healthy",
+  );
+  assert.equal(
+    healthyDesk.includes("storageLoadingRow"),
+    false,
+    "StudyDesk must not render storage loading banner when storage is healthy",
+  );
+  assert.doesNotMatch(
+    healthyDesk,
+    /<button[^>]*disabled=""[^>]*>Reset plan<\/button>/,
+    "StudyDesk must enable Reset plan when storage is ready",
+  );
+  assert.doesNotMatch(
+    healthyDesk,
+    /<button[^>]*disabled=""[^>]*>Suspend<\/button>/,
+    "StudyDesk must enable Suspend when storage is ready",
+  );
+}
+
+// 6. SaveResponse gates on library.ready and shows inline error + Retry on failure
+function makeLibrary(overrides: Partial<Library> = {}): Library {
+  const status = overrides.status ?? "Synced";
+  return {
+    items: [],
+    itemsById: new Map(),
+    save: () => true,
+    remove: () => true,
+    status,
+    ready: true,
+    retryableError: isStudyRetryableError(status),
+    retry: () => {},
+    href: "/courses/pharmacokinetics?view=tutor&thread=t-1",
+    review: "/courses/pharmacokinetics?view=review&section=desk",
+    ...overrides,
+  };
+}
+
+const guideMessage: Message = {
+  id: "m-guide",
+  role: "assistant",
+  text: "Clearance determines maintenance dose rate.",
+};
+
+const cardMessage: Message = {
+  id: "m-cards",
+  role: "assistant",
+  text: "Q: What determines maintenance dose rate?\nA: Clearance (CL).",
+};
+
+{
+  const healthyGuide = renderToStaticMarkup(
+    React.createElement(SaveResponse, {
+      m: guideMessage,
+      library: makeLibrary({ ready: true, status: "Synced" }),
+      follow: () => {},
+    }),
+  );
+  assert.match(healthyGuide, /<button type="button">Save guide<\/button>/);
+  assert.equal(healthyGuide.includes('role="alert"'), false);
+  assert.equal(healthyGuide.includes(">Retry<"), false);
+
+  const loadingGuide = renderToStaticMarkup(
+    React.createElement(SaveResponse, {
+      m: guideMessage,
+      library: makeLibrary({ ready: false, status: "Loading…" }),
+      follow: () => {},
+    }),
+  );
+  assert.match(
+    loadingGuide,
+    /<button type="button" disabled="">Loading study desk…<\/button>/,
+    "SaveResponse must disable Save guide and indicate loading when storage is loading",
+  );
+  assert.equal(
+    loadingGuide.includes(">Retry<"),
+    false,
+    "SaveResponse must hide Retry button while loading",
+  );
+
+  const errorGuide = renderToStaticMarkup(
+    React.createElement(SaveResponse, {
+      m: guideMessage,
+      library: makeLibrary({
+        ready: false,
+        status: "Study storage unavailable. Reload to retry.",
+      }),
+      follow: () => {},
+    }),
+  );
+  assert.match(
+    errorGuide,
+    /<button type="button" disabled="">Save guide<\/button>/,
+    "SaveResponse must disable Save guide when storage is unavailable",
+  );
+  assert.ok(
+    errorGuide.includes('role="alert"'),
+    "SaveResponse must render an alert when storage is unavailable",
+  );
+  assert.ok(
+    errorGuide.includes("Study storage unavailable. Retry to save."),
+    "SaveResponse must show plain user-facing unavailable message",
+  );
+  assert.ok(
+    errorGuide.includes(">Retry<"),
+    "SaveResponse must render inline Retry button when storage is unavailable",
+  );
+
+  const loadingCards = renderToStaticMarkup(
+    React.createElement(SaveResponse, {
+      m: cardMessage,
+      library: makeLibrary({ ready: false, status: "Loading…" }),
+      follow: () => {},
+    }),
+  );
+  assert.match(
+    loadingCards,
+    /<button type="button" disabled="">Loading study desk…<\/button>/,
+    "SaveResponse must disable Save cards to Review when storage is loading",
+  );
+}
+
+// 7. Source guardrails across useStudy, Review, StudyDesk, Exam, and StudyOptions
+const useStudySource = fs.readFileSync(path.join(root, "components/finals/useStudy.ts"), "utf8");
+assert.match(
+  useStudySource,
+  /function remove\(id:string\):boolean/,
+  "useStudy.remove must return boolean",
+);
+assert.match(
+  useStudySource,
+  /export function isStudyRetryableError\(status:string\):boolean/,
+  "useStudy must export isStudyRetryableError",
+);
+assert.match(
+  useStudySource,
+  /return \{items,itemsById,save,remove,status,ready,retryableError,retry,syncRevision\};/,
+  "useStudy must expose retryableError",
+);
+
+const reviewSource = fs.readFileSync(path.join(root, "components/finals/Review.tsx"), "utf8");
+assert.match(
+  reviewSource,
+  /const studySyncFailed = study\.retryableError;/,
+  "Review.tsx must use shared study.retryableError instead of hardcoded status comparisons",
+);
+assert.doesNotMatch(
+  reviewSource,
+  /study\.status === "Study storage unavailable\. Reload to retry\."/,
+  "Review.tsx must not repeat hardcoded storage error status strings",
+);
+
+const studyDeskSource = fs.readFileSync(path.join(root, "components/finals/StudyDesk.tsx"), "utf8");
+assert.match(
+  studyDeskSource,
+  /if \(!activeCard \|\| !study\.ready\) return;[\s\S]*?if \(!ok\) \{[\s\S]*?return;[\s\S]*?setUndoSnapshot/,
+  "StudyDesk.gradeActiveCard must verify update() before setting undoSnapshot or clearing state",
+);
+assert.match(
+  studyDeskSource,
+  /if \(!undoSnapshot \|\| !study\.ready\) return;[\s\S]*?if \(!save\(\{ \.\.\.restored, updatedAt: timestamp\(\) \}\)\) \{[\s\S]*?return;[\s\S]*?setUndoSnapshot\(null\)/,
+  "StudyDesk.handleUndo must verify save() before clearing undoSnapshot",
+);
+assert.match(
+  studyDeskSource,
+  /if \(!front \|\| !back \|\| !study\.ready\) return;[\s\S]*?if \(!save\(created\)\) \{[\s\S]*?return;[\s\S]*?setNewCardFront\(''\)/,
+  "StudyDesk.handleCreateCard must verify save() before clearing drafts or closing composer",
+);
+assert.match(
+  studyDeskSource,
+  /if \(!study\.ready \|\| !save\(nextItem\)\) \{[\s\S]*?setNoteSaveError\([\s\S]*?return;[\s\S]*?setEditingNoteQuestionId\(null\)/,
+  "StudyDesk inline Save note must preserve editor and show error when save() fails",
+);
+assert.match(
+  studyDeskSource,
+  /confirmDisabled=\{!study\.ready\}[\s\S]*?if \(!allRemoved\) \{[\s\S]*?throw new Error\([\s\S]*?if \(!remove\(deleteTarget\.id\)\) \{[\s\S]*?throw new Error\(/,
+  "StudyDesk ConfirmDialog must gate on study.ready and check remove() return values",
+);
+
+const examSource = fs.readFileSync(path.join(root, "components/finals/Exam.tsx"), "utf8");
+assert.match(
+  examSource,
+  /handleClipToNote = \(excerpt: string\) => \{[\s\S]*?if \(!ready \|\| !save\(nextItem\)\) \{[\s\S]*?error: true,[\s\S]*?return;[\s\S]*?clearTextSelection\(\);[\s\S]*?Clipped explanation to mistake note\./,
+  "Exam.handleClipToNote must verify ready and save() before clearing selection or announcing success",
+);
+assert.match(
+  examSource,
+  /handleClipToCard = \(excerpt: string\) => \{[\s\S]*?if \(!ready \|\| !save\(cardItem\)\) \{[\s\S]*?error: true,[\s\S]*?return;[\s\S]*?clearTextSelection\(\);[\s\S]*?Saved flashcard to Study desk\./,
+  "Exam.handleClipToCard must verify ready and save() before clearing selection or announcing success",
+);
+assert.match(
+  examSource,
+  /if \(!remove\(confidenceId\)\) \{[\s\S]*?return;[\s\S]*?if \(!save\(\{ kind: "note", id: confidenceId/,
+  "Exam.handleConfidenceSelect must verify remove() and save() return values",
+);
+assert.match(
+  examSource,
+  /showClipRetry && \([\s\S]*?onClick=\{\(\) => \{[\s\S]*?retry\(\);/,
+  "Exam clip flow must render an inline Retry button calling retry()",
+);
+
+const studyOptionsSource = fs.readFileSync(
+  path.join(root, "components/chat/StudyOptions.tsx"),
+  "utf8",
+);
+assert.match(
+  studyOptionsSource,
+  /disabled=\{!library\.ready \|\| allCardsSaved\}/,
+  "SaveResponse must disable Save cards to Review when !library.ready",
+);
+assert.match(
+  studyOptionsSource,
+  /disabled=\{!library\.ready \|\| body\.length>65000\}/,
+  "SaveResponse must disable Save guide/quiz when !library.ready",
+);
+assert.match(
+  studyOptionsSource,
+  /library\.retry\(\)/,
+  "SaveResponse must wire inline Retry button to library.retry()",
+);
+
+console.log("Study mutation readiness & inline retry verification passed.");

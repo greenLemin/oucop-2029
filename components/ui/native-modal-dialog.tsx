@@ -226,6 +226,7 @@ export type NativeConfirmDialogProps = {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  confirmDisabled?: boolean;
   tone?: "danger" | "primary";
   variant?: NativeDialogVariant;
   autoFocusCancel?: boolean;
@@ -239,6 +240,7 @@ export function NativeConfirmDialog({
   message,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
+  confirmDisabled = false,
   tone = "danger",
   variant = "app",
   autoFocusCancel = true,
@@ -281,7 +283,7 @@ export function NativeConfirmDialog({
         <button
           type="button"
           className={tone === "danger" ? classes.dangerButton : classes.primaryButton}
-          disabled={busy}
+          disabled={busy || confirmDisabled}
           aria-describedby={error ? errorId : undefined}
           onClick={() => {
             void run(onConfirm, {

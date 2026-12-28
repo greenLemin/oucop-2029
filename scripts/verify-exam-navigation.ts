@@ -518,10 +518,11 @@ try {
           items: [],
           itemsById: new Map(),
           ready: true,
+          retryableError: false,
           status: "",
           syncRevision: 0,
           save: () => true,
-          remove: () => {},
+          remove: () => true,
           retry: () => {},
         },
       }),
@@ -546,10 +547,11 @@ try {
           items: [],
           itemsById: new Map(),
           ready: true,
+          retryableError: false,
           status: "",
           syncRevision: 0,
           save: () => true,
-          remove: () => {},
+          remove: () => true,
           retry: () => {},
         },
       }),
@@ -618,7 +620,7 @@ assert.match(
 
 // 17. Verify Feedback promotes Confidence chips above Practice this concept & feedback-footer with toggle-to-clear.
 assert.match(examSource, /const\s*\{\s*items,\s*save,\s*remove,\s*ready\s*\}\s*=\s*study;/);
-assert.match(examSource, /if\s*\(activeConfidence === value\)\s*\{\s*remove\(confidenceId\);/);
+assert.match(examSource, /if\s*\(activeConfidence === value\)\s*\{\s*if\s*\(!remove\(confidenceId\)\)/);
 const confidenceIdx = examSource.indexOf("className={styles.confidenceBar}");
 const reviewActionsIdx = examSource.indexOf('<details className="review-actions">');
 const feedbackFooterIdx = examSource.indexOf('<div className="feedback-footer">');

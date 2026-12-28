@@ -1,5 +1,5 @@
 "use client";
-import {useStudy} from "../finals/useStudy";
+import {isStudyRetryableError, useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
 import { finalizeCitationText } from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
@@ -2140,6 +2140,7 @@ export function ChatDesk({
             itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
+            retryableError: isStudyRetryableError(deskStatus),
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
               deskRef.current.save(item),
             remove: (id: string) => deskRef.current.remove(id),
