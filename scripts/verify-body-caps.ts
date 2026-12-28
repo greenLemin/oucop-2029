@@ -27,18 +27,34 @@ function collectWorkerModules(dir: string) {
   return modules;
 }
 
-function sendChunkedRequest(
+function sendChunkedRequestOnce(
   baseUrl: URL,
   pathname: string,
   headers: Record<string, string>,
   chunks: Array<string | Buffer>,
+  chunkDelayMs: number,
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let responseStarted = false;
     let requestFailed = false;
+    let delayTimer: ReturnType<typeof setTimeout> | null = null;
+    let resolveDelay: (() => void) | null = null;
+
+    function cancelDelay() {
+      if (delayTimer) {
+        clearTimeout(delayTimer);
+        delayTimer = null;
+      }
+      if (resolveDelay) {
+        const done = resolveDelay;
+        resolveDelay = null;
+        done();
+      }
+    }
 
     function finish() {
+      cancelDelay();
       if (!req.destroyed) req.destroy();
     }
 
@@ -63,6 +79,7 @@ function sendChunkedRequest(
       },
       (res) => {
         responseStarted = true;
+        cancelDelay();
         const parts: Buffer[] = [];
         res.on("data", (chunk: Buffer) => parts.push(chunk));
         res.on("error", (err) => fail(err));
@@ -92,10 +109,12 @@ function sendChunkedRequest(
 
     void (async () => {
       try {
-        for (const chunk of chunks) {
+        for (let i = 0; i < chunks.length; i += 1) {
+          const chunk = chunks[i];
           if (settled || responseStarted || requestFailed || req.destroyed) return;
-          // Wait for each write to flush, then let response events run before
-          // queueing more chunks so an early 413 can stop the upload cleanly.
+          // Wait for each write to flush, then yield briefly before queueing
+          // more chunks so an early 413 response can arrive before the next
+          // write hits a closed socket with EPIPE/RST.
           await new Promise<void>((resolveWrite, rejectWrite) => {
             req.write(chunk, (err) => {
               if (err) rejectWrite(err);
@@ -103,7 +122,16 @@ function sendChunkedRequest(
             });
           });
           if (settled || responseStarted || requestFailed || req.destroyed) return;
-          await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
+          if (i + 1 < chunks.length) {
+            await new Promise<void>((resolveTick) => {
+              resolveDelay = resolveTick;
+              delayTimer = setTimeout(() => {
+                delayTimer = null;
+                resolveDelay = null;
+                resolveTick();
+              }, chunkDelayMs);
+            });
+          }
         }
         if (!settled && !responseStarted && !requestFailed && !req.destroyed) {
           req.end();
@@ -115,6 +143,35 @@ function sendChunkedRequest(
       }
     })();
   });
+}
+
+async function sendChunkedRequest(
+  baseUrl: URL,
+  pathname: string,
+  headers: Record<string, string>,
+  chunks: Array<string | Buffer>,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  const retryDelaysMs = [15, 50, 150];
+  let lastError: unknown;
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt += 1) {
+    try {
+      return await sendChunkedRequestOnce(
+        baseUrl,
+        pathname,
+        headers,
+        chunks,
+        retryDelaysMs[attempt],
+      );
+    } catch (err) {
+      lastError = err;
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      const isEarlyCloseWriteError = code === "EPIPE" || code === "ECONNRESET";
+      if (!isEarlyCloseWriteError || attempt + 1 >= retryDelaysMs.length) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
 }
 
 async function runUnitTests() {

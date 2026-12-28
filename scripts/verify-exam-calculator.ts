@@ -7,6 +7,9 @@ import Decimal from "decimal.js";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  appendFunctionToken,
+  appendMemoryRecall,
+  backspaceExpression,
   clampCalculatorPosition,
   clearLastEntry,
   evaluateCalculatorExpression,
@@ -97,6 +100,108 @@ assert.equal(toggleExpressionSign("10 + 5"), "10 + (-5)");
 assert.equal(toggleExpressionSign("10 + (-5)"), "10 + 5");
 assert.equal(clearLastEntry("12 + 345"), "12 +");
 assert.equal(clearLastEntry("ln("), "");
+assert.equal(clearLastEntry("10^("), "");
+assert.equal(clearLastEntry("1/("), "");
+assert.equal(clearLastEntry("2 × 10^("), "2 ×");
+assert.equal(clearLastEntry("2 × 1/("), "2 ×");
+assert.equal(clearLastEntry("2 × (-1e-7)"), "2 ×");
+
+assert.equal(backspaceExpression("10^("), "");
+assert.equal(backspaceExpression("1/("), "");
+assert.equal(backspaceExpression("2 × 10^("), "2 ×");
+assert.equal(backspaceExpression("2 × 1/("), "2 ×");
+assert.equal(backspaceExpression("5 + ln("), "5 +");
+assert.equal(backspaceExpression("123"), "12");
+
+// Implicit multiplication on 10^x, 1/x, and MR
+const pow10AfterDigit = `${appendFunctionToken("2", "10^(")}-3)`;
+assert.equal(pow10AfterDigit, "2 × 10^(-3)");
+const pow10Res = evaluateCalculatorExpression(pow10AfterDigit);
+assert.equal(pow10Res.ok, true);
+if (pow10Res.ok) {
+  assert.equal(pow10Res.value, "0.002");
+}
+
+const invAfterDigit = `${appendFunctionToken("2", "1/(")}4)`;
+assert.equal(invAfterDigit, "2 × 1/(4)");
+const invRes = evaluateCalculatorExpression(invAfterDigit);
+assert.equal(invRes.ok, true);
+if (invRes.ok) {
+  assert.equal(invRes.value, "0.5");
+}
+
+assert.equal(appendFunctionToken("", "10^("), "10^(");
+assert.equal(appendFunctionToken("0", "1/("), "1/(");
+assert.equal(appendFunctionToken("5 + ", "10^("), "5 + 10^(");
+assert.equal(appendFunctionToken("2.", "10^("), "2. × 10^(");
+assert.equal(appendFunctionToken("(1 + 2)", "10^("), "(1 + 2) × 10^(");
+assert.equal(appendFunctionToken("50%", "1/("), "50% × 1/(");
+assert.equal(appendFunctionToken("π", "10^("), "π × 10^(");
+assert.equal(appendFunctionToken("pi", "1/("), "pi × 1/(");
+assert.equal(appendFunctionToken("e", "10^("), "e × 10^(");
+assert.equal(appendFunctionToken("2", "ln("), "2ln(");
+
+const mrPositive = appendMemoryRecall("2", "5");
+assert.equal(mrPositive, "2 × 5");
+const mrPositiveRes = evaluateCalculatorExpression(mrPositive);
+assert.equal(mrPositiveRes.ok, true);
+if (mrPositiveRes.ok) {
+  assert.equal(mrPositiveRes.value, "10");
+}
+
+const mrDecimal = appendMemoryRecall("1.5", "2.5");
+assert.equal(mrDecimal, "1.5 × 2.5");
+const mrDecimalRes = evaluateCalculatorExpression(mrDecimal);
+assert.equal(mrDecimalRes.ok, true);
+if (mrDecimalRes.ok) {
+  assert.equal(mrDecimalRes.value, "3.75");
+}
+
+const mrNegative = appendMemoryRecall("2", "-3");
+assert.equal(mrNegative, "2 × (-3)");
+const mrNegativeRes = evaluateCalculatorExpression(mrNegative);
+assert.equal(mrNegativeRes.ok, true);
+if (mrNegativeRes.ok) {
+  assert.equal(mrNegativeRes.value, "-6");
+}
+
+assert.equal(appendMemoryRecall("", "-3"), "-3");
+assert.equal(appendMemoryRecall("0", "-3"), "-3");
+assert.equal(appendMemoryRecall("5 + ", "-3"), "5 + (-3)");
+assert.equal(appendMemoryRecall("2", "-1e-7"), "2 × (-1e-7)");
+const mrSciRes = evaluateCalculatorExpression(appendMemoryRecall("2", "-1e-7"));
+assert.equal(mrSciRes.ok, true);
+if (mrSciRes.ok) {
+  assert.equal(mrSciRes.value, "-2e-7");
+}
+
+// Scientific notation sign toggle & CE regression checks
+const toggledSci = toggleExpressionSign("1.5e-3");
+assert.equal(toggledSci, "-1.5e-3");
+assert.equal(toggleExpressionSign(toggledSci), "1.5e-3");
+assert.equal(toggleExpressionSign("-1.5e-3"), "1.5e-3");
+const toggledSciEval = evaluateCalculatorExpression(toggledSci);
+assert.equal(toggledSciEval.ok, true, 'evaluateCalculatorExpression("-1.5e-3") must succeed');
+if (toggledSciEval.ok) {
+  assert.equal(toggledSciEval.value, "-0.0015");
+}
+
+assert.equal(toggleExpressionSign("10 + 1.5e-3"), "10 + (-1.5e-3)");
+assert.equal(toggleExpressionSign("10 + (-1.5e-3)"), "10 + 1.5e-3");
+assert.equal(toggleExpressionSign("2.5E+4"), "-2.5E+4");
+assert.equal(toggleExpressionSign("-2.5E+4"), "2.5E+4");
+assert.equal(toggleExpressionSign("10 + 2.5E+4"), "10 + (-2.5E+4)");
+assert.equal(toggleExpressionSign("10 + (-2.5E+4)"), "10 + 2.5E+4");
+assert.equal(toggleExpressionSign("2e-3 + 1.5e-3"), "2e-3 + (-1.5e-3)");
+assert.equal(toggleExpressionSign("2e-3 + (-1.5e-3)"), "2e-3 + 1.5e-3");
+
+assert.equal(clearLastEntry("1.5e-3"), "");
+assert.equal(clearLastEntry("-1.5e-3"), "-");
+assert.equal(clearLastEntry("2.5E+4"), "");
+assert.equal(clearLastEntry("10 + 1.5e-3"), "10 +");
+assert.equal(clearLastEntry("10 + (-1.5e-3)"), "10 +");
+assert.equal(clearLastEntry("10 + 2.5E+4"), "10 +");
+assert.equal(clearLastEntry("2e-3 + 1.5e-3"), "2e-3 +");
 
 // 4. Viewport drag clamping
 assert.deepEqual(
