@@ -1,7 +1,7 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
-import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
+import { admitGuestQuestionReport, guestReportMaxPendingSnapshots, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
@@ -139,9 +139,19 @@ export async function POST(request: Request, context: Context) {
       const existing = await findSaved();
       if (existing) return withCookie(json(existing), session.setCookie);
       const reporterId = guestQuotaId(session);
-      const recent = await db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
-        WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000).first<{ total: number }>();
-      if ((recent?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
+      const [recentRes, pendingSnapshotsRes] = await db().batch<{ total: number | string }>([
+        db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
+        WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000),
+        db().prepare(`SELECT COUNT(*) AS total FROM finals_report_snapshots s
+        JOIN finals_question_reports r ON r.id=s.report_id
+        WHERE r.status='needs_owner'`),
+      ]);
+      if (Number(recentRes.results[0]?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
+      if (Number(pendingSnapshotsRes.results[0]?.total ?? 0) >= guestReportMaxPendingSnapshots()) {
+        throw new FinalsError("Question report review queue is currently full. Please try again later.", 429, {
+          "Retry-After": "3600",
+        });
+      }
       let admissionId: string;
       try {
         admissionId = await admitGuestQuestionReport({ clientIp: scope.clientIp });

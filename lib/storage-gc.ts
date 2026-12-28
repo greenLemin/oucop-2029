@@ -14,7 +14,9 @@ export const CHAT_UPLOAD_LEASE_MS = UPLOAD_LEASE_MS;
 export const CHAT_RUN_LEASE_MS = 125_000;
 export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const GUEST_CHAT_OWNER_LIKE = "tutor:%:guest:%";
+export const ACCOUNT_HISTORY_VECTOR_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const REPORT_RETENTION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+export const UNREVIEWED_REPORT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const CORPUS_SNAPSHOT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 // Keep each cron invocation safely below Cloudflare's 50 subrequest free-tier cap.
 export const SAFE_SUBREQUEST_BUDGET = 45;
@@ -26,10 +28,11 @@ export const STEP_SUBREQUEST_CAPS = {
   guestSteps: 5,
   chatUploads: 11,
   guestChats: 6,
+  historyVectors: 1,
   reports: 2,
   finalsR2: 6,
   guestR2: 5,
-  chatR2: 7,
+  chatR2: 6,
 } as const;
 
 export const FINALS_R2_PREFIX = "finals/";
@@ -174,6 +177,8 @@ export interface StorageGcOptions {
   dryRun?: boolean;
   now?: number;
   limits?: Partial<StorageGcLimits>;
+  accountHistoryVectorRetentionMs?: number;
+  unreviewedReportRetentionMs?: number;
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
   logger?: StorageGcLogger;
@@ -194,8 +199,10 @@ export interface StorageGcCounts {
   guestThreadAttachmentsDeleted: number;
   guestThreadUploadsAborted: number;
   guestSkillsDeleted: number;
+  chatHistoryVectorsDeleted: number;
   finalsReportSnapshotsDeleted: number;
   finalsReportProposalsDeleted: number;
+  finalsReportsExpired: number;
   finalsR2ObjectsDeleted: number;
   guestStepR2OrphansDeleted: number;
   chatAttachmentR2OrphansDeleted: number;
@@ -1614,59 +1621,136 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
   return { threadsDeleted, attachmentsDeleted, uploadsAborted, skillsDeleted, errors };
 }
 
+export async function sweepStaleChatHistoryVectors<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  retentionMs = ACCOUNT_HISTORY_VECTOR_RETENTION_MS,
+): Promise<{ vectorsDeleted: number }> {
+  const cutoff = now - Math.max(0, retentionMs);
+  const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+
+  if (dryRun) {
+    if (!budget.tryConsume(1)) return { vectorsDeleted: 0 };
+    const result = await db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM (
+           SELECT v.message_id
+           FROM chat_history_vectors v
+           LEFT JOIN chat_threads t ON t.id = v.thread_id
+           WHERE t.id IS NULL OR (t.updated_at < ? AND t.active_run_id IS NULL)
+           LIMIT ?
+         ) AS limited`,
+      )
+      .bind(cutoff, maxRows)
+      .first<{ count: number | string }>();
+    return { vectorsDeleted: Number(result?.count ?? 0) };
+  }
+
+  let vectorsDeleted = 0;
+  for (let batchIndex = 0; batchIndex < limits.maxDbBatches; batchIndex++) {
+    if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
+    const result = await db
+      .prepare(
+        `DELETE FROM chat_history_vectors
+         WHERE message_id IN (
+           SELECT v.message_id
+           FROM chat_history_vectors v
+           LEFT JOIN chat_threads t ON t.id = v.thread_id
+           WHERE t.id IS NULL OR (t.updated_at < ? AND t.active_run_id IS NULL)
+           ORDER BY COALESCE(t.updated_at, 0) ASC, v.message_id ASC
+           LIMIT ?
+         )`,
+      )
+      .bind(cutoff, limits.dbBatchSize)
+      .run();
+    const changes = Number(result.meta.changes ?? 0);
+    vectorsDeleted += changes;
+    if (changes < limits.dbBatchSize) break;
+  }
+
+  return { vectorsDeleted };
+}
+
 export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatement>(
   db: StorageGcDb<S>,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-): Promise<{ snapshotsDeleted: number; proposalsDeleted: number }> {
-  const cutoff = now - REPORT_RETENTION_GRACE_MS;
+  unreviewedRetentionMs = UNREVIEWED_REPORT_RETENTION_MS,
+): Promise<{ snapshotsDeleted: number; proposalsDeleted: number; reportsExpired: number }> {
+  const resolvedCutoff = now - REPORT_RETENTION_GRACE_MS;
+  const unreviewedCutoff = now - Math.max(0, unreviewedRetentionMs);
   const maxRows = limits.dbBatchSize * limits.maxDbBatches;
 
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { snapshotsDeleted: 0, proposalsDeleted: 0 };
-    const [snapshots, proposals] = await db.batch<{ count: number | string }>([
+    if (!budget.tryConsume(1)) {
+      return { snapshotsDeleted: 0, proposalsDeleted: 0, reportsExpired: 0 };
+    }
+    const [snapshots, proposals, expiredReports] = await db.batch<{ count: number | string }>([
       db
         .prepare(
           `SELECT COUNT(*) AS count FROM (
              SELECT s.report_id
              FROM finals_report_snapshots s
              JOIN finals_question_reports r ON r.id = s.report_id
-             WHERE r.status IN ('corrected', 'no_change', 'rolled_back')
-               AND r.updated_at < ?
+             WHERE (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at < ?)
+                OR (r.status = 'needs_owner' AND r.updated_at < ?)
+                OR r.status = 'expired'
              LIMIT ?
            ) AS limited`,
         )
-        .bind(cutoff, maxRows),
+        .bind(resolvedCutoff, unreviewedCutoff, maxRows),
       db
         .prepare(
           `SELECT COUNT(*) AS count FROM (
              SELECT p.report_id
              FROM finals_report_proposals p
              JOIN finals_question_reports r ON r.id = p.report_id
-             WHERE r.status IN ('corrected', 'no_change', 'rolled_back')
+             WHERE (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at < ?)
+                OR (r.status = 'needs_owner' AND r.updated_at < ?)
+                OR r.status = 'expired'
+             LIMIT ?
+           ) AS limited`,
+        )
+        .bind(resolvedCutoff, unreviewedCutoff, maxRows),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM (
+             SELECT r.id
+             FROM finals_question_reports r
+             WHERE r.status = 'needs_owner'
                AND r.updated_at < ?
              LIMIT ?
            ) AS limited`,
         )
-        .bind(cutoff, maxRows),
+        .bind(unreviewedCutoff, maxRows),
     ]);
     return {
       snapshotsDeleted: Number(snapshots?.results[0]?.count ?? 0),
       proposalsDeleted: Number(proposals?.results[0]?.count ?? 0),
+      reportsExpired: Number(expiredReports?.results[0]?.count ?? 0),
     };
   }
 
   let snapshotsDeleted = 0;
   let proposalsDeleted = 0;
+  let reportsExpired = 0;
   let moreSnapshots = true;
   let moreProposals = true;
+  let moreExpiredReports = true;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreSnapshots || moreProposals); batchIndex++) {
+  for (
+    let batchIndex = 0;
+    batchIndex < limits.maxDbBatches && (moreSnapshots || moreProposals || moreExpiredReports);
+    batchIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const statements: S[] = [];
-    const order: Array<"snapshots" | "proposals"> = [];
+    const order: Array<"snapshots" | "proposals" | "expired"> = [];
 
     if (moreSnapshots) {
       statements.push(
@@ -1677,13 +1761,14 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
                SELECT s.report_id
                FROM finals_report_snapshots s
                JOIN finals_question_reports r ON r.id = s.report_id
-               WHERE r.status IN ('corrected', 'no_change', 'rolled_back')
-                 AND r.updated_at < ?
+               WHERE (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at < ?)
+                  OR (r.status = 'needs_owner' AND r.updated_at < ?)
+                  OR r.status = 'expired'
                ORDER BY r.updated_at ASC, s.report_id ASC
                LIMIT ?
              )`,
           )
-          .bind(cutoff, limits.dbBatchSize),
+          .bind(resolvedCutoff, unreviewedCutoff, limits.dbBatchSize),
       );
       order.push("snapshots");
     }
@@ -1697,15 +1782,38 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
                SELECT p.report_id
                FROM finals_report_proposals p
                JOIN finals_question_reports r ON r.id = p.report_id
-               WHERE r.status IN ('corrected', 'no_change', 'rolled_back')
-                 AND r.updated_at < ?
+               WHERE (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at < ?)
+                  OR (r.status = 'needs_owner' AND r.updated_at < ?)
+                  OR r.status = 'expired'
                ORDER BY r.updated_at ASC, p.report_id ASC
                LIMIT ?
              )`,
           )
-          .bind(cutoff, limits.dbBatchSize),
+          .bind(resolvedCutoff, unreviewedCutoff, limits.dbBatchSize),
       );
       order.push("proposals");
+    }
+
+    if (moreExpiredReports) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE finals_question_reports
+             SET status = 'expired',
+                 detail = 'Expired after retention window without owner review.',
+                 updated_at = ?
+             WHERE id IN (
+               SELECT id
+               FROM finals_question_reports
+               WHERE status = 'needs_owner'
+                 AND updated_at < ?
+               ORDER BY updated_at ASC, id ASC
+               LIMIT ?
+             )`,
+          )
+          .bind(now, unreviewedCutoff, limits.dbBatchSize),
+      );
+      order.push("expired");
     }
 
     const results = await db.batch(statements);
@@ -1714,14 +1822,17 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
       if (order[i] === "snapshots") {
         snapshotsDeleted += changes;
         if (changes < limits.dbBatchSize) moreSnapshots = false;
-      } else {
+      } else if (order[i] === "proposals") {
         proposalsDeleted += changes;
         if (changes < limits.dbBatchSize) moreProposals = false;
+      } else {
+        reportsExpired += changes;
+        if (changes < limits.dbBatchSize) moreExpiredReports = false;
       }
     }
   }
 
-  return { snapshotsDeleted, proposalsDeleted };
+  return { snapshotsDeleted, proposalsDeleted, reportsExpired };
 }
 
 export interface StorageGcCursorRow {
@@ -2473,8 +2584,10 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     guestThreadAttachmentsDeleted: 0,
     guestThreadUploadsAborted: 0,
     guestSkillsDeleted: 0,
+    chatHistoryVectorsDeleted: 0,
     finalsReportSnapshotsDeleted: 0,
     finalsReportProposalsDeleted: 0,
+    finalsReportsExpired: 0,
     finalsR2ObjectsDeleted: 0,
     guestStepR2OrphansDeleted: 0,
     chatAttachmentR2OrphansDeleted: 0,
@@ -2574,15 +2687,35 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     }
 
     try {
+      const vectorResult = await sweepStaleChatHistoryVectors(
+        deps.db,
+        startedAt,
+        dryRun,
+        limits,
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.historyVectors),
+        options.accountHistoryVectorRetentionMs ?? ACCOUNT_HISTORY_VECTOR_RETENTION_MS,
+      );
+      counts.chatHistoryVectorsDeleted = vectorResult.vectorsDeleted;
+    } catch (error) {
+      errors += 1;
+      logger.error("storage_gc_step_error", {
+        step: "chat_history_vectors",
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+
+    try {
       const reportResult = await sweepResolvedReportArtifacts(
         deps.db,
         startedAt,
         dryRun,
         limits,
         rootBudget.fork(STEP_SUBREQUEST_CAPS.reports),
+        options.unreviewedReportRetentionMs ?? UNREVIEWED_REPORT_RETENTION_MS,
       );
       counts.finalsReportSnapshotsDeleted = reportResult.snapshotsDeleted;
       counts.finalsReportProposalsDeleted = reportResult.proposalsDeleted;
+      counts.finalsReportsExpired = reportResult.reportsExpired;
     } catch (error) {
       errors += 1;
       logger.error("storage_gc_step_error", {

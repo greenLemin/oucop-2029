@@ -49,6 +49,7 @@ const migrationPaths = [
   "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
   "supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql",
   "supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql",
+  "supabase/migrations/202612180032_compact_chat_history_vectors.sql",
 ];
 for (const rel of migrationPaths) {
   await pg.exec(await readFile(path.join(root, rel), "utf8"));
@@ -324,7 +325,7 @@ assert.equal(batchCalls.length, 1, "heartbeat saveRun must execute 1 study_batch
 assert.deepEqual(batchCalls[0].lock_keys, ["quota:tutor-account"]);
 assert.ok(batchCalls[0].gate, "heartbeat saveRun must pass a single batch gate");
 const hbGateSubqueries = (batchCalls[0].gate!.query.match(/\bSELECT\s+COALESCE\s*\(\s*SUM\(/gi) ?? []).length;
-assert.equal(hbGateSubqueries, 8, `saveRun gate must evaluate 8 aggregate subqueries, got ${hbGateSubqueries}`);
+assert.equal(hbGateSubqueries, 10, `saveRun gate must evaluate 10 aggregate subqueries (messages, reasoning, runs, quizzes, vectors x owner+global), got ${hbGateSubqueries}`);
 for (const stmt of batchCalls[0].statements) {
   assert.ok(
     !/SUM\(length\(/i.test(stmt.query),
@@ -347,7 +348,7 @@ assert.equal(doneRes.threadUpdated, true, "completion saveRun must clear active_
 assert.equal(batchCalls.length, 1, "completion saveRun must execute 1 study_batch RPC");
 assert.ok(batchCalls[0].gate, "completion saveRun must pass a single batch gate");
 const doneGateSubqueries = (batchCalls[0].gate!.query.match(/\bSELECT\s+COALESCE\s*\(\s*SUM\(/gi) ?? []).length;
-assert.equal(doneGateSubqueries, 8, `completion saveRun gate must evaluate 8 aggregate subqueries, got ${doneGateSubqueries}`);
+assert.equal(doneGateSubqueries, 10, `completion saveRun gate must evaluate 10 aggregate subqueries (messages, reasoning, runs, quizzes, vectors x owner+global), got ${doneGateSubqueries}`);
 for (const stmt of batchCalls[0].statements) {
   assert.ok(
     !/SUM\(length\(/i.test(stmt.query),

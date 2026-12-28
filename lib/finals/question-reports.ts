@@ -20,7 +20,7 @@ import {
 } from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
-export const reportStatuses = ["pending", "reviewing", "needs_owner", "corrected", "no_change", "rolled_back"] as const;
+export const reportStatuses = ["pending", "reviewing", "needs_owner", "corrected", "no_change", "rolled_back", "expired"] as const;
 export const DEFAULT_REPORT_PAGE_LIMIT = 50;
 export const MAX_REPORT_PAGE_LIMIT = 100;
 const MAX_REPORT_NOTE_LENGTH = 500;
@@ -68,7 +68,15 @@ type Proposal = { prior: CorrectionValue; revision: CorrectionValue; proofs: Pro
 
 const GUEST_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_GUEST_REPORT_IP_PER_DAY = 20;
-const DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY = 200;
+const DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY = 50;
+export const DEFAULT_GUEST_REPORT_MAX_PENDING_SNAPSHOTS = 500;
+
+export function guestReportMaxPendingSnapshots(): number {
+  return positiveLimit(
+    config.FINALS_GUEST_REPORT_MAX_PENDING_SNAPSHOTS,
+    DEFAULT_GUEST_REPORT_MAX_PENDING_SNAPSHOTS,
+  );
+}
 
 type GuestReportAdmissionToken = {
   v: 1;
@@ -833,6 +841,37 @@ export async function questionReportStatus(scope: Scope, id: string, attemptId: 
   return publicReport(row);
 }
 
+function expiredReportDetail(
+  row: Report,
+  proposal: Proposal | undefined,
+  proof:
+    | { prior: CorrectionValue; revision: CorrectionValue; sources: Source[] }
+    | undefined,
+) {
+  const rationale =
+    row.status === "expired"
+      ? "This report snapshot expired after the retention window without owner review and was pruned."
+      : "This report snapshot is no longer available because it was pruned after retention.";
+  const question: QuestionView = {
+    id: row.question_id,
+    number: 0,
+    stem: row.detail?.trim() || "Expired report snapshot",
+    options: [],
+  };
+  return {
+    expired: true as const,
+    status: row.status,
+    question,
+    rationale,
+    answer: undefined,
+    sources: [] as Source[],
+    note: row.note ?? null,
+    fieldResults: undefined,
+    proposal,
+    proof,
+  };
+}
+
 export async function inspectQuestionReport(id: string) {
   const [reportRes, snapshotRes, proposalRes, correctionRes] = await db().batch([
     db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(id),
@@ -846,15 +885,46 @@ export async function inspectQuestionReport(id: string) {
   if (!catalog || isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
   const scope = { course: catalog.id, user: row.reporter_id, data: catalog.data, customOnly: catalog.customOnly };
   const snapshot = snapshotRes.results[0] as unknown as { item: string } | undefined;
-  const { question, feedback } = snapshot
-    ? JSON.parse(snapshot.item) as Item
-    : await gradedQuestion(scope, row.attempt_id, row.question_id);
   const proposalRow = proposalRes.results[0] as unknown as { proposal: string } | undefined;
   const correction = correctionRes.results[0] as unknown as { prior: string; revision: string; proofs: string } | undefined;
-  return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+  const proposal = proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined;
+  const proof = correction
+    ? {
+        prior: JSON.parse(correction.prior) as CorrectionValue,
+        revision: JSON.parse(correction.revision) as CorrectionValue,
+        sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source),
+      }
+    : undefined;
+  let item: Item;
+  if (snapshot) {
+    item = JSON.parse(snapshot.item) as Item;
+  } else if (
+    row.status === "expired" ||
+    isPrivateGuestSubject(row.subject) ||
+    row.reporter_id.startsWith("p2guest:")
+  ) {
+    return expiredReportDetail(row, proposal, proof);
+  } else {
+    try {
+      item = await gradedQuestion(scope, row.attempt_id, row.question_id);
+    } catch (error) {
+      if (isFinalsError(error) && error.status === 404) {
+        return expiredReportDetail(row, proposal, proof);
+      }
+      throw error;
+    }
+  }
+  const { question, feedback } = item;
+  return {
+    expired: false as const,
+    status: row.status,
+    question,
+    rationale: feedback.rationale,
+    answer: feedback.answer,
+    sources: feedback.sources,
     note: row.note ?? null,
     fieldResults: feedback.fieldResults,
-    proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
-    proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
-      sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };
+    proposal,
+    proof,
+  };
 }

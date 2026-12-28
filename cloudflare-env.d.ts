@@ -88,9 +88,10 @@ declare namespace Cloudflare {
     FINALS_QUESTION_REPORT_AUTO?: string;
     FINALS_STORAGE_GC_DRY_RUN?: string;
 
-    // Optional guest question report daily rate-limit overrides
+    // Optional guest question report daily rate-limit and pending cap overrides
     FINALS_GUEST_REPORT_IP_PER_DAY?: string;
     FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
+    FINALS_GUEST_REPORT_MAX_PENDING_SNAPSHOTS?: string;
 
     // Optional guest AI step storage cap and rate-limit overrides
     FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;

@@ -507,10 +507,76 @@ async function privateSearch(
   return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
-function searchHistoryFromRows(
+export const MAX_THREAD_HISTORY_VECTORS = 700;
+
+export type HistoryVectorPayload =
+  | number[]
+  | string
+  | Uint8Array
+  | ArrayBuffer
+  | null
+  | undefined;
+
+export type HistoryVectorRow = {
+  id: string;
+  binary_data?: HistoryVectorPayload;
+  data?: HistoryVectorPayload;
+};
+
+function decodeBinaryPayload(payload: HistoryVectorPayload): Uint8Array | null {
+  if (payload == null) return null;
+  if (payload instanceof Uint8Array) return payload.byteLength ? payload : null;
+  if (payload instanceof ArrayBuffer) {
+    return payload.byteLength ? new Uint8Array(payload) : null;
+  }
+  if (Array.isArray(payload)) {
+    return payload.length ? Uint8Array.from(payload) : null;
+  }
+  if (typeof payload === "string") {
+    const trimmed = payload.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("\\x") || trimmed.startsWith("\\X")) {
+      const hex = trimmed.slice(2);
+      if (hex.length < 2 || hex.length % 2 !== 0) return null;
+      const bytes = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < bytes.length; i += 1) {
+        const parsed = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        if (Number.isNaN(parsed)) return null;
+        bytes[i] = parsed;
+      }
+      return bytes;
+    }
+    try {
+      const binary = atob(trimmed.replace(/\s+/g, ""));
+      if (!binary.length) return null;
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function decodeHistoryVector(row: Pick<HistoryVectorRow, "binary_data" | "data">): Float32Array {
+  const bytes =
+    decodeBinaryPayload(row.binary_data) ?? decodeBinaryPayload(row.data);
+  if (!bytes || bytes.byteLength < 4) return new Float32Array(0);
+  const floatCount = Math.floor(bytes.byteLength / 4);
+  if (bytes.byteOffset % 4 === 0) {
+    return new Float32Array(bytes.buffer, bytes.byteOffset, floatCount);
+  }
+  const aligned = bytes.slice(0, floatCount * 4);
+  return new Float32Array(aligned.buffer);
+}
+
+export function searchHistoryFromRows(
   history: Turn[],
   lexical: { id: string }[],
-  vectorRows: { id: string; data: number[] }[],
+  vectorRows: HistoryVectorRow[],
   semantic: { alias: string; values: number[] } | undefined,
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
@@ -520,12 +586,12 @@ function searchHistoryFromRows(
     semanticMatches.push(
       ...vectorRows
         .filter(({ id }) => ancestorIds.has(id))
-        .map(({ id, data }) => {
-          const embedding = new Float32Array(Uint8Array.from(data).buffer);
+        .map((row) => {
+          const embedding = decodeHistoryVector(row);
           let similarity = 0;
           for (let i = 0; i < embedding.length; i++)
             similarity += embedding[i] * (query[i] ?? 0);
-          return { id, similarity };
+          return { id: row.id, similarity };
         })
         .filter(({ similarity }) => similarity > 0.31)
         .sort((left, right) => right.similarity - left.similarity)
@@ -558,13 +624,13 @@ export async function indexHistory(input: {
     turns.map(({ text }) => text.slice(0, 5000)),
     input.signal,
   );
-  await db().batch(
-    turns.map(({ id }, i) =>
+  await db().batch([
+    ...turns.map(({ id }, i) =>
       db()
         .prepare(
-          `INSERT INTO chat_history_vectors(message_id,thread_id,model,"values")
-    SELECT ?,?,?,? WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
-    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,"values"=excluded."values"`,
+          `INSERT INTO chat_history_vectors(message_id,thread_id,model,values_bin,"values")
+    SELECT ?,?,?,?,'[]'::jsonb WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
+    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,values_bin=excluded.values_bin,"values"='[]'::jsonb`,
         )
         .bind(
           id,
@@ -575,7 +641,19 @@ export async function indexHistory(input: {
           input.thread,
         ),
     ),
-  );
+    db()
+      .prepare(
+        `DELETE FROM chat_history_vectors
+    WHERE thread_id=? AND message_id NOT IN (
+      SELECT v.message_id FROM chat_history_vectors v
+      LEFT JOIN chat_messages m ON m.id=v.message_id
+      WHERE v.thread_id=?
+      ORDER BY COALESCE(m.created_at,0) DESC, v.message_id DESC
+      LIMIT ?
+    )`,
+      )
+      .bind(input.thread, input.thread, MAX_THREAD_HISTORY_VECTORS),
+  ]);
 }
 
 export async function retrieveContext(input: {
@@ -699,8 +777,8 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
-            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT 700`,
+              `SELECT v.message_id AS id,encode(v.values_bin,'base64') AS binary_data,v."values" AS data FROM chat_history_vectors v
+            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT ${MAX_THREAD_HISTORY_VECTORS}`,
             )
             .bind(thread, semantic.alias, historyAncestorIds),
         ) - 1
@@ -812,10 +890,7 @@ export async function retrieveContext(input: {
         : [];
     const historyVectors =
       historySemanticIdx >= 0
-        ? (sqlResults[historySemanticIdx]?.results as {
-            id: string;
-            data: number[];
-          }[])
+        ? (sqlResults[historySemanticIdx]?.results as HistoryVectorRow[])
         : [];
     const privateResult = await privateSearch(
       files,

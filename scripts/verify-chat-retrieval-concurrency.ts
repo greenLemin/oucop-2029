@@ -168,7 +168,13 @@ function makeSnapshot(course: CourseFixture) {
 const bundled = await build({
   stdin: {
     contents: `
-      export { retrieveContext } from './lib/chat/retrieval';
+      export {
+        decodeHistoryVector,
+        indexHistory,
+        MAX_THREAD_HISTORY_VECTORS,
+        retrieveContext,
+        searchHistoryFromRows,
+      } from './lib/chat/retrieval';
       export { manifestDigest, retrieveWorkspaceCourseEvidence } from './lib/finals/corpus';
       export { FinalsError } from './lib/finals/db';
     `,
@@ -328,7 +334,7 @@ const bundled = await build({
                   success: true,
                 };
               }
-              if (normalized.startsWith("SELECT v.message_id AS id,v.\\"values\\" AS data FROM chat_history_vectors")) {
+              if (normalized.startsWith("SELECT v.message_id AS id,encode(v.values_bin,'base64') AS binary_data,v.\\"values\\" AS data FROM chat_history_vectors")) {
                 let rows = f.historyVectors;
                 if (normalized.includes("jsonb_array_elements_text(?)")) {
                   const allowed = new Set((Array.isArray(args[2]) ? args[2] : []).map(String));
@@ -1425,6 +1431,106 @@ try {
       3,
       "unrestricted mode must keep the 3-chunk per-source cap",
     );
+  }
+
+  // Test: Compact binary vectors (base64, Postgres \\x hex, Uint8Array) decode identically to legacy jsonb arrays,
+  // and indexHistory writes compact values_bin + enforces the 700-row per-thread sliding cap in the same batch.
+  {
+    const {
+      decodeHistoryVector,
+      searchHistoryFromRows,
+      indexHistory,
+      MAX_THREAD_HISTORY_VECTORS,
+    } = mod as {
+      decodeHistoryVector: (row: { binary_data?: unknown; data?: unknown }) => Float32Array;
+      searchHistoryFromRows: (
+        history: Array<{ id: string; text: string }>,
+        lexical: Array<{ id: string }>,
+        vectorRows: Array<{ id: string; binary_data?: unknown; data?: unknown }>,
+        semantic: { alias: string; values: number[] } | undefined,
+      ) => string[];
+      indexHistory: (input: {
+        thread: string;
+        credential: string;
+        alias: string;
+        turns: Array<{ id: string; text: string }>;
+        signal: AbortSignal;
+      }) => Promise<void>;
+      MAX_THREAD_HISTORY_VECTORS: number;
+    };
+
+    assert.equal(MAX_THREAD_HISTORY_VECTORS, 700, "per-thread sliding cap must align with 700-row retrieval cap");
+
+    const rawFloats = Array.from({ length: 256 }, (_, i) => Math.sin(i * 0.17) + Math.cos(i * 0.09));
+    const norm = Math.hypot(...rawFloats) || 1;
+    const expected = Float32Array.from(rawFloats.map((v) => v / norm));
+    const rawBytes = new Uint8Array(expected.buffer);
+    const legacyJsonbBytes = Array.from(rawBytes);
+    let binStr = "";
+    for (let i = 0; i < rawBytes.length; i += 1) binStr += String.fromCharCode(rawBytes[i]);
+    const base64Str = btoa(binStr);
+    const pgHexStr = "\\x" + Array.from(rawBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+    const fromLegacy = decodeHistoryVector({ data: legacyJsonbBytes });
+    const fromBase64 = decodeHistoryVector({ binary_data: base64Str, data: [] });
+    const fromHex = decodeHistoryVector({ binary_data: pgHexStr, data: [] });
+    const fromUint8 = decodeHistoryVector({ binary_data: rawBytes, data: [] });
+
+    assert.equal(fromBase64.length, 256);
+    assert.deepEqual(Array.from(fromBase64), Array.from(fromLegacy), "base64 binary vector must match legacy jsonb bit-for-bit");
+    assert.deepEqual(Array.from(fromHex), Array.from(fromLegacy), "Postgres hex binary vector must match legacy jsonb bit-for-bit");
+    assert.deepEqual(Array.from(fromUint8), Array.from(fromLegacy), "Uint8Array vector must match legacy jsonb bit-for-bit");
+
+    // Verify identical cosine similarity ranking between legacy jsonb and binary base64 rows
+    const queryVec = Array.from(expected);
+    const historyTurns = [
+      { id: "h-1", text: "Vancomycin trough monitoring requires steady-state sampling." },
+      { id: "h-2", text: "Unrelated topic about ocular drop preservatives." },
+    ];
+    const ortho = new Float32Array(256);
+    ortho[255] = 1;
+    const orthoLegacy = Array.from(new Uint8Array(ortho.buffer));
+    const legacyHits = searchHistoryFromRows(
+      historyTurns,
+      [],
+      [
+        { id: "h-1", data: legacyJsonbBytes },
+        { id: "h-2", data: orthoLegacy },
+      ],
+      { alias: "embed-model", values: queryVec },
+    );
+    const binaryHits = searchHistoryFromRows(
+      historyTurns,
+      [],
+      [
+        { id: "h-1", binary_data: base64Str, data: [] },
+        { id: "h-2", binary_data: btoa(String.fromCharCode(...new Uint8Array(ortho.buffer))), data: [] },
+      ],
+      { alias: "embed-model", values: queryVec },
+    );
+    assert.deepEqual(binaryHits, legacyHits, "searchHistoryFromRows must produce identical matches for binary and legacy jsonb vectors");
+    assert.deepEqual(binaryHits, [historyTurns[0].text]);
+
+    // Verify indexHistory issues INSERT with values_bin + per-thread sliding-cap DELETE in one db().batch()
+    state.sqlCalls.length = 0;
+    await indexHistory({
+      thread: "thread-cap-check",
+      credential: "cred",
+      alias: "embed-model",
+      turns: [
+        { id: "m-1", text: "First turn with enough text to be indexed semantically." },
+        { id: "m-2", text: "Second turn with enough text to be indexed semantically." },
+      ],
+      signal: new AbortController().signal,
+    });
+    const inserts = state.sqlCalls.filter((c) => c.sql.includes("INSERT INTO chat_history_vectors"));
+    const deletes = state.sqlCalls.filter((c) => c.sql.includes("DELETE FROM chat_history_vectors"));
+    assert.equal(inserts.length, 2, "indexHistory must insert 2 vectors");
+    assert.ok(inserts[0].sql.includes("values_bin"), "indexHistory must write to values_bin column");
+    assert.ok(inserts[0].args[3] instanceof ArrayBuffer, "indexHistory must bind raw ArrayBuffer for compact binary storage");
+    assert.equal((inserts[0].args[3] as ArrayBuffer).byteLength, 1024, "bound vector buffer must be exactly 1,024 bytes");
+    assert.equal(deletes.length, 1, "indexHistory must append per-thread sliding cap DELETE in the same batch");
+    assert.deepEqual(deletes[0].args, ["thread-cap-check", "thread-cap-check", 700]);
   }
 
   console.log("Chat retrieval concurrency, benchmark, determinism, cache, partial-failure, and abort checks passed.");

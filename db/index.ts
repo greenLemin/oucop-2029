@@ -198,6 +198,14 @@ function isBatchGate(item: BatchItem): item is BatchGate {
   );
 }
 
+function encodeBase64Bytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
 export class Statement {
   constructor(
     readonly sql: string,
@@ -208,25 +216,27 @@ export class Statement {
   }
   compile() {
     let index = 0;
-    const args = this.values.map((value) =>
-      value instanceof ArrayBuffer
-        ? [...new Uint8Array(value)]
-        : ArrayBuffer.isView(value)
-          ? [
-              ...new Uint8Array(
-                value.buffer,
-                value.byteOffset,
-                value.byteLength,
-              ),
-            ]
-          : value,
-    );
+    const binaryIndices = new Set<number>();
+    const args = this.values.map((value, i) => {
+      if (value instanceof ArrayBuffer) {
+        binaryIndices.add(i);
+        return encodeBase64Bytes(new Uint8Array(value));
+      }
+      if (ArrayBuffer.isView(value)) {
+        binaryIndices.add(i);
+        return encodeBase64Bytes(
+          new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+        );
+      }
+      return value;
+    });
     const query = this.sql
       .replace(/\bAS ([a-z]\w*[A-Z]\w*)\b/g, 'AS "$1"')
       .replace(/\?/g, () => {
         const i = index++,
           value = args[i];
         if (value == null) return "NULL";
+        if (binaryIndices.has(i)) return "decode(($1->>" + i + "),'base64')";
         if (Array.isArray(value)) return "($1->" + i + ")";
         const ref = "($1->>" + i + ")";
         return typeof value === "number" ? ref + "::bigint" : ref;

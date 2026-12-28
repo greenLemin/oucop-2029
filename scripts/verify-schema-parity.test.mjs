@@ -304,10 +304,22 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
       CREATE TABLE study.finals_question_reports (
         id text PRIMARY KEY,
         reporter_id text NOT NULL,
-        created_at bigint NOT NULL
+        status text NOT NULL DEFAULT 'needs_owner',
+        created_at bigint NOT NULL,
+        updated_at bigint NOT NULL DEFAULT 0
       );
       CREATE INDEX finals_question_reports_reporter_created_at
         ON study.finals_question_reports (reporter_id, created_at);
+      CREATE INDEX finals_question_reports_status_updated
+        ON study.finals_question_reports (status, updated_at);
+
+      CREATE TABLE study.chat_history_vectors (
+        message_id text PRIMARY KEY,
+        thread_id text NOT NULL,
+        model text NOT NULL,
+        "values" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        values_bin bytea
+      );
 
       CREATE TABLE study.finals_question_corrections (
         id text PRIMARY KEY,
@@ -451,6 +463,73 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
         `${label} must detect missing migration 202612180022`,
       );
     }
+  } finally {
+    await pg.close();
+  }
+});
+
+test("migration 202612180032 backfills legacy jsonb chat_history_vectors into lossless 1,024-byte bytea", async () => {
+  const migrationSql = await readFile(
+    new URL("../supabase/migrations/202612180032_compact_chat_history_vectors.sql", import.meta.url),
+    "utf8",
+  );
+  const pg = new PGlite();
+  try {
+    await pg.exec(`
+      CREATE SCHEMA study;
+      CREATE TABLE study.chat_history_vectors (
+        message_id TEXT PRIMARY KEY NOT NULL,
+        thread_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        "values" jsonb NOT NULL
+      );
+      CREATE TABLE study.finals_question_reports (
+        id TEXT PRIMARY KEY NOT NULL,
+        status TEXT NOT NULL,
+        updated_at bigint NOT NULL
+      );
+    `);
+
+    const expected = Float32Array.from({ length: 256 }, (_, i) => Math.sin(i * 0.23) * 0.5);
+    const rawBytes = new Uint8Array(expected.buffer);
+    const legacyArray = Array.from(rawBytes);
+
+    await pg.query(
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values") VALUES ($1, $2, $3, $4::jsonb)`,
+      ["msg-legacy", "thread-1", "embed-model", JSON.stringify(legacyArray)],
+    );
+
+    const beforeSize = await pg.query(
+      `SELECT pg_column_size("values") AS col_bytes FROM study.chat_history_vectors WHERE message_id = 'msg-legacy'`,
+    );
+
+    await pg.exec(migrationSql);
+
+    const after = await pg.query(
+      `SELECT octet_length(values_bin) AS bin_len, encode(values_bin, 'base64') AS b64, "values" AS legacy_val
+       FROM study.chat_history_vectors WHERE message_id = 'msg-legacy'`,
+    );
+    assert.equal(after.rows.length, 1);
+    assert.equal(Number(after.rows[0].bin_len), 1024, "backfilled values_bin must be exactly 1,024 bytes");
+    assert.deepEqual(after.rows[0].legacy_val, [], "backfilled row must clear legacy jsonb array to []");
+    const decodedBytes = Uint8Array.from(Buffer.from(after.rows[0].b64, "base64"));
+    const decodedFloats = new Float32Array(decodedBytes.buffer);
+    assert.deepEqual(Array.from(decodedFloats), Array.from(expected), "backfilled Float32Array must be bit-for-bit identical");
+    assert.ok(Number(beforeSize.rows[0].col_bytes) > 1024, "legacy jsonb column must have been larger than 1,024 bytes");
+
+    // Verify new compact write via decode(($1->>3),'base64') stores exact 1,024 bytes
+    const base64Input = Buffer.from(rawBytes).toString("base64");
+    await pg.query(
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, values_bin, "values")
+       VALUES ($1, $2, $3, decode($4, 'base64'), '[]'::jsonb)`,
+      ["msg-compact", "thread-1", "embed-model", base64Input],
+    );
+    const compactRow = await pg.query(
+      `SELECT octet_length(values_bin) AS bin_len, encode(values_bin, 'base64') AS b64
+       FROM study.chat_history_vectors WHERE message_id = 'msg-compact'`,
+    );
+    assert.equal(Number(compactRow.rows[0].bin_len), 1024);
+    assert.equal(compactRow.rows[0].b64.replace(/\s+/g, ""), base64Input);
   } finally {
     await pg.close();
   }
