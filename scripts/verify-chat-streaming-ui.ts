@@ -2134,6 +2134,106 @@ assert.doesNotMatch(
   "Clear visible is enabled when all visible sources are selected",
 );
 
+const singleCourseSources = [
+  { id: "src-pk-1", label: "Lecture 1: Clearance", course: "Pharmacokinetics" },
+  { id: "src-pk-2", label: "Lecture 2: Half-life", course: "Pharmacokinetics" },
+];
+
+const sourcesSingleCourseMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    courseTitle: "Pharmacokinetics",
+    open: true,
+    onClose: noop,
+    sources: singleCourseSources,
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesSingleCourseMarkup, /role="toolbar"/);
+assert.match(sourcesSingleCourseMarkup, /0 of 2 visible selected/);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<button[^>]*>Select visible<\/button>/,
+  "Single-course SourcesDialog keeps top Select visible button",
+);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Single-course SourcesDialog keeps top Clear visible button",
+);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<h3>Pharmacokinetics<\/h3>/,
+  "Single-course SourcesDialog keeps course heading",
+);
+assert.doesNotMatch(
+  sourcesSingleCourseMarkup,
+  /aria-label="Select all sources in Pharmacokinetics"/,
+  "Single-course SourcesDialog hides duplicate per-course Select all button",
+);
+assert.doesNotMatch(
+  sourcesSingleCourseMarkup,
+  /aria-label="Clear sources in Pharmacokinetics"/,
+  "Single-course SourcesDialog hides duplicate per-course Clear button",
+);
+
+// Close-reset behavior in SkillsDialog and SourcesDialog
+assert.match(
+  skillsDialog,
+  /const clearErrorTimer = \(\) => \{[\s\S]*?errorTimerRef\.current !== null[\s\S]*?window\.clearTimeout\(errorTimerRef\.current\)[\s\S]*?errorTimerRef\.current = null;/,
+  "SkillsDialog provides a helper that cancels pending error timers",
+);
+assert.match(
+  skillsDialog,
+  /const resetEditorFields = \(\) => \{[\s\S]*?setEditing\(null\)[\s\S]*?setName\(""\)[\s\S]*?setSlug\(""\)[\s\S]*?setDescription\(""\)[\s\S]*?setInstructions\(""\)[\s\S]*?setFormError\(""\)[\s\S]*?setInvalidFields\(\{\}\)/,
+  "SkillsDialog resets all transient editor fields and validation state",
+);
+assert.match(
+  skillsDialog,
+  /const handleClose = \(\) => \{\s*if \(saving\) return;\s*resetEditor\(\);\s*onClose\(\);\s*\};/,
+  "SkillsDialog handleClose resets editor state and stays locked while saving",
+);
+assert.match(
+  skillsDialog,
+  /<NativeModalDialog[\s\S]*?title="Skills"[\s\S]*?locked=\{saving\}[\s\S]*?onClose=\{handleClose\}/,
+  "SkillsDialog passes handleClose to NativeModalDialog",
+);
+assert.match(
+  skillsDialog,
+  /if \(prevOpen !== open\) \{\s*setPrevOpen\(open\);\s*if \(!open && !saving\) \{\s*resetEditorFields\(\);\s*\}\s*\}/,
+  "SkillsDialog resets transient editor fields when open transitions to false while not saving",
+);
+assert.match(
+  skillsDialog,
+  /useEffect\(\(\) => \{\s*if \(!open && !saving && errorTimerRef\.current !== null\) \{[\s\S]*?window\.clearTimeout\(errorTimerRef\.current\);[\s\S]*?errorTimerRef\.current = null;[\s\S]*?\}\s*\}, \[open, saving\]\);/,
+  "SkillsDialog clears pending error timer when closed programmatically while not saving",
+);
+
+const sourcesStart = chatDialogs.indexOf("export function SourcesDialog");
+const sourcesEnd = chatDialogs.indexOf("export function mergeSourceIds", sourcesStart);
+assert.ok(sourcesStart > 0 && sourcesEnd > sourcesStart);
+const sourcesDialog = chatDialogs.slice(sourcesStart, sourcesEnd);
+assert.match(
+  sourcesDialog,
+  /const handleClose = \(\) => \{\s*setQuery\(""\);\s*setBulkStatus\(""\);\s*onClose\(\);\s*\};/,
+  "SourcesDialog handleClose clears query and bulkStatus before closing",
+);
+assert.match(
+  sourcesDialog,
+  /if \(prevOpen !== open\) \{\s*setPrevOpen\(open\);\s*if \(!open\) \{\s*setQuery\(""\);\s*setBulkStatus\(""\);\s*\}\s*\}/,
+  "SourcesDialog clears query and bulkStatus when closed programmatically",
+);
+assert.match(
+  sourcesDialog,
+  /\{grouped\.length > 1 && \(\s*<div className="chat-source-bulk-actions">/,
+  "SourcesDialog gates per-course bulk actions on grouped.length > 1",
+);
+
 // Bulk selection helper logic: deduplication, preserving out-of-scope selections, and fallback toggling
 assert.deepEqual(
   mergeSourceIds(["src-other", "src-pk-1"], ["src-pk-1", "src-pk-2", "src-pk-2"]),
