@@ -102,9 +102,40 @@ interface DbQueryLog {
 const dbQueries: DbQueryLog[] = [];
 let dbRowBody: string | null = null;
 let dbError: { message: string } | null = null;
+const manifestByCourse = new Map<string, string>();
 
 const dbStub = {
   from(table: string) {
+    if (table === "courses") {
+      let courseIds: string[] = [];
+      const builder = {
+        select(columns: string) {
+          assert.equal(columns, "id,manifest,revision");
+          return builder;
+        },
+        in(column: string, values: unknown[]) {
+          assert.equal(column, "id");
+          courseIds = values.map((value) => String(value));
+          return builder;
+        },
+        abortSignal() {
+          return builder;
+        },
+        then(
+          onFulfilled?: (value: { data: { id: string; manifest: string; revision: string }[]; error: null }) => unknown,
+          onRejected?: (reason: unknown) => unknown,
+        ) {
+          const rows = courseIds
+            .map((id) => {
+              const manifest = manifestByCourse.get(id);
+              return manifest ? { id, manifest, revision: "rev-active-1" } : null;
+            })
+            .filter((row): row is { id: string; manifest: string; revision: string } => row !== null);
+          return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    }
     assert.equal(table, "pages", `Unexpected table queried: ${table}`);
     const query: DbQueryLog = {};
     const builder = {
@@ -116,6 +147,9 @@ const dbStub = {
         if (column === "course") query.course = String(value);
         if (column === "document_id") query.documentId = String(value);
         if (column === "page") query.page = Number(value);
+        return builder;
+      },
+      abortSignal() {
         return builder;
       },
       async maybeSingle() {
@@ -170,6 +204,13 @@ registerHooks({
 
 const { GET } = await import("../app/api/finals/[course]/route");
 const { findCourse } = await import("../lib/finals/catalog");
+const { manifestDigest } = await import("../lib/finals/corpus");
+
+for (const courseId of ["pharmacokinetics", "pharmacy-practice-iii", "public-health-policy"]) {
+  const found = findCourse(courseId);
+  assert.ok(found, `Expected course ${courseId} in catalog`);
+  manifestByCourse.set(courseId, await manifestDigest(found.data));
+}
 
 // 3a. Non-empty bundled page serves bundled text without querying Supabase.
 dbQueries.length = 0;

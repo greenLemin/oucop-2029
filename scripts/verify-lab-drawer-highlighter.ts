@@ -210,6 +210,41 @@ assert.ok(drawerHtml.includes("Conventional") && drawerHtml.includes("SI"), "Lab
 assert.ok(drawerHtml.includes("Potassium (K+)") && drawerHtml.includes("3.5–5.0 mEq/L"), "LabValuesDrawer must render lab entries");
 assert.ok(drawerHtml.includes("Analyte") && drawerHtml.includes("Reference"), "LabValuesDrawer must render table headers");
 
+const bodyMatch = /<div\b[^>]*class="body"[^>]*>/.exec(drawerHtml);
+assert.ok(bodyMatch, "LabValuesDrawer must render .body scroll container");
+const bodyTag = bodyMatch[0];
+assert.ok(bodyTag.includes('tabindex="0"'), 'LabValuesDrawer .body must have tabindex="0"');
+assert.ok(bodyTag.includes('role="region"'), 'LabValuesDrawer .body must have role="region"');
+assert.ok(
+  bodyTag.includes('aria-label="Lab reference values"'),
+  'LabValuesDrawer .body must have aria-label="Lab reference values"',
+);
+assert.ok(
+  bodyTag.includes("data-scroll-region"),
+  "LabValuesDrawer .body must carry data-scroll-region",
+);
+
+const statusMatches = Array.from(
+  drawerHtml.matchAll(/<(?:span|div|p|small)\b[^>]*\brole="status"[^>]*>([\s\S]*?)<\/(?:span|div|p|small)>/g),
+);
+assert.equal(
+  statusMatches.length,
+  1,
+  "LabValuesDrawer must pre-mount exactly one FilterStatusRegion on initial render",
+);
+const statusTag = statusMatches[0][0].slice(0, statusMatches[0][0].indexOf(">") + 1);
+assert.ok(statusTag.includes('aria-live="polite"'), 'LabValuesDrawer FilterStatusRegion must set aria-live="polite"');
+assert.ok(statusTag.includes('aria-atomic="true"'), 'LabValuesDrawer FilterStatusRegion must set aria-atomic="true"');
+assert.ok(statusTag.includes('class="sr-only"'), "LabValuesDrawer FilterStatusRegion must render sr-only");
+assert.equal(statusMatches[0][1].trim(), "", "LabValuesDrawer FilterStatusRegion must be empty on initial mount");
+
+const labDrawerSource = read("components/finals/LabValuesDrawer.tsx");
+assert.doesNotMatch(
+  labDrawerSource,
+  /className=\{styles\.emptyState\}[^>]*role="status"/,
+  "LabValuesDrawer .emptyState must not duplicate role=\"status\"",
+);
+
 // 6. Exam.tsx integration checks.
 const examSource = read("components/finals/Exam.tsx");
 assert.ok(examSource.includes("LabValuesDrawer"), "Exam.tsx must mount LabValuesDrawer");
