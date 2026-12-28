@@ -44,6 +44,7 @@ const NON_OFFLINE_VERIFY_SCRIPTS = {
   "verify-chat-models.ts": "live-probe",
   "verify-classmate-ready.mjs": "live-probe",
   "verify-finals-rag-imported.mjs": "live-probe",
+  "verify-live-ai-and-parity.mjs": "live-probe",
   "verify-live-banks.mjs": "live-probe",
   "verify-private-chat-files.mjs": "live-probe",
   "verify-schema-parity.mjs": "live-probe",

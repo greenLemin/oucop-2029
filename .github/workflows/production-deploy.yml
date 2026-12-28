@@ -5,6 +5,18 @@ on:
     branches: [main]
     paths:
       - "supabase/migrations/**"
+      - "r2-lifecycle.json"
+      - "wrangler.jsonc"
+      - "app/**"
+      - "lib/**"
+      - "components/**"
+      - "hooks/**"
+      - "worker/**"
+      - "data/**"
+      - "scripts/verify-r2-lifecycle.mjs"
+      - "scripts/verify-live-ai-and-parity.mjs"
+      - "package.json"
+      - "package-lock.json"
   workflow_dispatch:
     inputs:
       dry_run_only:
@@ -17,6 +29,16 @@ on:
         required: false
         type: boolean
         default: true
+      run_live_ai_verification:
+        description: "Run live R2 lifecycle, multi-lecture custom exam, and Tutor Chat streaming verification after Worker promotion"
+        required: false
+        type: boolean
+        default: true
+      promote_builder_canary:
+        description: "Run builder-probe cycles 1-3 to promote the builder canary during live verification"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -230,6 +252,18 @@ jobs:
             exit 1
           fi
 
+      - name: Apply R2 lifecycle policy (course-pdfs)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run r2:lifecycle:apply
+
+      - name: Verify live R2 lifecycle policy (course-pdfs)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run verify:r2-lifecycle -- --live
+
       - name: Build application and Worker
         run: npm run build
 
@@ -253,3 +287,19 @@ jobs:
 
       - name: Verify live production deployment (read-only)
         run: npm run verify:production
+
+      - name: Verify live R2 lifecycle, AI exam generation, and Tutor Chat streaming
+        if: ${{ inputs.run_live_ai_verification != false }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          CANARY_EMAIL: ${{ secrets.CANARY_EMAIL }}
+          CANARY_PASSWORD: ${{ secrets.CANARY_PASSWORD }}
+        run: |
+          if [ "${{ inputs.promote_builder_canary }}" = "true" ]; then
+            npm run verify:production:live -- --promote-canary
+          else
+            npm run verify:production:live
+          fi
