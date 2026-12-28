@@ -223,13 +223,17 @@ async function measure<T>(fn: () => Promise<T>) {
   return { result, parses, batches, totalBytes };
 }
 
-function assertNoStrippedKeys(batches: LoggedStudyBatch[], label: string) {
+function assertNoStrippedKeys(
+  batches: LoggedStudyBatch[],
+  label: string,
+  forbiddenKeys: readonly string[] = ["snapshot", "flags", "checked", "gradingRevisions"],
+) {
   for (const batch of batches) {
     for (const stmt of batch.results) {
       for (const row of stmt.results) {
         if (typeof row.state !== "string") continue;
         const parsed = rawJsonParse(row.state) as Record<string, unknown>;
-        for (const forbidden of ["snapshot", "flags", "checked", "gradingRevisions"]) {
+        for (const forbidden of forbiddenKeys) {
           assert.equal(
             Object.hasOwn(parsed, forbidden),
             false,
@@ -439,10 +443,21 @@ try {
     "latestSubmitted must select only id, deadline, submitted_at",
   );
 
-  // 4. Verify stripped JSON projection excludes snapshot/flags/checked/gradingRevisions.
+  // 4. Verify stripped JSON projection excludes snapshot/flags/checked (and gradingRevisions for open-attempt summaries).
   assertNoStrippedKeys(patchedLauncherSummary.batches, "launcherSummary");
   assertNoStrippedKeys(patchedCoursePractice.batches, "latestCoursePractice");
-  assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts");
+  assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts", ["snapshot", "flags", "checked"]);
+  const listAttemptsRows = patchedListAttempts.batches[0]?.results[1]?.results ?? [];
+  assert.ok(listAttemptsRows.length > 0, "expected listAttempts rows in initial study_batch");
+  for (const row of listAttemptsRows) {
+    assert.equal(typeof row.state, "string");
+    const parsed = rawJsonParse(String(row.state)) as Record<string, unknown>;
+    assert.equal(
+      Object.hasOwn(parsed, "gradingRevisions"),
+      true,
+      "listAttempts projection must preserve gradingRevisions for reconciliation filtering",
+    );
+  }
 
   // 5. Verify listAttempts parses at most once per row (30 vs 60 baseline).
   assert.equal(baselineListAttempts.parses, 60, "baseline should double-parse 30 submitted rows");
@@ -619,6 +634,276 @@ try {
     {},
     "invalid JSON state must project total=0 instead of failing the readiness batch",
   );
+
+  // 11. Regression test & before-and-after benchmark:
+  // Seed 30 submitted attempts (15 drill + 15 custom exam) containing a corrected question.
+  // First listAttempts reconciles and writes updates; second listAttempts runs 1 study_batch RPC,
+  // 0 fetchAttemptsByIds calls, and 0 readySets calls.
+  const reconcileUser = "reconcile-bench-user";
+  const reconcileScope: Scope = { user: reconcileUser, course, data: fullCourseData };
+  const mcQuestion = sampleQuestions.find((q) => !q.fields?.length && q.answer);
+  assert.ok(mcQuestion, "expected a multiple-choice question in sampleQuestions");
+  const originalAnswer = mcQuestion.answer!;
+  const correctedAnswer = originalAnswer === "A" ? "B" : "A";
+  const correctionId1 = "corr-bench-v1";
+  const correctionId2 = "corr-bench-v2";
+
+  const countQueries = (batches: LoggedStudyBatch[], predicate: (q: string) => boolean) =>
+    batches.reduce((sum, batch) => sum + batch.queries.filter(predicate).length, 0);
+  const isFetchAttemptsByIds = (q: string) =>
+    q.includes("SELECT * FROM finals_attempts") && q.includes("AND id IN");
+  const isReadySets = (q: string) =>
+    q.includes("SELECT * FROM finals_custom_exams");
+  const isReconcileUpdate = (q: string) =>
+    q.includes("UPDATE finals_attempts SET score=");
+
+  // Seed 15 custom exams in study.finals_custom_exams and 30 submitted attempts (15 custom + 15 drill).
+  // Answer every question with originalAnswer for mcQuestion (so before correction score is 10, after correction score is 9).
+  for (let i = 0; i < 30; i += 1) {
+    const isCustom = i < 15;
+    const ts = now - (60 - i) * 60_000;
+    const baseState = makeDrillState(sampleQuestions, sampleQuestions.length);
+    delete baseState.gradingRevisions;
+
+    let customExamId: string | null = null;
+    if (isCustom) {
+      customExamId = `custom-exam-${String(i).padStart(2, "0")}`;
+      delete baseState.snapshot;
+      await pg.query(
+        `INSERT INTO study.finals_custom_exams
+          (id, user_id, course, title, status, state, updated_at, revision, lease, lease_until)
+         VALUES ($1, $2, $3, $4, 'ready', $5, $6, 1, NULL, 0)`,
+        [
+          customExamId,
+          reconcileUser,
+          course,
+          `Custom exam #${i + 1}`,
+          JSON.stringify({
+            settings: {
+              questionCount: sampleQuestions.length,
+              difficulty: "exam",
+              focus: "all",
+              sources: "all",
+              includeCalculations: false,
+            },
+            questions: sampleQuestions,
+            stalls: 0,
+            issue: null,
+          }),
+          ts,
+        ],
+      );
+    }
+
+    await pg.query(
+      `INSERT INTO study.finals_attempts
+        (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id, review_synced)
+       VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, NULL, $7, $8, 1, $9, $10, 1)`,
+      [
+        `reconcile-attempt-${String(i).padStart(2, "0")}`,
+        reconcileUser,
+        course,
+        isCustom ? `Custom attempt #${i + 1}` : `Drill attempt #${i + 1}`,
+        ts - 30_000,
+        ts,
+        ts,
+        sampleQuestions.length,
+        JSON.stringify(baseState),
+        customExamId,
+      ],
+    );
+  }
+
+  // Seed active question correction changing mcQuestion.answer -> correctedAnswer.
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
+     VALUES ($1, $2, '', $3, 'original', NULL, $4, $5, '[]', $6)`,
+    [
+      correctionId1,
+      course,
+      mcQuestion.id,
+      JSON.stringify({ answer: originalAnswer, rationale: mcQuestion.rationale, sources: mcQuestion.sources ?? [] }),
+      JSON.stringify({ answer: correctedAnswer, rationale: "Updated key", sources: mcQuestion.sources ?? [] }),
+      now,
+    ],
+  );
+
+  // First run: unreconciled attempts must fetch full rows, load custom exams, and persist updated scores + gradingRevisions.
+  const firstReconcileRun = await measure(() => api.listAttempts(reconcileScope, 0));
+  assert.equal(firstReconcileRun.result.attempts.length, 30);
+  for (const attempt of firstReconcileRun.result.attempts) {
+    assert.equal(
+      attempt.score,
+      sampleQuestions.length - 1,
+      `first run must reconcile ${attempt.id} score from ${sampleQuestions.length} to ${sampleQuestions.length - 1}`,
+    );
+  }
+  const firstFetchCalls = countQueries(firstReconcileRun.batches, isFetchAttemptsByIds);
+  const firstReadySetsCalls = countQueries(firstReconcileRun.batches, isReadySets);
+  const firstUpdateCalls = countQueries(firstReconcileRun.batches, isReconcileUpdate);
+  assert.ok(firstFetchCalls > 0, "first run must call fetchAttemptsByIds for unreconciled attempts");
+  assert.ok(firstReadySetsCalls > 0, "first run must call readySets for unreconciled custom exam attempts");
+  assert.equal(firstUpdateCalls, 30, "first run must write reconcile updates for all 30 attempts");
+
+  // Second run: already-reconciled attempts must skip fetchAttemptsByIds, readySets, and UPDATEs.
+  const secondReconcileRun = await measure(() => api.listAttempts(reconcileScope, 0));
+  assert.deepEqual(
+    secondReconcileRun.result,
+    firstReconcileRun.result,
+    "second run must return identical summaries to first run",
+  );
+  const secondFetchCalls = countQueries(secondReconcileRun.batches, isFetchAttemptsByIds);
+  const secondReadySetsCalls = countQueries(secondReconcileRun.batches, isReadySets);
+  const secondUpdateCalls = countQueries(secondReconcileRun.batches, isReconcileUpdate);
+  assert.equal(secondReconcileRun.batches.length, 1, "second run must execute exactly 1 study_batch RPC");
+  assert.equal(secondFetchCalls, 0, "second run must execute 0 fetchAttemptsByIds calls");
+  assert.equal(secondReadySetsCalls, 0, "second run must execute 0 readySets calls");
+  assert.equal(secondUpdateCalls, 0, "second run must execute 0 reconcile UPDATE statements");
+  assertNoStrippedKeys(secondReconcileRun.batches, "listAttempts (reconciled repeat)", ["snapshot", "flags", "checked"]);
+
+  const reconcileByteReduction =
+    (firstReconcileRun.totalBytes - secondReconcileRun.totalBytes) / firstReconcileRun.totalBytes;
+  console.log(
+    `[bench] listAttempts reconciliation (30 attempts, 15 custom): ` +
+      `run1=${firstReconcileRun.batches.length} RPCs (${firstFetchCalls} fetchAttemptsByIds, ${firstReadySetsCalls} readySets, ${firstReconcileRun.totalBytes}B) -> ` +
+      `run2=${secondReconcileRun.batches.length} RPC (${secondFetchCalls} fetchAttemptsByIds, ${secondReadySetsCalls} readySets, ${secondReconcileRun.totalBytes}B, -${(reconcileByteReduction * 100).toFixed(1)}%)`,
+  );
+
+  // 12. Edge case: subsequent correction / rollback produces a new correction.id and triggers reconciliation once.
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
+     VALUES ($1, $2, '', $3, $4, NULL, $5, $6, '[]', $7)`,
+    [
+      correctionId2,
+      course,
+      mcQuestion.id,
+      correctionId1,
+      JSON.stringify({ answer: correctedAnswer, rationale: "Updated key", sources: mcQuestion.sources ?? [] }),
+      JSON.stringify({ answer: originalAnswer, rationale: "Rolled back key", sources: mcQuestion.sources ?? [] }),
+      now + 1_000,
+    ],
+  );
+  const rollbackRun1 = await measure(() => api.listAttempts(reconcileScope, 0));
+  for (const attempt of rollbackRun1.result.attempts) {
+    assert.equal(
+      attempt.score,
+      sampleQuestions.length,
+      `rollback correction must reconcile ${attempt.id} score back to ${sampleQuestions.length}`,
+    );
+  }
+  assert.equal(countQueries(rollbackRun1.batches, isReconcileUpdate), 30, "rollback must update all 30 attempts");
+
+  const rollbackRun2 = await measure(() => api.listAttempts(reconcileScope, 0));
+  assert.equal(rollbackRun2.batches.length, 1, "post-rollback repeat must execute 1 study_batch RPC");
+  assert.equal(countQueries(rollbackRun2.batches, isFetchAttemptsByIds), 0, "post-rollback repeat must execute 0 fetchAttemptsByIds calls");
+  assert.equal(countQueries(rollbackRun2.batches, isReadySets), 0, "post-rollback repeat must execute 0 readySets calls");
+
+  // 13. Edge case: calculation question with DB correction row does not falsely trigger reconciliation when requiredFields is present.
+  const calcUser = "calc-reconcile-user";
+  const calcScope: Scope = { user: calcUser, course, data: fullCourseData };
+  const calcQuestion: Question = {
+    id: "synthetic-calc-q1",
+    number: 1,
+    stem: "Calculate dose",
+    options: [],
+    rationale: "Expected 10",
+    fields: [{ id: "dose", label: "Dose", unit: "mg", expected: "10" }],
+    objectiveIds: [],
+    sources: [],
+  };
+  const calcState: AttemptState = {
+    questionIds: [calcQuestion.id],
+    answers: { [calcQuestion.id]: { dose: "10" } },
+    flags: [],
+    checked: [],
+    cursor: 0,
+    requiredFields: { [calcQuestion.id]: ["dose"] },
+    snapshot: [calcQuestion],
+  };
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id, review_synced)
+     VALUES ($1, $2, $3, NULL, 'Calc drill', 'study', $4, $5, NULL, $6, 1, 1, $7, NULL, 1)`,
+    ["calc-attempt-1", calcUser, course, now - 10_000, now, now, JSON.stringify(calcState)],
+  );
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
+     VALUES ($1, $2, '', $3, 'original', NULL, '{}', $4, '[]', $5)`,
+    [
+      "corr-calc-ignored",
+      course,
+      calcQuestion.id,
+      JSON.stringify({ answer: "A", rationale: "Should be ignored for calc", sources: [] }),
+      now,
+    ],
+  );
+  const calcRun = await measure(() => api.listAttempts(calcScope, 0));
+  assert.equal(calcRun.batches.length, 1, "calculation question with requiredFields must skip fetchAttemptsByIds");
+  assert.equal(countQueries(calcRun.batches, isFetchAttemptsByIds), 0);
+
+  // 14. Edge case: publicHealthRepair reconciles once, skips on repeat, and DB correction overrides publicHealthRepair.revision.
+  const phpUser = "php-reconcile-user";
+  const phpCourse = "public-health-policy";
+  const phpScope: Scope = {
+    user: phpUser,
+    course: phpCourse,
+    data: fullCourseData,
+  };
+  const phpQuestion: Question = {
+    id: "php-v1-q11",
+    number: 11,
+    stem: "Public health repair test",
+    options: ["A", "B", "C", "D"],
+    answer: "A",
+    rationale: "Original",
+    objectiveIds: [],
+    sources: [],
+  };
+  const phpState: AttemptState = {
+    questionIds: [phpQuestion.id],
+    answers: { [phpQuestion.id]: "C" },
+    flags: [],
+    checked: [],
+    cursor: 0,
+    requiredFields: { [phpQuestion.id]: [] },
+    snapshot: [phpQuestion],
+  };
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id, review_synced)
+     VALUES ($1, $2, $3, NULL, 'PHP attempt', 'exam', $4, $5, NULL, $6, 0, 1, $7, NULL, 1)`,
+    ["php-attempt-1", phpUser, phpCourse, now - 10_000, now, now, JSON.stringify(phpState)],
+  );
+  const phpRun1 = await measure(() => api.listAttempts(phpScope, 0));
+  assert.equal(phpRun1.result.attempts[0]?.score, 1, "publicHealthRepair must reconcile php-v1-q11 score to 1");
+  assert.equal(countQueries(phpRun1.batches, isReconcileUpdate), 1);
+
+  const phpRun2 = await measure(() => api.listAttempts(phpScope, 0));
+  assert.equal(phpRun2.batches.length, 1, "reconciled publicHealthRepair attempt must take 1 study_batch RPC");
+  assert.equal(countQueries(phpRun2.batches, isFetchAttemptsByIds), 0);
+
+  await pg.query(
+    `INSERT INTO study.finals_question_corrections
+      (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
+     VALUES ($1, $2, '', $3, 'php-v1-q11-key-c', NULL, '{}', $4, '[]', $5)`,
+    [
+      "corr-php-override",
+      phpCourse,
+      phpQuestion.id,
+      JSON.stringify({ answer: "D", rationale: "DB override", sources: [] }),
+      now + 2_000,
+    ],
+  );
+  const phpOverrideRun1 = await measure(() => api.listAttempts(phpScope, 0));
+  assert.equal(phpOverrideRun1.result.attempts[0]?.score, 0, "DB correction must override publicHealthRepair.revision");
+  assert.equal(countQueries(phpOverrideRun1.batches, isReconcileUpdate), 1);
+
+  const phpOverrideRun2 = await measure(() => api.listAttempts(phpScope, 0));
+  assert.equal(phpOverrideRun2.batches.length, 1, "DB-overridden php-v1-q11 repeat must take 1 study_batch RPC");
+  assert.equal(countQueries(phpOverrideRun2.batches, isFetchAttemptsByIds), 0);
 
   console.log("Attempt summary projection & expiry-guard verification passed.");
 } finally {

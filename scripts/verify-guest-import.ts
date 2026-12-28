@@ -1118,6 +1118,168 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
       "unmerged attempt3 must be inserted without duplicating existing attempts",
     );
 
+    // 3b. Attempt parity regression tests on POST /api/guest/import-exam:
+    //     exact retries acknowledge; newer local progress, newly submitted local retries,
+    //     same-timestamp diverged state, and malformed stored state are NOT acknowledged.
+    const parityArtifactId = crypto.randomUUID();
+    const parityArtifactToken = await signGuestExamArtifact({
+      version: 1,
+      kind: "p2-finals-guest-exam",
+      id: parityArtifactId,
+      course: "pharmacokinetics",
+      createdAt: now - 60_000,
+      title: "Parity Guest AI Exam",
+      settings: examSettings,
+      questions: pkQuestions,
+    });
+    const makeParityAttempt = (overrides: Record<string, unknown> = {}) =>
+      makeAttempt({ guestAIId: parityArtifactId, ...overrides });
+
+    const baseDraft = makeParityAttempt({
+      createdAt: now - 20_000,
+      updatedAt: now - 15_000,
+      submittedAt: null,
+      answers: { [pkQuestions[0].id]: pkQuestions[0].answer! },
+      flags: [pkQuestions[1].id, pkQuestions[0].id],
+      checked: [pkQuestions[1].id, pkQuestions[0].id],
+      cursor: 0,
+    });
+    const exactRetryBase = makeParityAttempt({
+      createdAt: now - 20_000,
+      updatedAt: now - 15_000,
+      submittedAt: now - 15_000,
+      answers: { [pkQuestions[1].id]: pkQuestions[1].answer!, [pkQuestions[0].id]: pkQuestions[0].answer! },
+      flags: [pkQuestions[1].id, pkQuestions[0].id],
+      checked: [pkQuestions[1].id, pkQuestions[0].id],
+      cursor: 1,
+    });
+    const paritySeedRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [baseDraft, exactRetryBase],
+    }));
+    assert.equal(paritySeedRes.status, 201);
+    const paritySeedBody = await paritySeedRes.json() as typeof firstImportBody;
+    assert.deepEqual(paritySeedBody.acknowledgedIds, [baseDraft.id, exactRetryBase.id]);
+    const baseDraftTargetId = paritySeedBody.attemptIdMap[baseDraft.id];
+    const exactRetryTargetId = paritySeedBody.attemptIdMap[exactRetryBase.id];
+
+    // 3b-i. Exact retry (with reordered answers/flags/checked) acknowledges in a single batch.
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const exactRetryRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [{
+        ...exactRetryBase,
+        answers: { [pkQuestions[0].id]: pkQuestions[0].answer!, [pkQuestions[1].id]: pkQuestions[1].answer! },
+        flags: [pkQuestions[0].id, pkQuestions[1].id],
+        checked: [pkQuestions[0].id, pkQuestions[1].id],
+      }],
+    }));
+    assert.equal(exactRetryRes.status, 201, "exact retry must return 201");
+    assert.equal(batchCalls, 1, "exact retry must execute a single database.batch call");
+    assert.equal(singleQueryCalls, 0);
+    const exactRetryBody = await exactRetryRes.json() as typeof firstImportBody;
+    assert.deepEqual(exactRetryBody.acknowledgedIds, [exactRetryBase.id], "exact retry must be acknowledged");
+    assert.equal(exactRetryBody.attemptIdMap[exactRetryBase.id], exactRetryTargetId);
+
+    // 3b-ii. Newer local progress omits stale attempt from acknowledgedIds/attemptIdMap while unaffected attempt succeeds.
+    const newerLocalProgress = {
+      ...baseDraft,
+      updatedAt: now - 10_000,
+      answers: { [pkQuestions[0].id]: pkQuestions[0].answer!, [pkQuestions[1].id]: pkQuestions[1].answer! },
+      cursor: 1,
+    };
+    const unaffectedAttempt = makeParityAttempt();
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const newerProgressRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [newerLocalProgress, unaffectedAttempt],
+    }));
+    assert.equal(newerProgressRes.status, 201, "batch with newer local progress must still return 201");
+    assert.equal(batchCalls, 1);
+    assert.equal(singleQueryCalls, 0);
+    const newerProgressBody = await newerProgressRes.json() as typeof firstImportBody;
+    assert.deepEqual(
+      newerProgressBody.acknowledgedIds,
+      [unaffectedAttempt.id],
+      "newer local progress must not be acknowledged, while unaffected attempt in same batch must be acknowledged",
+    );
+    assert.equal(newerProgressBody.attemptIdMap[baseDraft.id], undefined, "unacknowledged attempt must be omitted from attemptIdMap");
+    assert.ok(newerProgressBody.attemptIdMap[unaffectedAttempt.id]);
+
+    // 3b-iii. Newly submitted local retry must not be acknowledged against an unsubmitted server draft
+    //         (both when server draft is older and when server draft has a strictly newer updated_at).
+    const newlySubmittedRetry = {
+      ...baseDraft,
+      updatedAt: now - 8_000,
+      submittedAt: now - 8_000,
+      answers: { [pkQuestions[0].id]: pkQuestions[0].answer!, [pkQuestions[1].id]: pkQuestions[1].answer! },
+    };
+    const newlySubmittedRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [newlySubmittedRetry],
+    }));
+    assert.equal(newlySubmittedRes.status, 201);
+    const newlySubmittedBody = await newlySubmittedRes.json() as typeof firstImportBody;
+    assert.deepEqual(
+      newlySubmittedBody.acknowledgedIds,
+      [],
+      "newly submitted local retry must not be acknowledged against an older unsubmitted server draft",
+    );
+    assert.equal(newlySubmittedBody.attemptIdMap[baseDraft.id], undefined);
+
+    sqlite.prepare("UPDATE finals_attempts SET updated_at = ?, submitted_at = NULL WHERE id = ?")
+      .run(now - 2_000, baseDraftTargetId);
+    const submittedAgainstNewerDraftRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [newlySubmittedRetry],
+    }));
+    assert.equal(submittedAgainstNewerDraftRes.status, 201);
+    const submittedAgainstNewerDraftBody = await submittedAgainstNewerDraftRes.json() as typeof firstImportBody;
+    assert.deepEqual(
+      submittedAgainstNewerDraftBody.acknowledgedIds,
+      [],
+      "submitted local retry must not be acknowledged when strictly newer server row is unsubmitted",
+    );
+    assert.equal(submittedAgainstNewerDraftBody.attemptIdMap[baseDraft.id], undefined);
+
+    // 3b-iv. Same-timestamp diverged state must not be acknowledged.
+    const divergedSameTimestamp = {
+      ...exactRetryBase,
+      cursor: 0,
+      flags: [pkQuestions[0].id],
+    };
+    const divergedRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [divergedSameTimestamp],
+    }));
+    assert.equal(divergedRes.status, 201);
+    const divergedBody = await divergedRes.json() as typeof firstImportBody;
+    assert.deepEqual(divergedBody.acknowledgedIds, [], "same-timestamp diverged state must not be acknowledged");
+    assert.equal(divergedBody.attemptIdMap[exactRetryBase.id], undefined);
+
+    // 3b-v. Malformed or non-canonical JSON in stored.state must return 201 and omit from acknowledgment (no 500).
+    sqlite.prepare("UPDATE finals_attempts SET state = ? WHERE id = ?").run("{malformed-json", exactRetryTargetId);
+    const malformedStateRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [exactRetryBase],
+    }));
+    assert.equal(malformedStateRes.status, 201, "malformed stored.state must not throw 500");
+    const malformedStateBody = await malformedStateRes.json() as typeof firstImportBody;
+    assert.deepEqual(malformedStateBody.acknowledgedIds, [], "malformed stored.state must not be acknowledged");
+    assert.equal(malformedStateBody.attemptIdMap[exactRetryBase.id], undefined);
+
+    sqlite.prepare("UPDATE finals_attempts SET state = ? WHERE id = ?").run(JSON.stringify({ invalid: true }), exactRetryTargetId);
+    const nonCanonicalStateRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: parityArtifactToken,
+      attempts: [exactRetryBase],
+    }));
+    assert.equal(nonCanonicalStateRes.status, 201, "non-canonical stored.state must not throw 500");
+    const nonCanonicalStateBody = await nonCanonicalStateRes.json() as typeof firstImportBody;
+    assert.deepEqual(nonCanonicalStateBody.acknowledgedIds, [], "non-canonical stored.state must not be acknowledged");
+    assert.equal(nonCanonicalStateBody.attemptIdMap[exactRetryBase.id], undefined);
+
     // 4. Cross-user and cross-course conflicts return 409 and insert zero stray attempts.
     const conflictAttempt = makeAttempt();
     sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'other-user' WHERE id = ?").run(firstImportBody.exam.id);
