@@ -109,8 +109,10 @@ import {
   cancelEditDraft,
   hasDraftContent,
   persistThreadDrafts,
+  resolveResendRunId,
   restoreThreadDrafts,
   toStoredDraft,
+  type ComparablePendingSend,
   type ThreadDraft,
 } from "../components/chat/drafts";
 import { createThreadSkillSync } from "../components/chat/thread-skills";
@@ -3459,9 +3461,9 @@ await verifyContentGatedMarkdownPlugins();
   assert.equal(restored.text, "My unsent follow-up question");
   assert.deepEqual(restored.studyContext, originalContext);
 
-  // Serializing during active edit stores the stashed unsent draft, not the edited message text.
+  // Serializing during active edit preserves the active edit text, editing ID, and editStash.
   const activeEditDraft: ThreadDraft = {
-    text: editB.text,
+    text: "Revised version of " + editB.text,
     files: [],
     preferences: initialPreferences(),
     studyContext: editB.studyContext,
@@ -3475,13 +3477,21 @@ await verifyContentGatedMarkdownPlugins();
   const storedDuringEdit = toStoredDraft(activeEditDraft);
   assert.equal(
     storedDuringEdit.text,
-    "My unsent follow-up question",
-    "toStoredDraft serializes stashed text during active edit",
+    "Revised version of " + editB.text,
+    "toStoredDraft serializes active edit text during edit mode",
+  );
+  assert.equal(
+    storedDuringEdit.editing,
+    editB.editing,
+    "toStoredDraft serializes editing message ID during edit mode",
   );
   assert.deepEqual(
-    storedDuringEdit.studyContext,
-    originalContext,
-    "toStoredDraft serializes stashed studyContext during active edit",
+    storedDuringEdit.editStash,
+    {
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    "toStoredDraft serializes editStash during edit mode",
   );
 
   const editStorageMap = new Map<string, string>();
@@ -3504,23 +3514,34 @@ await verifyContentGatedMarkdownPlugins();
   );
   assert.equal(
     afterReload.get("thread-1")?.text,
-    "My unsent follow-up question",
-    "reload during edit recovers stashed unsent draft text",
+    "Revised version of " + editB.text,
+    "reload during edit restores active edit text",
+  );
+  assert.equal(
+    afterReload.get("thread-1")?.editing,
+    editB.editing,
+    "reload during edit restores editing target ID",
   );
   assert.deepEqual(
-    afterReload.get("thread-1")?.studyContext,
-    originalContext,
-    "reload during edit recovers stashed studyContext",
+    afterReload.get("thread-1")?.editStash,
+    {
+      text: "My unsent follow-up question",
+      studyContext: originalContext,
+    },
+    "reload during edit restores stashed composer text and studyContext",
   );
-  assert.equal(afterReload.get("thread-1")?.editing, null);
+  // Canceling edit after reload still recovers the stashed composer text.
+  const canceledAfterReload = cancelEditDraft(afterReload.get("thread-1")?.editStash);
+  assert.equal(canceledAfterReload.text, "My unsent follow-up question");
+  assert.deepEqual(canceledAfterReload.studyContext, originalContext);
 
-  // Editing with an empty prior draft must not leak the edited message into sessionStorage.
+  // Editing with an empty prior draft still persists the active edit session across reload.
   const emptyEdit = beginEditDraft(
     { editing: null, editStash: undefined, text: "", studyContext: undefined },
     msgA,
   );
   const emptyEditDraft: ThreadDraft = {
-    text: emptyEdit.text,
+    text: "Updated prompt from empty stash",
     files: [],
     preferences: initialPreferences(),
     studyContext: emptyEdit.studyContext,
@@ -3536,10 +3557,23 @@ await verifyContentGatedMarkdownPlugins();
     "p2.chat.drafts.empty-edit",
     new Map([["thread-1", emptyEditDraft]]),
   );
-  assert.equal(
+  const restoredEmptyStashEdit = restoreThreadDrafts(
     editStorage.getItem("p2.chat.drafts.empty-edit"),
-    null,
-    "editing with an empty unsent draft does not persist edited message text",
+  );
+  assert.equal(
+    restoredEmptyStashEdit.get("thread-1")?.text,
+    "Updated prompt from empty stash",
+    "reload during edit with empty stash preserves active edit text",
+  );
+  assert.equal(
+    restoredEmptyStashEdit.get("thread-1")?.editing,
+    msgA.id,
+    "reload during edit with empty stash preserves editing message ID",
+  );
+  assert.deepEqual(
+    restoredEmptyStashEdit.get("thread-1")?.editStash,
+    { text: "" },
+    "reload during edit with empty stash preserves empty stash object",
   );
 
   // Unsent "new" chat threadSkillIds survives persistence and reload even with empty text.
@@ -3683,6 +3717,124 @@ assert.match(
   /tag: "thread-skills"/,
   "ChatDesk reports thread-skill PATCH failures with retry tag",
 );
+
+// 16. Composer resend runId idempotency and post-POST /threads "new" draft cleanup.
+{
+  const samePayload: Omit<ComparablePendingSend, "runId"> = {
+    prompt: "Explain first-pass metabolism.",
+    direct: true,
+    editing: "msg-user-1",
+    extra: { editId: "msg-user-1" },
+    studyContext: { label: "Lecture 4", context: "PK" },
+    model: "deepseek",
+    effort: "off",
+    study: true,
+    quiz: false,
+    preferences: initialPreferences(),
+    skillIds: ["skill-1"],
+    threadSkillIds: ["tskill-1"],
+    sourceIds: ["src-1"],
+    evidenceOnly: false,
+    ocr: false,
+    selectedAttachmentIds: ["att-1"],
+    threadId: "thread-1",
+    uploadSignatures: [],
+  };
+  const failedPending: ComparablePendingSend = {
+    runId: "run-failed-123",
+    ...samePayload,
+  };
+  assert.equal(
+    resolveResendRunId(failedPending, samePayload, () => "run-fresh"),
+    "run-failed-123",
+    "resending identical failed composer payload reuses pendingSendRef.current.runId",
+  );
+  assert.equal(
+    resolveResendRunId(failedPending, { ...samePayload, prompt: "Changed prompt" }, () => "run-fresh"),
+    "run-fresh",
+    "changing prompt generates a fresh runId",
+  );
+  assert.equal(
+    resolveResendRunId(failedPending, { ...samePayload, threadId: "thread-2" }, () => "run-fresh"),
+    "run-fresh",
+    "switching thread generates a fresh runId",
+  );
+  assert.equal(
+    resolveResendRunId(failedPending, { ...samePayload, editing: "msg-user-2", extra: { editId: "msg-user-2" } }, () => "run-fresh"),
+    "run-fresh",
+    "changing edit target generates a fresh runId",
+  );
+  assert.equal(
+    resolveResendRunId(failedPending, { ...samePayload, effort: "high" }, () => "run-fresh"),
+    "run-fresh",
+    "changing options generates a fresh runId",
+  );
+  assert.equal(
+    resolveResendRunId(null, samePayload, () => "run-fresh"),
+    "run-fresh",
+    "no prior failed send generates a fresh runId",
+  );
+
+  // Simulate POST /threads succeeding followed by HTTP 401 on POST /runs:
+  // deleting "new" immediately after thread creation ensures zero "new" drafts and one created-thread draft.
+  const postCreateMap = new Map<string, ThreadDraft>([
+    [
+      "new",
+      {
+        text: "Draft before 401",
+        files: [],
+        preferences: initialPreferences(),
+        editing: null,
+        skillIds: [],
+        sourceIds: [],
+        evidenceOnly: false,
+        selectedAttachments: [],
+      },
+    ],
+  ]);
+  const postCreateStorageMap = new Map<string, string>();
+  const postCreateStorage = {
+    getItem: (k: string) => postCreateStorageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      postCreateStorageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      postCreateStorageMap.delete(k);
+    },
+  };
+  persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
+  // Thread created -> clearDraftFor("new")
+  postCreateMap.delete("new");
+  persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
+  // HTTP 401 -> markSessionExpired saves draft under created.id
+  postCreateMap.set("thread-created-99", {
+    text: "Draft before 401",
+    files: [],
+    preferences: initialPreferences(),
+    editing: null,
+    skillIds: [],
+    sourceIds: [],
+    evidenceOnly: false,
+    selectedAttachments: [],
+  });
+  persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
+  const after401 = restoreThreadDrafts(postCreateStorage.getItem("p2.chat.drafts.post-create"));
+  assert.equal(after401.has("new"), false, 'post-creation HTTP 401 leaves zero draft entries under "new"');
+  assert.equal(after401.size, 1, "post-creation HTTP 401 leaves exactly one draft entry");
+  assert.equal(after401.get("thread-created-99")?.text, "Draft before 401");
+
+  // ChatDesk.tsx source wiring checks.
+  assert.match(
+    desk,
+    /draftBaselineRef\.current = created\.id;\s*draftDirtyRef\.current = false;\s*clearDraftFor\("new"\);/,
+    'ChatDesk deletes "new" draft immediately after POST /threads returns created.id',
+  );
+  assert.match(
+    desk,
+    /resolveResendRunId\(previousComparable, nextCandidate\)/,
+    "ChatDesk send reuses pendingSendRef.current.runId via resolveResendRunId",
+  );
+}
 
 console.log(
   "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",

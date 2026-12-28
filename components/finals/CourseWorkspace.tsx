@@ -14,6 +14,7 @@ const LazyMaterials = lazy(() => import("./Materials").then((mod) => ({ default:
 type Props = {
   customOnly?: boolean;
   course: string;
+  ownerScope?: string;
   format: PracticeFormat;
   view: "practice" | "review" | "materials";
   documents: DocumentSummary[];
@@ -28,7 +29,7 @@ type Props = {
   question?: string;
 };
 
-export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, capabilities, attempt, question }: Props) {
+export function CourseWorkspace({ customOnly, course, ownerScope, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, capabilities, attempt, question }: Props) {
   const kind = resolveCourseWorkspaceKind(view, attempt);
   if (kind === "materials") {
     return (
@@ -43,6 +44,7 @@ export function CourseWorkspace({ customOnly, course, format, view, documents, o
         <LazyExam
           customOnly={customOnly}
           course={course}
+          ownerScope={ownerScope}
           id={attempt}
           initialQuestion={question}
           formulaPages={format.formulaPages}

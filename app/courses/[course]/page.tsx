@@ -278,6 +278,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
             <CourseWorkspace
               customOnly={catalog.customOnly}
               course={course}
+              ownerScope={user.userId}
               view={current}
               documents={documents}
               objectives={objectives}

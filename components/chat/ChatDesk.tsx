@@ -78,8 +78,11 @@ import {
   cancelEditDraft,
   draftKey,
   hasDraftContent,
+  isMatchingPendingSend,
   persistThreadDrafts,
+  resolveResendRunId,
   restoreThreadDrafts,
+  uploadSignatures,
   type EditDraftStash,
   type ThreadDraft,
 } from "./drafts";
@@ -1386,6 +1389,7 @@ export function ChatDesk({
         currentRef.current = created;
         draftBaselineRef.current = created.id;
         draftDirtyRef.current = false;
+        clearDraftFor("new");
         setCurrent(created);
         threadSkillSyncRef.current.syncConfirmed(
           created.id,
@@ -1944,15 +1948,10 @@ export function ChatDesk({
         !extra.drillQuizId)
     )
       return;
-    const pending: PendingSend = {
-      runId: crypto.randomUUID(),
+    const previous = pendingSendRef.current;
+    const nextCandidate = {
       prompt: text,
       direct: !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId,
-      startedNew: !currentRef.current,
-      firstTurn: currentRef.current
-        ? currentRef.current.title === "New chat" &&
-          !messages.some((message) => message.role === "user")
-        : !studyContext,
       editing,
       extra: { ...extra },
       studyContext,
@@ -1967,8 +1966,47 @@ export function ChatDesk({
       evidenceOnly,
       ocr,
       selectedAttachmentIds: [...selectedAttachments],
-      uploads: files.map((file) => ({ file, attached: false, extracted: false })),
       threadId: currentRef.current?.id,
+      uploadSignatures: uploadSignatures(files),
+    };
+    const previousComparable = previous
+      ? {
+          ...previous,
+          uploadSignatures: uploadSignatures(
+            previous.uploads.map((upload) => upload.file),
+          ),
+        }
+      : null;
+    const reusePrevious = isMatchingPendingSend(previousComparable, nextCandidate);
+    const runId = resolveResendRunId(previousComparable, nextCandidate);
+    const pending: PendingSend = {
+      runId,
+      prompt: nextCandidate.prompt,
+      direct: nextCandidate.direct,
+      startedNew: !currentRef.current,
+      firstTurn: currentRef.current
+        ? currentRef.current.title === "New chat" &&
+          !messages.some((message) => message.role === "user")
+        : !studyContext,
+      editing: nextCandidate.editing,
+      extra: nextCandidate.extra,
+      studyContext: nextCandidate.studyContext,
+      model: nextCandidate.model,
+      effort: nextCandidate.effort,
+      study: nextCandidate.study,
+      quiz: nextCandidate.quiz,
+      preferences: nextCandidate.preferences,
+      skillIds: nextCandidate.skillIds,
+      threadSkillIds: nextCandidate.threadSkillIds,
+      sourceIds: nextCandidate.sourceIds,
+      evidenceOnly: nextCandidate.evidenceOnly,
+      ocr: nextCandidate.ocr,
+      selectedAttachmentIds: nextCandidate.selectedAttachmentIds,
+      uploads:
+        reusePrevious && previous
+          ? previous.uploads
+          : files.map((file) => ({ file, attached: false, extracted: false })),
+      threadId: nextCandidate.threadId,
     };
     pendingSendRef.current = pending;
     await executeSendRef.current(pending);

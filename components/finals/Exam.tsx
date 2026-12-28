@@ -30,6 +30,7 @@ import {
   StatusAnnouncer,
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
+import { accountSignInPath } from "@/lib/account-links";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
@@ -49,9 +50,17 @@ import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./c
 import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
 import { useExamFocus } from "./CourseShell";
 import {
+  clearExamDraftQueue,
   ExamSaveQueue,
   ensureExamQueueDrained,
+  MAX_KEEPALIVE_BYTES,
+  normalizeExamOwnerScope,
+  readExamDraftQueue,
+  reconcileExamDraftQueue,
   shouldAutoRetryTransientSave,
+  shouldBlockExamNavigation,
+  utf8ByteLength,
+  writeExamDraftQueue,
   type ExamQueueSnapshot,
 } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -360,9 +369,10 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
+export function Exam({ customOnly, course, ownerScope, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  customOnly?: boolean; course: string; ownerScope?: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
+  const draftOwnerScope = guestTransport ? "guest" : normalizeExamOwnerScope(ownerScope ?? "authenticated");
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation } = useCitationDrawer();
@@ -452,6 +462,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }, []);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
+  const [draftLoadedId, setDraftLoadedId] = useState<string | null>(null);
   const triedDraft = useRef<Draft | undefined>(undefined);
   const queueRef = useRef<ExamSaveQueue | null>(null);
   const deadline = attempt?.deadline;
@@ -534,7 +545,21 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setScratchpadNotes(readScratchpadStorage(id));
       setScratchpadLoadedId(id);
       setLoadError("");
-      setDraft(undefined);
+      const storedDrafts = readExamDraftQueue(window.sessionStorage, draftOwnerScope, id);
+      const reconciled = reconcileExamDraftQueue(storedDrafts, data, draftOwnerScope);
+      if (reconciled.shouldClear) {
+        clearExamDraftQueue(window.sessionStorage, draftOwnerScope, id);
+      }
+      if (reconciled.draft) {
+        triedDraft.current = reconciled.draft;
+        setDraft(reconciled.draft);
+      } else {
+        setDraft(undefined);
+      }
+      for (const item of reconciled.enqueueItems) {
+        queueRef.current?.enqueue(item);
+      }
+      setDraftLoadedId(id);
       const requested = new URLSearchParams(location.search).get("result");
       const filter = resultFilters.find(value => value === requested) ?? "all";
       const matches = resultGroups(data)[filter];
@@ -545,7 +570,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, draftOwnerScope, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -811,6 +836,36 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const dirty = Boolean(draft && attempt && !attempt.submittedAt &&
     !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values)));
 
+  const persistPendingDrafts = useCallback((options?: { includeDraft?: boolean }) => {
+    if (!attempt || attempt.id !== id) return;
+    if (attempt.submittedAt !== null) {
+      clearExamDraftQueue(window.sessionStorage, draftOwnerScope, id);
+      return;
+    }
+    const queue = queueRef.current;
+    const pending = queue ? queue.exportPendingState() : { pendingQuestions: {} };
+    const activeDraft =
+      (options?.includeDraft ?? true) && draft && !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values))
+        ? draft
+        : undefined;
+    if (Object.keys(pending.pendingQuestions).length === 0 && pending.pendingCursor === undefined && !activeDraft) {
+      clearExamDraftQueue(window.sessionStorage, draftOwnerScope, id);
+      return;
+    }
+    writeExamDraftQueue(window.sessionStorage, draftOwnerScope, {
+      attemptId: id,
+      baseRevision: (queue?.getAttempt() ?? attempt).revision,
+      pendingQuestions: pending.pendingQuestions,
+      ...(pending.pendingCursor !== undefined ? { pendingCursor: pending.pendingCursor } : {}),
+      ...(activeDraft ? { draft: activeDraft } : {}),
+    });
+  }, [attempt, draft, draftOwnerScope, id]);
+
+  useEffect(() => {
+    if (draftLoadedId !== id) return;
+    persistPendingDrafts();
+  }, [draftLoadedId, id, persistPendingDrafts, queueState]);
+
   const retryPendingSaves = useCallback(async () => {
     if (!attempt || attempt.submittedAt || expired || submitting || gradingDeferred) return;
     setLoadError("");
@@ -901,8 +956,75 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }
 
   const isActiveTimedExam = Boolean(attempt && attempt.deadline !== null && !attempt.submittedAt && !expired);
+  const authExpired = !guestTransport && queueState.pauseReason === "auth-expired";
   const hasUnsavedWork = dirty || queueState.hasPending;
-  const shouldGuardExit = Boolean(attempt && !attempt.submittedAt && (isActiveTimedExam || hasUnsavedWork));
+  const shouldGuardExit = Boolean(
+    attempt &&
+      !attempt.submittedAt &&
+      shouldBlockExamNavigation({ isActiveTimedExam, hasUnsavedWork, authExpired }),
+  );
+
+  const flushOnPageHide = useCallback(() => {
+    if (!attempt || attempt.submittedAt !== null || expired) return;
+    const queue = queueRef.current;
+    const dirtyDraft =
+      draft && !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values))
+        ? draft
+        : undefined;
+    persistPendingDrafts({ includeDraft: true });
+    if (!queue || (!dirtyDraft && !queue.getSnapshot().hasPending)) return;
+    if (guestTransport) {
+      if (dirtyDraft) flushDraftToQueue({ finalSync: Boolean(deadline) });
+      return;
+    }
+    if (authExpired || queue.getSnapshot().pauseReason === "auth-expired") return;
+    const payload = queue.peekKeepalivePayload(
+      dirtyDraft
+        ? {
+            qid: dirtyDraft.qid,
+            answer: writtenValues(dirtyDraft.values),
+            ...(deadline ? { finalSync: true } : {}),
+          }
+        : undefined,
+    );
+    if (!payload) return;
+    if (utf8ByteLength(JSON.stringify(payload)) > MAX_KEEPALIVE_BYTES) return;
+    void postData<Attempt>(course, payload, undefined, { keepalive: true })
+      .then((next) => {
+        if (queueRef.current !== queue) return;
+        syncClock(next);
+        setAttempt(next);
+        queue.syncAttempt(next);
+        setDraft((currentDraft) => {
+          if (!currentDraft) return undefined;
+          if (next.submittedAt !== null) return undefined;
+          return sameAnswer(next.answers[currentDraft.qid], writtenValues(currentDraft.values))
+            ? undefined
+            : currentDraft;
+        });
+      })
+      .catch(() => {
+        // Pending changes remain persisted in sessionStorage for reload recovery.
+      });
+  }, [attempt, expired, draft, persistPendingDrafts, guestTransport, flushDraftToQueue, deadline, authExpired, course, syncClock]);
+
+  useEffect(() => {
+    if (!attempt || attempt.submittedAt !== null) return;
+    function handlePageHide() {
+      flushOnPageHide();
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        flushOnPageHide();
+      }
+    }
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [attempt, flushOnPageHide]);
 
   useEffect(() => {
     if (!shouldGuardExit || !attempt) return;
@@ -911,6 +1033,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
     function intercept(event: MouseEvent) {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (authExpired) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(anchor instanceof HTMLAnchorElement) || anchor.download || (anchor.target && anchor.target !== "_self")) return;
       const url = new URL(anchor.href);
@@ -936,7 +1059,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       window.removeEventListener("beforeunload", guard);
       document.removeEventListener("click", intercept, true);
     };
-  }, [shouldGuardExit, attempt, isActiveTimedExam, expired, deadline, flushDraftToQueue]);
+  }, [shouldGuardExit, attempt, authExpired, isActiveTimedExam, expired, deadline, flushDraftToQueue]);
 
   const confirmTimedExit = useCallback(async () => {
     if (!timedExitDestination) return;
@@ -1390,8 +1513,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
     : isSaving ? "Saving…" : "Saved";
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
-  const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
+  const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted && !authExpired);
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
+  const signInReturnTo = attemptLink(course, id) + (current?.id ? "&question=" + encodeURIComponent(current.id) : "");
+  const signInHref = accountSignInPath(signInReturnTo);
   const currentStruck = struckOptions[current.id] ?? [];
   const currentHighlights = stemHighlights[current.id] ?? EMPTY_STEM_HIGHLIGHTS;
   const currentHighlightCount = countQuestionHighlights(currentHighlights);
@@ -1678,9 +1803,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </Notice>
     ))}
     {error && <Notice error>{error}{" "}
-      {canRetrySave
-        ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
-        : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
+      {authExpired
+        ? <a className="inline-action" href={signInHref}>Sign in to continue</a>
+        : canRetrySave
+          ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
+          : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
     </Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}

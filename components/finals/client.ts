@@ -56,12 +56,22 @@ export async function getData<T>(course: string, values: Record<string, string>,
   return readData(response);
 }
 
-export async function postData<T>(course: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+export type PostDataOptions = {
+  keepalive?: boolean;
+};
+
+export async function postData<T>(
+  course: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  options?: PostDataOptions,
+): Promise<T> {
   const response = await fetch(courseApi(course), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: signal ?? AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS),
+    signal: signal ?? (options?.keepalive ? undefined : AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS)),
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
   return readData(response);
 }
