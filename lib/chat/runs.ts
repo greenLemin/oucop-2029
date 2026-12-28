@@ -567,9 +567,12 @@ async function startRunWithinBudget(
             ? { ...turn, text: stripCitationMarkers(turn.text) }
             : turn,
         );
+      const precursorText = precursor
+        ? stripCitationMarkers(precursor.text)
+        : "";
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
-      let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
+      let query = precursor ? precursorText.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
       if (tutor && run.input.studyContext) {
         // Search for the substance of the question, not generic instructions
         // like "explain this practice question" or the exam title.
@@ -641,7 +644,7 @@ async function startRunWithinBudget(
         earlier: context.history.map(stripCitationMarkers),
         focus: precursor
           ? "Make a quiz based on this finished answer:\n" +
-            precursor.text.slice(0, 12_000)
+            precursorText.slice(0, 12_000)
           : missed
             ? "Tutor the user on these missed items, without giving all answers immediately:\n" +
               JSON.stringify(missed)
