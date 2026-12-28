@@ -37,6 +37,7 @@ import {
   sanitizeCfRay,
 } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
+import { clearGuestSessionCookie } from "../lib/finals/guest-ai";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
@@ -253,6 +254,7 @@ const worker = {
           }
         }
         sessionCookies(headers);
+        headers.append("Set-Cookie", clearGuestSessionCookie());
       } else {
         const method = request.method.toUpperCase();
         if (method === "GET" || method === "HEAD") {

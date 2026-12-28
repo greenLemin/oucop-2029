@@ -36,13 +36,15 @@ interface RefreshCall {
 function assertClearedSessionCookies(setCookies: string[], context: string) {
   assert.equal(
     setCookies.length,
-    2,
-    `${context}: expected exactly 2 Set-Cookie headers, got ${setCookies.length}`,
+    3,
+    `${context}: expected exactly 3 Set-Cookie headers, got ${setCookies.length}`,
   );
   const accessCookie = setCookies.find((c) => c.startsWith("oucop_access="));
   const refreshCookie = setCookies.find((c) => c.startsWith("oucop_refresh="));
+  const guestCookie = setCookies.find((c) => c.startsWith("p2_finals_guest="));
   assert.ok(accessCookie, `${context}: missing oucop_access Set-Cookie`);
   assert.ok(refreshCookie, `${context}: missing oucop_refresh Set-Cookie`);
+  assert.ok(guestCookie, `${context}: missing p2_finals_guest Set-Cookie`);
   assert.ok(
     accessCookie.startsWith("oucop_access=;") && accessCookie.includes("Max-Age=0"),
     `${context}: oucop_access must be cleared with Max-Age=0, got: ${accessCookie}`,
@@ -50,6 +52,15 @@ function assertClearedSessionCookies(setCookies: string[], context: string) {
   assert.ok(
     refreshCookie.startsWith("oucop_refresh=;") && refreshCookie.includes("Max-Age=0"),
     `${context}: oucop_refresh must be cleared with Max-Age=0, got: ${refreshCookie}`,
+  );
+  assert.ok(
+    guestCookie.startsWith("p2_finals_guest=;") &&
+      guestCookie.includes("Path=/api/finals/") &&
+      guestCookie.includes("Max-Age=0") &&
+      guestCookie.includes("HttpOnly") &&
+      guestCookie.includes("Secure") &&
+      guestCookie.includes("SameSite=Strict"),
+    `${context}: p2_finals_guest must be cleared with Path=/api/finals/ and Max-Age=0, got: ${guestCookie}`,
   );
 }
 

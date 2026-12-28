@@ -31,6 +31,11 @@ import {
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import {
+  examScratchpadStorageKey,
+  examStruckStorageKey,
+  normalizeStorageScope,
+} from "@/lib/client-storage";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
@@ -282,9 +287,9 @@ function getDefaultShortcutPreference(): boolean {
   return true;
 }
 
-function readStruckStorage(attemptId: string): Record<string, Choice[]> {
+function readStruckStorage(attemptId: string, userId?: string | null): Record<string, Choice[]> {
   try {
-    const raw = window.sessionStorage.getItem("exam-struck:" + attemptId);
+    const raw = window.sessionStorage.getItem(examStruckStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
@@ -301,12 +306,13 @@ function readStruckStorage(attemptId: string): Record<string, Choice[]> {
   }
 }
 
-function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) {
+function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>, userId?: string | null) {
   try {
+    const key = examStruckStorageKey(attemptId, userId);
     if (Object.keys(state).length === 0) {
-      window.sessionStorage.removeItem("exam-struck:" + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem("exam-struck:" + attemptId, JSON.stringify(state));
+      window.sessionStorage.setItem(key, JSON.stringify(state));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -315,9 +321,9 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
 
 export const SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
 
-export function readScratchpadStorage(attemptId: string): Record<string, string> {
+export function readScratchpadStorage(attemptId: string, userId?: string | null): Record<string, string> {
   try {
-    const raw = window.sessionStorage.getItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    const raw = window.sessionStorage.getItem(examScratchpadStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -333,8 +339,9 @@ export function readScratchpadStorage(attemptId: string): Record<string, string>
   }
 }
 
-export function writeScratchpadStorage(attemptId: string, state: Record<string, string>) {
+export function writeScratchpadStorage(attemptId: string, state: Record<string, string>, userId?: string | null) {
   try {
+    const key = examScratchpadStorageKey(attemptId, userId);
     const nonEmpty: Record<string, string> = {};
     for (const [qid, note] of Object.entries(state)) {
       if (typeof note === "string" && note.trim().length > 0) {
@@ -342,9 +349,9 @@ export function writeScratchpadStorage(attemptId: string, state: Record<string, 
       }
     }
     if (Object.keys(nonEmpty).length === 0) {
-      window.sessionStorage.removeItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem(SCRATCHPAD_STORAGE_PREFIX + attemptId, JSON.stringify(nonEmpty));
+      window.sessionStorage.setItem(key, JSON.stringify(nonEmpty));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -360,9 +367,10 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
+export function Exam({ userId, customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  userId?: string; customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
+  const storageScope = normalizeStorageScope(userId);
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation } = useCitationDrawer();
@@ -527,11 +535,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(data);
       setAttempt(data);
       queueRef.current?.syncAttempt(data, { reset: true });
-      setStruckOptions(readStruckStorage(id));
+      setStruckOptions(readStruckStorage(id, storageScope));
       setStruckLoadedId(id);
-      setStemHighlights(readHighlightStorage(id));
+      setStemHighlights(readHighlightStorage(id, undefined, storageScope));
       setHighlightsLoadedId(id);
-      setScratchpadNotes(readScratchpadStorage(id));
+      setScratchpadNotes(readScratchpadStorage(id, storageScope));
       setScratchpadLoadedId(id);
       setLoadError("");
       setDraft(undefined);
@@ -545,7 +553,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock, storageScope]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -668,18 +676,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
-    writeStruckStorage(id, struckOptions);
-  }, [id, struckLoadedId, struckOptions]);
+    writeStruckStorage(id, struckOptions, storageScope);
+  }, [id, struckLoadedId, struckOptions, storageScope]);
 
   useEffect(() => {
     if (highlightsLoadedId !== id) return;
-    writeHighlightStorage(id, stemHighlights);
-  }, [id, highlightsLoadedId, stemHighlights]);
+    writeHighlightStorage(id, stemHighlights, undefined, storageScope);
+  }, [id, highlightsLoadedId, stemHighlights, storageScope]);
 
   useEffect(() => {
     if (scratchpadLoadedId !== id) return;
-    writeScratchpadStorage(id, scratchpadNotes);
-  }, [id, scratchpadLoadedId, scratchpadNotes]);
+    writeScratchpadStorage(id, scratchpadNotes, storageScope);
+  }, [id, scratchpadLoadedId, scratchpadNotes, storageScope]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");

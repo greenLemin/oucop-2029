@@ -61,6 +61,7 @@
     "verify:office-extract": "npx tsx scripts/verify-office-extract.ts",
     "verify:study-sync": "npx tsx scripts/verify-study-sync.ts",
     "verify:signout": "npx tsx scripts/verify-signout-revocation.ts",
+    "verify:client-storage": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-client-storage-isolation.ts",
     "verify:signin": "npx tsx scripts/verify-signin.ts",
     "verify:review-batching": "npx tsx scripts/verify-review-batching.ts",
     "verify:attempt-projection": "npx tsx scripts/verify-attempt-summary-projection.ts",

@@ -138,7 +138,7 @@ export async function importRecordsBatch<T extends { id: string }>({
   return deleted.length;
 }
 
-export function GuestMerge() {
+export function GuestMerge({ userId }: { userId?: string }) {
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -195,10 +195,10 @@ export function GuestMerge() {
     let guestStore: typeof import("@/lib/finals/guest-store") | null = null;
     try {
       const hasTutorMarker = hasGuestTutorMarker();
-      const shouldCheckGuestStore = force || await mightHaveLocalGuestData({ hasTutorMarker });
+      const shouldCheckGuestStore = force || await mightHaveLocalGuestData({ hasTutorMarker, userId });
       if (!shouldCheckGuestStore) {
         try {
-          const tutorResult = await syncGuestTutor({ force });
+          const tutorResult = await syncGuestTutor({ force, userId });
           tutorThreadsImported = tutorResult.threads;
           tutorSkillsImported = tutorResult.skills;
           tutorAnyImported = tutorResult.status === "imported";
@@ -270,7 +270,7 @@ export function GuestMerge() {
         tutorSync: hasTutorMarker,
       });
       currentFingerprint = fingerprint;
-      const blocked = readBlockedFingerprint();
+      const blocked = readBlockedFingerprint(undefined, undefined, userId);
       if (!force && blocked === fingerprint && pendingCount) {
         setError(pendingCount > 1 || !hasTutorMarker
           ? "Some guest records could not be imported. Their local copies remain safe in this browser to export or remove."
@@ -279,7 +279,7 @@ export function GuestMerge() {
       }
 
       try {
-        const tutorResult = await syncGuestTutor({ force });
+        const tutorResult = await syncGuestTutor({ force, userId });
         tutorThreadsImported = tutorResult.threads;
         tutorSkillsImported = tutorResult.skills;
         tutorAnyImported = tutorResult.status === "imported";
@@ -601,9 +601,9 @@ export function GuestMerge() {
         const permanentMessage = [failureMessage, ...errors].filter(Boolean).join(" ") ||
           "Some records could not be verified. Their local copies are safe. Retry import or export a backup.";
         setError(permanentMessage);
-        writeBlockedFingerprint(currentFingerprint);
+        writeBlockedFingerprint(currentFingerprint, undefined, undefined, userId);
       } else {
-        clearBlockedFingerprint();
+        clearBlockedFingerprint(undefined, userId);
         retryScheduler.current?.reset();
       }
       if (anyImported) notifyImported();
@@ -613,7 +613,7 @@ export function GuestMerge() {
       const permanentParts = [failureMessage, ...errors].filter(Boolean);
       const combined = [message, ...transientErrors.filter((item) => !message.includes(item)), ...permanentParts.filter((item) => !message.includes(item))].join(" ");
       setError(combined + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
-      clearBlockedFingerprint();
+      clearBlockedFingerprint(undefined, userId);
       const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
       retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
       if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported || importedCategories.size > 0) {
@@ -623,7 +623,7 @@ export function GuestMerge() {
       running.current = false;
       setSyncing(false);
     }
-  }, [router]);
+  }, [router, userId]);
 
   useEffect(() => {
     const unregisterSyncHost = registerGuestTutorSyncHost();
@@ -662,8 +662,8 @@ export function GuestMerge() {
     const { clearGuestBrowserData } = await import("@/lib/finals/guest-store");
     await clearGuestBrowserData();
     markLocalGuestDataEmpty();
-    clearGuestTutorMarker();
-    clearBlockedFingerprint();
+    clearGuestTutorMarker(userId);
+    clearBlockedFingerprint(undefined, userId);
     retryScheduler.current?.reset();
     setPending(0);
     setError("");

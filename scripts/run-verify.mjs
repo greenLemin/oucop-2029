@@ -146,6 +146,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-merge.ts"],
   },
   {
+    name: "verify:client-storage",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-client-storage-isolation.ts"],
+  },
+  {
     name: "verify:guest-review-remap",
     phase: "Phase 1 (offline)",
     bin: "tsx",

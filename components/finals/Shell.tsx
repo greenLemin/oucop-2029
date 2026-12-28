@@ -13,6 +13,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
+import { clearAccountContinuityStorage } from "@/lib/client-storage";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
@@ -268,6 +269,9 @@ export function SiteHeader({
                       method="post"
                       action={accountSignOutPath("/")}
                       target="_top"
+                      onSubmit={() => {
+                        clearAccountContinuityStorage();
+                      }}
                     >
                       <button type="submit" className="header-quiet-link">
                         Sign out

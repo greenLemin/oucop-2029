@@ -117,13 +117,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
-              {user && <GuestMerge />}
+              {user && <GuestMerge userId={user.userId} />}
               {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>
           <ChatDesk
             key={course}
             owner={false}
+            userId={user?.userId}
             embedded
             returnTo={returnTo}
             tutor={{
@@ -269,13 +270,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     >
         {user ? (
           <>
-            {!attemptId && <GuestMerge />}
+            {!attemptId && <GuestMerge userId={user.userId} />}
             {offlineHealthExams && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.
               </p>
             )}
             <CourseWorkspace
+              userId={user.userId}
               customOnly={catalog.customOnly}
               course={course}
               view={current}

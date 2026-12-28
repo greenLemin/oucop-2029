@@ -4,7 +4,12 @@ import type { CustomSettings } from "./custom-types";
 import type { Question } from "./types";
 
 export const GUEST_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-const cookieName = "p2_finals_guest";
+export const GUEST_SESSION_COOKIE_NAME = "p2_finals_guest";
+const cookieName = GUEST_SESSION_COOKIE_NAME;
+
+export function clearGuestSessionCookie(): string {
+  return `${GUEST_SESSION_COOKIE_NAME}=; Path=/api/finals/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`;
+}
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
