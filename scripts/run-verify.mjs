@@ -380,6 +380,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-finals-provider-hardening.ts"],
   },
   {
+    name: "verify:builder-failover",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-builder-failover.ts"],
+  },
+  {
     name: "verify:exam-navigation",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -552,6 +558,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embed-loop.ts"],
+  },
+  {
+    name: "verify:embedding-isolation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embedding-isolation.ts"],
   },
   {
     name: "verify:run-verify",

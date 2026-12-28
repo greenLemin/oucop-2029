@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "@/lib/finals/corpus";
 import { config, db, FinalsError } from "@/lib/finals/db";
 import { configuredProfiles, type MediaKind } from "./provider";
 import { probeEmbedding, probeModel } from "./probe";
@@ -63,11 +64,13 @@ function cloneConfiguration(
   };
 }
 
-function embeddingAliases() {
+export function embeddingAliases() {
+  const corpusDefault =
+    config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
   return [
     ...new Set([
-      config.FINALS_CHAT_EMBEDDING_MODEL?.trim() || "Qwen3.8 VL Embedding 8B",
-      config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || "Qwen3 VL Embedding 8B",
+      config.FINALS_CHAT_EMBEDDING_MODEL?.trim() || corpusDefault,
+      config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || corpusDefault,
     ]),
   ];
 }
