@@ -1559,8 +1559,7 @@ export async function startAttempt(scope: Scope, input: Start) {
         }
       }
       const courseDataPromise = hydrateCourseData(scope.course, scope.data);
-      const needsProgress = pool !== "all" || focus === "mixed" || Boolean(topics);
-      const progress = needsProgress ? await drillProgress(scope, courseDataPromise) : undefined;
+      const progress = await drillProgress(scope, courseDataPromise);
       const hydrated = await courseDataPromise;
       questionCtx = { hydratedData: hydrated };
       questions = await loadDrillQuestions(scope.course, hydrated, focus, drillCount, progress, {

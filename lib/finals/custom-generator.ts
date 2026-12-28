@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { z } from "zod";
 import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
-import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates } from "./calculation-templates";
+import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates, templateCapacity } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
@@ -240,11 +240,16 @@ export function validateSettings(scope: Scope, settings: CustomSettings) {
 
 export function settingsIssue(scope: Scope, settings: CustomSettings) {
   const objectives = selectedObjectives(finalObjectives(scope.data), settings.focus);
-  const templates = eligibleTemplates(scope.course, objectives).filter(t=>!settings.documentIds?.length||t.sourceRefs.every(r=>settings.documentIds!.includes(r.documentId)));
+  const templates = eligibleTemplates(scope.course, objectives, scope.data).filter(t=>!settings.documentIds?.length||t.sourceRefs.every(r=>settings.documentIds!.includes(r.documentId)));
   if (settings.calculations && !templates.length)
     return "No supported calculation formulas are available for this focus. Choose multiple choice only or select a focus with calculations.";
-  const capacity = templates.reduce((sum, { inputs }) => sum + inputs.reduce((variants, { min, max, step }) => variants * (1 + Math.round((max - min) / step)), 1), 0);
-  return settings.calculations > capacity ? narrowCalculations : null;
+  if (!settings.calculations) return null;
+  let capacity = 0;
+  for (const template of templates) {
+    capacity += templateCapacity(template, settings.calculations - capacity);
+    if (capacity >= settings.calculations) return null;
+  }
+  return narrowCalculations;
 }
 
 export function focusIssue(scope: Scope, settings: CustomSettings) {
@@ -853,7 +858,7 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
 }
 
 function calculations(scope: Scope, state: BuildState, allowed: Objective[], count: number, seen: SeenQuestion[]) {
-  const templates = eligibleTemplates(scope.course, allowed).filter(t=>!state.settings.documentIds?.length||t.sourceRefs.every(r=>state.settings.documentIds!.includes(r.documentId)));
+  const templates = eligibleTemplates(scope.course, allowed, scope.data).filter(t=>!state.settings.documentIds?.length||t.sourceRefs.every(r=>state.settings.documentIds!.includes(r.documentId)));
   const ids = allowed.map(({ id }) => id);
   const signatures = new Set<string>();
   for (const template of templates) for (const question of seen) {
@@ -1255,7 +1260,7 @@ function preferredFinalObjectives(scope: Scope, state: BuildState, allowed: Obje
   const total = math ? state.settings.calculations : state.settings.multipleChoice;
   for (const target of finalQuestionTargets(scope.data, state.questions, total, math)) {
     const objectives = allowed.filter(({ id }) => target.objectiveIds.includes(id));
-    if (!objectives.length || (math && !eligibleTemplates(scope.course, objectives).length)) continue;
+    if (!objectives.length || (math && !eligibleTemplates(scope.course, objectives, scope.data).length)) continue;
     return { objectives, remaining: target.remaining };
   }
 }
