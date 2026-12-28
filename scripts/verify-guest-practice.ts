@@ -4,10 +4,19 @@ import { registerHooks } from "node:module";
 import * as realAnswers from "../lib/finals/answers";
 import { courses, drillPool, findCourse, objectiveScores, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
-import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  filterDrillableObjectives,
+  resolveDrillFocus,
+  resolvePracticeCapabilities,
+  resolvePracticeTool,
+  resolveZeroMissedExamCta,
+} from "../lib/finals/practice-capabilities";
+import { QuickDrillsPanel } from "../components/finals/QuickDrillsPanel";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
-import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { guestDrillPool, guestDrillPoolItems, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "../lib/finals/guest-report-source";
 import {
   acknowledgeGuestAIImports,
@@ -31,6 +40,7 @@ import {
   listGuestStudyEntries,
   listGuestTutorAttemptContexts,
   putGuestAI,
+  reconcileGuestDrill,
   reconcileGuestPreset,
   renameGuestAI,
   reviewItems,
@@ -241,6 +251,125 @@ assert.equal(
   "?tool=drills falls back to premade when premade exists and drills are unavailable",
 );
 
+// Per-objective drill availability: capabilities, QuickDrillsPanel filtering, focus fallback, and 100% score CTA
+{
+  const biotechObjectives = finalObjectives(biotech.data);
+  const biotechPool = guestDrillPool(biotech.data, Object.keys(biotech.data.exams));
+  const biotechDrillableIds = [...new Set(biotechPool.flatMap((q) => q.objectiveIds))];
+  const biotechCaps = resolvePracticeCapabilities({
+    course: biotech.id,
+    objectives: biotechObjectives,
+    hasPremade: false,
+    drillableObjectiveIds: biotechDrillableIds,
+    requestedTool: "drills",
+  });
+  assert.equal(biotechCaps.hasCatalogDrills, true);
+  assert.equal(biotechCaps.hasDrills, true);
+  assert.equal(biotechCaps.drillableObjectiveIds.length, 21, "biotech exposes 21 drillable objectives");
+
+  const uncoveredBiotechIds = ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"];
+  for (const id of uncoveredBiotechIds) {
+    assert.ok(!biotechCaps.drillableObjectiveIds.includes(id), `capabilities exclude uncovered objective ${id}`);
+    assert.equal(
+      resolveDrillFocus(id, biotechObjectives, biotechCaps.drillableObjectiveIds),
+      "mixed",
+      `?objective=${id} falls back to mixed`,
+    );
+  }
+  assert.equal(
+    resolveDrillFocus("L28-LO1", biotechObjectives, biotechCaps.drillableObjectiveIds),
+    "L28-LO1",
+    "covered objective query param is preserved",
+  );
+  assert.equal(
+    resolveDrillFocus("DOES-NOT-EXIST", biotechObjectives, biotechCaps.drillableObjectiveIds),
+    "mixed",
+    "invalid objective query param falls back to mixed",
+  );
+
+  // QuickDrillsPanel excludes uncovered biotech objectives from focused banners and omits topics with zero drillable objectives.
+  const biotechUncoveredHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: biotechObjectives,
+      drillableObjectiveIds: biotechCaps.drillableObjectiveIds,
+      calculationTopics: [],
+      initialObjectiveId: "L28-LO4",
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(
+    !biotechUncoveredHtml.includes("Focused objective:"),
+    "QuickDrillsPanel ignores uncovered initialObjectiveId L28-LO4",
+  );
+  const biotechCoveredHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: biotechObjectives,
+      drillableObjectiveIds: biotechCaps.drillableObjectiveIds,
+      calculationTopics: [],
+      initialObjectiveId: "L28-LO1",
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(
+    biotechCoveredHtml.includes("Focused objective:") && biotechCoveredHtml.includes("L28-LO1"),
+    "QuickDrillsPanel renders focused banner for drillable objective L28-LO1",
+  );
+
+  const syntheticObjectives: Objective[] = [
+    { id: "A-1", title: "Covered A", topic: "Topic A" },
+    { id: "A-2", title: "Uncovered A", topic: "Topic A" },
+    { id: "B-1", title: "Uncovered B", topic: "Empty Topic B" },
+  ];
+  assert.deepEqual(
+    filterDrillableObjectives(syntheticObjectives, ["A-1"]).map((o) => o.id),
+    ["A-1"],
+  );
+  const syntheticHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: syntheticObjectives,
+      drillableObjectiveIds: ["A-1"],
+      calculationTopics: [],
+      initialObjectiveId: "B-1",
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(syntheticHtml.includes("Topic A"), "QuickDrillsPanel keeps topic with drillable objectives");
+  assert.ok(!syntheticHtml.includes("Empty Topic B"), "QuickDrillsPanel omits topic with zero drillable objectives");
+  assert.ok(!syntheticHtml.includes("Focused objective:"), "QuickDrillsPanel ignores uncovered objective B-1");
+
+  // Zero-missed (100%) exam score summary CTA gating
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: true, hasPremade: false }),
+    { label: "Start a new drill", href: `/courses/${biotech.id}?tool=drills` },
+    "100% score CTA links to drills when course drills are available",
+  );
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: false, hasPremade: true }),
+    { label: "Choose another exam", href: `/courses/${biotech.id}?tool=premade` },
+    "100% score CTA falls back to premade exams when drills are unavailable",
+  );
+  assert.deepEqual(
+    resolveZeroMissedExamCta(biotech.id, { hasDrills: false, hasPremade: false }),
+    { label: "Build an AI exam", href: `/courses/${biotech.id}?tool=ai` },
+    "100% score CTA falls back to AI exam builder when neither drills nor premade exams exist",
+  );
+}
+
 const pkCalculationObjectives = calculationObjectives("pharmacokinetics");
 assert.ok(!pkCalculationObjectives.includes("L2-LO3"), "disabled warfarin objective L2-LO3 is excluded from calculationObjectives");
 assert.ok(pkCalculationObjectives.includes("L1-LO5"), "supported pharmacokinetics calculation objectives remain included");
@@ -309,6 +438,28 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const dueAt7d = computeGuestReviewItems([missed, retry1, sameDay, retry2], new Set(), retry2.submittedAt! + 7 * day);
   assert.equal(dueAt7d.length, 1);
   assert.equal(dueAt7d[0].dueAt, retry2.submittedAt! + 7 * day);
+
+  // Third correct after 7-day due time passes advances to +14d
+  const retry3 = makeRecord("g-retry3", retry2.submittedAt! + 7 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 13 * day), [],
+    "third correct after 7d schedules 14 days out");
+  const dueAt14d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 14 * day);
+  assert.equal(dueAt14d.length, 1);
+  assert.equal(dueAt14d[0].dueAt, retry3.submittedAt! + 14 * day);
+
+  // Fourth correct after 14-day due time passes advances to +30d
+  const retry4 = makeRecord("g-retry4", retry3.submittedAt! + 14 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 29 * day), [],
+    "fourth correct after 14d schedules 30 days out");
+  const dueAt30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 30 * day);
+  assert.equal(dueAt30d.length, 1);
+  assert.equal(dueAt30d[0].dueAt, retry4.submittedAt! + 30 * day);
+
+  // Fifth correct after 30-day due time stays capped at +30d
+  const retry5 = makeRecord("g-retry5", retry4.submittedAt! + 30 * day + 1000, true);
+  const dueAtCap30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4, retry5], new Set(), retry5.submittedAt! + 30 * day);
+  assert.equal(dueAtCap30d.length, 1);
+  assert.equal(dueAtCap30d[0].dueAt, retry5.submittedAt! + 30 * day);
 
   // Flag-only never-missed question keeps flag-only dueAt, does not inflate streak, and clears on unflag
   const flaggedCorrect1 = makeRecord("g-flag1", t0, true, [q.id]);
@@ -3333,12 +3484,251 @@ function pause() {
       false,
       "deleted guest confidence entries are excluded from guestDashboard unsureIds",
     );
+
+    // Qbank pool filters, multi-topic selection, count presets, and timed mode parity for guests
+    const pkTopics = [...new Set(course.data.objectives.map(({ topic }) => topic))].filter(
+      (topic) => selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, topic, []).length > 0,
+    );
+    assert.ok(pkTopics.length >= 2, "PK has at least two drillable topics");
+    const [pkTopicA, pkTopicB] = pkTopics;
+    const pkTopicObjIds = new Set(
+      course.data.objectives.filter(({ topic }) => topic === pkTopicA || topic === pkTopicB).map(({ id }) => id),
+    );
+    const guestMulti = selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, "mixed", [], {
+      pool: "all",
+      topics: [pkTopicA, pkTopicB],
+      count: 20,
+    });
+    assert.ok(guestMulti.length > 0 && guestMulti.length <= 20, "guest multi-topic drill honors count");
+    assert.ok(
+      guestMulti.every((q) => q.objectiveIds.some((id) => pkTopicObjIds.has(id))),
+      "guest multi-topic drill returns questions exclusively from selected topics",
+    );
+
+    const [qUnseen, qMissed, qFlagged] = all.slice(0, 3);
+    const guestProgress = new Map([
+      [qMissed.id, { answered: true, missed: true, flagged: false }],
+      [qFlagged.id, { answered: true, missed: false, flagged: true }],
+    ]);
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "unused",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qUnseen.id],
+      "guest Unused pool excludes answered items",
+    );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "incorrect",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qMissed.id],
+      "guest Incorrect pool matches missed items",
+    );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "flagged",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qFlagged.id],
+      "guest Flagged pool matches flagged items",
+    );
+    const guestPoolItems = guestDrillPoolItems([qUnseen, qMissed, qFlagged], [], guestProgress);
+    assert.equal(guestPoolItems.length, 3);
+    assert.equal(guestPoolItems.filter((item) => !item.answered).length, 1);
+
+    const timedGuestDrill = await startGuestDrill(
+      course.id,
+      "Incorrect drill · 2 topics",
+      [qMissed],
+      "catalog",
+      { mode: "exam", minutes: 30 },
+    );
+    assert.equal(timedGuestDrill.mode, "exam", "timed guest drill stores exam mode");
+    assert.ok(
+      timedGuestDrill.deadline !== null && timedGuestDrill.deadline > Date.now(),
+      "timed guest drill sets a non-null future deadline",
+    );
   } finally {
     restoreIndexedDB();
   }
 }
 
-// 17. Auto-finalize expired guest attempts on guestDashboard load (premade + AI),
+// 17. Guest catalog and review drill reconciliation via drill-pool bank revisions.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const php = findCourse("public-health-policy");
+    assert.ok(php, "Public Health Policy course exists");
+    const phpQ11 = php.data.exams.V1?.find((q) => q.id === "php-v1-q11");
+    assert.ok(phpQ11, "php-v1-q11 exists in Public Health Policy");
+    assert.equal(phpQ11.answer, "C", "php-v1-q11 repaired answer is C");
+
+    // Stale cached snapshot before repair (e.g. old answer "B", renumbered to 2 inside a drill)
+    const stalePhpQ11: Question = { ...phpQ11, number: 2, answer: "B", rationale: "Old rationale" };
+    const repairedPhpQ11: Question = { ...phpQ11, number: 11, answer: "C", rationale: "Repaired rationale" };
+    const calcQ: Question = {
+      ...calculations[0]!,
+      id: "calc-mixed-1",
+      number: 1,
+      calculationSource: { templateId: "pk-half-life", inputs: { ke: 0.1 } },
+    };
+    const aiQ: Question = {
+      id: "ai-custom-99",
+      number: 3,
+      stem: "AI generated question",
+      options: ["A", "B", "C", "D"],
+      answer: "A",
+      rationale: "AI rationale",
+      objectiveIds: phpQ11.objectiveIds,
+      sources: [],
+    };
+
+    // Pure unit check on reconcileGuestDrill: preserves question.number, leaves calculationSource & AI untouched.
+    const mixedDraft: GuestRecord = {
+      id: "unit-mixed-review",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      title: "Review drill",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 2000,
+      deadline: null,
+      submittedAt: 2000,
+      answers: { [calcQ.id]: { [calcQ.fields![0]!.id]: calcQ.fields![0]!.expected }, [stalePhpQ11.id]: "C", [aiQ.id]: "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [calcQ, stalePhpQ11, aiQ],
+      bankRevision: "old-drill-rev",
+    };
+    // Even if pool hypothetically contained a colliding calc ID, calculationSource is never overwritten.
+    const reconciledMixed = reconcileGuestDrill(mixedDraft, [repairedPhpQ11, { ...calcQ, stem: "SHOULD NOT OVERWRITE" }]);
+    assert.equal(reconciledMixed.questions[0]!.stem, calcQ.stem, "calculationSource item in mixed review drill is untouched");
+    assert.equal(reconciledMixed.questions[1]!.answer, "C", "catalog item in mixed review drill is updated to repaired answer C");
+    assert.equal(reconciledMixed.questions[1]!.number, 2, "reconcileGuestDrill preserves the drill question's number");
+    assert.equal(reconciledMixed.questions[2]!.stem, aiQ.stem, "unmatched AI question in mixed review drill is untouched");
+
+    // Pure calculation drill is untouched by reconcileGuestDrill.
+    const pureCalc: GuestRecord = {
+      id: "pure-calc-drill",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      drillType: "calculation",
+      title: "Calculation drill",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 2000,
+      deadline: null,
+      submittedAt: 2000,
+      answers: { [stalePhpQ11.id]: "B" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [stalePhpQ11],
+    };
+    assert.equal(reconcileGuestDrill(pureCalc, [repairedPhpQ11]), pureCalc, "pure calculation drill is excluded from reconciliation");
+
+    // End-to-end IndexedDB test: guestDashboard, getGuestAttempt, verifyGuestAttempt, guestCourseReadiness, steady-state 0 fetches.
+    const catalogDrill: GuestRecord = {
+      id: "stale-catalog-drill",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      drillType: "catalog",
+      title: "Quick drill · Mixed practice",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 3000,
+      deadline: null,
+      submittedAt: 3000,
+      answers: { [stalePhpQ11.id]: "C" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [{ ...stalePhpQ11, number: 1 }],
+      bankRevision: "old-drill-rev",
+    };
+    const reviewDrillForGet: GuestRecord = {
+      ...mixedDraft,
+      id: "stale-review-for-get",
+      updatedAt: 2500,
+      submittedAt: 2500,
+    };
+    const drillForVerify: GuestRecord = {
+      ...catalogDrill,
+      id: "stale-drill-for-verify",
+      updatedAt: 2100,
+      submittedAt: 2100,
+    };
+
+    const seedBanks = { revisions: null, load: async () => { throw new Error("unused"); } };
+    await guestDashboard(php.id, php.data.objectives, seedBanks);
+    await putRaw(fake, "attempts", [catalogDrill, reviewDrillForGet, drillForVerify, pureCalc] as unknown as Record<string, unknown>[]);
+
+    let drillLoads = 0;
+    const liveBanks = {
+      revisions: { drills: "repaired-drill-rev" },
+      load: async () => { throw new Error("preset load not expected for drills"); },
+      loadDrills: async () => {
+        drillLoads += 1;
+        return { revision: "repaired-drill-rev", questions: [repairedPhpQ11] };
+      },
+    };
+
+    // 1) verifyGuestAttempt reconciles stale drill directly.
+    const verified = await verifyGuestAttempt(php.id, drillForVerify.id, php.data.objectives, liveBanks);
+    assert.ok(verified, "verifyGuestAttempt returns reconciled drill");
+    assert.equal(verified.score, 1, "verifyGuestAttempt grades repaired php-v1-q11 answer C as correct (1/1)");
+    assert.equal(verified.feedback["php-v1-q11"]?.correct, true);
+    assert.equal(verified.feedback["php-v1-q11"]?.answer, "C");
+    assert.equal(drillLoads, 1, "verifyGuestAttempt loaded drill pool once");
+
+    // 2) verifyGuestAttempt skips pure calculation drill without calling loadDrills.
+    const verifiedCalc = await verifyGuestAttempt(php.id, pureCalc.id, php.data.objectives, liveBanks);
+    assert.ok(verifiedCalc, "verifyGuestAttempt returns pure calculation drill unchanged");
+    assert.equal(drillLoads, 1, "pure calculation drill does not trigger loadDrills");
+
+    // 3) getGuestAttempt reconciles stale mixed review drill and preserves calc + AI + question numbering.
+    const loadedReview = await getGuestAttempt(php.id, reviewDrillForGet.id, php.data.objectives, liveBanks);
+    assert.ok(loadedReview, "getGuestAttempt returns reconciled mixed review drill");
+    assert.equal(loadedReview.score, 3, "reconciled mixed review drill grades all 3 items (calc + repaired php-v1-q11 + AI) as correct");
+    assert.equal(loadedReview.questions[1]!.number, 2, "reconciled review drill preserves question number");
+    assert.equal(loadedReview.feedback["php-v1-q11"]?.correct, true);
+    assert.equal(drillLoads, 2, "getGuestAttempt loaded drill pool once for stale review drill");
+
+    // 4) guestDashboard reconciles remaining stale catalog drill and updates readiness projection immediately.
+    const dash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.equal(dash.staleCount, 0, "reconciled drills have 0 staleCount");
+    const catSummary = dash.attempts.find((a) => a.id === catalogDrill.id);
+    assert.equal(catSummary?.score, 1, "guestDashboard grades reconciled catalog drill php-v1-q11 as 1/1");
+    assert.equal(drillLoads, 3, "guestDashboard only loaded drill pool for the remaining stale catalog drill");
+
+    // Readiness projection was synced by persistBank so latestPercent reflects repaired 100% score immediately.
+    const readiness = await guestCourseReadiness([php.id]);
+    assert.equal(readiness[php.id]?.latestPercent, 100, "syncReadiness updated local readiness projection to 100% immediately");
+
+    // 5) Steady-state guestDashboard load makes ZERO loadDrills calls when bankRevision matches.
+    const steadyDash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.equal(steadyDash.staleCount, 0);
+    assert.equal(drillLoads, 3, "steady-state guestDashboard performs zero ?pool=drills fetches when bankRevision matches");
+
+    // 6) startGuestDrill stores bankRevision for catalog drills and omits it for calculation drills.
+    const startedCatalog = await startGuestDrill(php.id, "Fresh catalog drill", [repairedPhpQ11], "catalog", { bankRevision: "repaired-drill-rev" });
+    const startedCalc = await startGuestDrill(php.id, "Fresh calc drill", [calcQ], "calculation", { bankRevision: "repaired-drill-rev" });
+    const postStartDash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.ok(postStartDash.attempts.some((a) => a.id === startedCatalog.id));
+    assert.ok(postStartDash.attempts.some((a) => a.id === startedCalc.id));
+    assert.equal(drillLoads, 3, "newly started catalog drill with current bankRevision triggers zero ?pool=drills fetches");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 18. Auto-finalize expired guest attempts on guestDashboard load (premade + AI),
 //     grace window, single-transaction batching, concurrent tab safety, stale premade deferral,
 //     and Time ended / stale expired UI helpers.
 {

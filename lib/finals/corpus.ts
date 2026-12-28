@@ -17,7 +17,7 @@ import {
 import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { DEFAULT_MIN_QUOTE_LENGTH, quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Question, Source } from "./types";
 
@@ -51,11 +51,14 @@ const schema = z.object({
 });
 type Corpus = z.infer<typeof schema>;
 type PagePurpose = (typeof purposes)[number];
-type PageRow = { documentId: string; page: number; purpose: PagePurpose; text: string; score: number };
+type PageRow = { documentId: string; page: number; purpose: PagePurpose; text: string; score: number; semanticSimilarity: number | null };
 type WorkspacePageRow = PageRow & { course: string };
 type CandidatePage = PageRow & { terms: Set<string>; headLower: string };
 type PageKey = { documentId: string; page: number };
 type WorkspaceEvidenceResult = { source: Source; text: string; score: number };
+const SEMANTIC_SIMILARITY_BASELINE = 0.22;
+const SEMANTIC_MEANING_SCALE = 12;
+const MIN_SEMANTIC_MEANING = 2;
 let queryEmbeddingCooldownUntil = 0;
 
 function snapshotKey(course: string, revision: string) {
@@ -100,7 +103,20 @@ function normalizePageRow(raw: Record<string, unknown>): PageRow | null {
       : null;
   if (!documentId || !Number.isInteger(page) || page < 1 || !purpose || text === null) return null;
   const score = Number(raw.score ?? 0);
-  return { documentId, page, purpose, text, score: Number.isFinite(score) ? score : 0 };
+  const rawSemantic = raw.semantic_similarity ?? raw.semanticSimilarity;
+  const parsedSemantic = typeof rawSemantic === "number"
+    ? rawSemantic
+    : typeof rawSemantic === "string" && rawSemantic.trim() !== ""
+      ? Number(rawSemantic)
+      : NaN;
+  return {
+    documentId,
+    page,
+    purpose,
+    text,
+    score: Number.isFinite(score) ? score : 0,
+    semanticSimilarity: Number.isFinite(parsedSemantic) ? parsedSemantic : null,
+  };
 }
 
 function normalizePageRows(rows: unknown): PageRow[] {
@@ -184,8 +200,8 @@ async function fetchPagesByKeys(
   keys: PageKey[],
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
-  if (!keys.length) return [];
   signal?.throwIfAborted();
+  if (!keys.length) return [];
   let query = database().rpc("corpus_pages_by_keys", {
     course_id: course,
     page_keys: keys,
@@ -207,6 +223,7 @@ export async function fetchDocumentPages(
   allowedPurposes: readonly string[],
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
+  signal?.throwIfAborted();
   if (!documentIds.length || !allowedPurposes.length) return [];
   const client = database();
   const rows: PageRow[] = [];
@@ -352,9 +369,9 @@ export async function currentCorpusRevisions(
   scopes: { course: string; manifest: string }[],
   signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const result = new Map<string, string>();
   if (!scopes.length) return result;
-  signal?.throwIfAborted();
   const manifestByCourse = new Map(scopes.map(({ course, manifest }) => [course, manifest]));
   const client = database();
   let query = client
@@ -391,6 +408,7 @@ export async function verifyTeachingQuotes(
   scope: CorpusScope,
   items: { source: Source; quote: string }[],
   signal?: AbortSignal,
+  minQuoteLength = DEFAULT_MIN_QUOTE_LENGTH,
 ): Promise<boolean[]> {
   signal?.throwIfAborted();
   if (!items.length) return [];
@@ -402,7 +420,7 @@ export async function verifyTeachingQuotes(
     const document = documents.get(source.documentId);
     if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
         !finalTeachingPage(scope.data, source.documentId, source.page)) continue;
-    if (!normalizedQuote(quote)) continue;
+    if (!validNormalizedQuote(quote, minQuoteLength)) continue;
     eligible[i] = true;
     const key = source.documentId + ":" + source.page;
     if (!uniqueKeys.has(key)) uniqueKeys.set(key, { documentId: source.documentId, page: source.page });
@@ -455,17 +473,6 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
     const text = page && !["noncontent", "practice", "key"].includes(page.purpose) ? page.text : undefined;
     return text ? [{ id: "", source, text: excerpt(text, words, 1450) }] : [];
   }).slice(0, 4);
-}
-
-function waitForRead<T>(promise: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
-  const task = Promise.resolve(promise);
-  if (!signal) return task;
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-    void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
 }
 
 export async function importCorpus(scope: CorpusScope, request: Request) {
@@ -715,7 +722,7 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const user=identity??{user:"index-service",pool:"diagnostic"};
   if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
-  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(releaseProviderCall(lease))}
+  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
@@ -993,7 +1000,7 @@ export async function retrieveEvidence(
     const allowExactBook = !allowedDocIds || allowedDocIds.has(bookDocId);
     const allowExactKey = !allowedDocIds || allowedDocIds.has(keyDocId);
     if (allowExactBook || (allowKey && allowExactKey)) {
-      const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
+      const examQuestions = await loadCourseExam(scope.course, variant, scope.data, { signal }).catch(() => undefined);
       signal?.throwIfAborted();
       if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey && allowExactKey) {
         const item = examQuestions?.find(({ number }) => number === Number(question));
@@ -1064,6 +1071,7 @@ export async function retrieveEvidence(
       : [...DEFAULT_SEARCH_PURPOSES];
   const wantsSemantic = purpose !== "materials" && !variant && words.length > 0;
   let candidateRows: PageRow[];
+  let ranSemantic = false;
   if (opts.survey && !words.length) {
     candidateRows = await surveyCandidatePages({
       course: scope.course,
@@ -1085,6 +1093,7 @@ export async function retrieveEvidence(
       ).then((r) => Array.from(r.vectors[0])).catch(() => undefined)
       : undefined;
     signal?.throwIfAborted();
+    ranSemantic = Boolean(queryVector?.length);
     const rawKeywords = [
       ...ftsTerms(query),
       ...extraFtsTerms,
@@ -1094,7 +1103,7 @@ export async function retrieveEvidence(
     candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords: searchKeywords,
-      vector: queryVector,
+      vector: ranSemantic ? queryVector : undefined,
       docIds: eligibleDocIds,
       limit: 80,
       allowedPurposes,
@@ -1108,7 +1117,7 @@ export async function retrieveEvidence(
   signal?.throwIfAborted();
   const totalCorpusPages = scope.data.documents.reduce((sum, doc) => sum + doc.pages, 0);
   const candidates = buildCandidates(candidateRows, totalCorpusPages);
-  const hasSemantic = wantsSemantic && candidates.pages.some((page) => page.score > 0);
+  const hasSemantic = ranSemantic && candidates.pages.some((page) => page.semanticSimilarity !== null);
   const weight = (term: string) => Math.log(1 + candidates.totalPages / (2 + candidates.termFrequency(term)));
   const objectiveTermList = objectiveTerms
     ? [...objectiveTerms].filter((term) => weight(term) > 1.55)
@@ -1139,10 +1148,12 @@ export async function retrieveEvidence(
     const objectiveMatches = objectiveTermList
       ? objectiveTermList.filter((term) => page.terms.has(term))
       : [];
-    const meaning = wantsSemantic ? page.score * 140 : 0;
+    const meaning = ranSemantic && page.semanticSimilarity !== null
+      ? Math.max(0, page.semanticSimilarity - SEMANTIC_SIMILARITY_BASELINE) * SEMANTIC_MEANING_SCALE
+      : 0;
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
-    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
-    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
+    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < MIN_SEMANTIC_MEANING) return [];
+    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < MIN_SEMANTIC_MEANING) return [];
     const questionAt = numberedQuestion && versionMatch ? page.text.search(numberedQuestion) : -1;
     // The Matzke worked example spans several nearly identical slides; prefer
     // its completed calculation when the student asks for the worked result.
@@ -1290,7 +1301,7 @@ export async function retrieveWorkspaceCourseEvidence(
   if (reference?.question) {
     const [revision, examQuestions] = await Promise.all([
       revisionPromise,
-      waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined),
+      loadCourseExam(scope.course, reference.version, scope.data, { signal }).catch(() => undefined),
     ]);
     signal.throwIfAborted();
     if (!revision) throw new FinalsError("Course index unavailable.", 503);
@@ -1408,6 +1419,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
 // Keep lecture order and page boundaries intact. Search rankings are inappropriate
 // here: the author needs the surrounding material as well as the citation.
 export async function lecturePages(scope: CorpusScope, objectives: CourseData["objectives"], ids: string[] | undefined, signal: AbortSignal) {
+  signal?.throwIfAborted();
   const { data } = scope;
   const topics = new Set(objectives.map((o) => o.topic));
   const linked = new Set(objectives.flatMap((o) => o.evidencePages?.map((p) => p.documentId) ?? []));

@@ -3,6 +3,44 @@ export const LINE_WRAP_HYPHEN_GLOBAL_RE = /[-\u2010-\u2015\u2212]\s*\n\s*/gu;
 export const COMPACT_HYPHEN_RE = /(\S)-\s+(?=\S)/u;
 export const COMPACT_HYPHEN_GLOBAL_RE = /(\S)-\s+(?=\S)/gu;
 
+const WRAP_SENTINEL = "\uE000";
+const WRAP_SENTINEL_GLOBAL = /\uE000/gu;
+const lineWrapBoundaryGlobal = /(?<=\S)[-\u2010-\u2015\u2212][ \t]*\r?\n[ \t]*(?=\S)/gu;
+const compactedSoftWrapGlobal =
+  /(?<=\p{L})- (?=\p{L})(?!(?:and|or|to|vs|versus|nor|but|of|in|on|at|by|for|with|from|into|per|as|up|out|off|over|under|via)(?![\p{L}\p{N}_]))/giu;
+const letterPattern = /^\p{L}$/u;
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildPerBoundaryWrapRegex(target: string) {
+  const chars = [...target];
+  let pattern = "";
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    const prev = i > 0 ? chars[i - 1] : "";
+    const next = i + 1 < chars.length ? chars[i + 1] : "";
+    if (prev && letterPattern.test(prev) && letterPattern.test(ch)) {
+      pattern += `${WRAP_SENTINEL}?`;
+    }
+    if (ch === "-" && prev && !/\s/u.test(prev)) {
+      if (next && !/\s/u.test(next)) {
+        pattern += `(?:- ?|${WRAP_SENTINEL})`;
+        continue;
+      }
+      const afterSpace = i + 2 < chars.length ? chars[i + 2] : "";
+      if (next === " " && afterSpace && !/\s/u.test(afterSpace)) {
+        pattern += `(?:- ?|${WRAP_SENTINEL})`;
+        i += 1;
+        continue;
+      }
+    }
+    pattern += escapeRegex(ch);
+  }
+  return new RegExp(pattern, "u");
+}
+
 export function normalizedQuote(text: string) {
   return text.normalize("NFKC").replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
 }
@@ -30,15 +68,17 @@ export function quoteMatchesSource(sourceText: string, quote: string, options?: 
   if (!target) return false;
   const base = fold(sourceText);
   if (base.includes(target)) return true;
-  if (LINE_WRAP_HYPHEN_RE.test(sourceText)) {
-    if (fold(sourceText.replace(LINE_WRAP_HYPHEN_GLOBAL_RE, "")).includes(target)) return true;
-    if (fold(sourceText.replace(LINE_WRAP_HYPHEN_GLOBAL_RE, "-")).includes(target)) return true;
-  }
-  if (COMPACT_HYPHEN_RE.test(base) || COMPACT_HYPHEN_RE.test(target)) {
-    if (base.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1").includes(target.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1"))) return true;
-    if (base.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1-").includes(target.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1-"))) return true;
-  }
-  return false;
+  if (!base.includes("-")) return false;
+
+  const cleanSource = sourceText.replace(WRAP_SENTINEL_GLOBAL, "");
+  const cleanTarget = target.replace(WRAP_SENTINEL_GLOBAL, "");
+  if (!cleanTarget) return false;
+
+  const markedSource = cleanSource.includes("\n")
+    ? fold(cleanSource.replace(lineWrapBoundaryGlobal, WRAP_SENTINEL))
+    : fold(cleanSource).replace(compactedSoftWrapGlobal, WRAP_SENTINEL);
+
+  return buildPerBoundaryWrapRegex(cleanTarget).test(markedSource);
 }
 
 function stripAllowedFourDigitTokens(text: string) {
@@ -53,4 +93,14 @@ export function quoteQualityIssue(text: string) {
   if (/[A-Za-z]\d{4}|\d{4}[A-Za-z]/.test(stripAllowedFourDigitTokens(text))) return "glued-metadata";
   if ((text.match(/[A-Za-z0-9]+/g) ?? []).length < 3) return "fragment";
   return undefined;
+}
+
+export const DEFAULT_MIN_QUOTE_LENGTH = 15;
+
+export function validNormalizedQuote(rawQuote: string, minLength = DEFAULT_MIN_QUOTE_LENGTH): string | null {
+  if (quoteQualityIssue(rawQuote)) return null;
+  const normalized = normalizedQuote(rawQuote);
+  if (normalized.length < minLength) return null;
+  if (quoteQualityIssue(normalized)) return null;
+  return normalized;
 }

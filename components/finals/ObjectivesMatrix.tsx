@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { ChevronRight, Search, X } from "lucide-react";
+import { ChevronRight, MessageSquare, Search, Sparkles, X } from "lucide-react";
 import {
   FilterStatusRegion,
   useFilterStatusAnnouncement,
@@ -344,9 +344,11 @@ export function ObjectivesMatrix({
                               </button>
                             )}
                             <a className={styles.secondaryAction} href={aiHref}>
+                              <Sparkles size={14} aria-hidden="true" className={styles.secondaryActionIcon} />
                               Build AI exam
                             </a>
                             <a className={styles.secondaryAction} href={tutorHref}>
+                              <MessageSquare size={14} aria-hidden="true" className={styles.secondaryActionIcon} />
                               Ask Tutor
                             </a>
                           </div>

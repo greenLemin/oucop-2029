@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccountStatus } from "@/app/account";
-import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { SiteHeader } from "@/components/finals/Shell";
 import { CourseShell } from "@/components/finals/CourseShell";
 import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
@@ -10,7 +10,7 @@ import { LazyGuestPractice } from "@/components/finals/LazyGuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
 import { LazyMaterials } from "@/components/finals/LazyMaterials";
-import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hasCourseDrillPool, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
+import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub, loadCourseDrillObjectiveIds } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
@@ -102,16 +102,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           courses={courseList}
         />
         <main className="course-page ask-course-page" id="main-content">
+          <h1 className="sr-only">
+            {catalog.title}
+            {catalog.code ? ` (${catalog.code})` : ""}
+          </h1>
           <div className="course-tutor-chrome">
             <div className="frame">
               <div className="course-header-band" data-course={course}>
-                <div className="course-heading">
-                  <CourseGlyph course={course} />
-                  <div className="course-heading-copy">
-                    <h1>{catalog.title}</h1>
-                    {catalog.code && <span className="course-code">{catalog.code}</span>}
-                  </div>
-                </div>
                 <nav aria-label="Course navigation" className="course-nav">
                   {tabs.map((tab) => (
                     <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
@@ -170,7 +167,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     needsGuestBank
       ? hydrateCourseData(course, catalog.data).catch(() => null)
       : Promise.resolve(null),
-    needsGuestBank && examVersions.length > 0
+    needsGuestBank
       ? loadQuestionCorrections({ course, user: "" }).then(
           (value) => ({ ok: true as const, value }),
           () => ({ ok: false as const, value: null }),
@@ -214,30 +211,35 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
   const guestBankUnavailable = needsGuestBank && !guestBankReady;
   const revisions = guestData && guestBankReady
-    ? !versions.length
-      ? {}
-      : guestCorrections?.ok
-        ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
-        : null
+    ? guestCorrections?.ok
+      ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
+      : null
     : null;
-  const drillableIds = guestData && guestBankReady && !attemptId && revisions
-    ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
   const hasPremade = versions.length > 0;
-  let hasDrillBank = false;
-  if (!hasPremade) {
-    hasDrillBank = guestData
+  let drillableObjectiveIds: string[] = [];
+  if (!inactiveCourse && current !== "materials") {
+    if (guestData && guestBankReady) {
+      drillableObjectiveIds = [...new Set(guestDrillPool(guestData, versions).flatMap((q) => q.objectiveIds))];
+    } else if (!guestBankUnavailable) {
+      drillableObjectiveIds = await loadCourseDrillObjectiveIds(course, catalog.data, versions).catch(() => []);
+    }
+  }
+  const hasDrillBank = hasPremade
+    ? false
+    : guestData && guestBankReady
       ? guestDrillPool(guestData, versions).length > 0
       : guestBankUnavailable
         ? false
-        : await hasCourseDrillPool(course, catalog.data, versions).catch(() => false);
-  }
+        : drillableObjectiveIds.length > 0;
   const practiceCapabilities = resolvePracticeCapabilities({
     course,
     objectives,
     hasPremade,
     hasDrills: hasDrillBank,
+    drillableObjectiveIds,
     requestedTool: get("tool"),
   });
+  const drillableIds = practiceCapabilities.drillableObjectiveIds;
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));

@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { AuthClient } from "@supabase/auth-js";
 import { PostgrestClient } from "@supabase/postgrest-js";
 import { trackedFetch } from "../lib/subrequest-budget";
+import { getSupabaseAbortContext } from "../lib/worker-context";
 
 export function normalizeSupabaseBaseUrl(url: string): string {
   const trimmed = (url ?? "").trim();
@@ -41,16 +42,22 @@ function isAbortOrTimeoutError(error: unknown): boolean {
 
 function composeSupabaseSignal(
   callerSignal: AbortSignal | null | undefined,
+  ambientSignal: AbortSignal | null | undefined,
   timeoutMs: number,
 ): AbortSignal | undefined {
   const timeoutSignal =
     Number.isFinite(timeoutMs) && timeoutMs > 0
       ? AbortSignal.timeout(timeoutMs)
       : undefined;
-  if (callerSignal && timeoutSignal) {
-    return AbortSignal.any([callerSignal, timeoutSignal]);
+  const signals: AbortSignal[] = [];
+  if (callerSignal) signals.push(callerSignal);
+  if (ambientSignal && ambientSignal !== callerSignal) {
+    signals.push(ambientSignal);
   }
-  return callerSignal ?? timeoutSignal;
+  if (timeoutSignal) signals.push(timeoutSignal);
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
 }
 
 export function supabaseFetch(
@@ -60,7 +67,18 @@ export function supabaseFetch(
 ): Promise<Response> {
   const callerSignal =
     init?.signal ?? (input instanceof Request ? input.signal : undefined);
-  const signal = composeSupabaseSignal(callerSignal, timeoutMs);
+  const ambient = getSupabaseAbortContext();
+  const effectiveTimeoutMs =
+    ambient?.timeoutMs !== undefined &&
+    Number.isFinite(ambient.timeoutMs) &&
+    ambient.timeoutMs > 0
+      ? Math.min(timeoutMs, ambient.timeoutMs)
+      : timeoutMs;
+  const signal = composeSupabaseSignal(
+    callerSignal,
+    ambient?.signal,
+    effectiveTimeoutMs,
+  );
   if (!isCloudflareWorkers()) {
     return trackedFetch(input, { ...init, signal });
   }
@@ -80,6 +98,7 @@ export async function supabaseAuthFetch(
 ): Promise<Response> {
   const callerSignal =
     init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const ambientSignal = getSupabaseAbortContext()?.signal;
   try {
     return await supabaseFetch(input, init, timeoutMs);
   } catch (error) {
@@ -87,7 +106,11 @@ export async function supabaseAuthFetch(
     // fetch rejects) with exponential backoff for up to 30s. Converting a
     // timeout rejection into HTTP 408 stops retry backoff immediately while
     // preserving isAuthOutageError(error) === true.
-    if (!callerSignal?.aborted && isAbortOrTimeoutError(error)) {
+    if (
+      !callerSignal?.aborted &&
+      !ambientSignal?.aborted &&
+      isAbortOrTimeoutError(error)
+    ) {
       return new Response(
         JSON.stringify({ message: "Auth request timed out" }),
         {
@@ -152,6 +175,14 @@ type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
 export type BatchLock = { readonly lockKey: string };
 export type BatchGate = { readonly gate: Statement };
 export type BatchItem = Statement | BatchLock | BatchGate;
+export type BatchOptions = { readonly signal?: AbortSignal };
+
+function normalizeBatchSignal(
+  options?: BatchOptions | AbortSignal,
+): AbortSignal | undefined {
+  if (!options) return undefined;
+  return options instanceof AbortSignal ? options : options.signal;
+}
 
 function isBatchLock(item: BatchItem): item is BatchLock {
   return "lockKey" in item && typeof item.lockKey === "string";
@@ -203,14 +234,17 @@ export class Statement {
     if (index !== args.length) throw Error("Study parameter mismatch");
     return { query, args };
   }
-  async all<T = Record<string, unknown>>() {
-    return (await batch<T>([this]))[0];
+  async all<T = Record<string, unknown>>(options?: BatchOptions | AbortSignal) {
+    return (await batch<T>([this], options))[0];
   }
-  run<T = Record<string, unknown>>() {
-    return this.all<T>();
+  run<T = Record<string, unknown>>(options?: BatchOptions | AbortSignal) {
+    return this.all<T>(options);
   }
-  async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
-    const row = (await this.all<T>()).results[0];
+  async first<T = Record<string, unknown>>(
+    column?: string,
+    options?: BatchOptions | AbortSignal,
+  ): Promise<T | null> {
+    const row = (await this.all<T>(options)).results[0];
     return column
       ? ((row as Record<string, T>)?.[column] ?? null)
       : (row ?? null);
@@ -218,13 +252,18 @@ export class Statement {
 }
 function batch<T = Record<string, unknown>>(
   items: Statement[],
+  options?: BatchOptions | AbortSignal,
 ): Promise<Result<T>[]>;
 function batch<T = Record<string, unknown>>(
   items: BatchItem[],
+  options?: BatchOptions | AbortSignal,
 ): Promise<Result<T>[]>;
 async function batch<T = Record<string, unknown>>(
   items: BatchItem[],
+  options?: BatchOptions | AbortSignal,
 ): Promise<Result<T>[]> {
+  const signal = normalizeBatchSignal(options);
+  signal?.throwIfAborted();
   if (!items.length) return [];
   const lockKeys: string[] = [];
   const compiled: ReturnType<Statement["compile"]>[] = [];
@@ -259,12 +298,29 @@ async function batch<T = Record<string, unknown>>(
   if (compiledGate) {
     payload.gate = compiledGate;
   }
-  const { data, error } = await database().rpc("study_batch", payload);
+  signal?.throwIfAborted();
+  let query = database().rpc("study_batch", payload);
+  if (signal) query = query.abortSignal(signal);
+  let result: {
+    data: Result<T>[] | null;
+    error: { message: string; code?: string } | null;
+  };
+  try {
+    result = await query;
+  } catch (err) {
+    signal?.throwIfAborted();
+    throw err;
+  }
+  signal?.throwIfAborted();
+  const { data, error } = result;
   if (error) {
     console.error("study_batch", error.code);
     const wrapped = Error(error.message) as Error & { code?: string };
     if (error.code) wrapped.code = error.code;
     throw wrapped;
+  }
+  if (!data) {
+    throw Error("Study batch returned no data");
   }
   if (!placeholderIndices.size) return data;
   const out: Result<T>[] = [];

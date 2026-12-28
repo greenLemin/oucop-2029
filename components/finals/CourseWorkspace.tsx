@@ -48,6 +48,9 @@ export function CourseWorkspace({ customOnly, course, format, view, documents, o
           formulaPages={format.formulaPages}
           pointsPerQuestion={format.pointsPerQuestion}
           hasCatalogDrills={capabilities.hasCatalogDrills}
+          hasDrills={capabilities.hasDrills}
+          hasPremade={capabilities.hasPremade}
+          drillableObjectiveIds={capabilities.drillableObjectiveIds}
         />
       </Suspense>
     );

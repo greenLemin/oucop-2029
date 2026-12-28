@@ -260,17 +260,29 @@ assert.equal(singleMastered.hasWeakObjectives, false);
 assert.equal(singleMastered.summaryLabel, "1 mastered");
 assert.equal(singleMastered.groups[0].topic, "General");
 
-// 10. Verify Exam, CourseWorkspace, and GuestPractice wire hasCatalogDrills and inline objective actions.
+// 10. Verify Exam, CourseWorkspace, Practice, GuestPractice, and QuickDrillsPanel wire per-objective drill availability and CTAs.
 assert.match(examSource, /summarizeAttemptObjectives\(attempt\.objectives\)/);
 assert.match(examSource, /hasCatalogDrills = false/);
+assert.match(examSource, /drillableObjectiveIds = \[\]/);
+assert.match(examSource, /hasCatalogDrills && drillableObjectiveIdSet\.has\(objective\.id\)/);
+assert.match(examSource, /resolveZeroMissedExamCta\(course, \{ hasDrills, hasPremade \}\)/);
 assert.match(examSource, /\?tool=drills&objective=/);
 assert.match(examSource, /\?tool=ai&objective=/);
 assert.match(examSource, /`\$\{tutor\}&objective=\$\{encodedId\}`/);
 assert.match(examSource, /action:\s*"start"[\s\S]*mode:\s*"study"[\s\S]*focus:\s*objectiveId/);
 assert.match(workspaceSource, /hasCatalogDrills=\{capabilities\.hasCatalogDrills\}/);
+assert.match(workspaceSource, /hasDrills=\{capabilities\.hasDrills\}/);
+assert.match(workspaceSource, /hasPremade=\{capabilities\.hasPremade\}/);
+assert.match(workspaceSource, /drillableObjectiveIds=\{capabilities\.drillableObjectiveIds\}/);
 
 const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
 assert.match(guestPracticeSource, /hasCatalogDrills=\{hasCatalogDrills\}/);
+assert.match(guestPracticeSource, /drillableObjectiveIds=\{drillableObjectiveIds\}/);
+assert.match(guestPracticeSource, /resolveDrillFocus\(id, objectives, drillableObjectiveIds\)/);
+
+const practiceSource = source("../components/finals/Practice.tsx");
+assert.match(practiceSource, /drillableObjectiveIds=\{drillableObjectiveIds\}/);
+assert.match(practiceSource, /resolveDrillFocus\(id, objectives, drillableObjectiveIds\)/);
 
 // 11. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
 //     while excluding default plan records, notes, suspended/future cards, and deleted items.
@@ -507,6 +519,7 @@ try {
           itemsById: new Map(),
           ready: true,
           status: "",
+          syncRevision: 0,
           save: () => true,
           remove: () => {},
           retry: () => {},
@@ -554,4 +567,26 @@ assert.match(
   "app/globals.css must enforce a 44px minimum touch target on .timer-toggle",
 );
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, and review handoff checks passed.");
+// 17. Verify Feedback promotes Confidence chips above Practice this concept & feedback-footer with toggle-to-clear.
+assert.match(examSource, /const\s*\{\s*items,\s*save,\s*remove,\s*ready\s*\}\s*=\s*study;/);
+assert.match(examSource, /if\s*\(activeConfidence === value\)\s*\{\s*remove\(confidenceId\);/);
+const confidenceIdx = examSource.indexOf("className={styles.confidenceBar}");
+const reviewActionsIdx = examSource.indexOf('<details className="review-actions">');
+const feedbackFooterIdx = examSource.indexOf('<div className="feedback-footer">');
+assert.ok(confidenceIdx > 0, "Feedback renders promoted confidenceBar");
+assert.ok(reviewActionsIdx > confidenceIdx, "Confidence bar renders above Practice this concept disclosure");
+assert.ok(feedbackFooterIdx > reviewActionsIdx, "Practice this concept disclosure renders above feedback-footer");
+const reviewActionsBlock = examSource.slice(reviewActionsIdx, feedbackFooterIdx);
+assert.equal(
+  /Confidence|filter-chip|confidenceChip/.test(reviewActionsBlock),
+  false,
+  "Practice this concept disclosure holds only Tutor links and no confidence controls",
+);
+assert.match(reviewActionsBlock, /Compare choices[\s\S]*Walk through it[\s\S]*Similar questions[\s\S]*Make flashcards/);
+assert.match(examSource, /<StatusAnnouncer\s+message=\{noticeForQuestion\?\.announcement\}\s+srOnly\s*\/>/);
+assert.match(
+  examCss,
+  /\.confidenceChip\s*\{[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\);[\s\S]*border-radius:\s*var\(--radius-md,\s*10px\);/,
+);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, and confidence bar checks passed.");

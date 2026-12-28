@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { importStudy } from "../components/finals/useStudy";
+import { importStudy, remapGuestStudyHrefs } from "../components/finals/useStudy";
 import {
   findMistakeNote,
   hasMistakeNoteContent,
@@ -7,7 +7,15 @@ import {
   mistakeNoteId,
   parseMistakeNoteId,
 } from "../lib/finals/mistake-notes";
+import { mergeReviewItemsWithLocalConfidence } from "../lib/finals/review-local";
 import type { StudyItem } from "../lib/finals/study-items";
+import {
+  DEFAULT_CARD_EASE,
+  MIN_CARD_EASE,
+  previewCardIntervals,
+  scheduleSm2Card,
+} from "../lib/finals/study-plan";
+import { clampReviewBatchSize } from "../lib/finals/review-batch";
 
 type StoredEntry = {
   key: string;
@@ -677,6 +685,190 @@ for (const fixture of fixtures) {
       { questionId: "pk-v1-q1", id: "mistake:att-2:pk-v1-q1", category: "Calculation" },
     ],
   );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 9: Guest study href remapping (premade, drill, AI) & deferral on failed attempt
+// ---------------------------------------------------------------------------
+{
+  const idb = createFakeStudyIndexedDB();
+  const prevIdb = globalThis.indexedDB;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "indexedDB", { value: idb.fakeIndexedDB, configurable: true, writable: true });
+
+  const premadeRaw = "11111111-1111-4111-8111-111111111111";
+  const premadeSrv = "11111111-1111-5111-8111-111111111111";
+  const drillRaw = "22222222-2222-4222-8222-222222222222";
+  const drillSrv = "22222222-2222-5222-8222-222222222222";
+  const aiRaw = "33333333-3333-4333-8333-333333333333";
+  const aiSrv = "33333333-3333-5333-8333-333333333333";
+  const failedRaw = "44444444-4444-4444-8444-444444444444";
+
+  const premadeNote: StudyItem = {
+    id: "mistake:pk-v1-q1",
+    kind: "note",
+    title: "Premade Q1",
+    body: "Missed clearance formula",
+    category: "Calculation",
+    href: `/courses/${course}?view=review&attempt=${premadeRaw}&question=pk-v1-q1`,
+    updatedAt: 5_001,
+  };
+  const drillConfidence: StudyItem = {
+    id: "confidence:pk-v1-q2",
+    kind: "note",
+    title: "Drill Q2",
+    body: "Unsure",
+    confidence: 1,
+    href: `/courses/${course}?view=review&attempt=${drillRaw}&question=pk-v1-q2`,
+    updatedAt: 5_002,
+  };
+  const aiNote: StudyItem = {
+    id: "mistake:custom-q3",
+    kind: "note",
+    title: "AI Q3",
+    body: "Review Vd",
+    category: "Knowledge gap",
+    href: `/courses/${course}?view=review&attempt=${aiRaw}&question=custom-q3`,
+    updatedAt: 5_003,
+  };
+  const plainNote: StudyItem = {
+    id: "note:plain",
+    kind: "note",
+    title: "Plain note",
+    body: "No attempt query param",
+    href: `/courses/${course}?view=study`,
+    updatedAt: 5_004,
+  };
+  const deferredNote: StudyItem = {
+    id: "mistake:pk-v1-q4",
+    kind: "note",
+    title: "Failed attempt Q4",
+    body: "Keep locally for retry",
+    category: "Other",
+    href: `/courses/${course}?view=review&attempt=${failedRaw}&question=pk-v1-q4`,
+    updatedAt: 5_005,
+  };
+
+  for (const item of [premadeNote, drillConfidence, aiNote, plainNote, deferredNote]) {
+    idb.seed("guest", course, item, true);
+  }
+
+  const uploaded: StudyItem[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      return new Response(JSON.stringify({ account, items: [], next: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const payload = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+    uploaded.push(...payload.items);
+    return new Response(JSON.stringify({ saved: payload.items.map(() => 1) }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+
+  try {
+    const attemptIdMap = new Map<string, string>([
+      [premadeRaw, premadeSrv],
+      [drillRaw, drillSrv],
+      [aiRaw, aiSrv],
+    ]);
+    // Persist premade + drill remaps in IndexedDB (simulating mid-sync remapGuestStudyHrefs);
+    // leave AI remap only in attemptIdMap to verify importStudy also remaps in-memory.
+    const persistedUpdates = await remapGuestStudyHrefs({ [premadeRaw]: premadeSrv, [drillRaw]: drillSrv });
+    assert.equal(persistedUpdates, 2, "remapGuestStudyHrefs must update only matching guest items");
+    assert.equal(
+      idb.rows.get(entryKey("guest", course, premadeNote.id))?.item.updatedAt,
+      premadeNote.updatedAt,
+      "remapGuestStudyHrefs must not mutate updatedAt",
+    );
+
+    const res = await importStudy(undefined, {
+      attemptIdMap,
+      deferAttemptIds: new Set([failedRaw]),
+    });
+    assert.equal(res.imported, 4, "all 4 non-deferred guest study items must import");
+    assert.equal(res.deferred, 1, "study item referencing failed attempt must be deferred");
+    assert.equal(res.rejected, 0);
+
+    const byId = new Map(uploaded.map((item) => [item.id, item]));
+    assert.equal(byId.get(premadeNote.id)?.href, `/courses/${course}?view=review&attempt=${premadeSrv}&question=pk-v1-q1`);
+    assert.equal(byId.get(drillConfidence.id)?.href, `/courses/${course}?view=review&attempt=${drillSrv}&question=pk-v1-q2`);
+    assert.equal(byId.get(aiNote.id)?.href, `/courses/${course}?view=review&attempt=${aiSrv}&question=custom-q3`);
+    assert.equal(byId.get(plainNote.id)?.href, `/courses/${course}?view=study`, "non-attempt href must remain untouched");
+    assert.equal(byId.has(deferredNote.id), false, "deferred study item must not be uploaded");
+
+    // Deferred guest item remains intact in IndexedDB with original raw attempt UUID for retry.
+    const retainedGuest = idb.rows.get(entryKey("guest", course, deferredNote.id));
+    assert.ok(retainedGuest, "deferred guest study item must remain in IndexedDB");
+    assert.equal(retainedGuest.item.href, deferredNote.href, "deferred guest study item must keep original raw attempt UUID");
+
+    // Unsure confidence overlay built by mergeReviewItemsWithLocalConfidence resolves to the remapped server attempt ID.
+    const overlay = mergeReviewItemsWithLocalConfidence([], byId, true, Date.now(), new Set([drillSrv]));
+    assert.equal(overlay.length, 1);
+    assert.equal(overlay[0]?.id, "pk-v1-q2");
+    assert.equal(overlay[0]?.attemptId, drillSrv, "confidence review item must resolve to remapped server attempt ID");
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
+  }
+}
+
+// SM-2 flashcard scheduler, legacy card defaults, ease floor, and batch size clamping checks.
+{
+  const now = 1_760_000_000_000;
+  const freshPreviews = previewCardIntervals({}, now);
+  assert.equal(freshPreviews.again.preview, "10m");
+  assert.equal(freshPreviews.hard.preview, "12h");
+  assert.equal(freshPreviews.good.preview, "1d");
+  assert.equal(freshPreviews.easy.preview, "4d");
+  assert.equal(freshPreviews.good.ease, DEFAULT_CARD_EASE);
+  assert.equal(freshPreviews.easy.ease, 2.65);
+
+  const afterFirstGood = scheduleSm2Card({}, "good", now);
+  assert.equal(afterFirstGood.streak, 1);
+  assert.equal(afterFirstGood.intervalDays, 1);
+  assert.equal(afterFirstGood.lapses, 0);
+
+  const secondPreviews = previewCardIntervals(afterFirstGood, now);
+  assert.equal(secondPreviews.again.preview, "10m");
+  assert.equal(secondPreviews.hard.preview, "1d");
+  assert.equal(secondPreviews.good.preview, "4d");
+  assert.equal(secondPreviews.easy.preview, "7d");
+
+  // Legacy card without ease/intervalDays/lapses/lastReviewedAt uses safe defaults.
+  const legacyCard: StudyItem = {
+    id: "card-legacy",
+    kind: "card",
+    title: "Legacy prompt",
+    body: "Legacy answer",
+    streak: 2,
+    updatedAt: now,
+  };
+  const legacyGood = scheduleSm2Card(legacyCard, "good", now);
+  assert.equal(legacyGood.streak, 3);
+  assert.equal(legacyGood.ease, DEFAULT_CARD_EASE);
+  assert.equal(legacyGood.intervalDays, 8);
+  assert.equal(legacyGood.lapses, 0);
+
+  // Repeated Again ratings enforce MIN_CARD_EASE floor (1.3) and increment lapses.
+  let lapsed = scheduleSm2Card({ ease: 1.4, streak: 3, intervalDays: 10, lapses: 1 }, "again", now);
+  assert.equal(lapsed.streak, 0);
+  assert.equal(lapsed.ease, MIN_CARD_EASE);
+  assert.equal(lapsed.lapses, 2);
+  lapsed = scheduleSm2Card(lapsed, "again", now);
+  assert.equal(lapsed.ease, MIN_CARD_EASE);
+  assert.equal(lapsed.lapses, 3);
+
+  // Batch size clamping
+  assert.equal(clampReviewBatchSize(undefined), 5);
+  assert.equal(clampReviewBatchSize(0), 1);
+  assert.equal(clampReviewBatchSize(15), 15);
+  assert.equal(clampReviewBatchSize(25), 25);
+  assert.equal(clampReviewBatchSize(99), 25);
+  assert.equal(clampReviewBatchSize(12.5), 5);
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");
