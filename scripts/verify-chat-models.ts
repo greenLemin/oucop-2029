@@ -1,5 +1,6 @@
 import { configuredProfiles } from "../lib/chat/provider";
 import { probeEmbedding, probeModel } from "../lib/chat/probe";
+import { DEFAULT_EMBEDDING_MODEL } from "../lib/finals/corpus";
 
 const credential = process.env.OU_LITELLM_API_KEY?.trim();
 if (!credential) {
@@ -24,15 +25,20 @@ for (const profile of selected) {
   );
 }
 if (!requested.length || requested.includes("embeddings")) {
+  const corpusDefault =
+    process.env.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+  const embeddingAliases = [
+    ...new Set([
+      process.env.FINALS_CHAT_EMBEDDING_MODEL?.trim() || corpusDefault,
+      process.env.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || corpusDefault,
+    ]),
+  ];
   console.log(
     JSON.stringify({
       key: "embeddings",
       ...(await probeEmbedding(
         credential,
-        [
-          process.env.FINALS_CHAT_EMBEDDING_MODEL || "Qwen3.8 VL Embedding 8B",
-          process.env.FINALS_CHAT_EMBEDDING_FALLBACK || "Qwen3 VL Embedding 8B",
-        ],
+        embeddingAliases,
         AbortSignal.timeout(55_000),
       )),
     }),
