@@ -9,10 +9,7 @@ import {
   type ChatQuotaTier,
   type QuotaSql,
 } from "./guest-limits";
-import {
-  abortMultipartUploadIfExists,
-  UPLOAD_LEASE_MS,
-} from "@/lib/chat/multipart";
+import { UPLOAD_LEASE_MS } from "@/lib/chat/multipart";
 import {
   cleanupAttachmentAfterBatch,
   cleanupFailedMultipartUpload,
