@@ -22,7 +22,7 @@ const { manifestDigest, verifyTeachingQuotes } = await import("../lib/finals/cor
 const { parseTutorReply, validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { isFinalsError } = await import("../lib/finals/db");
 const { jsonOutput } = await import("../lib/chat/context");
-const { verifyQuiz } = await import("../lib/chat/quiz-check");
+const { NATIVE_MEDIA_PLACEHOLDER, verifyQuiz } = await import("../lib/chat/quiz-check");
 const { normalizeQuizChoiceKey, quizOutput } = await import("../lib/chat/runs");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
@@ -422,6 +422,242 @@ await assert.rejects(
         quote: "Vancomycin | Administer as a 1-hour infusion",
       }],
     }),
+  ),
+  isFinalsStatus(422),
+);
+
+// Native media quiz verification: reject placeholder quotes, fail closed when mediaParts is missing, and verify with attached mediaParts
+const nativeSlideEvidence = [{
+  id: "S1",
+  href: "/api/chat/threads/t1/attachments/att-slide",
+  label: "pharmacology-slide.png",
+  text: NATIVE_MEDIA_PLACEHOLDER,
+  nativeMedia: "image" as const,
+}];
+const nativeSlideMediaParts = [
+  { type: "text" as const, text: "Attached source [S1]: pharmacology-slide.png" },
+  {
+    type: "image_url" as const,
+    image_url: { media: { mime: "image/png", bytes: new Uint8Array([137, 80, 78, 71]) } },
+  },
+];
+const mrsaQuestions = [{
+  prompt: "Which route of vancomycin is appropriate for MRSA bacteremia?",
+  choices: ["Intravenous vancomycin", "Oral vancomycin", "Topical vancomycin", "Inhaled vancomycin"],
+  answer: 0,
+  rationale: "Systemic MRSA bacteremia requires IV vancomycin because oral vancomycin is not absorbed [S1].",
+}];
+
+// Reject exact placeholder quote and variants even when mediaParts is present or nativeMedia metadata is absent
+for (const placeholderQuote of [
+  NATIVE_MEDIA_PLACEHOLDER,
+  "native attachment supplied in this request",
+  "S1: Native attachment supplied in this request.",
+  "Native attachment supplied in this",
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: placeholderQuote,
+        }],
+      }),
+      nativeSlideMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      [{ ...nativeSlideEvidence[0], nativeMedia: undefined }],
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: placeholderQuote,
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Fail closed with 422 when citing a native media source without matching mediaParts
+for (const badMediaParts of [
+  undefined,
+  [],
+  [{ type: "text" as const, text: "Attached source [S1]: pharmacology-slide.png" }],
+  [
+    { type: "text" as const, text: "Attached source [S2]: other-slide.png" },
+    {
+      type: "image_url" as const,
+      image_url: { media: { mime: "image/png", bytes: new Uint8Array([137, 80, 78, 71]) } },
+    },
+  ],
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: "IV vancomycin is first-line for MRSA bacteremia; oral vancomycin is for C. difficile only.",
+        }],
+      }),
+      badMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Accept valid native-media question when mediaParts is forwarded with matching [S1] label and save observed excerpt
+let capturedNativeMessages: import("../lib/chat/provider").ProviderMessage[] = [];
+const observedSlideExcerpt =
+  "Slide table: IV vancomycin is indicated for MRSA bacteremia; oral vancomycin is not systemically absorbed.";
+const verifiedNativeQuiz = await verifyQuiz(
+  mrsaQuestions,
+  nativeSlideEvidence,
+  async (messages) => {
+    capturedNativeMessages = messages;
+    return JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: observedSlideExcerpt,
+      }],
+    });
+  },
+  nativeSlideMediaParts,
+);
+assert.equal(verifiedNativeQuiz.length, 1);
+assert.equal(verifiedNativeQuiz[0].source?.id, "S1");
+assert.equal(verifiedNativeQuiz[0].source?.excerpt, observedSlideExcerpt);
+assert.ok(Array.isArray(capturedNativeMessages[1]?.content), "verifyQuiz must forward mediaParts as multimodal content");
+const nativeUserParts = capturedNativeMessages[1].content as import("../lib/chat/provider").ChatContent[];
+assert.equal(nativeUserParts.length, 3);
+assert.equal(nativeUserParts[0]?.type, "text");
+assert.equal(nativeUserParts[1]?.type, "text");
+if (nativeUserParts[1]?.type === "text") {
+  assert.ok(nativeUserParts[1].text.includes("[S1]"));
+}
+assert.equal(nativeUserParts[2]?.type, "image_url");
+if (nativeUserParts[0]?.type === "text") {
+  const nativePayload = JSON.parse(nativeUserParts[0].text) as {
+    evidence: { id: string; text?: string; nativeMedia?: string }[];
+  };
+  assert.equal(nativePayload.evidence[0]?.nativeMedia, "image");
+  assert.equal(nativePayload.evidence[0]?.text, undefined);
+}
+
+// Reject short or low-quality quotes on native-media evidence
+for (const lowQualityQuote of [
+  "Too short quote",
+  "Vancomycin | IV only for MRSA bacteremia",
+  "--------------------",
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: lowQualityQuote,
+        }],
+      }),
+      nativeSlideMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Mixed native-media + text evidence: enforce quoteMatchesSource on text sources while verifying native media against mediaParts
+const mixedEvidence = [
+  nativeSlideEvidence[0],
+  {
+    id: "S2",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 4",
+    text: "Vancomycin | Administer as a 1-\nhour infusion to reduce infusion reactions.",
+  },
+];
+const mixedQuestions = [mrsaQuestions[0], quizQuestions[0]];
+const verifiedMixedQuiz = await verifyQuiz(
+  mixedQuestions,
+  mixedEvidence,
+  async () => JSON.stringify({
+    checks: [
+      {
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: observedSlideExcerpt,
+      },
+      {
+        index: 1,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S2",
+        quote: "vancomycin administer as a 1-hour infusion",
+      },
+    ],
+  }),
+  nativeSlideMediaParts,
+);
+assert.equal(verifiedMixedQuiz.length, 2);
+assert.equal(verifiedMixedQuiz[0].source?.excerpt, observedSlideExcerpt);
+assert.equal(verifiedMixedQuiz[1].source?.id, "S2");
+
+await assert.rejects(
+  verifyQuiz(
+    mixedQuestions,
+    mixedEvidence,
+    async () => JSON.stringify({
+      checks: [
+        {
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: observedSlideExcerpt,
+        },
+        {
+          index: 1,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S2",
+          quote: "vancomycin administer as a 4-hour infusion",
+        },
+      ],
+    }),
+    nativeSlideMediaParts,
   ),
   isFinalsStatus(422),
 );

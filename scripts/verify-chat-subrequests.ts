@@ -3844,6 +3844,51 @@ try {
             );
             assert.equal(state.r2Gets.length, 1, "second attachment exceeding 4 MiB combined cap must not be fetched from R2");
           });
+
+          // 18d. Native media evidence receives explicit nativeMedia metadata and post-ranking [S#] labels in mediaParts.
+          const labelFile: AttachmentState = {
+            id: "att-slide-1",
+            thread_id: capThreadId,
+            user_id: owner,
+            name: "pharmacology-slide.png",
+            mime_type: "image/png",
+            object_key: "media/pharmacology-slide.png",
+            size: 128,
+            status: "ready",
+          };
+          state.bucket.set("media/pharmacology-slide.png", {
+            size: 128,
+            async bytes() { return new Uint8Array(128); },
+          });
+          state.attachments = [labelFile];
+          state.r2Gets = [];
+          await runWithSubrequestBudget(async () => {
+            const ctx = await retrieveContext({
+              owner,
+              thread: capThreadId,
+              query: "Quiz me on this pharmacology slide",
+              history: [],
+              attachments: ["att-slide-1"],
+              preloadedAttachments: [labelFile],
+              sourceIds: [],
+              evidenceOnly: true,
+              credential: "fixture-key",
+              embedding: undefined,
+              model: multimodalModel,
+              models: [multimodalModel],
+              signal: new AbortController().signal,
+              onStatus() {},
+            });
+            const ev = ctx.evidence as { id: string; label: string; nativeMedia?: string }[];
+            const parts = ctx.mediaParts as { type: string; text?: string }[];
+            assert.equal(ev.length, 1);
+            assert.equal(ev[0]?.id, "S1");
+            assert.equal(ev[0]?.nativeMedia, "image");
+            assert.equal(parts.length, 2);
+            assert.equal(parts[0]?.type, "text");
+            assert.equal(parts[0]?.text, "Attached source [S1]: pharmacology-slide.png");
+            assert.equal(parts[1]?.type, "image_url");
+          });
         } finally {
           state.attachments = savedAttachments;
           state.r2Gets = savedR2Gets;
