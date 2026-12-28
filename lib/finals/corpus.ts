@@ -475,6 +475,32 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
   }).slice(0, 4);
 }
 
+function sanitizeCorpusText(text: string): string {
+  return text.includes("\0") ? text.replaceAll("\0", "") : text;
+}
+
+function replaceCorpusError(error: unknown): FinalsError {
+  if (error && typeof error === "object") {
+    const record = error as { code?: unknown; message?: unknown };
+    const code = typeof record.code === "string" ? record.code : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (/catalog mismatch/i.test(message)) {
+      return new FinalsError("The index manifest does not match this course.", 400);
+    }
+    if (/missing page/i.test(message)) {
+      return new FinalsError("The index must match every original and physical page in the course catalog.", 400);
+    }
+    if (
+      /^(?:22|23)[0-9A-Z]{3}$/.test(code) ||
+      code === "P0001" ||
+      /unsupported unicode escape sequence|invalid byte sequence/i.test(message)
+    ) {
+      return new FinalsError("The selected course index is invalid.", 400);
+    }
+  }
+  return new FinalsError("Course update failed.", 503);
+}
+
 export async function importCorpus(scope: CorpusScope, request: Request) {
   if (!request.body || request.headers.get("Content-Type")?.split(";")[0] !== "application/json")
     throw new FinalsError("Choose the verified course corpus JSON.", 415);
@@ -500,19 +526,23 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const parsed = schema.safeParse(raw);
   if (!parsed.success || parsed.data.course !== scope.course) throw new FinalsError("The index does not match this course.");
   const corpus = parsed.data;
+  const pages = corpus.pages.map((page) => {
+    const text = sanitizeCorpusText(page.text);
+    return text === page.text ? page : { ...page, text };
+  });
   const catalog = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
   const originals = new Set(corpus.documents.map(({ id }) => id));
-  const pageKeys = new Set(corpus.pages.map(({ documentId, page }) => documentId + ":" + page));
+  const pageKeys = new Set(pages.map(({ documentId, page }) => documentId + ":" + page));
   if (catalog.size !== originals.size || originals.size !== corpus.documents.length ||
     corpus.documents.some((doc) => catalog.get(doc.id)?.sha256 !== doc.sha256 || catalog.get(doc.id)?.pages !== doc.pages) ||
-    corpus.pages.length !== corpus.documents.reduce((sum, doc) => sum + doc.pages, 0) ||
-    pageKeys.size !== corpus.pages.length || corpus.pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0)))
+    pages.length !== corpus.documents.reduce((sum, doc) => sum + doc.pages, 0) ||
+    pageKeys.size !== pages.length || pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0)))
     throw new FinalsError("The index must match every original and physical page in the course catalog.");
   if (scope.customOnly) {
     const files = await availableFiles(scope.course, scope.data.documents);
     if (files.some(({ available }) => !available))
       throw new FinalsError("Upload all matching course PDFs before activating the course index.", 409);
-    if (!corpus.pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
+    if (!pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
       throw new FinalsError("The course index must contain searchable teaching material.");
   }
   const manifest = await manifestDigest(scope.data);
@@ -522,7 +552,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     course: scope.course,
     manifest,
     documents: corpus.documents,
-    pages: corpus.pages,
+    pages,
   };
   const bytes = new TextEncoder().encode(snapshotPayload(snapshotCorpus));
   const revision = await hashBytes(bytes);
@@ -548,7 +578,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
       course_id: scope.course,
       expected_manifest: manifest,
       new_revision: revision,
-      items: corpus.pages,
+      items: pages,
     });
     if (error) replaceError = error;
   } catch (error) {
@@ -556,7 +586,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   }
   if (replaceError) {
     if (r2 && createdSnapshot) await r2.delete(key).catch(() => {});
-    throw new FinalsError("Course update failed.", 503);
+    throw replaceCorpusError(replaceError);
   }
   return { documents: originals.size, pages: pageKeys.size, revision };
 }

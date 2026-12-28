@@ -6,6 +6,8 @@ import { Notice } from "./Shared";
 
 type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
 type Status = { files: { id: string; available: boolean }[]; corpus: CorpusStatus | null };
+type VerificationState = "verified" | "mismatch" | "error";
+type VerifyFilesResponse = { files: { id: string; verified: boolean }[] };
 type EmbeddingProbe = {
   available: boolean;
 };
@@ -17,10 +19,12 @@ export function CourseSetup({ course, customOnly, documents }: {
   const [status, setStatus] = useState<Status>();
   const [corpusFile, setCorpusFile] = useState<File>();
   const [files, setFiles] = useState<File[]>([]);
+  const [verification, setVerification] = useState<Record<string, VerificationState>>({});
   const [working, setWorking] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const builderTest = useRef<AbortController | undefined>(undefined);
+  const verifyRun = useRef<AbortController | undefined>(undefined);
 
   async function update() {
     setStatus(await readData<Status>(await fetch(url, { cache: "no-store" })));
@@ -30,14 +34,14 @@ export function CourseSetup({ course, customOnly, documents }: {
     const controller = new AbortController();
     void fetch(url, { cache: "no-store", signal: controller.signal }).then(readData<Status>).then(setStatus)
       .catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
-    return () => { controller.abort(); builderTest.current?.abort(); };
+    return () => { controller.abort(); builderTest.current?.abort(); verifyRun.current?.abort(); };
   }, [url]);
 
   async function upload() {
     setWorking(true);
     setError("");
     const candidates = documents.flatMap((document) => {
-      if (status?.files.some((item) => item.id === document.id && item.available)) return [];
+      if (status?.files.some((item) => item.id === document.id && item.available) && verification[document.id] !== "mismatch") return [];
       const file = files.find((candidate) => candidate.name === document.file && candidate.size === document.bytes);
       return file ? [{ document, file }] : [];
     });
@@ -53,6 +57,12 @@ export function CourseSetup({ course, customOnly, documents }: {
         await readData(await fetch(url + "&file=" + encodeURIComponent(document.id), {
           method: "POST", headers: { "Content-Type": "application/pdf" }, body: file,
         }));
+        setVerification((current) => {
+          if (!(document.id in current)) return current;
+          const next = { ...current };
+          delete next[document.id];
+          return next;
+        });
       } catch (cause) { failures.push(document.file + " · " + messageFrom(cause)); }
       setNote("Checked " + ++done + " of " + candidates.length + " selected PDFs.");
     }
@@ -60,6 +70,58 @@ export function CourseSetup({ course, customOnly, documents }: {
     setWorking(false);
     if (failures.length) setError(failures.join("\n"));
     else setNote(candidates.length + " PDFs uploaded and verified.");
+  }
+
+  async function verifyFiles() {
+    const availableDocs = documents.filter((document) =>
+      status?.files.some((item) => item.id === document.id && item.available));
+    if (!availableDocs.length) {
+      setError("No uploaded course PDFs are available to verify.");
+      return;
+    }
+    setWorking(true);
+    setError("");
+    setVerification({});
+    setNote("Verifying 0 of " + availableDocs.length + " uploaded PDFs…");
+    verifyRun.current?.abort();
+    const controller = new AbortController();
+    verifyRun.current = controller;
+    let verifiedCount = 0;
+    let mismatchCount = 0;
+    let checked = 0;
+    const failures: string[] = [];
+    try {
+      for (const document of availableDocs) {
+        try {
+          const result = await readData<VerifyFilesResponse>(await fetch(
+            url + "&view=verify-files&file=" + encodeURIComponent(document.id),
+            { cache: "no-store", signal: controller.signal },
+          ));
+          const ok = Boolean(result.files.find((entry) => entry.id === document.id)?.verified);
+          setVerification((current) => ({ ...current, [document.id]: ok ? "verified" : "mismatch" }));
+          if (ok) verifiedCount += 1;
+          else {
+            mismatchCount += 1;
+            failures.push(document.file + " · SHA-256 mismatch (corrupted PDF)");
+          }
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          setVerification((current) => ({ ...current, [document.id]: "error" }));
+          failures.push(document.file + " · " + messageFrom(cause));
+        }
+        setNote("Verified " + ++checked + " of " + availableDocs.length + " uploaded PDFs…");
+      }
+      if (failures.length) {
+        setError(failures.join("\n"));
+        setNote(verifiedCount + " of " + availableDocs.length + " PDFs verified" +
+          (mismatchCount ? " · " + mismatchCount + " mismatch" + (mismatchCount === 1 ? "" : "es") : "") + ".");
+      } else {
+        setNote("All " + verifiedCount + " uploaded PDFs passed SHA-256 verification.");
+      }
+    } finally {
+      if (verifyRun.current === controller) verifyRun.current = undefined;
+      setWorking(false);
+    }
   }
 
   async function probe(profile: "primary" | "alternate") {
@@ -139,12 +201,21 @@ export function CourseSetup({ course, customOnly, documents }: {
   }
 
   const present = status?.files.filter((file) => file.available).length;
+  const checkedDocuments = documents.filter((document) => document.id in verification);
   return <div className="workspace">
     {error && <Notice error>{error}</Notice>}
     {note && <Notice>{note}</Notice>}
     <section className="panel"><h2>Import course PDFs</h2><p>Uploads are checked against the private course manifest.</p>
-      <ul className="admin-status"><li>{present ?? "Checking"} / {documents.length} PDFs available</li>{status?.files.filter((item) => !item.available).map((item) =>
-        <li key={item.id}>{documents.find((document) => document.id === item.id)?.file}</li>)}</ul>
+      <ul className="admin-status">
+        <li>{present ?? "Checking"} / {documents.length} PDFs available</li>
+        {status?.files.filter((item) => !item.available).map((item) =>
+          <li key={item.id}>{documents.find((document) => document.id === item.id)?.file} — Missing</li>)}
+        {checkedDocuments.map((document) => {
+          const state = verification[document.id];
+          const label = state === "verified" ? "Verified" : state === "mismatch" ? "Hash mismatch" : "Verification failed";
+          return <li key={"verify-" + document.id}>{document.file} — {label}</li>;
+        })}
+      </ul>
       <div className="form-stack">
         <label className="field">Select the Final Exam folder
           <input type="file" multiple {...{ webkitdirectory: "" }} disabled={working} onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
@@ -152,7 +223,10 @@ export function CourseSetup({ course, customOnly, documents }: {
         <label className="field">Or select individual PDFs
           <input type="file" multiple accept=".pdf,application/pdf" disabled={working} onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
         </label>
-        <button className="button primary" type="button" disabled={!files.length || working} onClick={() => void upload()}>Upload selected PDFs</button>
+        <div className="custom-actions">
+          <button className="button primary" type="button" disabled={!files.length || working} onClick={() => void upload()}>Upload selected PDFs</button>
+          <button className="button secondary" type="button" disabled={!present || working} onClick={() => void verifyFiles()}>Verify PDF hashes</button>
+        </div>
       </div>
     </section>
     <section className="panel"><h2>Course search index</h2>
