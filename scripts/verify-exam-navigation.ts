@@ -260,17 +260,29 @@ assert.equal(singleMastered.hasWeakObjectives, false);
 assert.equal(singleMastered.summaryLabel, "1 mastered");
 assert.equal(singleMastered.groups[0].topic, "General");
 
-// 10. Verify Exam, CourseWorkspace, and GuestPractice wire hasCatalogDrills and inline objective actions.
+// 10. Verify Exam, CourseWorkspace, Practice, GuestPractice, and QuickDrillsPanel wire per-objective drill availability and CTAs.
 assert.match(examSource, /summarizeAttemptObjectives\(attempt\.objectives\)/);
 assert.match(examSource, /hasCatalogDrills = false/);
+assert.match(examSource, /drillableObjectiveIds = \[\]/);
+assert.match(examSource, /hasCatalogDrills && drillableObjectiveIdSet\.has\(objective\.id\)/);
+assert.match(examSource, /resolveZeroMissedExamCta\(course, \{ hasDrills, hasPremade \}\)/);
 assert.match(examSource, /\?tool=drills&objective=/);
 assert.match(examSource, /\?tool=ai&objective=/);
 assert.match(examSource, /`\$\{tutor\}&objective=\$\{encodedId\}`/);
 assert.match(examSource, /action:\s*"start"[\s\S]*mode:\s*"study"[\s\S]*focus:\s*objectiveId/);
 assert.match(workspaceSource, /hasCatalogDrills=\{capabilities\.hasCatalogDrills\}/);
+assert.match(workspaceSource, /hasDrills=\{capabilities\.hasDrills\}/);
+assert.match(workspaceSource, /hasPremade=\{capabilities\.hasPremade\}/);
+assert.match(workspaceSource, /drillableObjectiveIds=\{capabilities\.drillableObjectiveIds\}/);
 
 const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
 assert.match(guestPracticeSource, /hasCatalogDrills=\{hasCatalogDrills\}/);
+assert.match(guestPracticeSource, /drillableObjectiveIds=\{drillableObjectiveIds\}/);
+assert.match(guestPracticeSource, /resolveDrillFocus\(id, objectives, drillableObjectiveIds\)/);
+
+const practiceSource = source("../components/finals/Practice.tsx");
+assert.match(practiceSource, /drillableObjectiveIds=\{drillableObjectiveIds\}/);
+assert.match(practiceSource, /resolveDrillFocus\(id, objectives, drillableObjectiveIds\)/);
 
 // 11. Study desk badge count includes due non-suspended cards plus saved guides/quizzes,
 //     while excluding default plan records, notes, suspended/future cards, and deleted items.

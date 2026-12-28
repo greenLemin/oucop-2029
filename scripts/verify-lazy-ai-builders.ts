@@ -646,6 +646,7 @@ const sampleFormat: PracticeFormat = {
 const premadeCapabilities: CoursePracticeCapabilities = {
   hasPremade: true,
   hasCatalogDrills: true,
+  drillableObjectiveIds: sampleObjectives.map((objective) => objective.id),
   calculationTopics: [],
   hasDrills: true,
   initialTool: "premade",
@@ -661,6 +662,7 @@ const aiCapabilities: CoursePracticeCapabilities = {
 const customOnlyCapabilities: CoursePracticeCapabilities = {
   hasPremade: false,
   hasCatalogDrills: false,
+  drillableObjectiveIds: [],
   calculationTopics: [],
   hasDrills: false,
   initialTool: "premade",

@@ -1,8 +1,22 @@
 import { calculationDrillCapabilities } from "./calculation-templates";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "./practice-tool";
+import {
+  filterDrillableObjectives,
+  resolveDrillFocus,
+  resolvePracticeTool,
+  resolveZeroMissedExamCta,
+  type CoursePracticeCapabilities,
+  type PracticeTool,
+} from "./practice-tool";
 import type { Objective, Question } from "./types";
 
-export { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool };
+export {
+  filterDrillableObjectives,
+  resolveDrillFocus,
+  resolvePracticeTool,
+  resolveZeroMissedExamCta,
+  type CoursePracticeCapabilities,
+  type PracticeTool,
+};
 
 export function resolvePracticeCapabilities({
   course,
@@ -10,6 +24,7 @@ export function resolvePracticeCapabilities({
   hasPremade,
   hasDrills,
   drills,
+  drillableObjectiveIds,
   requestedTool,
 }: {
   course: string;
@@ -19,19 +34,28 @@ export function resolvePracticeCapabilities({
   hasDrills?: boolean;
   /** Optional raw drill bank used to derive whether active drill questions exist. */
   drills?: readonly Pick<Question, "archived" | "objectiveIds">[];
+  /** Optional objective IDs with at least one active in-scope catalog drill question. */
+  drillableObjectiveIds?: readonly string[];
   requestedTool?: string | null;
 }): CoursePracticeCapabilities {
   const { topics: calculationTopics } = calculationDrillCapabilities(course, objectives);
   const activeObjectives = new Set(objectives.map(({ id }) => id));
+  const activeDrills = drills?.filter(
+    (question) =>
+      !question.archived &&
+      question.objectiveIds.every((id) => activeObjectives.has(id)),
+  );
+  const resolvedDrillableObjectiveIds =
+    drillableObjectiveIds !== undefined
+      ? [...new Set(drillableObjectiveIds.filter((id) => activeObjectives.has(id)))]
+      : activeDrills
+        ? [...new Set(activeDrills.flatMap((question) => question.objectiveIds))]
+        : [];
   const hasDrillBank =
     hasDrills ??
-    Boolean(
-      drills?.some(
-        (question) =>
-          !question.archived &&
-          question.objectiveIds.every((id) => activeObjectives.has(id)),
-      ),
-    );
+    (drillableObjectiveIds !== undefined
+      ? resolvedDrillableObjectiveIds.length > 0
+      : Boolean(activeDrills?.length));
   const hasCatalogDrills = hasPremade || hasDrillBank;
   const drillsAvailable = hasCatalogDrills || calculationTopics.length > 0;
   const initialTool = resolvePracticeTool(requestedTool, {
@@ -41,6 +65,7 @@ export function resolvePracticeCapabilities({
   return {
     hasPremade,
     hasCatalogDrills,
+    drillableObjectiveIds: resolvedDrillableObjectiveIds,
     calculationTopics,
     hasDrills: drillsAvailable,
     initialTool,

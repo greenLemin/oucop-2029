@@ -11,6 +11,7 @@ import {
   type NumericDraft,
 } from "@/lib/finals/exam-builder-state";
 import { FEEDBACK_MODE_LABELS, type FeedbackMode } from "@/lib/finals/feedback-mode";
+import { filterDrillableObjectives } from "@/lib/finals/practice-tool";
 import type { Objective } from "@/lib/finals/types";
 
 export type QuickDrillLaunchConfig = {
@@ -25,6 +26,7 @@ export type QuickDrillLaunchConfig = {
 export type QuickDrillsPanelProps = {
   hasCatalogDrills: boolean;
   objectives: Objective[];
+  drillableObjectiveIds: readonly string[];
   calculationTopics: string[];
   drillItems?: DrillPoolItem[];
   drillPoolLoading?: boolean;
@@ -70,6 +72,7 @@ function emptyPoolMessage(pool: DrillPool, hasTopicFilter: boolean): string {
 export function QuickDrillsPanel({
   hasCatalogDrills,
   objectives,
+  drillableObjectiveIds,
   calculationTopics,
   drillItems,
   drillPoolLoading = false,
@@ -81,13 +84,17 @@ export function QuickDrillsPanel({
   onStartQuickDrill,
   onStartCalculationDrill,
 }: QuickDrillsPanelProps) {
+  const drillableObjectives = useMemo(
+    () => filterDrillableObjectives(objectives, drillableObjectiveIds),
+    [objectives, drillableObjectiveIds],
+  );
   const topics = useMemo(
-    () => [...new Set(objectives.map(({ topic }) => topic))],
-    [objectives],
+    () => [...new Set(drillableObjectives.map(({ topic }) => topic))],
+    [drillableObjectives],
   );
   const activeObjective = useMemo(
-    () => (initialObjectiveId ? objectives.find((item) => item.id === initialObjectiveId) : undefined),
-    [initialObjectiveId, objectives],
+    () => (initialObjectiveId ? drillableObjectives.find((item) => item.id === initialObjectiveId) : undefined),
+    [initialObjectiveId, drillableObjectives],
   );
 
   const [pool, setPool] = useState<DrillPool>("all");
@@ -115,12 +122,12 @@ export function QuickDrillsPanel({
     }
     if (selectedTopics.length === 0) return drillItems;
     const objectiveIds = new Set(
-      objectives
+      drillableObjectives
         .filter((objective) => selectedTopicSet.has(objective.topic))
         .map((objective) => objective.id),
     );
     return drillItems.filter((item) => item.objectiveIds.some((id) => objectiveIds.has(id)));
-  }, [activeObjective, drillItems, objectives, selectedTopicSet, selectedTopics.length]);
+  }, [activeObjective, drillItems, drillableObjectives, selectedTopicSet, selectedTopics.length]);
 
   const poolCounts = useMemo(() => {
     if (!scopedItems) return undefined;

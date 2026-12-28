@@ -358,6 +358,7 @@ type CatalogModule = {
   loadResolveQuestions(course: string, data: CourseData, ids: string[], version?: string | null): Promise<Question[]>;
   loadDrillQuestions(course: string, data: CourseData, objective: string, count?: number, progress?: ReadonlyMap<string, boolean>): Promise<Question[]>;
   hasCourseDrillPool(course: string, data?: CourseData, versions?: string[], options?: { timeoutMs?: number }): Promise<boolean>;
+  loadCourseDrillObjectiveIds(course: string, data?: CourseData, versions?: string[], options?: { timeoutMs?: number }): Promise<string[]>;
   isCourseSharedQuestion(course: string, questionId: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<boolean>;
   loadDrillQuestionIds(course: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<Set<string>>;
   courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }>;
@@ -417,6 +418,7 @@ const {
   loadResolveQuestions,
   loadDrillQuestions,
   hasCourseDrillPool,
+  loadCourseDrillObjectiveIds,
   isCourseSharedQuestion,
   loadDrillQuestionIds,
   courseExamMeta,
@@ -1808,6 +1810,66 @@ try {
     assert.equal(await hasCourseDrillPool("fixture-has-drill-fallback-true", scopedData, []), true,
       "PostgREST fallback returns true when an active in-scope drill exists");
 
+    // 17a2. loadCourseDrillObjectiveIds: inactive stub, hydrated data, PostgREST narrow metadata queries, and warm bankCache.
+    reset();
+    assert.deepEqual(
+      await loadCourseDrillObjectiveIds("public-health-policy", findCourse("public-health-policy")?.data, []),
+      [],
+      "inactive course stub reports no drillable objectives without touching DB",
+    );
+    assert.equal(fixture.databaseCalls, 0);
+
+    const hydratedBiotech = localCourse("pharmaceutical-biotechnology");
+    const hydratedBiotechDrillables = await loadCourseDrillObjectiveIds(
+      "pharmaceutical-biotechnology",
+      hydratedBiotech,
+    );
+    assert.equal(fixture.databaseCalls, 0, "hydrated CourseData computes drillable objectives without touching DB");
+    assert.equal(hydratedBiotechDrillables.length, 21, "pharmaceutical-biotechnology exposes 21 drillable objectives");
+    for (const uncoveredId of ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"]) {
+      assert.ok(
+        !hydratedBiotechDrillables.includes(uncoveredId),
+        `loadCourseDrillObjectiveIds excludes uncovered biotech objective ${uncoveredId}`,
+      );
+    }
+    assert.ok(
+      hydratedBiotechDrillables.includes("L28-LO1"),
+      "loadCourseDrillObjectiveIds includes covered biotech objectives",
+    );
+
+    reset({
+      select: async (spec) => {
+        assert.equal(spec.columns, "archived:payload->archived,objectiveIds:payload->objectiveIds");
+        if (spec.table === "drills") {
+          return {
+            data: [
+              { archived: true, objectiveIds: ["O1"] },
+              { archived: false, objectiveIds: ["O2"] },
+              { archived: false, objectiveIds: ["O1"] },
+            ],
+            error: null,
+          };
+        }
+        if (spec.table === "practice_questions") {
+          return {
+            data: [
+              { archived: false, objectiveIds: ["O1"] },
+              { archived: false, objectiveIds: ["O1", "O2"] },
+            ],
+            error: null,
+          };
+        }
+        throw new Error("Unexpected table " + spec.table);
+      },
+    });
+    assert.deepEqual(
+      await loadCourseDrillObjectiveIds("fixture-drill-objs-narrow", scopedData, ["V1"]),
+      ["O1"],
+      "loadCourseDrillObjectiveIds queries narrow metadata and excludes archived/out-of-scope rows",
+    );
+    assert.equal(fixture.rpcCalls.length, 0, "loadCourseDrillObjectiveIds never calls course_question_bank");
+    assert.equal(fixture.selectCalls.length, 2, "loadCourseDrillObjectiveIds queries drills and featured practice_questions");
+
     // 17b. isCourseSharedQuestion: RPC path, PostgREST fallback, and warm bankCache parity.
     reset({
       rpc: async (name, args) => {
@@ -1959,6 +2021,7 @@ try {
     await loadCourseBank(warmCourse, scopedData);
     reset();
     assert.equal(await hasCourseDrillPool(warmCourse, scopedData, []), true);
+    assert.deepEqual(await loadCourseDrillObjectiveIds(warmCourse, scopedData, []), ["O1"]);
     assert.equal(await isCourseSharedQuestion(warmCourse, "warm-e1", scopedData), true);
     assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d1", scopedData), true);
     assert.equal(await isCourseSharedQuestion(warmCourse, "warm-d2", scopedData), false);

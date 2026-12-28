@@ -55,6 +55,7 @@ type PendingCatalog = {
   banks: Map<string, Promise<CourseBank>>;
   exams: Map<string, Promise<Question[] | undefined>>;
   drillPoolAvailability: Map<string, Promise<boolean>>;
+  drillObjectiveIds: Map<string, Promise<string[]>>;
   sharedQuestions: Map<string, Promise<boolean>>;
   drillIds: Map<string, Promise<Set<string>>>;
 };
@@ -75,6 +76,7 @@ function emptyPendingCatalog(): PendingCatalog {
     banks: new Map(),
     exams: new Map(),
     drillPoolAvailability: new Map(),
+    drillObjectiveIds: new Map(),
     sharedQuestions: new Map(),
     drillIds: new Map(),
   };
@@ -425,6 +427,34 @@ function bankHasDrillPool(
   return bank.drills.some((question) => matchesDrillScope(question, activeIds));
 }
 
+function collectScopedObjectiveIds(
+  rows: readonly { archived?: unknown; objectiveIds?: unknown }[],
+  activeIds: ReadonlySet<string> | null,
+  target: Set<string>,
+) {
+  for (const row of rows) {
+    if (!matchesDrillScope(row, activeIds)) continue;
+    if (!Array.isArray(row.objectiveIds)) continue;
+    for (const id of row.objectiveIds) {
+      if (typeof id === "string" && id) target.add(id);
+    }
+  }
+}
+
+function bankDrillObjectiveIds(
+  bank: CourseBank,
+  featured: string[],
+  activeIds: ReadonlySet<string> | null,
+): string[] {
+  const ids = new Set<string>();
+  for (const version of featured) {
+    const questions = Object.hasOwn(bank.exams, version) ? bank.exams[version] : [];
+    collectScopedObjectiveIds(questions, activeIds, ids);
+  }
+  collectScopedObjectiveIds(bank.drills, activeIds, ids);
+  return [...ids];
+}
+
 function bankHasSharedQuestion(
   bank: CourseBank,
   questionId: string,
@@ -556,6 +586,101 @@ export async function hasCourseDrillPool(
     pendingState.drillPoolAvailability,
     pendingKey,
     fetchHasDrillPoolFromSupabase(course, featured, activeList, options?.timeoutMs),
+  );
+}
+
+async function fetchDrillObjectiveIdsFromSupabase(
+  course: string,
+  featured: string[],
+  activeList: string[] | null,
+  timeoutMs = BANK_FETCH_TIMEOUT_MS,
+): Promise<string[]> {
+  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  const client = database();
+  const signal = AbortSignal.timeout(timeoutMs);
+  const unavailable = (message = "Course drills are temporarily unavailable.") =>
+    new FinalsError(message, 503);
+
+  const activeSet = activeList ? new Set(activeList) : null;
+  const ids = new Set<string>();
+
+  for (let offset = 0; ; offset += 1000) {
+    if (signal.aborted) throw unavailable();
+    let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
+    try {
+      result = await client
+        .from("drills")
+        .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
+        .eq("course", course)
+        .order("ordinal")
+        .range(offset, offset + 999)
+        .abortSignal(signal);
+    } catch (error) {
+      if (signal.aborted) throw unavailable();
+      throw error;
+    }
+    const { data: rows, error } = result;
+    if (error || !rows || signal.aborted) throw unavailable();
+    collectScopedObjectiveIds(rows, activeSet, ids);
+    if (rows.length < 1000) break;
+  }
+
+  if (featured.length > 0) {
+    for (let offset = 0; ; offset += 1000) {
+      if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+      let result: { data: { archived?: unknown; objectiveIds?: unknown }[] | null; error: unknown };
+      try {
+        result = await client
+          .from("practice_questions")
+          .select("archived:payload->archived,objectiveIds:payload->objectiveIds")
+          .eq("course", course)
+          .in("version", featured)
+          .order("version")
+          .order("ordinal")
+          .range(offset, offset + 999)
+          .abortSignal(signal);
+      } catch (error) {
+        if (signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+        throw error;
+      }
+      const { data: rows, error } = result;
+      if (error || !rows || signal.aborted) throw unavailable("Course questions are temporarily unavailable.");
+      collectScopedObjectiveIds(rows, activeSet, ids);
+      if (rows.length < 1000) break;
+    }
+  }
+  return [...ids];
+}
+
+/** Lightweight per-objective drill availability check matching drillPool/guestDrillPool without downloading full payloads. */
+export async function loadCourseDrillObjectiveIds(
+  course: string,
+  data?: CourseData,
+  versions?: string[],
+  options?: { timeoutMs?: number },
+): Promise<string[]> {
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return [];
+  const targetVersions = versions ?? (courseData ? courseExamVersions(courseData) : []);
+  const featured = featuredVersions(targetVersions);
+  const activeList = activeObjectiveIdList(courseData);
+  const activeSet = activeList ? new Set(activeList) : null;
+  if (courseData && isHydratedCourseData(courseData)) {
+    return bankDrillObjectiveIds({ exams: courseData.exams, drills: courseData.drills ?? [] }, featured, activeSet);
+  }
+  const now = Date.now();
+  const cached = bankCache.get(course);
+  if (cached && cached.until > now) {
+    return bankDrillObjectiveIds(cached.bank, featured, activeSet);
+  }
+  const pendingState = pendingForCall();
+  const pendingKey = `${course}:${featured.join(",")}`;
+  const pending = pendingState.drillObjectiveIds.get(pendingKey);
+  if (pending) return pending;
+  return trackPending(
+    pendingState.drillObjectiveIds,
+    pendingKey,
+    fetchDrillObjectiveIdsFromSupabase(course, featured, activeList, options?.timeoutMs),
   );
 }
 

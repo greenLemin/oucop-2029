@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { DrillPoolItem } from "@/lib/finals/drill-pool";
 import { courseApi, courseLink } from "@/lib/finals/links";
-import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
+import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import type { VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat } from "@/lib/finals/types";
 import { attemptLink, readData } from "./client";
 import { Notice, PracticeChoices } from "./Shared";
@@ -17,7 +17,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; capabilities: CoursePracticeCapabilities; format: PracticeFormat;
 }) {
-  const { hasPremade: hasPreset, hasCatalogDrills, hasDrills, calculationTopics, initialTool } = capabilities;
+  const { hasPremade: hasPreset, hasCatalogDrills, drillableObjectiveIds, hasDrills, calculationTopics, initialTool } = capabilities;
   const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
   const [aiActivated, setAiActivated] = useState(() => resolvePracticeTool(initialTool, capabilities) === "ai");
   const [prevCourse, setPrevCourse] = useState(course);
@@ -34,10 +34,11 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const id = new URLSearchParams(window.location.search).get("objective");
-      if (id && objectives.some((o) => o.id === id)) setInitialObjectiveId(id);
+      const resolved = resolveDrillFocus(id, objectives, drillableObjectiveIds);
+      setInitialObjectiveId(resolved === "mixed" ? undefined : resolved);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [objectives]);
+  }, [objectives, drillableObjectiveIds]);
   useEffect(() => {
     if (tool !== "drills" || !hasCatalogDrills || drillItems !== undefined) return;
     let active = true;
@@ -139,6 +140,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       <QuickDrillsPanel
         hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
+        drillableObjectiveIds={drillableObjectiveIds}
         calculationTopics={calculationTopics}
         drillItems={drillItems}
         drillPoolLoading={drillPoolLoading}
