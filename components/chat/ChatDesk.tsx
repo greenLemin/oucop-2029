@@ -74,12 +74,15 @@ import {
   upsertThread,
 } from "./reconciliation";
 import {
+  DRAFT_PERSIST_DEBOUNCE_MS,
   beginEditDraft,
   cancelEditDraft,
+  createDebouncedDraftPersister,
   draftKey,
   hasDraftContent,
   persistThreadDrafts,
   restoreThreadDrafts,
+  type DebouncedDraftPersister,
   type EditDraftStash,
   type ThreadDraft,
 } from "./drafts";
@@ -526,6 +529,33 @@ export function ChatDesk({
   const persistDrafts = () => {
     persistThreadDrafts(sessionStorage, draftStorageKey, draftsRef.current);
   };
+  const persistDraftsRef = useRef<() => void>(() => {});
+  const draftPersisterRef = useRef<DebouncedDraftPersister | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    persistDraftsRef.current = persistDrafts;
+    if (!draftPersisterRef.current) {
+      draftPersisterRef.current = createDebouncedDraftPersister({
+        persist: () => persistDraftsRef.current(),
+        delayMs: DRAFT_PERSIST_DEBOUNCE_MS,
+      });
+    }
+  });
+
+  const scheduleDraftPersist = () => {
+    draftPersisterRef.current?.schedule();
+  };
+
+  const flushPendingDraftPersist = () => {
+    draftPersisterRef.current?.flush();
+  };
+
+  const flushDraftPersistNow = () => {
+    if (draftPersisterRef.current) {
+      draftPersisterRef.current.flushNow();
+    } else {
+      persistDrafts();
+    }
+  };
 
   const captureDraft = (
     forKey: string = draftKey(currentRef.current?.id),
@@ -554,7 +584,7 @@ export function ChatDesk({
     } else {
       draftsRef.current.delete(key);
     }
-    persistDrafts();
+    flushDraftPersistNow();
   };
   useEffect(() => {
     saveCurrentDraftRef.current = () => {
@@ -565,7 +595,7 @@ export function ChatDesk({
 
   const clearDraftFor = (key: string) => {
     draftsRef.current.delete(key);
-    persistDrafts();
+    flushDraftPersistNow();
   };
 
   const applyDraft = (
@@ -680,8 +710,7 @@ export function ChatDesk({
     } else {
       draftsRef.current.delete(key);
     }
-    persistDrafts();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    scheduleDraftPersist();
   }, [
     draftsReady,
     current?.id,
@@ -698,6 +727,31 @@ export function ChatDesk({
     selectedAttachments,
     draftSyncSignal,
   ]);
+
+  useEffect(() => {
+    const flushLifecycleDraft = () => {
+      if (draftDirtyRef.current) {
+        saveCurrentDraftRef.current();
+      } else {
+        draftPersisterRef.current?.flush();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushLifecycleDraft();
+      }
+    };
+    const onPageHide = () => {
+      flushLifecycleDraft();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+      flushLifecycleDraft();
+    };
+  }, [draftStorageKey]);
 
   const api = async <T = Record<string, unknown>>(
     path: string,
@@ -964,9 +1018,13 @@ export function ChatDesk({
     switching = false,
     keepSelection = false,
   ) => {
-    if (switching && draftDirtyRef.current) {
-      saveDraftFor(draftKey(currentRef.current?.id));
-      draftDirtyRef.current = false;
+    if (switching) {
+      if (draftDirtyRef.current) {
+        saveDraftFor(draftKey(currentRef.current?.id));
+        draftDirtyRef.current = false;
+      } else {
+        flushPendingDraftPersist();
+      }
     }
     threadLoadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -1287,6 +1345,8 @@ export function ChatDesk({
       if (draftDirtyRef.current) {
         saveDraftFor(current.id);
         draftDirtyRef.current = false;
+      } else {
+        flushPendingDraftPersist();
       }
       if (archived) {
         handoff.current = false;
@@ -1461,7 +1521,7 @@ export function ChatDesk({
               } else {
                 draftsRef.current.delete("new");
               }
-              persistDrafts();
+              flushDraftPersistNow();
             }
           }
           markDraftEdited();
@@ -1944,6 +2004,12 @@ export function ChatDesk({
         !extra.drillQuizId)
     )
       return;
+    if (draftDirtyRef.current) {
+      saveDraftFor(draftKey(currentRef.current?.id));
+      draftDirtyRef.current = false;
+    } else {
+      flushPendingDraftPersist();
+    }
     const pending: PendingSend = {
       runId: crypto.randomUUID(),
       prompt: text,
@@ -2104,26 +2170,49 @@ export function ChatDesk({
       (total, item) => total + Math.min(2400, Math.ceil(item.size / 768)),
       0,
     );
-  const lastReported = messages.findLast((m) => m.usage)?.usage;
-  const contextLimit =
-    liveUsage?.context ??
-    models.find((item) => item.key === model)?.context ??
-    1_000_000;
+  const lastReported = useMemo(
+    () => messages.findLast((m) => m.usage)?.usage,
+    [messages],
+  );
+  const selectedModel = useMemo(
+    () => models.find((item) => item.key === model),
+    [models, model],
+  );
+  const contextLimit = useMemo(
+    () => liveUsage?.context ?? selectedModel?.context ?? 1_000_000,
+    [liveUsage?.context, selectedModel?.context],
+  );
   const consumption =
     liveUsage?.input ??
     (lastReported?.input ?? 0) + (lastReported?.output ?? 0) + draftEstimate;
   const contextPercent = contextLimit ? (consumption / contextLimit) * 100 : 0;
 
-  const canSend = !loadingContext &&
-    !loadingThreadId &&
-    (Boolean(text.trim()) ||
-      files.length > 0 ||
-      selectedAttachments.length > 0 ||
-      quiz) &&
-    Boolean(model) &&
-    models.find((m) => m.key === model)?.status === "verified";
+  const canSend = useMemo(
+    () =>
+      !loadingContext &&
+      !loadingThreadId &&
+      (Boolean(text.trim()) ||
+        files.length > 0 ||
+        selectedAttachments.length > 0 ||
+        quiz) &&
+      Boolean(model) &&
+      selectedModel?.status === "verified",
+    [
+      loadingContext,
+      loadingThreadId,
+      text,
+      files.length,
+      selectedAttachments.length,
+      quiz,
+      model,
+      selectedModel,
+    ],
+  );
 
-  const hasVerifiedModel = models.some((m) => m.status === "verified");
+  const hasVerifiedModel = useMemo(
+    () => models.some((m) => m.status === "verified"),
+    [models],
+  );
   const mobileOpen = isMobile && mobileHistoryOpen;
   const currentId = current?.id;
   const deskItems = desk.items;
@@ -2341,6 +2430,467 @@ export function ChatDesk({
     (cp: Checkpoint) => messageListActionsRef.current.onOpenCheckpoint(cp),
     [],
   );
+
+  const deskActionsRef = useRef<{
+    onRetryThreads: () => void;
+    onCloseSidebar: () => void;
+    onSearchChange: (value: string) => void;
+    onNewChat: () => void;
+    onContinueArchive: (archived: string) => void;
+    onOpenThread: (id: string) => void;
+    onPinThread: (thread: Thread) => void;
+    onSend: () => void;
+    onStop: () => void;
+    onRetryError: () => void;
+    onDismissError: () => void;
+    onCancelEdit: () => void;
+    onRemoveSkill: (id: string) => void;
+    onActivateSkill: (id: string) => void;
+    onToggleAttachment: (id: string) => void;
+    onSaveRename: (id: string, title: string) => Promise<void>;
+    onConfirmDelete: () => Promise<void>;
+    onRetrySkills: () => void;
+    onToggleSkill: (id: string) => void;
+    onToggleThreadSkill: (id: string) => void;
+    onSaveSkill: (
+      data: { name: string; slug: string; description: string; instructions: string },
+      editId?: string,
+    ) => Promise<void>;
+    onRetrySources: () => void;
+    onToggleSource: (id: string) => void;
+    onRetryExtraction: (attachment: AttachmentItem) => Promise<void>;
+    onProbeModel: (key: string) => Promise<void>;
+  }>({
+    onRetryThreads: () => {},
+    onCloseSidebar: () => {},
+    onSearchChange: () => {},
+    onNewChat: () => {},
+    onContinueArchive: () => {},
+    onOpenThread: () => {},
+    onPinThread: () => {},
+    onSend: () => {},
+    onStop: () => {},
+    onRetryError: () => {},
+    onDismissError: () => {},
+    onCancelEdit: () => {},
+    onRemoveSkill: () => {},
+    onActivateSkill: () => {},
+    onToggleAttachment: () => {},
+    onSaveRename: async () => {},
+    onConfirmDelete: async () => {},
+    onRetrySkills: () => {},
+    onToggleSkill: () => {},
+    onToggleThreadSkill: () => {},
+    onSaveSkill: async () => {},
+    onRetrySources: () => {},
+    onToggleSource: () => {},
+    onRetryExtraction: async () => {},
+    onProbeModel: async () => {},
+  });
+
+  useIsomorphicLayoutEffect(() => {
+    deskActionsRef.current = {
+      onRetryThreads: () =>
+        void loadThreads(searchRef.current, {
+          showSearchIndicator: threadsLoadedRef.current,
+        }),
+      onCloseSidebar: () => {
+        if (mobileOpen) {
+          setMobileHistoryOpen(false);
+        } else setDesktopHistoryCollapsed(true);
+      },
+      onSearchChange: (value) => {
+        if (value === search) return;
+        if (value !== "") setSearchingThreads(false);
+        setSearch(value);
+      },
+      onNewChat: () => void create(),
+      onContinueArchive: (archived) => void create(archived),
+      onOpenThread: (id) => void open(id, true),
+      onPinThread: (thread) => void togglePin(thread),
+      onSend: () => {
+        setPendingFollowPrompt(null);
+        void send(editing ? { editId: editing } : {});
+      },
+      onStop: stop,
+      onRetryError: () => {
+        const retry = errorState?.retry;
+        if (retry) {
+          clearErrorFor(retry.tag);
+          void retry.run();
+        }
+      },
+      onDismissError: () => clearError(),
+      onCancelEdit: () => {
+        setPendingFollowPrompt(null);
+        markDraftEdited();
+        const restored = cancelEditDraft(editStash);
+        setEditing(restored.editing);
+        setEditStash(restored.editStash);
+        setStudyContext(restored.studyContext);
+        setText(restored.text);
+      },
+      onRemoveSkill: (id) => {
+        if (skillIds.includes(id)) {
+          markDraftEdited();
+          setSkillIds((prev) => prev.filter((x) => x !== id));
+        }
+        if (threadSkillIdsRef.current.includes(id)) {
+          updateThreadSkills(
+            threadSkillIdsRef.current.filter((x) => x !== id),
+          );
+        }
+      },
+      onActivateSkill: (id) => {
+        markDraftEdited();
+        if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
+      },
+      onToggleAttachment: (id) => {
+        markDraftEdited();
+        toggle(id, selectedAttachments, setSelectedAttachments);
+      },
+      onSaveRename: async (id, title) => {
+        await api("/threads/" + id, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title }),
+        });
+        if (current?.id === id) await open(id, false, true);
+        await refresh();
+      },
+      onConfirmDelete: async () => {
+        if (!confirmDelete) return;
+        if (confirmDelete.kind === "thread") {
+          const id = confirmDelete.thread.id;
+          const wasLoadingTarget = threadLoadTargetRef.current === id;
+          if (wasLoadingTarget) {
+            invalidateThreadLoad();
+          }
+          await api("/threads/" + id, { method: "DELETE" });
+          if (pendingSendRef.current?.threadId === id) {
+            pendingSendRef.current = null;
+            clearErrorFor("send");
+          }
+          clearDraftFor(id);
+          threadSkillSyncRef.current.clear(id);
+          if (wasLoadingTarget) {
+            clearErrorFor("open");
+          }
+          if (currentRef.current?.id === id) {
+            clearErrorFor("regenerate", "open", "refresh", "thread-skills");
+            currentRef.current = null;
+            draftBaselineRef.current = "new";
+            setCurrent(null);
+            applyDraft(draftsRef.current.get("new"), undefined, "new");
+            setMessages([]);
+            setBranches([]);
+            setCheckpoints([]);
+            setAttachments([]);
+            setAnswers({});
+            setOlder(false);
+            setLiveUsage(null);
+            setLiveReasoning("");
+            setLiveSummary("");
+            thinkingStartRef.current = null;
+          }
+          await refresh();
+        } else if (confirmDelete.kind === "skill") {
+          const id = confirmDelete.skill.id;
+          await api("/skills/" + id, { method: "DELETE" });
+          setSkills((await api<SkillsResponse>("/skills")).skills);
+          setSkillsState("ready");
+          markDraftEdited();
+          setSkillIds((prev) => prev.filter((x) => x !== id));
+          const remainingThreadSkills = threadSkillIdsRef.current.filter(
+            (x) => x !== id,
+          );
+          threadSkillIdsRef.current = remainingThreadSkills;
+          setThreadSkillIds(remainingThreadSkills);
+        } else if (confirmDelete.kind === "file" && current) {
+          const id = confirmDelete.file.id;
+          await api("/threads/" + current.id + "/attachments/" + id, {
+            method: "DELETE",
+          });
+          clearUpload(current.id, id);
+          setAttachments((prev) => prev.filter((x) => x.id !== id));
+          markDraftEdited();
+          setSelectedAttachments((prev) => prev.filter((x) => x !== id));
+        }
+      },
+      onRetrySkills: () => void loadSkills(),
+      onToggleSkill: (id) => {
+        markDraftEdited();
+        toggle(id, skillIds, setSkillIds);
+      },
+      onToggleThreadSkill: (id) => {
+        const prev = threadSkillIdsRef.current;
+        const next = prev.includes(id)
+          ? prev.filter((x) => x !== id)
+          : [...prev, id];
+        updateThreadSkills(next);
+      },
+      onSaveSkill: async (data, editId) => {
+        if (editId) {
+          await api("/skills/" + editId, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data),
+          });
+        } else {
+          await api("/skills", jsonReq(data));
+        }
+        setSkills((await api<SkillsResponse>("/skills")).skills);
+        setSkillsState("ready");
+      },
+      onRetrySources: () => void loadSources(),
+      onToggleSource: (id) => {
+        markDraftEdited();
+        toggle(id, sourceIds, setSourceIds);
+      },
+      onRetryExtraction: async (a) => {
+        if (!current || busyRef.current) return;
+        busyRef.current = true;
+        const threadId = current.id;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        try {
+          setBusy(true);
+          setStatus("Reading " + a.name + "…");
+          const response = await fetch(
+            apiBase + "/threads/" + threadId + "/attachments/" + a.id,
+            {
+              signal: controller.signal,
+              headers: withChatAuthHeaders(),
+            },
+          );
+          if (!response.ok) {
+            throw await chatErrorFromResponse(
+              response,
+              "Could not retrieve attachment",
+            );
+          }
+          const blob = await response.blob();
+          controller.signal.throwIfAborted();
+          const { uploadExtraction } = await import("./extract");
+          controller.signal.throwIfAborted();
+          await uploadExtraction(
+            threadId,
+            a.id,
+            new File([blob], a.name, { type: a.mimeType }),
+            apiBase,
+            {
+              ocr,
+              progress: setStatus,
+              signal: controller.signal,
+              headers: chatAuthHeaders,
+            },
+          );
+          controller.signal.throwIfAborted();
+          indexAttachmentInBackground(threadId, a.id, controller.signal);
+          const opened = await open(threadId, false, true);
+          if (opened !== undefined) clearErrorFor("extract", "open");
+        } catch (e) {
+          if (
+            !controller.signal.aborted &&
+            mountedRef.current &&
+            (e as Error).name !== "AbortError"
+          ) {
+            setAttachments((prev) =>
+              prev.map((item) =>
+                item.id === a.id ? { ...item, status: "failed" } : item,
+              ),
+            );
+            reportCaughtError(e, undefined, "extract");
+          }
+        } finally {
+          busyRef.current = false;
+          if (abortRef.current === controller) abortRef.current = null;
+          if (mountedRef.current) {
+            setBusy(false);
+            setStatus("");
+          }
+        }
+      },
+      onProbeModel: async (key) => {
+        setProbingKey(key);
+        clearErrorFor("probe");
+        try {
+          await api("/models/probe", jsonReq({ key }));
+          await loadModels(key === "embeddings" ? undefined : key);
+        } catch (e) {
+          reportCaughtError(e, undefined, "probe");
+        } finally {
+          setProbingKey(null);
+        }
+      },
+    };
+  });
+
+  const handleRetryThreads = useCallback(
+    () => deskActionsRef.current.onRetryThreads(),
+    [],
+  );
+  const handleCloseSidebar = useCallback(
+    () => deskActionsRef.current.onCloseSidebar(),
+    [],
+  );
+  const handleSearchChange = useCallback(
+    (value: string) => deskActionsRef.current.onSearchChange(value),
+    [],
+  );
+  const handleNewChat = useCallback(
+    () => deskActionsRef.current.onNewChat(),
+    [],
+  );
+  const handleContinueArchive = useCallback(
+    (archived: string) => deskActionsRef.current.onContinueArchive(archived),
+    [],
+  );
+  const handleOpenThread = useCallback(
+    (id: string) => deskActionsRef.current.onOpenThread(id),
+    [],
+  );
+  const handlePinThread = useCallback(
+    (thread: Thread) => deskActionsRef.current.onPinThread(thread),
+    [],
+  );
+  const handleRequestRename = useCallback(
+    (t: Thread) => setRenameTarget(t),
+    [],
+  );
+  const handleRequestDeleteThread = useCallback(
+    (t: Thread) => setConfirmDelete({ kind: "thread", thread: t }),
+    [],
+  );
+  const handleOpenModelStatus = useCallback(
+    () => setModelStatusOpen(true),
+    [],
+  );
+  const handleSetPreferences = useCallback((value: Preferences) => {
+    setPreferences(value);
+    markDraftEdited();
+  }, []);
+  const handleTextChange = useCallback((value: string) => {
+    if (!value.trim()) setPendingFollowPrompt(null);
+    setText(value);
+    markDraftEdited();
+  }, []);
+  const handleSend = useCallback(() => deskActionsRef.current.onSend(), []);
+  const handleStop = useCallback(() => deskActionsRef.current.onStop(), []);
+  const handleRetryError = useCallback(
+    () => deskActionsRef.current.onRetryError(),
+    [],
+  );
+  const handleDismissError = useCallback(
+    () => deskActionsRef.current.onDismissError(),
+    [],
+  );
+  const handleCancelEdit = useCallback(
+    () => deskActionsRef.current.onCancelEdit(),
+    [],
+  );
+  const handleSelectModel = useCallback(
+    (nextModel: string, nextEffort: string) => {
+      setModel(nextModel);
+      setEffort(nextEffort);
+    },
+    [],
+  );
+  const handleRemoveSkill = useCallback(
+    (id: string) => deskActionsRef.current.onRemoveSkill(id),
+    [],
+  );
+  const handleActivateSkill = useCallback(
+    (id: string) => deskActionsRef.current.onActivateSkill(id),
+    [],
+  );
+  const handleClearSources = useCallback(() => {
+    markDraftEdited();
+    setSourceIds([]);
+    setEvidenceOnly(false);
+  }, []);
+  const handleAddFiles = useCallback((incoming: File[]) => {
+    if (incoming.length) markDraftEdited();
+    setFiles((prev) => [...prev, ...incoming]);
+  }, []);
+  const handleRemoveFile = useCallback((index: number) => {
+    markDraftEdited();
+    setFiles((prev) => prev.filter((_, j) => j !== index));
+  }, []);
+  const handleToggleAttachment = useCallback(
+    (id: string) => deskActionsRef.current.onToggleAttachment(id),
+    [],
+  );
+  const handleOpenSkills = useCallback(() => setSkillsOpen(true), []);
+  const handleOpenSources = useCallback(() => setSourcesOpen(true), []);
+  const handleOpenFiles = useCallback(() => setFilesOpen(true), []);
+  const handleCloseRename = useCallback(() => setRenameTarget(null), []);
+  const handleSaveRename = useCallback(
+    (id: string, title: string) => deskActionsRef.current.onSaveRename(id, title),
+    [],
+  );
+  const handleCloseConfirmDelete = useCallback(() => setConfirmDelete(null), []);
+  const handleConfirmDelete = useCallback(
+    () => deskActionsRef.current.onConfirmDelete(),
+    [],
+  );
+  const handleCloseSkills = useCallback(() => setSkillsOpen(false), []);
+  const handleRetrySkills = useCallback(
+    () => deskActionsRef.current.onRetrySkills(),
+    [],
+  );
+  const handleToggleSkill = useCallback(
+    (id: string) => deskActionsRef.current.onToggleSkill(id),
+    [],
+  );
+  const handleToggleThreadSkill = useCallback(
+    (id: string) => deskActionsRef.current.onToggleThreadSkill(id),
+    [],
+  );
+  const handleSaveSkill = useCallback(
+    (
+      data: { name: string; slug: string; description: string; instructions: string },
+      editId?: string,
+    ) => deskActionsRef.current.onSaveSkill(data, editId),
+    [],
+  );
+  const handleDeleteSkill = useCallback(
+    (skill: Skill) => setConfirmDelete({ kind: "skill", skill }),
+    [],
+  );
+  const handleCloseSources = useCallback(() => setSourcesOpen(false), []);
+  const handleRetrySources = useCallback(
+    () => deskActionsRef.current.onRetrySources(),
+    [],
+  );
+  const handleToggleSource = useCallback(
+    (id: string) => deskActionsRef.current.onToggleSource(id),
+    [],
+  );
+  const handleSetSourceIds = useCallback((nextIds: string[]) => {
+    markDraftEdited();
+    setSourceIds(nextIds);
+  }, []);
+  const handleToggleEvidenceOnly = useCallback(() => {
+    markDraftEdited();
+    setEvidenceOnly((e) => !e);
+  }, []);
+  const handleCloseFiles = useCallback(() => setFilesOpen(false), []);
+  const handleRetryExtraction = useCallback(
+    (attachment: AttachmentItem) =>
+      deskActionsRef.current.onRetryExtraction(attachment),
+    [],
+  );
+  const handleDeleteAttachment = useCallback(
+    (file: AttachmentItem) => setConfirmDelete({ kind: "file", file }),
+    [],
+  );
+  const handleCloseSummary = useCallback(() => setSummaryCheckpoint(null), []);
+  const handleCloseModelStatus = useCallback(() => setModelStatusOpen(false), []);
+  const handleProbeModel = useCallback(
+    (key: string) => deskActionsRef.current.onProbeModel(key),
+    [],
+  );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
   const signInReturnTo = chatSignInReturnTo({
@@ -2350,6 +2900,37 @@ export function ChatDesk({
     initialThreadId,
   });
   const signInHref = accountSignInPath(signInReturnTo);
+  const sidebarFooter = useMemo(() => {
+    if (tutor) {
+      return (
+        <>
+          {reviewHref && (
+            <a className="chat-status-btn" href={reviewHref}>
+              Return to practice session
+            </a>
+          )}
+          <TutorArchive
+            course={tutor.id}
+            signedIn={tutor.signedIn}
+            onContinue={handleContinueArchive}
+          />
+          {(!tutor.signedIn || sessionExpired) && (
+            <a className="chat-status-btn" href={signInHref} target="_top">
+              Sign in to sync chats
+            </a>
+          )}
+        </>
+      );
+    }
+    if (sessionExpired) {
+      return (
+        <a className="chat-status-btn" href={signInHref} target="_top">
+          Sign in to continue
+        </a>
+      );
+    }
+    return null;
+  }, [tutor, reviewHref, handleContinueArchive, sessionExpired, signInHref]);
 
   return (
     <ShellTag
@@ -2367,45 +2948,27 @@ export function ChatDesk({
         threadsStatus={threadsStatus}
         threadsError={threadsError}
         searchingThreads={searchingThreads}
-        onRetryThreads={() =>
-          void loadThreads(searchRef.current, {
-            showSearchIndicator: threadsLoadedRef.current,
-          })
-        }
+        onRetryThreads={handleRetryThreads}
         loadingThreadId={loadingThreadId}
         backHref={courseHref}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
         returnFocusRef={mobileHistoryButton}
-        onClose={() => {
-          if (mobileOpen) {
-            setMobileHistoryOpen(false);
-          } else setDesktopHistoryCollapsed(true);
-        }}
+        onClose={handleCloseSidebar}
         threads={threads}
         currentId={current?.id}
         search={search}
-        onSearchChange={(value) => {
-          if (value === search) return;
-          if (value !== "") setSearchingThreads(false);
-          setSearch(value);
-        }}
-        onNewChat={() => void create()}
-        onOpenThread={(id) => void open(id, true)}
-        onPin={(thread) => void togglePin(thread)}
-        onRequestRename={(t) => setRenameTarget(t)}
-        onRequestDelete={(t) => setConfirmDelete({ kind: "thread", thread: t })}
+        onSearchChange={handleSearchChange}
+        onNewChat={handleNewChat}
+        onOpenThread={handleOpenThread}
+        onPin={handlePinThread}
+        onRequestRename={handleRequestRename}
+        onRequestDelete={handleRequestDeleteThread}
         owner={owner}
         models={models}
-        onOpenModelStatus={() => setModelStatusOpen(true)}
+        onOpenModelStatus={handleOpenModelStatus}
       >
-        {tutor ? <>
-          {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
-          <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {(!tutor.signedIn || sessionExpired) && <a className="chat-status-btn" href={signInHref} target="_top">Sign in to sync chats</a>}
-        </> : sessionExpired ? (
-          <a className="chat-status-btn" href={signInHref} target="_top">Sign in to continue</a>
-        ) : null}
+        {sidebarFooter}
       </ChatSidebar>
 
       <section className="chat-main" inert={mobileOpen}>
@@ -2609,10 +3172,7 @@ export function ChatDesk({
         )}
         <StudyOptions
           value={preferences}
-          set={(value) => {
-            setPreferences(value);
-            markDraftEdited();
-          }}
+          set={handleSetPreferences}
           busy={busy}
           ocr={ocr}
           setOcr={setOcr}
@@ -2621,91 +3181,41 @@ export function ChatDesk({
           owner={owner}
           courseTitle={tutor?.title}
           text={text}
-          onTextChange={(value) => {
-            if (!value.trim()) setPendingFollowPrompt(null);
-            setText(value);
-            markDraftEdited();
-          }}
-          onSend={() => {
-            setPendingFollowPrompt(null);
-            void send(editing ? { editId: editing } : {});
-          }}
-          onStop={stop}
+          onTextChange={handleTextChange}
+          onSend={handleSend}
+          onStop={handleStop}
           busy={busy}
           status={status}
           error={error}
           retryAvailable={Boolean(errorState?.retry)}
           signInHref={errorState?.authExpired ? signInHref : undefined}
-          onRetryError={() => {
-            const retry = errorState?.retry;
-            if (retry) {
-              clearErrorFor(retry.tag);
-              void retry.run();
-            }
-          }}
-          onDismissError={() => clearError()}
+          onRetryError={handleRetryError}
+          onDismissError={handleDismissError}
           canSend={canSend}
           editing={Boolean(editing)}
-          onCancelEdit={() => {
-            setPendingFollowPrompt(null);
-            markDraftEdited();
-            const restored = cancelEditDraft(editStash);
-            setEditing(restored.editing);
-            setEditStash(restored.editStash);
-            setStudyContext(restored.studyContext);
-            setText(restored.text);
-          }}
+          onCancelEdit={handleCancelEdit}
           models={models}
           loadingModels={loadingModels}
           model={model}
           effort={effort}
-          onSelectModel={(nextModel, nextEffort) => {
-            setModel(nextModel);
-            setEffort(nextEffort);
-          }}
+          onSelectModel={handleSelectModel}
           skills={skills}
           skillIds={skillIds}
           threadSkillIds={threadSkillIds}
-          onRemoveSkill={(id) => {
-            if (skillIds.includes(id)) {
-              markDraftEdited();
-              setSkillIds((prev) => prev.filter((x) => x !== id));
-            }
-            if (threadSkillIdsRef.current.includes(id)) {
-              updateThreadSkills(
-                threadSkillIdsRef.current.filter((x) => x !== id),
-              );
-            }
-          }}
-          onActivateSkill={(id) => {
-            markDraftEdited();
-            if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
-          }}
+          onRemoveSkill={handleRemoveSkill}
+          onActivateSkill={handleActivateSkill}
           sourceIds={sourceIds}
           evidenceOnly={evidenceOnly}
-          onClearSources={() => {
-            markDraftEdited();
-            setSourceIds([]);
-            setEvidenceOnly(false);
-          }}
+          onClearSources={handleClearSources}
           files={files}
-          onAddFiles={(incoming) => {
-            if (incoming.length) markDraftEdited();
-            setFiles((prev) => [...prev, ...incoming]);
-          }}
-          onRemoveFile={(index) => {
-            markDraftEdited();
-            setFiles((prev) => prev.filter((_, j) => j !== index));
-          }}
+          onAddFiles={handleAddFiles}
+          onRemoveFile={handleRemoveFile}
           attachments={attachments}
           selectedAttachments={selectedAttachments}
-          onToggleAttachment={(id) => {
-            markDraftEdited();
-            toggle(id, selectedAttachments, setSelectedAttachments);
-          }}
-          onOpenSkills={() => setSkillsOpen(true)}
-          onOpenSources={() => setSourcesOpen(true)}
-          onOpenFiles={() => setFilesOpen(true)}
+          onToggleAttachment={handleToggleAttachment}
+          onOpenSkills={handleOpenSkills}
+          onOpenSources={handleOpenSources}
+          onOpenFiles={handleOpenFiles}
           contextPercent={contextPercent}
           hasCompacted={checkpoints.length > 0}
           focusSignal={focusSignal}
@@ -2714,16 +3224,8 @@ export function ChatDesk({
 
       <RenameThreadDialog
         thread={renameTarget}
-        onClose={() => setRenameTarget(null)}
-        onSave={async (id, title) => {
-          await api("/threads/" + id, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title }),
-          });
-          if (current?.id === id) await open(id, false, true);
-          await refresh();
-        }}
+        onClose={handleCloseRename}
+        onSave={handleSaveRename}
       />
 
       <ConfirmDialog
@@ -2744,136 +3246,44 @@ export function ChatDesk({
                 ? `Remove "${confirmDelete.file.name}" from this chat?`
                 : ""
         }
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={async () => {
-          if (!confirmDelete) return;
-          if (confirmDelete.kind === "thread") {
-            const id = confirmDelete.thread.id;
-            const wasLoadingTarget = threadLoadTargetRef.current === id;
-            if (wasLoadingTarget) {
-              invalidateThreadLoad();
-            }
-            await api("/threads/" + id, { method: "DELETE" });
-            if (pendingSendRef.current?.threadId === id) {
-              pendingSendRef.current = null;
-              clearErrorFor("send");
-            }
-            clearDraftFor(id);
-            threadSkillSyncRef.current.clear(id);
-            if (wasLoadingTarget) {
-              clearErrorFor("open");
-            }
-            if (currentRef.current?.id === id) {
-              clearErrorFor("regenerate", "open", "refresh", "thread-skills");
-              currentRef.current = null;
-              draftBaselineRef.current = "new";
-              setCurrent(null);
-              applyDraft(draftsRef.current.get("new"), undefined, "new");
-              setMessages([]);
-              setBranches([]);
-              setCheckpoints([]);
-              setAttachments([]);
-              setAnswers({});
-              setOlder(false);
-              setLiveUsage(null);
-              setLiveReasoning("");
-              setLiveSummary("");
-              thinkingStartRef.current = null;
-            }
-            await refresh();
-          } else if (confirmDelete.kind === "skill") {
-            const id = confirmDelete.skill.id;
-            await api("/skills/" + id, { method: "DELETE" });
-            setSkills((await api<SkillsResponse>("/skills")).skills);
-            setSkillsState("ready");
-            markDraftEdited();
-            setSkillIds((prev) => prev.filter((x) => x !== id));
-            const remainingThreadSkills = threadSkillIdsRef.current.filter(
-              (x) => x !== id,
-            );
-            threadSkillIdsRef.current = remainingThreadSkills;
-            setThreadSkillIds(remainingThreadSkills);
-          } else if (confirmDelete.kind === "file" && current) {
-            const id = confirmDelete.file.id;
-            await api("/threads/" + current.id + "/attachments/" + id, {
-              method: "DELETE",
-            });
-            clearUpload(current.id, id);
-            setAttachments((prev) => prev.filter((x) => x.id !== id));
-            markDraftEdited();
-            setSelectedAttachments((prev) => prev.filter((x) => x !== id));
-          }
-        }}
+        onClose={handleCloseConfirmDelete}
+        onConfirm={handleConfirmDelete}
       />
 
       <SkillsDialog
         open={skillsOpen}
-        onClose={() => setSkillsOpen(false)}
+        onClose={handleCloseSkills}
         skills={skills}
         status={skillsStatus}
         error={skillsError}
-        onRetry={() => void loadSkills()}
+        onRetry={handleRetrySkills}
         skillIds={skillIds}
         threadSkillIds={threadSkillIds}
-        onToggleSkill={(id) => {
-          markDraftEdited();
-          toggle(id, skillIds, setSkillIds);
-        }}
-        onToggleThreadSkill={(id) => {
-          const prev = threadSkillIdsRef.current;
-          const next = prev.includes(id)
-            ? prev.filter((x) => x !== id)
-            : [...prev, id];
-          updateThreadSkills(next);
-        }}
-        onSaveSkill={async (data, editId) => {
-          if (editId) {
-            await api("/skills/" + editId, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(data),
-            });
-          } else {
-            await api("/skills", jsonReq(data));
-          }
-          setSkills((await api<SkillsResponse>("/skills")).skills);
-          setSkillsState("ready");
-        }}
-        onDeleteSkill={(skill) => setConfirmDelete({ kind: "skill", skill })}
+        onToggleSkill={handleToggleSkill}
+        onToggleThreadSkill={handleToggleThreadSkill}
+        onSaveSkill={handleSaveSkill}
+        onDeleteSkill={handleDeleteSkill}
       />
 
       <SourcesDialog
         courseTitle={tutor?.title}
         open={sourcesOpen}
-        onClose={() => setSourcesOpen(false)}
+        onClose={handleCloseSources}
         sources={sources}
         status={sourcesStatus}
         error={sourcesError}
-        onRetry={() => void loadSources()}
+        onRetry={handleRetrySources}
         sourceIds={sourceIds}
         evidenceOnly={evidenceOnly}
-        onToggleSource={(id) => {
-          markDraftEdited();
-          toggle(id, sourceIds, setSourceIds);
-        }}
-        onSetSourceIds={(nextIds) => {
-          markDraftEdited();
-          setSourceIds(nextIds);
-        }}
-        onToggleEvidenceOnly={() => {
-          markDraftEdited();
-          setEvidenceOnly((e) => !e);
-        }}
-        onClear={() => {
-          markDraftEdited();
-          setSourceIds([]);
-          setEvidenceOnly(false);
-        }}
+        onToggleSource={handleToggleSource}
+        onSetSourceIds={handleSetSourceIds}
+        onToggleEvidenceOnly={handleToggleEvidenceOnly}
+        onClear={handleClearSources}
       />
 
       <FilesDialog
         open={filesOpen}
-        onClose={() => setFilesOpen(false)}
+        onClose={handleCloseFiles}
         attachments={attachments}
         selectedAttachments={selectedAttachments}
         busy={busy}
@@ -2886,87 +3296,21 @@ export function ChatDesk({
             : ""
         }
         signInHref={errorState?.authExpired ? signInHref : undefined}
-        onDismissError={() => clearError()}
-        onToggleAttachment={(id) => {
-          markDraftEdited();
-          toggle(id, selectedAttachments, setSelectedAttachments);
-        }}
-        onRetryExtraction={async (a) => {
-          if (!current || busyRef.current) return;
-          busyRef.current = true;
-          const threadId = current.id;
-          const controller = new AbortController();
-          abortRef.current = controller;
-          try {
-            setBusy(true);
-            setStatus("Reading " + a.name + "…");
-            const response = await fetch(
-              apiBase + "/threads/" + threadId + "/attachments/" + a.id,
-              {
-                signal: controller.signal,
-                headers: withChatAuthHeaders(),
-              },
-            );
-            if (!response.ok) {
-              throw await chatErrorFromResponse(
-                response,
-                "Could not retrieve attachment",
-              );
-            }
-            const blob = await response.blob();
-            controller.signal.throwIfAborted();
-            const { uploadExtraction } = await import("./extract");
-            controller.signal.throwIfAborted();
-            await uploadExtraction(
-              threadId,
-              a.id,
-              new File([blob], a.name, { type: a.mimeType }),
-              apiBase,
-              {
-                ocr,
-                progress: setStatus,
-                signal: controller.signal,
-                headers: chatAuthHeaders,
-              },
-            );
-            controller.signal.throwIfAborted();
-            indexAttachmentInBackground(threadId, a.id, controller.signal);
-            const opened = await open(threadId, false, true);
-            if (opened !== undefined) clearErrorFor("extract", "open");
-          } catch (e) {
-            if (
-              !controller.signal.aborted &&
-              mountedRef.current &&
-              (e as Error).name !== "AbortError"
-            ) {
-              setAttachments((prev) =>
-                prev.map((item) =>
-                  item.id === a.id ? { ...item, status: "failed" } : item,
-                ),
-              );
-              reportCaughtError(e, undefined, "extract");
-            }
-          } finally {
-            busyRef.current = false;
-            if (abortRef.current === controller) abortRef.current = null;
-            if (mountedRef.current) {
-              setBusy(false);
-              setStatus("");
-            }
-          }
-        }}
-        onDeleteAttachment={(file) => setConfirmDelete({ kind: "file", file })}
+        onDismissError={handleDismissError}
+        onToggleAttachment={handleToggleAttachment}
+        onRetryExtraction={handleRetryExtraction}
+        onDeleteAttachment={handleDeleteAttachment}
       />
 
       <SummaryDialog
         checkpoint={summaryCheckpoint}
-        onClose={() => setSummaryCheckpoint(null)}
+        onClose={handleCloseSummary}
       />
 
       {owner && (
         <ModelStatusDialog
           open={modelStatusOpen}
-          onClose={() => setModelStatusOpen(false)}
+          onClose={handleCloseModelStatus}
           models={models}
           embedding={embeddingInfo}
           probingKey={probingKey}
@@ -2980,19 +3324,8 @@ export function ChatDesk({
               : ""
           }
           signInHref={errorState?.authExpired ? signInHref : undefined}
-          onDismissError={() => clearError()}
-          onProbe={async (key) => {
-            setProbingKey(key);
-            clearErrorFor("probe");
-            try {
-              await api("/models/probe", jsonReq({ key }));
-              await loadModels(key === "embeddings" ? undefined : key);
-            } catch (e) {
-              reportCaughtError(e, undefined, "probe");
-            } finally {
-              setProbingKey(null);
-            }
-          }}
+          onDismissError={handleDismissError}
+          onProbe={handleProbeModel}
         />
       )}
     </ShellTag>

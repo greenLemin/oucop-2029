@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
@@ -105,7 +105,7 @@ export function ChatErrorBanner(props: {
   );
 }
 
-export function ChatComposer(props: Props) {
+export const ChatComposer = memo(function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const skillListboxId = useId();
@@ -136,17 +136,22 @@ export function ChatComposer(props: Props) {
     ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
     : undefined;
 
-  useEffect(() => {
+  const fitTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const fit = () => {
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 200) + "px";
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [props.text]);
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 200) + "px";
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("resize", fitTextarea);
+    return () => window.removeEventListener("resize", fitTextarea);
+  }, [fitTextarea]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(fitTextarea);
+    return () => cancelAnimationFrame(frame);
+  }, [props.text, fitTextarea]);
 
   useEffect(() => {
     if (props.focusSignal > 0) textareaRef.current?.focus();
@@ -162,12 +167,20 @@ export function ChatComposer(props: Props) {
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
-  const activeSkills = props.skills.filter(
-    (s) =>
-      props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
+  const activeSkills = useMemo(
+    () =>
+      props.skills.filter(
+        (s) =>
+          props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
+      ),
+    [props.skills, props.skillIds, props.threadSkillIds],
   );
-  const selectedSavedFiles = props.attachments.filter((a) =>
-    props.selectedAttachments.includes(a.id),
+  const selectedSavedFiles = useMemo(
+    () =>
+      props.attachments.filter((a) =>
+        props.selectedAttachments.includes(a.id),
+      ),
+    [props.attachments, props.selectedAttachments],
   );
   const hasPills =
     props.editing ||
@@ -501,4 +514,4 @@ export function ChatComposer(props: Props) {
       </p>
     </div>
   );
-}
+});
