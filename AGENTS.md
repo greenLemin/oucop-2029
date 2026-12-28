@@ -84,7 +84,7 @@ npm run verify:audit
 
 ### Migration CI Workflow (`.github/workflows/supabase-migrations-ci.yml`)
 
-- Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
+- Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, replays all migrations against `pgvector/pgvector:pg17`, and runs `npm run verify:schema-parity` (via `bash scripts/verify-replayed-schema-parity.sh`) against the replayed PostgreSQL 17 database.
 - CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets.
 
 ### Production Deploy & Schema Parity Gate (`.github/workflows/production-deploy.yml`)
