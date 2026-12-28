@@ -82,7 +82,7 @@ export function GET(request: Request, context: Context) {
         return json({ error: "That page is unavailable.", totalPages: doc.pages }, 404);
       }
       let text = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum)?.text;
-      if (text === undefined) {
+      if (!text?.trim()) {
         const { data: row, error } = await database()
           .from("pages")
           .select("body")
