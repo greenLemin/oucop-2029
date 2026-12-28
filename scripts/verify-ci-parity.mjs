@@ -49,6 +49,7 @@ const NON_OFFLINE_VERIFY_SCRIPTS = {
   "verify-live-banks.mjs": "live-probe",
   "verify-private-chat-files.mjs": "live-probe",
   "verify-schema-parity.mjs": "live-probe",
+  "verify-worker-parity.mjs": "live-probe",
   "verify-workspace-retrieval.mjs": "live-probe",
 
   // Node module loader hook helpers imported by offline suites

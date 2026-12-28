@@ -1,5 +1,8 @@
+declare const __APP_VERSION__: string;
+
 declare namespace Cloudflare {
   interface Env {
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
     COURSE_PDFS: R2Bucket;
     SUPABASE_URL: string;
     SUPABASE_PUBLISHABLE_KEY: string;
