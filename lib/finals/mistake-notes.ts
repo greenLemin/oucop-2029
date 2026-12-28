@@ -208,7 +208,6 @@ export function listMistakeNotes(items: readonly StudyItem[]): MistakeNoteEntry[
   return entries;
 }
 
-export const ERROR_CATEGORIES = MISTAKE_ERROR_CATEGORIES;
 export const MISTAKE_FILTER_ALL = "All" as const;
 export const MISTAKE_FILTER_UNCATEGORIZED = "Uncategorized" as const;
 export type MistakeCategoryFilter =
@@ -228,10 +227,6 @@ export function isActiveMistakeNote(item: StudyItem | undefined | null): item is
   if (item.kind !== "note") return false;
   if (!item.id.startsWith(MISTAKE_NOTE_PREFIX)) return false;
   return Boolean(item.body?.trim() || item.category?.trim());
-}
-
-export function getActiveMistakeNotes(items: StudyItem[]): StudyItem[] {
-  return items.filter(isActiveMistakeNote).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function resolveMistakeCategoryBucket(
@@ -264,14 +259,6 @@ export function countMistakeCategories(notes: readonly StudyItem[]): MistakeCate
     else byCategory[bucket] += 1;
   }
   return { all: notes.length, byCategory, uncategorized };
-}
-
-export function filterMistakeNotes<T extends StudyItem>(
-  notes: readonly T[],
-  filter: MistakeCategoryFilter,
-): T[] {
-  if (filter === MISTAKE_FILTER_ALL) return [...notes];
-  return notes.filter((note) => resolveMistakeCategoryBucket(note.category) === filter);
 }
 
 export function sanitizeStudyHref(href: string | undefined): string | undefined {

@@ -140,7 +140,7 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { launcherSummary, reviewQueue, startAttempt, objectiveCoverage, quizProgress, submitAttempt, setPersistentReviewFlag, listAttempts } from "./lib/finals/attempts";
+      export { launcherSummary, reviewQueue, startAttempt, objectiveCoverage, submitAttempt, setPersistentReviewFlag, listAttempts } from "./lib/finals/attempts";
       export { syncReviewHistory } from "./lib/finals/review-state";
       export { questionBank, questionBankIndex, resolveQuestions } from "./lib/finals/catalog";
       export { readySets } from "./lib/finals/custom-store";
@@ -276,7 +276,6 @@ type BundleApi = {
     coverage: { id: string; answered: number; correct: number; drillAvailable: boolean }[];
     hasSubmissions: boolean;
   }>;
-  quizProgress: (scope: { user: string; course: string; data: CourseData }) => Promise<{ id: string; missed: boolean }[]>;
   questionBank: (data: CourseData) => Question[];
   questionBankIndex: (data: CourseData) => ReadonlyMap<string, Question>;
   resolveQuestions: (data: CourseData, ids: string[]) => Question[];
@@ -1274,17 +1273,6 @@ try {
   }
 
   // 9a. Regression test: questionBank(data) builds at most once per CourseData across 200 attempts
-  const qpTracked = instrumentCourseData(fullCourseData);
-  const qpStart = performance.now();
-  const qpScale = await measure(() => api.quizProgress({ user: scaleUser, course, data: qpTracked.data }));
-  const qpElapsedMs = performance.now() - qpStart;
-  assert.equal(
-    qpTracked.reads(),
-    examVersions.length,
-    `quizProgress across 200 attempts must read each exam version once (${examVersions.length}), got ${qpTracked.reads()}`,
-  );
-  assert.ok(qpScale.result.length > 0, "quizProgress returns graded question progress across 200 attempts");
-
   const rqTracked = instrumentCourseData(fullCourseData);
   const rqStart = performance.now();
   const rqScale = await measure(() => api.reviewQueue({ user: scaleUser, course, data: rqTracked.data }));
@@ -2023,7 +2011,6 @@ try {
   console.log(`  hydration + review lookup CPU: ${avgOptimizedCpuMs.toFixed(2)}ms vs ${avgBaselineCpuMs.toFixed(2)}ms baseline (${cpuReductionPct.toFixed(1)}% reduction, target: >= 70%)`);
   console.log(`  end-to-end PGlite reviewQueue:       ${rqElapsedMs.toFixed(2)}ms (${rqScale.subrequests} RPCs)`);
   console.log(`  end-to-end PGlite objectiveCoverage: ${covElapsedMs.toFixed(2)}ms (${covScale.subrequests} RPCs)`);
-  console.log(`  end-to-end PGlite quizProgress:      ${qpElapsedMs.toFixed(2)}ms (${qpScale.subrequests} RPCs)`);
   console.log("200-attempt drill-start study_batch payload bytes (pharmacy-practice-iii):");
   console.log(`  reviewQueue (opt-in LIMIT 200):      ${(reviewQueue200Bytes / 1024).toFixed(1)} KiB`);
   console.log(`  startAttempt (due, 5 qs):            ${(dueDrill200Bytes / 1024).toFixed(1)} KiB (target: < 300 KiB)`);

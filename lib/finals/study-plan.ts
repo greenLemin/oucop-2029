@@ -245,8 +245,3 @@ export function previewCardIntervals(
     easy: scheduleSm2Card(card, 'easy', now),
   };
 }
-
-export function nextReview(streak: number, now = Date.now()) {
-  if (streak <= 0) return scheduleSm2Card({ streak: 0 }, 'again', now).dueAt;
-  return scheduleSm2Card({ streak: streak - 1 }, 'good', now).dueAt;
-}
