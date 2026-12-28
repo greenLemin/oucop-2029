@@ -39,12 +39,21 @@ function hasUnknownCitation(
   return false;
 }
 
+export type VerifyQuizOptions = {
+  requireGrounded?: boolean;
+};
+
 export async function verifyQuiz(
   questions: QuizInput["questions"],
   evidence: (Citation & { text: string })[],
   complete: (messages: ProviderMessage[]) => Promise<string>,
+  options?: VerifyQuizOptions,
 ) {
-  const grounded = evidence.length > 0;
+  const requireGrounded = Boolean(options?.requireGrounded);
+  if (requireGrounded && evidence.length === 0) {
+    throw new FinalsError(VERIFY_QUIZ_FAILED, 422);
+  }
+  const grounded = requireGrounded || evidence.length > 0;
   const knownEvidenceIds = new Set(evidence.map(({ id }) => id.toUpperCase()));
   const answers = await complete([
     {
