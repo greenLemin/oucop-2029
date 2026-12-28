@@ -360,6 +360,144 @@ assert.equal(
     ["with Ctrough of 15-\n20mg/L will have AUC"],
     "l1-handout page 21 highlights line-wrapped dose range 15-\\n20mg/L",
   );
+
+  // Numeric range negative parity: soft-wrap stripping never merges digits across hyphens.
+  for (const numericSource of [
+    page21.text,
+    "Most patients (>90%) with Ctrough of 15- 20mg/L will have AUC >400mg*hr/L.",
+  ]) {
+    assert.equal(
+      quoteMatchesSource(numericSource, "Ctrough of 1520mg/L", { caseInsensitive: true }),
+      false,
+    );
+    assert.deepEqual(findHighlightRanges(numericSource, "Ctrough of 1520mg/L"), []);
+  }
+
+  // Corpus regression from data/pharmacy-practice-iii.json (l5-beers-criteria-2023 page 3):
+  // mixed soft word-wrap hyphen ("obser-\nvational") and compound hyphen ("meta-\nanalyses").
+  const pp3Bank = JSON.parse(
+    readFileSync(new URL("../data/pharmacy-practice-iii.json", import.meta.url), "utf8"),
+  ) as { pages: Array<{ documentId: string; page: number; text: string }> };
+  const beersPage3 = pp3Bank.pages.find(
+    (p) => p.documentId === "l5-beers-criteria-2023" && p.page === 3,
+  );
+  assert.ok(beersPage3, "l5-beers-criteria-2023 page 3 exists in data/pharmacy-practice-iii.json");
+  const beersPage3Query = "observational studies, and systematic reviews and meta-analyses";
+  assert.equal(
+    quoteMatchesSource(beersPage3.text, beersPage3Query, { caseInsensitive: true }),
+    true,
+  );
+  const beersPage3Ranges = findHighlightRanges(beersPage3.text, beersPage3Query);
+  assertValidRanges(beersPage3.text, beersPage3Ranges);
+  assert.deepEqual(
+    beersPage3Ranges.map((r) => beersPage3.text.slice(r.start, r.end)),
+    ["obser-\nvational studies, and systematic reviews and meta-\nanalyses"],
+    "l5-beers-criteria-2023 page 3 highlights mixed soft-wrap and compound hyphens",
+  );
+
+  // Suspended-hyphen negative & positive parity (raw and single-line compacted).
+  const suspendedSingleLine = "Compare short- and long-acting agents in middle- to late-stage disease.";
+  const suspendedMultiline = "Compare short- and long-\nacting agents in middle- to late-\nstage disease.";
+  for (const source of [suspendedSingleLine, suspendedMultiline]) {
+    for (const badQuery of ["shortand long-acting", "middleto late-stage"]) {
+      assert.equal(
+        quoteMatchesSource(source, badQuery, { caseInsensitive: true }),
+        false,
+        `quoteMatchesSource rejects suspended-hyphen merge: ${badQuery}`,
+      );
+      assert.deepEqual(
+        findHighlightRanges(source, badQuery),
+        [],
+        `findHighlightRanges rejects suspended-hyphen merge: ${badQuery}`,
+      );
+    }
+    for (const goodQuery of ["short- and long-acting", "middle- to late-stage"]) {
+      assert.equal(
+        quoteMatchesSource(source, goodQuery, { caseInsensitive: true }),
+        true,
+        `quoteMatchesSource accepts suspended-hyphen query: ${goodQuery}`,
+      );
+      const goodRanges = findHighlightRanges(source, goodQuery);
+      assertValidRanges(source, goodRanges);
+      assert.equal(
+        goodRanges.length,
+        1,
+        `findHighlightRanges highlights suspended-hyphen query: ${goodQuery}`,
+      );
+    }
+  }
+
+  // Regex metacharacters in wrapped text and query stay escaped.
+  const metacharWrapped =
+    "Target [15-\n20mg/L] (AUC >400mg*hr/L) + $1.00? obser-\nvational^2 and obser-\nvational^2.";
+  const metacharQuery = "Target [15-20mg/L] (AUC >400mg*hr/L) + $1.00? observational^2";
+  assert.equal(quoteMatchesSource(metacharWrapped, metacharQuery, { caseInsensitive: true }), true);
+  const metacharRanges = findHighlightRanges(metacharWrapped, metacharQuery);
+  assertValidRanges(metacharWrapped, metacharRanges);
+  assert.deepEqual(
+    metacharRanges.map((r) => metacharWrapped.slice(r.start, r.end)),
+    ["Target [15-\n20mg/L] (AUC >400mg*hr/L) + $1.00? obser-\nvational^2"],
+    "regex metacharacters match literally across line wraps",
+  );
+  assert.deepEqual(
+    findHighlightRanges(metacharWrapped, "observational^2").map((r) =>
+      metacharWrapped.slice(r.start, r.end),
+    ),
+    ["obser-\nvational^2", "obser-\nvational^2"],
+    "global per-boundary regex finds all non-overlapping matches",
+  );
+
+  // Literal \uE000 characters in raw text or query never shift UTF-16 offsets or split surrogate pairs.
+  const sentinelRawMultiline = "🧬 obser-\nvational\uE000 meta-\nanalyses 🧬";
+  assert.equal(
+    quoteMatchesSource(sentinelRawMultiline, "🧬 observational meta-analyses 🧬", {
+      caseInsensitive: true,
+    }),
+    true,
+  );
+  const sentinelRawRanges = findHighlightRanges(
+    sentinelRawMultiline,
+    "🧬 observational meta-analyses 🧬",
+  );
+  assertValidRanges(sentinelRawMultiline, sentinelRawRanges);
+  assert.deepEqual(
+    sentinelRawRanges.map((r) => sentinelRawMultiline.slice(r.start, r.end)),
+    [sentinelRawMultiline],
+    "literal \\uE000 in multiline raw text does not shift raw offsets or split surrogate pairs",
+  );
+
+  const sentinelRawCompacted = "🧬 obser- vational\uE000 meta- analyses 🧬";
+  assert.equal(
+    quoteMatchesSource(sentinelRawCompacted, "🧬 observational meta-analyses 🧬", {
+      caseInsensitive: true,
+    }),
+    true,
+  );
+  const sentinelCompactedRanges = findHighlightRanges(
+    sentinelRawCompacted,
+    "🧬 observational meta-analyses 🧬",
+  );
+  assertValidRanges(sentinelRawCompacted, sentinelCompactedRanges);
+  assert.deepEqual(
+    sentinelCompactedRanges.map((r) => sentinelRawCompacted.slice(r.start, r.end)),
+    [sentinelRawCompacted],
+    "literal \\uE000 in compacted raw text does not shift raw offsets or split surrogate pairs",
+  );
+
+  const sentinelQueryRanges = findHighlightRanges(
+    "obser-\nvational meta-\nanalyses",
+    "observational\uE000 meta-analyses",
+  );
+  assertValidRanges("obser-\nvational meta-\nanalyses", sentinelQueryRanges);
+  assert.deepEqual(
+    sentinelQueryRanges.map((r) => "obser-\nvational meta-\nanalyses".slice(r.start, r.end)),
+    ["obser-\nvational meta-\nanalyses"],
+    "literal \\uE000 in query is stripped before per-boundary wrap matching",
+  );
+
+  // Queries that become empty or too short after stripping \uE000 return no ranges.
+  assert.deepEqual(findHighlightRanges("obser-\nvational", "\uE000\uE000"), []);
+  assert.deepEqual(findHighlightRanges("obser-\nvational", "\uE000a"), []);
 }
 
 // 2. Page clamping, stale totals, and roving tab navigation
