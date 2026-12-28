@@ -926,6 +926,104 @@
   :global(.exam-mobile-submit[data-navigator-collapsed="true"]) { display: inline-flex; }
 }
 
+.calcHeaderBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex: none;
+}
+
+.calcHeaderBtn:hover {
+  border-color: var(--control-line);
+  background: var(--surface-subtle);
+}
+
+.calcHeaderBtn[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+}
+
+.calcHeaderBtn:focus-visible,
+.calcInlineBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.writtenHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  max-width: 28rem;
+}
+
+.writtenTitle {
+  font-size: var(--type-body-sm);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.calcInlineBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.calcInlineBtn:hover {
+  background: var(--accent-tint);
+  text-decoration: underline;
+}
+
+.calcInlineBtn[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+@media (max-width: 54rem) {
+  .calcHeaderBtn {
+    min-width: var(--target-min, 2.75rem);
+    min-height: var(--target-min, 2.75rem);
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (max-width: 40rem) {
+  .calcHeaderBtn {
+    padding-inline: 0;
+  }
+
+  .calcHeaderLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
 .labValuesButton {
   display: inline-flex;
   align-items: center;

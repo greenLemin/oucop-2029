@@ -10,7 +10,7 @@
 export const FOCUS_RING_CLEARANCE_PX = 8;
 
 export const STICKY_CHROME_SKIP_SELECTOR =
-  ".site-header, .exam-status-bar, .question-controls, dialog[open]";
+  ".site-header, .exam-status-bar, .question-controls, dialog[open], [data-exam-calculator]";
 
 export interface VerticalRect {
   top: number;

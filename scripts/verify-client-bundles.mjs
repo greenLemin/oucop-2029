@@ -139,6 +139,16 @@ assert.ok(
 const calcChunkFile = "/" + manifest[calcChunkKey].file;
 const calcChunkSizes = fileSizes(calcChunkFile);
 
+const examEntry = viewFiles.get("Exam").entry;
+const examCalcChunkKey = (examEntry.dynamicImports ?? []).find(
+  (key) => key === "components/finals/ExamCalculator.tsx",
+);
+assert.ok(
+  examCalcChunkKey && manifest[examCalcChunkKey]?.file,
+  "Expected Exam to dynamically import components/finals/ExamCalculator.tsx",
+);
+const examCalcChunkFile = "/" + manifest[examCalcChunkKey].file;
+
 // Helper: collect all transitive static JS imports for manifest keys (excluding app bootstrap modules)
 function collectStaticClosure(manifestKeys, extraFiles = []) {
   const visitedKeys = new Set();
@@ -390,15 +400,19 @@ for (const file of courseGuest.files) {
     `Guest course initial chunk ${file} unexpectedly bundles decimal.js ([DecimalError])`,
   );
 }
+const deferredDecimalFiles = new Set([
+  ...collectStaticClosure([calcChunkKey]).files,
+  ...collectStaticClosure([examCalcChunkKey]).files,
+]);
 const clientChunksDir = path.join(clientDir, "_next/static/chunks");
 for (const entry of readdirSync(clientChunksDir)) {
   if (!entry.endsWith(".js")) continue;
   const relFile = "/_next/static/chunks/" + entry;
-  if (relFile === calcChunkFile) continue;
+  if (deferredDecimalFiles.has(relFile)) continue;
   const text = readFileSync(path.join(clientChunksDir, entry), "utf8");
   assert.ok(
     !text.includes("[DecimalError]"),
-    `Client chunk ${relFile} unexpectedly bundles decimal.js ([DecimalError]); only deferred calculation-templates (${calcChunkFile}) may bundle it`,
+    `Client chunk ${relFile} unexpectedly bundles decimal.js ([DecimalError]); only deferred calculation-templates (${calcChunkFile}) or ExamCalculator (${examCalcChunkFile}) closures may bundle it`,
   );
 }
 
