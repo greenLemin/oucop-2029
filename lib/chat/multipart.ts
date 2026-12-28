@@ -9,6 +9,7 @@ import {
   activeGuestAttachmentSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaBatchGate,
   quotaLockScopeForTier,
   quotaPolicyForTier,
   type ChatQuotaTier,
@@ -159,18 +160,32 @@ async function cleanupRejectedCompletion(
   tier: "guest" | "tutor-account" = "guest",
 ) {
   const leaseToken = encodeUploadLeaseToken(token, objectKey);
-  const claimed = await db()
-    .prepare(
-      "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND lease_token=? AND state='completing'",
-    )
-    .bind(leaseToken, Date.now(), id, token)
-    .run();
-  if (!claimed.meta.changes) return;
+  const lockScope = quotaLockScopeForTier(tier);
+  const [, claimed] = await db().batch([
+    guestQuotaLock(lockScope),
+    db()
+      .prepare(
+        `UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=?
+         WHERE attachment_id=? AND lease_token=? AND state='completing'
+           AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND user_id=? AND status='uploading')`,
+      )
+      .bind(leaseToken, Date.now(), id, token, id, user),
+  ]);
+  if (!claimed?.meta.changes) return;
   await cleanupAttachmentAfterBatch({
     attachmentId: id,
     objectKey,
     batchStatements: [
-      guestQuotaLock(quotaLockScopeForTier(tier)),
+      guestQuotaLock(lockScope),
+      quotaBatchGate(
+        db()
+          .prepare(
+            `SELECT 1 AS ok FROM chat_attachments a
+             WHERE a.id=? AND a.user_id=? AND a.status='uploading'
+               AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=a.id AND s.lease_token=?)`,
+          )
+          .bind(id, user, leaseToken),
+      ),
       db()
         .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
         .bind(id),

@@ -1,3 +1,4 @@
+import type { BatchItem } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
@@ -8,6 +9,7 @@ import {
   quotaBatchGate,
   quotaLockScopeForTier,
   quotaPolicyForTier,
+  quotaTierForOwner,
   saveRunQuotaSql,
   type ChatQuotaTier,
 } from "./guest-limits";
@@ -314,8 +316,10 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
+  const ownerTier = quotaTierForOwner(owner);
+  const lockScope = ownerTier ? quotaLockScopeForTier(ownerTier) : null;
   const cutoff = Date.now() - UPLOAD_LEASE_MS;
-  const reserved = await db()
+  const reserveStatement = db()
     .prepare(
       `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
@@ -324,8 +328,11 @@ export async function deleteThread(owner: string, id: string) {
          AND ((s.state IS NULL AND a.created_at >= ?) OR (s.state NOT IN ('open','complete') AND s.lease_at >= ?)))
      RETURNING id`,
     )
-    .bind(id, owner, cutoff, cutoff)
-    .first();
+    .bind(id, owner, cutoff, cutoff);
+  const reserved = lockScope
+    ? ((await db().batch([guestQuotaLock(lockScope), reserveStatement]))[1]
+        ?.results[0] ?? null)
+    : await reserveStatement.first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);
   const { results } = await db()
@@ -343,6 +350,7 @@ export async function deleteThread(owner: string, id: string) {
     upload_id: string;
     lease_token: string;
   }> = [];
+  let threadDeleted = false;
   try {
     uploads = (
       await db()
@@ -356,7 +364,16 @@ export async function deleteThread(owner: string, id: string) {
       ...upload,
       lease_token: encodeUploadLeaseToken(crypto.randomUUID(), upload.object_key),
     }));
-    const statements = [
+    const statements: BatchItem[] = [];
+    if (lockScope) statements.push(guestQuotaLock(lockScope));
+    statements.push(
+      quotaBatchGate(
+        db()
+          .prepare(
+            "SELECT 1 AS ok FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id='deleting'",
+          )
+          .bind(id, owner),
+      ),
       db()
         .prepare(
           "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id=?)",
@@ -409,17 +426,24 @@ export async function deleteThread(owner: string, id: string) {
           "DELETE FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id='deleting'",
         )
         .bind(id, owner),
-    ];
-    await db().batch(statements);
+    );
+    const batchResults = await db().batch(statements);
+    threadDeleted =
+      Number(batchResults[batchResults.length - 1]?.meta.changes ?? 0) === 1;
   } catch (error) {
-    await db()
+    const restoreStatement = db()
       .prepare(
         "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id='deleting'",
       )
-      .bind(id, owner)
-      .run();
+      .bind(id, owner);
+    if (lockScope) {
+      await db().batch([guestQuotaLock(lockScope), restoreStatement]);
+    } else {
+      await restoreStatement.run();
+    }
     throw error;
   }
+  if (!threadDeleted) return;
   for (const { attachment_id, object_key, upload_id, lease_token } of uploads) {
     try {
       await abortMultipartUploadIfExists(object_key, upload_id);

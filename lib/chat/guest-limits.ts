@@ -327,6 +327,15 @@ export function quotaLockScopeForTier(
   return tier === "guest" ? "quota:guest-chat" : "quota:tutor-account";
 }
 
+export function quotaTierForOwner(
+  owner: string,
+): "guest" | "tutor-account" | null {
+  const parts = owner.split(":");
+  if (parts[0] === "tutor" && parts[2] === "guest") return "guest";
+  if (parts[0] === "tutor" && parts[2] === "account") return "tutor-account";
+  return null;
+}
+
 // study_batch acquires pg_advisory_xact_lock(hashtextextended(scopeKey, 0)) for
 // each domain lock key in deterministic sorted order, serializing quota
 // check+write batches only within their own domain.
