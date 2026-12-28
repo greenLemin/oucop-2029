@@ -1,7 +1,6 @@
 import {z} from "zod";
-import {getAccount} from "@/app/account";
 import {findCourse} from "@/lib/finals/catalog";
-import {db, json, FinalsError, errorResponse, requireApiUser} from "@/lib/finals/db";
+import {db, json, FinalsError, errorResponse, getApiAccount, requireApiUser} from "@/lib/finals/db";
 import {parseMediaType, readBoundedText} from "@/lib/bounded-body";
 import {safeStudyLink} from "@/lib/finals/study-items";
 export const dynamic="force-dynamic";
@@ -24,7 +23,7 @@ export async function GET(request:Request,{params}:Context) {
   try {
     const {course}=await params;
     if(!findCourse(course))throw new FinalsError("Unknown course.",404);
-    const user=await getAccount();
+    const user=await getApiAccount();
     if(!user)return json({account:null,items:[]});
     const after=new URL(request.url).searchParams.get("after")||"";
     const rows=await db().prepare("SELECT id,payload FROM finals_study_items WHERE user_id=? AND course=? AND id>? ORDER BY id LIMIT 50")

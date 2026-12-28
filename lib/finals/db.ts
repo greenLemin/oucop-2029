@@ -1,12 +1,28 @@
 import { study } from "@/db";
 import { env } from "cloudflare:workers";
-import { getAccount } from "@/app/account";
+import { getAccountStatus, type Account } from "@/app/account";
 import { meteredBucket } from "@/lib/subrequest-budget";
 import { getErrorName, logError, logWarn } from "@/lib/observability/logger";
 import { getRequestId, REQUEST_ID_HEADER } from "@/lib/worker-context";
 import { FinalsError, isFinalsError } from "./errors";
 
 export { FinalsError, isFinalsError };
+
+export const AUTH_OUTAGE_RETRY_AFTER_SECONDS = "5";
+export const AUTH_OUTAGE_ERROR_MESSAGE =
+  "Sign-in verification is temporarily unavailable. Your work is safe—please try again in a moment.";
+
+export function authOutageError() {
+  return new FinalsError(AUTH_OUTAGE_ERROR_MESSAGE, 503, {
+    "Retry-After": AUTH_OUTAGE_RETRY_AFTER_SECONDS,
+  });
+}
+
+export async function getApiAccount(): Promise<Account | null> {
+  const { user, authUnavailable } = await getAccountStatus();
+  if (authUnavailable) throw authOutageError();
+  return user;
+}
 
 export const config = env;
 
@@ -33,7 +49,7 @@ export function assertSameOrigin(request: Request) {
 
 export async function requireApiUser(request: Request) {
   assertSameOrigin(request);
-  const user = await getAccount();
+  const user = await getApiAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;
 }
