@@ -185,12 +185,6 @@ async function required(scope: Scope, id: string) {
   return row;
 }
 
-export async function submittedQuestions(scope: Scope, id: string) {
-  const source = await required(scope, id);
-  if (source.submitted_at === null) throw new FinalsError("Complete the source session before importing this review.", 422);
-  return originalQuestions(scope, source, parse(source));
-}
-
 export type ReviewSourceLookup = {
   course: string;
   data: CourseData;
@@ -1383,12 +1377,6 @@ export async function reviewQueue(scope: Scope) {
   const coverage = buildCoverage(scope, submittedAttempts, pool);
   const submittedAttemptIds = submittedRows.map((row) => row.id);
   return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount, submittedAttemptIds };
-}
-
-export async function quizProgress(scope: Scope) {
-  return (await reviewRecords(scope)).records.map(({ question, state }) => ({
-    id: question.id, missed: !gradeAnswer(question, state.answers[question.id]),
-  }));
 }
 
 async function drillProgress(

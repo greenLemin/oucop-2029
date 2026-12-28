@@ -55,6 +55,7 @@ import {
   cardCitationSources,
   cardLines,
   citationIdsInText,
+  parseFlashcardSegments,
 } from "../components/chat/flashcards";
 import {
   buildSiblingMap,
@@ -538,6 +539,134 @@ assert.deepEqual(
 );
 assert.deepEqual(cardCitationSources(cards[0], undefined), undefined);
 
+// 5b. Ordered flashcard segment parsing preserves prose, skips fenced code blocks and tables.
+assert.deepEqual(
+  parseFlashcardSegments(
+    [
+      "## Renal Clearance Review",
+      "",
+      "Focus on these high-yield relationships before exam day:",
+      "",
+      "Clearance :: $CL = k_e V_d$ [S1]",
+      "",
+      "Half-life :: $t_{1/2} = \\ln(2)/k_e$ [S2]",
+      "",
+      "### Clinical caveat",
+      "Adjust dosing intervals when $CrCl < 30\\text{ mL/min}$.",
+      "",
+      "- Loading dose :: $D_L = C_{ss} \\cdot V_d$ [S3]",
+    ].join("\n"),
+  ),
+  [
+    {
+      kind: "markdown",
+      text: "## Renal Clearance Review\n\nFocus on these high-yield relationships before exam day:",
+    },
+    {
+      kind: "cards",
+      cards: [
+        { title: "Clearance", body: "$CL = k_e V_d$ [S1]" },
+        { title: "Half-life", body: "$t_{1/2} = \\ln(2)/k_e$ [S2]" },
+      ],
+    },
+    {
+      kind: "markdown",
+      text: "### Clinical caveat\nAdjust dosing intervals when $CrCl < 30\\text{ mL/min}$.",
+    },
+    {
+      kind: "cards",
+      cards: [{ title: "Loading dose", body: "$D_L = C_{ss} \\cdot V_d$ [S3]" }],
+    },
+  ],
+  "mixed prose and cards preserve document order and strip blank-only markdown segments between cards",
+);
+
+const fencedCodeMessage: Message = {
+  id: "m-fence",
+  role: "assistant",
+  text: [
+    "Use C++ scope resolution or pseudo-syntax like this:",
+    "```cpp",
+    "std::cout :: not a flashcard",
+    "```",
+    "~~~text",
+    "tilde fence :: also not a flashcard",
+    "~~~",
+  ].join("\n"),
+};
+assert.equal(
+  cardLines(fencedCodeMessage).length,
+  0,
+  "fenced code blocks with :: do not trigger flashcard extraction",
+);
+assert.deepEqual(parseFlashcardSegments(fencedCodeMessage.text), [
+  { kind: "markdown", text: fencedCodeMessage.text },
+]);
+
+const unclosedFenceMessage: Message = {
+  id: "m-unclosed-fence",
+  role: "assistant",
+  text: [
+    "Intro card :: Real answer",
+    "",
+    "```python",
+    "unclosed :: stays in markdown",
+    "another :: also stays in markdown",
+  ].join("\n"),
+};
+assert.deepEqual(cardLines(unclosedFenceMessage), [
+  { title: "Intro card", body: "Real answer" },
+]);
+assert.deepEqual(parseFlashcardSegments(unclosedFenceMessage.text), [
+  { kind: "cards", cards: [{ title: "Intro card", body: "Real answer" }] },
+  {
+    kind: "markdown",
+    text: "```python\nunclosed :: stays in markdown\nanother :: also stays in markdown",
+  },
+]);
+
+const tableMessage: Message = {
+  id: "m-table",
+  role: "assistant",
+  text: [
+    "| Operator | Meaning |",
+    "| --- | --- |",
+    "| `a :: b` | Namespace :: separator |",
+    "  | indented | row :: value |",
+  ].join("\n"),
+};
+assert.equal(
+  cardLines(tableMessage).length,
+  0,
+  "markdown table rows starting with | do not trigger flashcard extraction",
+);
+assert.deepEqual(parseFlashcardSegments(tableMessage.text), [
+  { kind: "markdown", text: tableMessage.text },
+]);
+
+const pureFlashcardsText = [
+  "Q1 :: Answer 1 [S1]",
+  "",
+  "Q2 :: Answer 2 [S2]",
+  "",
+  "",
+  "Q3 :: Answer 3 [S3]",
+].join("\n");
+assert.deepEqual(
+  parseFlashcardSegments(pureFlashcardsText),
+  [
+    {
+      kind: "cards",
+      cards: [
+        { title: "Q1", body: "Answer 1 [S1]" },
+        { title: "Q2", body: "Answer 2 [S2]" },
+        { title: "Q3", body: "Answer 3 [S3]" },
+      ],
+    },
+  ],
+  "pure flashcard messages collapse into a single stacked cards segment without blank gaps",
+);
+
 // 6. Static ordering/invariant guards for ChatDesk and ChatMarkdown.
 const desk = read("components/chat/ChatDesk.tsx");
 const composer = read("components/chat/ChatComposer.tsx");
@@ -559,6 +688,21 @@ assert.match(
   studyCss,
   /\.cardList\s*\{[^}]*display:\s*block;[^}]*width:\s*100%;/,
   ".cardList stays a full-width stacked block container",
+);
+assert.match(
+  studyOptions,
+  /parseFlashcardSegments\(m\.text\)/,
+  "SaveResponse parses ordered markdown and flashcard segments",
+);
+assert.match(
+  studyOptions,
+  /segment\.kind === "markdown"[\s\S]*?<ChatMarkdown[\s\S]*?text=\{segment\.text\}[\s\S]*?citations=\{m\.citations\}[\s\S]*?highlight[\s\S]*?className="chat-markdown"/,
+  "SaveResponse renders non-card markdown segments via ChatMarkdown with citations and highlight",
+);
+assert.match(
+  studyOptions,
+  /defaultOpen=\{segmentIndex === firstCardSegmentIndex && i === 0\}/,
+  "SaveResponse opens only the first flashcard in the message by default",
 );
 assert.match(studyCss, /\.saved\s*\{[^}]*flex-direction:\s*column;/);
 assert.match(studyCss, /\.tools,\s*\.actions\s*\{[^}]*display:\s*flex;/);
@@ -2132,6 +2276,106 @@ assert.doesNotMatch(
   sourcesReadyAllSelectedMarkup,
   /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
   "Clear visible is enabled when all visible sources are selected",
+);
+
+const singleCourseSources = [
+  { id: "src-pk-1", label: "Lecture 1: Clearance", course: "Pharmacokinetics" },
+  { id: "src-pk-2", label: "Lecture 2: Half-life", course: "Pharmacokinetics" },
+];
+
+const sourcesSingleCourseMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    courseTitle: "Pharmacokinetics",
+    open: true,
+    onClose: noop,
+    sources: singleCourseSources,
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesSingleCourseMarkup, /role="toolbar"/);
+assert.match(sourcesSingleCourseMarkup, /0 of 2 visible selected/);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<button[^>]*>Select visible<\/button>/,
+  "Single-course SourcesDialog keeps top Select visible button",
+);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Single-course SourcesDialog keeps top Clear visible button",
+);
+assert.match(
+  sourcesSingleCourseMarkup,
+  /<h3>Pharmacokinetics<\/h3>/,
+  "Single-course SourcesDialog keeps course heading",
+);
+assert.doesNotMatch(
+  sourcesSingleCourseMarkup,
+  /aria-label="Select all sources in Pharmacokinetics"/,
+  "Single-course SourcesDialog hides duplicate per-course Select all button",
+);
+assert.doesNotMatch(
+  sourcesSingleCourseMarkup,
+  /aria-label="Clear sources in Pharmacokinetics"/,
+  "Single-course SourcesDialog hides duplicate per-course Clear button",
+);
+
+// Close-reset behavior in SkillsDialog and SourcesDialog
+assert.match(
+  skillsDialog,
+  /const clearErrorTimer = \(\) => \{[\s\S]*?errorTimerRef\.current !== null[\s\S]*?window\.clearTimeout\(errorTimerRef\.current\)[\s\S]*?errorTimerRef\.current = null;/,
+  "SkillsDialog provides a helper that cancels pending error timers",
+);
+assert.match(
+  skillsDialog,
+  /const resetEditorFields = \(\) => \{[\s\S]*?setEditing\(null\)[\s\S]*?setName\(""\)[\s\S]*?setSlug\(""\)[\s\S]*?setDescription\(""\)[\s\S]*?setInstructions\(""\)[\s\S]*?setFormError\(""\)[\s\S]*?setInvalidFields\(\{\}\)/,
+  "SkillsDialog resets all transient editor fields and validation state",
+);
+assert.match(
+  skillsDialog,
+  /const handleClose = \(\) => \{\s*if \(saving\) return;\s*resetEditor\(\);\s*onClose\(\);\s*\};/,
+  "SkillsDialog handleClose resets editor state and stays locked while saving",
+);
+assert.match(
+  skillsDialog,
+  /<NativeModalDialog[\s\S]*?title="Skills"[\s\S]*?locked=\{saving\}[\s\S]*?onClose=\{handleClose\}/,
+  "SkillsDialog passes handleClose to NativeModalDialog",
+);
+assert.match(
+  skillsDialog,
+  /if \(prevOpen !== open\) \{\s*setPrevOpen\(open\);\s*if \(!open && !saving\) \{\s*resetEditorFields\(\);\s*\}\s*\}/,
+  "SkillsDialog resets transient editor fields when open transitions to false while not saving",
+);
+assert.match(
+  skillsDialog,
+  /useEffect\(\(\) => \{\s*if \(!open && !saving && errorTimerRef\.current !== null\) \{[\s\S]*?window\.clearTimeout\(errorTimerRef\.current\);[\s\S]*?errorTimerRef\.current = null;[\s\S]*?\}\s*\}, \[open, saving\]\);/,
+  "SkillsDialog clears pending error timer when closed programmatically while not saving",
+);
+
+const sourcesStart = chatDialogs.indexOf("export function SourcesDialog");
+const sourcesEnd = chatDialogs.indexOf("export function mergeSourceIds", sourcesStart);
+assert.ok(sourcesStart > 0 && sourcesEnd > sourcesStart);
+const sourcesDialog = chatDialogs.slice(sourcesStart, sourcesEnd);
+assert.match(
+  sourcesDialog,
+  /const handleClose = \(\) => \{\s*setQuery\(""\);\s*setBulkStatus\(""\);\s*onClose\(\);\s*\};/,
+  "SourcesDialog handleClose clears query and bulkStatus before closing",
+);
+assert.match(
+  sourcesDialog,
+  /if \(prevOpen !== open\) \{\s*setPrevOpen\(open\);\s*if \(!open\) \{\s*setQuery\(""\);\s*setBulkStatus\(""\);\s*\}\s*\}/,
+  "SourcesDialog clears query and bulkStatus when closed programmatically",
+);
+assert.match(
+  sourcesDialog,
+  /\{grouped\.length > 1 && \(\s*<div className="chat-source-bulk-actions">/,
+  "SourcesDialog gates per-course bulk actions on grouped.length > 1",
 );
 
 // Bulk selection helper logic: deduplication, preserving out-of-scope selections, and fallback toggling

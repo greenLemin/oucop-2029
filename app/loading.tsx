@@ -14,6 +14,16 @@ export default function Loading() {
         aria-label="Loading courses"
       >
         <RouteLoadingStatus label="Loading courses…" />
+        <section className="today-study" aria-hidden="true">
+          <div className="today-study-copy">
+            <span className="skeleton-block skeleton-today-label" />
+            <div className="today-study-headline-row">
+              <span className="skeleton-block skeleton-today-title" />
+              <span className="skeleton-block is-raised skeleton-today-meta" />
+            </div>
+          </div>
+          <span className="skeleton-block skeleton-today-action" />
+        </section>
         <div className="shelf-heading" aria-hidden="true">
           <span className="skeleton-block skeleton-shelf-title" />
           <span className="skeleton-block skeleton-shelf-action" />

@@ -2,16 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
-  ERROR_CATEGORIES,
-  MISTAKE_FILTER_ALL,
+  MISTAKE_ERROR_CATEGORIES,
   MISTAKE_FILTER_UNCATEGORIZED,
   buildMistakeNoteHref,
   countMistakeCategories,
-  filterMistakeNotes,
-  getActiveMistakeNotes,
   isActiveMistakeNote,
   listMistakeNotes,
   parseMistakeNoteId,
+  resolveMistakeCategoryBucket,
   resolveMistakeNoteHref,
   sanitizeObjectiveIds,
   sanitizeStudyHref,
@@ -95,14 +93,14 @@ assert.equal(isActiveMistakeNote(items[5]), false, "whitespace-only mistake note
 assert.equal(isActiveMistakeNote(items[6]), false, "deleted mistake notes must be excluded");
 assert.equal(isActiveMistakeNote(items[7]), false, "non-note items must be excluded");
 
-const active = getActiveMistakeNotes(items);
+const active = listMistakeNotes(items).map((entry) => entry.item);
 assert.deepEqual(
   active.map((item) => item.id),
   ["mistake:att-2:q2", "mistake:att-3:q3:partA", "mistake:att-1:q1", "mistake:att-4:q4"],
   "active mistake notes must exclude confidence/deleted/empty items and sort by updatedAt desc",
 );
 
-// 2. Category counts and filtering
+// 2. Category counts and category bucket resolution
 const counts = countMistakeCategories(active);
 assert.equal(counts.all, 4);
 assert.equal(counts.byCategory["Knowledge gap"], 1);
@@ -112,16 +110,23 @@ assert.equal(counts.byCategory["Confused concepts"], 0);
 assert.equal(counts.byCategory.Other, 0);
 assert.equal(counts.uncategorized, 1);
 
-assert.equal(filterMistakeNotes(active, MISTAKE_FILTER_ALL).length, 4);
+assert.equal(resolveMistakeCategoryBucket("Calculation"), "Calculation");
+assert.equal(resolveMistakeCategoryBucket("  "), MISTAKE_FILTER_UNCATEGORIZED);
+assert.equal(resolveMistakeCategoryBucket(undefined), MISTAKE_FILTER_UNCATEGORIZED);
 assert.deepEqual(
-  filterMistakeNotes(active, "Calculation").map((item) => item.id),
+  active.filter((item) => resolveMistakeCategoryBucket(item.category) === "Calculation").map((item) => item.id),
   ["mistake:att-1:q1"],
 );
 assert.deepEqual(
-  filterMistakeNotes(active, MISTAKE_FILTER_UNCATEGORIZED).map((item) => item.id),
+  active
+    .filter((item) => resolveMistakeCategoryBucket(item.category) === MISTAKE_FILTER_UNCATEGORIZED)
+    .map((item) => item.id),
   ["mistake:att-3:q3:partA"],
 );
-assert.equal(filterMistakeNotes(active, "Confused concepts").length, 0);
+assert.equal(
+  active.filter((item) => resolveMistakeCategoryBucket(item.category) === "Confused concepts").length,
+  0,
+);
 
 // Unknown non-empty legacy category maps into Other bucket
 const customCategoryNotes: StudyItem[] = [
@@ -136,7 +141,7 @@ const customCategoryNotes: StudyItem[] = [
 ];
 assert.equal(countMistakeCategories(customCategoryNotes).byCategory.Other, 1);
 assert.equal(countMistakeCategories(customCategoryNotes).uncategorized, 0);
-assert.equal(filterMistakeNotes(customCategoryNotes, "Other").length, 1);
+assert.equal(resolveMistakeCategoryBucket(customCategoryNotes[0]!.category), "Other");
 
 // 3. Parsing and fallback link derivation with safeStudyLink validation
 assert.deepEqual(parseMistakeNoteId("mistake:att-3:q3:partA"), {
@@ -253,7 +258,7 @@ assert.match(
   /<Empty title="No mistake notes match this filter">[\s\S]*Show all notes[\s\S]*<\/Empty>/,
   "StudyDesk must render Empty with a Show all notes reset button when a filter matches 0 notes",
 );
-assert.equal(ERROR_CATEGORIES.length, 5);
+assert.equal(MISTAKE_ERROR_CATEGORIES.length, 5);
 
 // 6. Study desk badge count includes deduplicated active mistake notes
 const badgeNow = 1_700_000_000_000;

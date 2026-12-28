@@ -380,4 +380,20 @@ const invalidSession = await readGuestSession(new Request("https://example.com/a
 }));
 assert.equal(invalidSession, null, "non-canonical base64url trailing bits in session cookie signature are rejected");
 
+const v1Issued = String(Date.now() - 60_000);
+const v1Nonce = minted.id;
+const v1Digest = await crypto.subtle.digest(
+  "SHA-256",
+  new TextEncoder().encode(`P2 Finals HMAC v1\0guest-session-v1\0${stubEnv.FINALS_GUEST_SIGNING_KEY}`),
+);
+const v1Key = await crypto.subtle.importKey("raw", v1Digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+const v1Sig = Buffer.from(
+  await crypto.subtle.sign("HMAC", v1Key, new TextEncoder().encode(`p2-finals-guest-session-v1:${v1Issued}.${v1Nonce}`)),
+).toString("base64url");
+const v1Cookie = `p2_finals_guest=${v1Issued}.${v1Nonce}.${v1Sig}`;
+const v1Session = await readGuestSession(new Request("https://example.com/api/finals/pharmacokinetics/guest-ai", {
+  headers: { Cookie: v1Cookie },
+}));
+assert.equal(v1Session, null, "obsolete 3-part v1 session cookie is rejected");
+
 console.log("Guest token wire-HMAC, pre-MAC DoS, and canonical base64url checks passed.");

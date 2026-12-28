@@ -411,6 +411,10 @@ export function MistakeNoteDrawer({
       </div>
       {trimmedScratchpad && (
         <div className={styles.noteScratchpadRow}>
+          <div className={styles.noteScratchpadPreview}>
+            <span className={styles.noteScratchpadLabel}>Session scratchpad</span>
+            <p className={styles.noteScratchpadText}>{trimmedScratchpad}</p>
+          </div>
           <button
             type="button"
             className={styles.noteScratchpadAction}
@@ -438,13 +442,86 @@ export function MistakeNoteDrawer({
 type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
 
 type DeleteTarget =
-  | { kind: 'guide' | 'quiz'; id: string; title: string }
+  | { kind: 'guide' | 'quiz' | 'card'; id: string; title: string }
   | { kind: 'mistake-note'; questionId: string; ids: string[]; title: string };
 
 type UndoCardSnapshot = {
   card: StudyItem;
   wasRevealed: boolean;
 };
+
+function CardInlineEditor({
+  idPrefix,
+  front,
+  back,
+  onFrontChange,
+  onBackChange,
+  onSave,
+  onCancel,
+}: {
+  idPrefix: string;
+  front: string;
+  back: string;
+  onFrontChange: (value: string) => void;
+  onBackChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const frontId = `${idPrefix}-front`;
+  const backId = `${idPrefix}-back`;
+  const canSave = Boolean(front.trim() && back.trim());
+
+  return (
+    <form
+      className={styles.cardEditor}
+      data-card-editor="true"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!canSave) return;
+        onSave();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <label htmlFor={frontId}>
+        Front
+        <textarea
+          id={frontId}
+          rows={2}
+          autoFocus
+          value={front}
+          onChange={e => onFrontChange(e.target.value)}
+        />
+      </label>
+      <label htmlFor={backId}>
+        Back
+        <textarea
+          id={backId}
+          rows={3}
+          value={back}
+          onChange={e => onBackChange(e.target.value)}
+        />
+      </label>
+      <div className={styles.actions}>
+        <button
+          type="submit"
+          className={styles.cardPrimaryBtn}
+          disabled={!canSave}
+        >
+          Save card
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -484,6 +561,7 @@ export default function StudyDesk({
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const cardAnswerIdPrefix = useId();
+  const cardEditorIdPrefix = useId();
   const cardComposerIdPrefix = useId();
   const { items, save, remove } = study;
   const [batchSize, setBatchSize] = useReviewBatchSize();
@@ -499,7 +577,8 @@ export default function StudyDesk({
   }, []);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [editFront, setEditFront] = useState('');
+  const [editBack, setEditBack] = useState('');
   const [creatingCard, setCreatingCard] = useState(false);
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
@@ -631,7 +710,8 @@ export default function StudyDesk({
     setPinnedCardId(prev => (prev === activeCard.id ? null : prev));
     if (editing === activeCard.id) {
       setEditing(null);
-      setDraft('');
+      setEditFront('');
+      setEditBack('');
     }
     setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
   }, [activeCard, editing, revealed, update]);
@@ -688,6 +768,7 @@ export default function StudyDesk({
     if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
+      if (document.querySelector('dialog[open]')) return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
       const key = event.key;
       if ((key === 'z' || key === 'Z') && !event.shiftKey) {
@@ -768,19 +849,65 @@ export default function StudyDesk({
       return { ...base, [section]: !base[section] };
     });
   };
-  const cancelEdit = (cardId: string) => {
+  const clearEditDraft = () => {
     setEditing(null);
-    setDraft('');
+    setEditFront('');
+    setEditBack('');
+  };
+  const cancelEdit = (cardId: string) => {
+    clearEditDraft();
     window.requestAnimationFrame(() => {
       editButtonRefs.current[cardId]?.focus();
     });
+  };
+  const startEdit = (card: StudyItem) => {
+    if (editing === card.id) {
+      cancelEdit(card.id);
+      return;
+    }
+    setCreatingCard(false);
+    setEditing(card.id);
+    setEditFront(card.title);
+    setEditBack(card.body);
+  };
+  const saveEdit = (card: StudyItem) => {
+    const trimmedFront = editFront.trim();
+    const trimmedBack = editBack.trim();
+    if (!trimmedFront || !trimmedBack) return;
+    update(card, { title: trimmedFront, body: trimmedBack });
+    clearEditDraft();
+    setCardAnnouncement('Saved flashcard changes.');
+    window.requestAnimationFrame(() => {
+      editButtonRefs.current[card.id]?.focus();
+    });
+  };
+  const suspendCard = (card: StudyItem, wasRevealed = false) => {
+    setUndoSnapshot({ card: { ...card }, wasRevealed });
+    if (editing === card.id) {
+      clearEditDraft();
+    }
+    setPinnedCardId(prev => (prev === card.id ? null : prev));
+    update(card, { suspended: true });
+    setCardAnnouncement('Card suspended.');
+  };
+  const resumeCard = (card: StudyItem) => {
+    if (editing === card.id) {
+      clearEditDraft();
+    }
+    update(card, { suspended: false });
+    setCardAnnouncement('Card resumed.');
+  };
+  const requestDeleteCard = (card: StudyItem) => {
+    setDeleteTarget({ kind: 'card', id: card.id, title: card.title });
   };
   const deleteItemType =
     deleteTarget?.kind === 'guide'
       ? 'study guide'
       : deleteTarget?.kind === 'mistake-note'
         ? 'mistake note'
-        : 'quiz';
+        : deleteTarget?.kind === 'card'
+          ? 'flashcard'
+          : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = (id: string) => {
     setPrintId(id);
@@ -873,6 +1000,8 @@ export default function StudyDesk({
     sanitizeStudySources(item.sources)?.map((source, index) =>
       renderSourceLink(source.href, source.label, index),
     );
+  const answerId = `${cardAnswerIdPrefix}-active`;
+  const activeCardSources = activeCard ? sources(activeCard) : undefined;
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1007,28 +1136,24 @@ export default function StudyDesk({
                         }}
                         type="button"
                         className={styles.toolbarBtn}
-                        onClick={() => {
-                          setCreatingCard(false);
-                          setEditing(activeCard.id);
-                          setDraft(activeCard.body);
-                        }}
+                        aria-expanded={editing === activeCard.id}
+                        onClick={() => startEdit(activeCard)}
                       >
                         Edit
                       </button>
                       <button
                         type="button"
                         className={styles.toolbarBtn}
-                        onClick={() => {
-                          setUndoSnapshot({ card: { ...activeCard }, wasRevealed: isRevealed });
-                          if (editing === activeCard.id) {
-                            setEditing(null);
-                            setDraft('');
-                          }
-                          update(activeCard, { suspended: true });
-                          setCardAnnouncement('Card suspended.');
-                        }}
+                        onClick={() => suspendCard(activeCard, isRevealed)}
                       >
                         Suspend
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.toolbarBtnDanger}
+                        onClick={() => requestDeleteCard(activeCard)}
+                      >
+                        Delete
                       </button>
                     </>
                   )}
@@ -1041,8 +1166,7 @@ export default function StudyDesk({
                       if (creatingCard) {
                         cancelNewCard();
                       } else {
-                        setEditing(null);
-                        setDraft('');
+                        clearEditDraft();
                         setCreatingCard(true);
                       }
                     }}
@@ -1104,142 +1228,110 @@ export default function StudyDesk({
                 </form>
               )}
 
-              {activeCard && (() => {
-                const answerId = `${cardAnswerIdPrefix}-active`;
-                const cardSources = sources(activeCard);
-                return (
-                  <div className={styles.cardStage}>
-                    <article className={styles.activeCard}>
-                      <p className={styles.cardPrompt}>{activeCard.title}</p>
-                      {isRevealed && (
-                        <div id={answerId}>
-                          <div className={styles.cardDivider} />
-                          <p className={styles.cardAnswer}>{activeCard.body}</p>
-                          {cardSources && cardSources.length > 0 && (
-                            <div className={styles.links}>{cardSources}</div>
-                          )}
-                        </div>
-                      )}
-                    </article>
-
-                    {!isRevealed ? (
-                      <div className={styles.revealRow}>
-                        <button
-                          type="button"
-                          className={styles.revealBtn}
-                          aria-expanded={isRevealed}
-                          aria-controls={isRevealed ? answerId : undefined}
-                          aria-keyshortcuts="Space"
-                          onClick={() =>
-                            setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
-                          }
-                        >
-                          Reveal answer
-                        </button>
-                      </div>
-                    ) : activeCardPreviews ? (
-                      <div
-                        className={styles.ratingBar}
-                        role="group"
-                        aria-label="Recall grading options"
-                      >
-                        <button
-                          type="button"
-                          className={`${styles.ratingBtn} ${styles.ratingAgain}`}
-                          aria-keyshortcuts="1"
-                          onClick={() => gradeActiveCard('again')}
-                        >
-                          <span className={styles.ratingLeft}>
-                            <kbd className={styles.ratingKey}>1</kbd>
-                            <span className={styles.ratingLabel}>Again</span>
-                          </span>
-                          <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.ratingBtn} ${styles.ratingHard}`}
-                          aria-keyshortcuts="2"
-                          onClick={() => gradeActiveCard('hard')}
-                        >
-                          <span className={styles.ratingLeft}>
-                            <kbd className={styles.ratingKey}>2</kbd>
-                            <span className={styles.ratingLabel}>Hard</span>
-                          </span>
-                          <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.ratingBtn} ${styles.ratingGood}`}
-                          aria-keyshortcuts="3"
-                          onClick={() => gradeActiveCard('good')}
-                        >
-                          <span className={styles.ratingLeft}>
-                            <kbd className={styles.ratingKey}>3</kbd>
-                            <span className={styles.ratingLabel}>Good</span>
-                          </span>
-                          <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.ratingBtn} ${styles.ratingEasy}`}
-                          aria-keyshortcuts="4"
-                          onClick={() => gradeActiveCard('easy')}
-                        >
-                          <span className={styles.ratingLeft}>
-                            <kbd className={styles.ratingKey}>4</kbd>
-                            <span className={styles.ratingLabel}>Easy</span>
-                          </span>
-                          <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
-                        </button>
-                      </div>
-                    ) : null}
-
-                    <p className={styles.shortcutHint}>
-                      Space to flip · 1–4 to grade · Z to undo
-                    </p>
-
-                    {editing === activeCard.id && (
-                      <div
-                        className={styles.cardEditor}
-                        data-card-editor="true"
-                        onKeyDown={(event) => {
-                          if (event.key === 'Escape') {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            cancelEdit(activeCard.id);
-                          }
-                        }}
-                      >
-                        <textarea
-                          aria-label="Edit card answer"
-                          autoFocus
-                          value={draft}
-                          onChange={e => setDraft(e.target.value)}
-                        />
-                        <div className={styles.actions}>
-                          <button
-                            type="button"
-                            className={styles.cardPrimaryBtn}
-                            onClick={() => {
-                              update(activeCard, { body: draft });
-                              setEditing(null);
-                              setDraft('');
-                            }}
-                          >
-                            Save card
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => cancelEdit(activeCard.id)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
+              {activeCard && (
+                <div className={styles.cardStage}>
+                  <article className={styles.activeCard}>
+                    <p className={styles.cardPrompt}>{activeCard.title}</p>
+                    {isRevealed && (
+                      <div id={answerId}>
+                        <div className={styles.cardDivider} />
+                        <p className={styles.cardAnswer}>{activeCard.body}</p>
+                        {activeCardSources && activeCardSources.length > 0 && (
+                          <div className={styles.links}>{activeCardSources}</div>
+                        )}
                       </div>
                     )}
-                  </div>
-                );
-              })()}
+                  </article>
+
+                  {!isRevealed ? (
+                    <div className={styles.revealRow}>
+                      <button
+                        type="button"
+                        className={styles.revealBtn}
+                        aria-expanded={isRevealed}
+                        aria-controls={isRevealed ? answerId : undefined}
+                        aria-keyshortcuts="Space"
+                        onClick={() =>
+                          setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
+                        }
+                      >
+                        Reveal answer
+                      </button>
+                    </div>
+                  ) : activeCardPreviews ? (
+                    <div
+                      className={styles.ratingBar}
+                      role="group"
+                      aria-label="Recall grading options"
+                    >
+                      <button
+                        type="button"
+                        className={`${styles.ratingBtn} ${styles.ratingAgain}`}
+                        aria-keyshortcuts="1"
+                        onClick={() => gradeActiveCard('again')}
+                      >
+                        <span className={styles.ratingLeft}>
+                          <kbd className={styles.ratingKey}>1</kbd>
+                          <span className={styles.ratingLabel}>Again</span>
+                        </span>
+                        <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.ratingBtn} ${styles.ratingHard}`}
+                        aria-keyshortcuts="2"
+                        onClick={() => gradeActiveCard('hard')}
+                      >
+                        <span className={styles.ratingLeft}>
+                          <kbd className={styles.ratingKey}>2</kbd>
+                          <span className={styles.ratingLabel}>Hard</span>
+                        </span>
+                        <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.ratingBtn} ${styles.ratingGood}`}
+                        aria-keyshortcuts="3"
+                        onClick={() => gradeActiveCard('good')}
+                      >
+                        <span className={styles.ratingLeft}>
+                          <kbd className={styles.ratingKey}>3</kbd>
+                          <span className={styles.ratingLabel}>Good</span>
+                        </span>
+                        <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.ratingBtn} ${styles.ratingEasy}`}
+                        aria-keyshortcuts="4"
+                        onClick={() => gradeActiveCard('easy')}
+                      >
+                        <span className={styles.ratingLeft}>
+                          <kbd className={styles.ratingKey}>4</kbd>
+                          <span className={styles.ratingLabel}>Easy</span>
+                        </span>
+                        <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
+                      </button>
+                    </div>
+                  ) : null}
+
+                  <p className={styles.shortcutHint}>
+                    Space to flip · 1–4 to grade · Z to undo
+                  </p>
+
+                  {editing === activeCard.id && (
+                    <CardInlineEditor
+                      idPrefix={`${cardEditorIdPrefix}-active`}
+                      front={editFront}
+                      back={editBack}
+                      onFrontChange={setEditFront}
+                      onBackChange={setEditBack}
+                      onSave={() => saveEdit(activeCard)}
+                      onCancel={() => cancelEdit(activeCard.id)}
+                    />
+                  )}
+                </div>
+              )}
 
               {dueQuestionCount > 0 && onStartSpacedReview && (
                 <div className={styles.batchRow}>
@@ -1280,22 +1372,128 @@ export default function StudyDesk({
 
             <details className={styles.subDisclosure}>
               <summary>Upcoming cards · {future.length}</summary>
-              {future.map(card => (
-                <p key={card.id}>
-                  {card.title} · {new Date(card.dueAt!).toLocaleDateString()} {sources(card)}
-                </p>
-              ))}
+              {future.length > 0 && (
+                <div className={styles.queueList}>
+                  {future.map((card, index) => {
+                    const cardSources = sources(card);
+                    return (
+                      <div key={card.id} className={styles.queueRow}>
+                        <div className={styles.queueRowHeader}>
+                          <div className={styles.queueRowInfo}>
+                            <span className={styles.queueRowTitle}>{card.title}</span>
+                            <span className={styles.queueRowMeta}>
+                              {new Date(card.dueAt!).toLocaleDateString()}
+                            </span>
+                            {cardSources && cardSources.length > 0 && (
+                              <span className={styles.links}>{cardSources}</span>
+                            )}
+                          </div>
+                          <div className={styles.queueRowActions}>
+                            <button
+                              ref={(node) => {
+                                if (node) editButtonRefs.current[card.id] = node;
+                                else delete editButtonRefs.current[card.id];
+                              }}
+                              type="button"
+                              className={styles.toolbarBtn}
+                              aria-expanded={editing === card.id}
+                              onClick={() => startEdit(card)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.toolbarBtn}
+                              onClick={() => suspendCard(card, false)}
+                            >
+                              Suspend
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.toolbarBtnDanger}
+                              onClick={() => requestDeleteCard(card)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        {editing === card.id && (
+                          <CardInlineEditor
+                            idPrefix={`${cardEditorIdPrefix}-upcoming-${index}`}
+                            front={editFront}
+                            back={editBack}
+                            onFrontChange={setEditFront}
+                            onBackChange={setEditBack}
+                            onSave={() => saveEdit(card)}
+                            onCancel={() => cancelEdit(card.id)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </details>
             <details className={styles.subDisclosure}>
               <summary>Suspended cards · {suspended.length}</summary>
-              {suspended.map(i => (
-                <p key={i.id}>
-                  {i.title}{' '}
-                  <button type="button" onClick={() => update(i, { suspended: false })}>
-                    Resume
-                  </button>
-                </p>
-              ))}
+              {suspended.length > 0 && (
+                <div className={styles.queueList}>
+                  {suspended.map((card, index) => {
+                    const cardSources = sources(card);
+                    return (
+                      <div key={card.id} className={styles.queueRow}>
+                        <div className={styles.queueRowHeader}>
+                          <div className={styles.queueRowInfo}>
+                            <span className={styles.queueRowTitle}>{card.title}</span>
+                            {cardSources && cardSources.length > 0 && (
+                              <span className={styles.links}>{cardSources}</span>
+                            )}
+                          </div>
+                          <div className={styles.queueRowActions}>
+                            <button
+                              ref={(node) => {
+                                if (node) editButtonRefs.current[card.id] = node;
+                                else delete editButtonRefs.current[card.id];
+                              }}
+                              type="button"
+                              className={styles.toolbarBtn}
+                              aria-expanded={editing === card.id}
+                              onClick={() => startEdit(card)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.toolbarBtn}
+                              onClick={() => resumeCard(card)}
+                            >
+                              Resume
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.toolbarBtnDanger}
+                              onClick={() => requestDeleteCard(card)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        {editing === card.id && (
+                          <CardInlineEditor
+                            idPrefix={`${cardEditorIdPrefix}-suspended-${index}`}
+                            front={editFront}
+                            back={editBack}
+                            onFrontChange={setEditFront}
+                            onBackChange={setEditBack}
+                            onSave={() => saveEdit(card)}
+                            onCancel={() => cancelEdit(card.id)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </details>
           </div>
         </details>
@@ -1605,6 +1803,20 @@ export default function StudyDesk({
             }
           } else {
             remove(deleteTarget.id);
+            if (deleteTarget.kind === 'card') {
+              if (editing === deleteTarget.id) {
+                clearEditDraft();
+              }
+              setPinnedCardId(prev => (prev === deleteTarget.id ? null : prev));
+              setUndoSnapshot(prev => (prev?.card.id === deleteTarget.id ? null : prev));
+              setRevealed(prev => {
+                if (!(deleteTarget.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[deleteTarget.id];
+                return next;
+              });
+              setCardAnnouncement(`Deleted flashcard: ${deleteTarget.title.slice(0, 80)}.`);
+            }
           }
         }}
       />

@@ -284,7 +284,7 @@ registerHooks({
   },
 });
 
-const { beginRun, getMessage, getMessageQuizEligibility, getRunReplay, setMessageQuizEligible } = await import("@/lib/chat/store");
+const { beginRun, getMessage, getMessageQuizEligibility, getRunReplay } = await import("@/lib/chat/store");
 const { isFinalsError } = await import("@/lib/finals/db");
 
 const OWNER = "owner-1";
@@ -367,7 +367,11 @@ const pendingEligibility = await getMessageQuizEligibility(
 );
 assert.equal(pendingEligibility.pending, true);
 assert.equal(pendingEligibility.quizEligible, false);
-await setMessageQuizEligible(THREAD, first.assistantId, true);
+sqlite
+  .prepare(
+    "UPDATE chat_messages SET quiz_eligible=? WHERE id=? AND thread_id=?",
+  )
+  .run(1, first.assistantId, THREAD);
 const confirmedEligibility = await getMessageQuizEligibility(
   OWNER,
   THREAD,
@@ -380,7 +384,11 @@ assert.deepEqual(
   ["id", "pending", "quizEligible", "status"],
   "eligibility check returns only lightweight status fields",
 );
-await setMessageQuizEligible(THREAD, first.assistantId, false);
+sqlite
+  .prepare(
+    "UPDATE chat_messages SET quiz_eligible=? WHERE id=? AND thread_id=?",
+  )
+  .run(0, first.assistantId, THREAD);
 const ineligible = await getMessageQuizEligibility(
   OWNER,
   THREAD,

@@ -152,7 +152,7 @@ export function QuickDrillsPanel({
     availableCount !== undefined
       ? Math.min(MAX_DRILL_COUNT, Math.max(1, availableCount))
       : MAX_DRILL_COUNT;
-  const boundedCount = Math.max(1, Math.min(requestedCount, MAX_DRILL_COUNT));
+  const boundedCount = Math.max(1, Math.min(requestedCount, maxAllowedCount));
   const previewCount = previewNumericDraft(countDraft, boundedCount, 1, maxAllowedCount);
   const countInputValue = numericDraftValue(countDraft, boundedCount);
   const effectiveLaunchCount =
@@ -208,6 +208,7 @@ export function QuickDrillsPanel({
           </div>
           <form
             className="drill-form"
+            noValidate
             onSubmit={(event) => {
               event.preventDefault();
               if (busy || noMatchingQuestions) return;
@@ -332,17 +333,21 @@ export function QuickDrillsPanel({
               <legend className="drill-section-label">Question count</legend>
               <div className="drill-count-row">
                 <div className="drill-count-presets" role="group" aria-label="Question count presets">
-                  {DRILL_COUNT_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className="drill-count-btn"
-                      aria-pressed={boundedCount === preset && countDraft === null}
-                      onClick={() => applyCountPreset(preset)}
-                    >
-                      {preset}
-                    </button>
-                  ))}
+                  {DRILL_COUNT_PRESETS.map((preset) => {
+                    const disabled = availableCount !== undefined && preset > availableCount;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        className="drill-count-btn"
+                        disabled={disabled}
+                        aria-pressed={!disabled && boundedCount === preset && countDraft === null}
+                        onClick={() => applyCountPreset(preset)}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
                 </div>
                 <input
                   type="number"

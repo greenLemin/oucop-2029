@@ -13,7 +13,10 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
-import { isMissingMultipartUploadError } from "@/lib/r2-multipart-abort";
+import {
+  cleanupAttachmentAfterBatch,
+  cleanupFailedMultipartUpload,
+} from "./upload-cleanup";
 import { encodeUploadLeaseToken } from "./upload-lease";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -48,147 +51,6 @@ export function presentAttachment(row: AttachmentSummaryRow) {
   };
 }
 
-type StaleUpload = {
-  id: string;
-  thread_id: string;
-  user_id: string;
-  object_key: string;
-  upload_id: string | null;
-  state: string | null;
-};
-
-async function deleteAttachmentR2Keys(
-  objectKey: string,
-  shardKeys: readonly string[],
-) {
-  const r2Keys = [...new Set([objectKey, ...shardKeys].filter(Boolean))];
-  for (let i = 0; i < r2Keys.length; i += 1000) {
-    const chunk = r2Keys.slice(i, i + 1000);
-    await bucket()
-      .delete(chunk.length === 1 ? chunk[0] : chunk)
-      .catch(() => {});
-  }
-}
-
-export async function purgeExpiredUploads(
-  tier: "guest" | "tutor-account" = "guest",
-  now = Date.now(),
-  limit = 5,
-) {
-  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const { results } = await db()
-    .prepare(
-      `SELECT a.id,a.thread_id,a.user_id,a.object_key,s.upload_id,s.state
-       FROM chat_attachments a
-       LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
-       WHERE a.quota_tier=? AND a.status='uploading' AND (
-         (s.attachment_id IS NULL AND a.created_at < ?)
-         OR (s.state='open' AND s.created_at < ?)
-         OR (s.state IN ('part','completing','deleting') AND (s.lease_at IS NULL OR s.lease_at < ?))
-       )
-       ORDER BY a.created_at LIMIT ?`,
-    )
-    .bind(tier, cutoff, cutoff, cutoff, limit)
-    .all<StaleUpload>();
-  let removed = 0;
-  for (const row of results) {
-    let claimedToken: string | undefined;
-    try {
-      if (row.state === null) {
-        const claimed = await db()
-          .prepare(
-            `DELETE FROM chat_attachments
-             WHERE id=? AND user_id=? AND status='uploading' AND created_at<?
-               AND NOT EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id)
-             RETURNING id`,
-          )
-          .bind(row.id, row.user_id, cutoff)
-          .first<{ id: string }>();
-        if (!claimed) continue;
-        const shards = await db()
-          .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
-          .bind(row.id)
-          .all<{ object_key: string }>();
-        await deleteAttachmentR2Keys(
-          row.object_key,
-          shards.results.map((shard) => shard.object_key),
-        );
-        await db().batch([
-          db()
-            .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
-            .bind(row.id),
-          db()
-            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
-            .bind(row.id),
-        ]);
-        removed++;
-        continue;
-      }
-      claimedToken = crypto.randomUUID();
-      const claim = await db()
-        .prepare(
-          `UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=?
-           WHERE attachment_id=? AND (
-             (state='open' AND created_at < ?)
-             OR (state IN ('part','completing','deleting') AND (lease_at IS NULL OR lease_at < ?))
-           )`,
-        )
-        .bind(claimedToken, now, row.id, cutoff, cutoff)
-        .run();
-      if (!claim.meta.changes) {
-        claimedToken = undefined;
-        continue;
-      }
-      if (
-        row.state !== "complete" &&
-        row.upload_id &&
-        !(await bucket().head(row.object_key))
-      )
-        await abortMultipartUploadIfExists(row.object_key, row.upload_id);
-      const shards = await db()
-        .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
-        .bind(row.id)
-        .all<{ object_key: string }>();
-      await deleteAttachmentR2Keys(
-        row.object_key,
-        shards.results.map((shard) => shard.object_key),
-      );
-      await db().batch([
-        db()
-          .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
-          .bind(row.id),
-        db()
-          .prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?")
-          .bind(row.id),
-        db()
-          .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
-          .bind(row.id),
-        db()
-          .prepare(
-            `DELETE FROM chat_attachments WHERE id=? AND user_id=? AND status='uploading'
-             AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id AND s.lease_token=?)`,
-          )
-          .bind(row.id, row.user_id, claimedToken),
-        db()
-          .prepare(
-            "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-          )
-          .bind(row.id, claimedToken),
-      ]);
-      removed++;
-    } catch {
-      if (claimedToken)
-        await db()
-          .prepare(
-            "UPDATE chat_upload_sessions SET state='open',lease_token=NULL,lease_at=NULL WHERE attachment_id=? AND lease_token=?",
-          )
-          .bind(row.id, claimedToken)
-          .run()
-          .catch(() => {});
-    }
-  }
-  return removed;
-}
 export function listAttachmentsStatement(thread: string, user: string) {
   return db()
     .prepare(
@@ -437,53 +299,15 @@ export async function uploadAttachment(
         completed = true;
       } catch (error) {
         if (!completed) {
-          let aborted = false;
-          try {
-            await upload.abort();
-            aborted = true;
-          } catch (abortError) {
-            if (isMissingMultipartUploadError(abortError)) {
-              aborted = true;
-            } else {
-              console.warn("chat_upload_multipart_abort_failed", {
-                attachmentId: id,
-                objectKey: key,
-                error:
-                  abortError instanceof Error
-                    ? abortError.message
-                    : String(abortError),
-              });
-            }
-          }
-          if (sessionInserted) {
-            try {
-              if (aborted) {
-                await db()
-                  .prepare(
-                    "DELETE FROM chat_upload_sessions WHERE attachment_id = ?",
-                  )
-                  .bind(id)
-                  .run();
-              } else {
-                await db()
-                  .prepare(
-                    "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ?",
-                  )
-                  .bind(leaseToken, Date.now(), id)
-                  .run();
-              }
-            } catch (sessionError) {
-              console.warn("chat_upload_session_cleanup_failed", {
-                attachmentId: id,
-                objectKey: key,
-                aborted,
-                error:
-                  sessionError instanceof Error
-                    ? sessionError.message
-                    : String(sessionError),
-              });
-            }
-          }
+          await cleanupFailedMultipartUpload({
+            upload,
+            attachmentId: id,
+            objectKey: key,
+            sessionInserted,
+            leaseToken,
+            abortFailedEvent: "chat_upload_multipart_abort_failed",
+            sessionCleanupFailedEvent: "chat_upload_session_cleanup_failed",
+          });
         }
         throw error;
       } finally {
@@ -761,85 +585,40 @@ export async function deleteAttachment(
   const keepSession = Boolean(
     upload && upload.state !== "complete" && upload.upload_id,
   );
-  let r2Keys: string[] = [];
-  try {
-    const shards = await db()
+  const statements = [
+    db()
+      .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
+      .bind(id),
+    db()
+      .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
+      .bind(id),
+    db()
+      .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+      .bind(id),
+    db()
       .prepare(
-        "SELECT object_key FROM chat_vector_shards WHERE attachment_id = ?",
+        "DELETE FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
       )
-      .bind(id)
-      .all<{ object_key: string }>();
-    r2Keys = [
-      ...new Set(
-        [row.object_key, ...shards.results.map((shard) => shard.object_key)].filter(
-          Boolean,
-        ),
-      ),
-    ];
-    const statements = [
+      .bind(id, thread, user),
+  ];
+  if (!keepSession)
+    statements.splice(
+      2,
+      0,
       db()
-        .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
+        .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
         .bind(id),
-      db()
-        .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare(
-          "DELETE FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
-        )
-        .bind(id, thread, user),
-    ];
-    if (!keepSession)
-      statements.splice(
-        2,
-        0,
-        db()
-          .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
-          .bind(id),
-      );
-    await db().batch(statements);
-  } catch (error) {
-    if (upload)
-      await db()
-        .prepare(
-          "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
-        )
-        .bind(id, leaseToken)
-        .run();
-    throw error;
-  }
-  if (keepSession && upload) {
-    try {
-      await abortMultipartUploadIfExists(row.object_key, upload.upload_id);
-      await db()
-        .prepare(
-          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-        )
-        .bind(id, leaseToken)
-        .run();
-    } catch (error) {
-      console.warn("chat_attachment_multipart_abort_failed", {
-        attachmentId: id,
-        objectKey: row.object_key,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  for (let i = 0; i < r2Keys.length; i += 1000) {
-    const chunk = r2Keys.slice(i, i + 1000);
-    try {
-      await bucket().delete(chunk);
-    } catch (error) {
-      console.warn("chat_attachment_r2_delete_failed", {
-        attachmentId: id,
-        count: chunk.length,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+    );
+  await cleanupAttachmentAfterBatch({
+    attachmentId: id,
+    objectKey: row.object_key,
+    batchStatements: statements,
+    leaseToken: upload ? leaseToken : undefined,
+    uploadId: keepSession && upload ? upload.upload_id : undefined,
+    deleteLeasedSessionAfterBatch: keepSession,
+    abortFailedEvent: "chat_attachment_multipart_abort_failed",
+    r2DeleteFailedEvent: "chat_attachment_r2_delete_failed",
+  });
 }
 
 export type ExtractPage = {

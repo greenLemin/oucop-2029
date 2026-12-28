@@ -1505,6 +1505,89 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
+  const renderToolbarControls = (
+    calculatorTrigger: "header" | "status-bar",
+    formulaClassName: "citation-pill focus-formula-link" | "citation-pill",
+  ) => (
+    <>
+      <button
+        type="button"
+        className={styles.calcHeaderBtn}
+        aria-pressed={calculatorOpen}
+        data-exam-calculator-trigger={calculatorTrigger}
+        onClick={(event) => toggleCalculator(event.currentTarget)}
+      >
+        <Calculator size={15} aria-hidden="true" />
+        <span className={styles.calcHeaderLabel}>Calculator</span>
+      </button>
+      <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
+        <span className="save-pill-status" role="status">
+          {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
+            saveLabel === "Saved" ? <CircleCheck size={15} aria-hidden="true" /> :
+            <span className="save-dot is-saving" aria-hidden="true" />}
+          <span>{saveLabel}</span>
+        </span>
+        {failedSave && canRetrySave && (
+          <button
+            type="button"
+            className="save-pill-retry"
+            disabled={retrySaveDisabled}
+            onClick={() => void retryPendingSaves()}
+          >
+            Retry
+          </button>
+        )}
+      </div>
+      {deadline && (
+        <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
+      )}
+      {formulaPage && attempt.version && (
+        <button
+          type="button"
+          className={formulaClassName}
+          onClick={(event) =>
+            openCitation(
+              {
+                course,
+                documentId: examDocumentId(attempt.version!),
+                page: formulaPage,
+                label: "Formula sheet",
+              },
+              event.currentTarget,
+            )
+          }
+        >
+          <FileText size={13} aria-hidden="true" />
+          <span>Formula sheet · p. {formulaPage}</span>
+        </button>
+      )}
+      <button
+        className="button secondary small exam-mobile-submit"
+        type="button"
+        data-navigator-collapsed={navigatorOpen ? undefined : "true"}
+        disabled={expired || gradingDeferred || submitting}
+        onClick={() => setSubmitDialogOpen(true)}
+      >
+        Submit {isExam ? "exam" : "drill"}
+      </button>
+    </>
+  );
+
+  const renderProgressBar = (
+    trackClassName: "progress-track focus-header-progress" | "progress-track exam-top-progress",
+  ) => (
+    <div
+      className={trackClassName}
+      role="progressbar"
+      aria-label="Questions answered"
+      aria-valuemin={0}
+      aria-valuemax={attempt.total}
+      aria-valuenow={answered}
+    >
+      <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
+    </div>
+  );
+
   return <div
     className={`workspace ${styles.exam}`}
     style={{ marginTop: 0 }}
@@ -1524,74 +1607,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       metaSlot!,
     )}
     {!submitted && hasUnifiedHeader && createPortal(
-      <>
-        <button
-          type="button"
-          className={styles.calcHeaderBtn}
-          aria-pressed={calculatorOpen}
-          data-exam-calculator-trigger="header"
-          onClick={(event) => toggleCalculator(event.currentTarget)}
-        >
-          <Calculator size={15} aria-hidden="true" />
-          <span className={styles.calcHeaderLabel}>Calculator</span>
-        </button>
-        <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
-          <span className="save-pill-status" role="status">
-            {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
-              saveLabel === "Saved" ? <CircleCheck size={15} aria-hidden="true" /> :
-              <span className="save-dot is-saving" aria-hidden="true" />}
-            <span>{saveLabel}</span>
-          </span>
-          {failedSave && canRetrySave && (
-            <button
-              type="button"
-              className="save-pill-retry"
-              disabled={retrySaveDisabled}
-              onClick={() => void retryPendingSaves()}
-            >
-              Retry
-            </button>
-          )}
-        </div>
-        {deadline && (
-          <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
-        )}
-        {formulaPage && attempt.version && (
-          <button
-            type="button"
-            className="citation-pill focus-formula-link"
-            onClick={(event) =>
-              openCitation(
-                {
-                  course,
-                  documentId: examDocumentId(attempt.version!),
-                  page: formulaPage,
-                  label: "Formula sheet",
-                },
-                event.currentTarget,
-              )
-            }
-          >
-            <FileText size={13} aria-hidden="true" />
-            <span>Formula sheet · p. {formulaPage}</span>
-          </button>
-        )}
-        <button
-          className="button secondary small exam-mobile-submit"
-          type="button"
-          data-navigator-collapsed={navigatorOpen ? undefined : "true"}
-          disabled={expired || gradingDeferred || submitting}
-          onClick={() => setSubmitDialogOpen(true)}
-        >
-          Submit {isExam ? "exam" : "drill"}
-        </button>
-      </>,
+      renderToolbarControls("header", "citation-pill focus-formula-link"),
       statusSlot!,
     )}
     {!submitted && hasUnifiedHeader && createPortal(
-      <div className="progress-track focus-header-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
-        <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
-      </div>,
+      renderProgressBar("progress-track focus-header-progress"),
       progressSlot!,
     )}
 
@@ -1604,70 +1624,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span className="meta-pill">{feedbackModeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
-            <button
-              type="button"
-              className={styles.calcHeaderBtn}
-              aria-pressed={calculatorOpen}
-              data-exam-calculator-trigger="status-bar"
-              onClick={(event) => toggleCalculator(event.currentTarget)}
-            >
-              <Calculator size={15} aria-hidden="true" />
-              <span className={styles.calcHeaderLabel}>Calculator</span>
-            </button>
-            <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
-              <span className="save-pill-status" role="status">
-                {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
-                  <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
-                <span>{saveLabel}</span>
-              </span>
-              {failedSave && canRetrySave && (
-                <button
-                  type="button"
-                  className="save-pill-retry"
-                  disabled={retrySaveDisabled}
-                  onClick={() => void retryPendingSaves()}
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-            {deadline && (
-              <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
-            )}
-            {formulaPage && attempt.version && (
-              <button
-                type="button"
-                className="citation-pill"
-                onClick={(event) =>
-                  openCitation(
-                    {
-                      course,
-                      documentId: examDocumentId(attempt.version!),
-                      page: formulaPage,
-                      label: "Formula sheet",
-                    },
-                    event.currentTarget,
-                  )
-                }
-              >
-                <FileText size={13} aria-hidden="true" />
-                <span>Formula sheet · p. {formulaPage}</span>
-              </button>
-            )}
-            <button
-              className="button secondary small exam-mobile-submit"
-              type="button"
-              data-navigator-collapsed={navigatorOpen ? undefined : "true"}
-              disabled={expired || gradingDeferred || submitting}
-              onClick={() => setSubmitDialogOpen(true)}
-            >
-              Submit {isExam ? "exam" : "drill"}
-            </button>
+            {renderToolbarControls("status-bar", "citation-pill")}
           </div>
         </div>
-        <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
-          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
-        </div>
+        {renderProgressBar("progress-track exam-top-progress")}
       </section>
     ) : submitted ? (
       <div className="panel-split">
@@ -1784,27 +1744,27 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 <span>Clear highlights</span>
               </button>
             )}
+            {(!submitted || hasCurrentScratchpad) && (
+              <button
+                type="button"
+                className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
+                aria-expanded={scratchpadOpen}
+                aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
+                disabled={!submitted && (expired || submitting)}
+                onClick={() => setScratchpadOpen((open) => !open)}
+              >
+                <NotebookPen size={14} aria-hidden="true" />
+                <span>Scratchpad</span>
+                {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
+              </button>
+            )}
             {!submitted ? (
-              <>
-                <button
-                  type="button"
-                  className={`button secondary small ${styles.scratchpadToggle} ${hasCurrentScratchpad ? styles.scratchpadHasContent : ""}`}
-                  aria-expanded={scratchpadOpen}
-                  aria-controls={scratchpadOpen ? scratchpadPanelId : undefined}
-                  disabled={expired || submitting}
-                  onClick={() => setScratchpadOpen((open) => !open)}
-                >
-                  <NotebookPen size={14} aria-hidden="true" />
-                  <span>Scratchpad</span>
-                  {hasCurrentScratchpad && <span className={styles.scratchpadDot} aria-hidden="true" />}
-                </button>
-                <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
-                  onClick={toggleFlagCurrent}>
-                  <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
-                  <span>{isFlagged ? "Flagged" : "Flag"}</span>
-                  {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
-                </button>
-              </>
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={expired || submitting}
+                onClick={toggleFlagCurrent}>
+                <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
+                <span>{isFlagged ? "Flagged" : "Flag"}</span>
+                {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
+              </button>
             ) : (
               <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
                 onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
@@ -1816,15 +1776,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </div>
         </div>
 
-        {!submitted && scratchpadOpen && (
+        {scratchpadOpen && (!submitted || hasCurrentScratchpad) && (
           <div id={scratchpadPanelId} className={styles.scratchpadPanel}>
             <div className={styles.scratchpadHeader}>
-              <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
-                Scratchpad · Question {index + 1}
-              </label>
+              {submitted ? (
+                <span className={styles.scratchpadLabel}>
+                  Scratchpad · Question {index + 1}
+                </span>
+              ) : (
+                <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
+                  Scratchpad · Question {index + 1}
+                </label>
+              )}
               <div className={styles.scratchpadMeta}>
-                <span className={styles.scratchpadHint}>Saved for this session</span>
-                {hasCurrentScratchpad && (
+                <span className={styles.scratchpadHint}>
+                  {submitted ? "Read-only · Saved for this session" : "Saved for this session"}
+                </span>
+                {!submitted && hasCurrentScratchpad && (
                   <button
                     type="button"
                     className={styles.scratchpadClear}
@@ -1836,15 +1804,21 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 )}
               </div>
             </div>
-            <textarea
-              id={scratchpadInputId}
-              className={styles.scratchpadTextarea}
-              rows={3}
-              value={currentScratchpad}
-              disabled={expired || submitting}
-              placeholder="Jot down formulas, lab values, or elimination notes…"
-              onChange={(event) => updateScratchpad(current.id, event.target.value)}
-            />
+            {submitted ? (
+              <div className={styles.scratchpadReadOnly}>
+                {currentScratchpad.trim()}
+              </div>
+            ) : (
+              <textarea
+                id={scratchpadInputId}
+                className={styles.scratchpadTextarea}
+                rows={3}
+                value={currentScratchpad}
+                disabled={expired || submitting}
+                placeholder="Jot down formulas, lab values, or elimination notes…"
+                onChange={(event) => updateScratchpad(current.id, event.target.value)}
+              />
+            )}
           </div>
         )}
 
