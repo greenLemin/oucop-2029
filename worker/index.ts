@@ -197,12 +197,13 @@ const worker = {
           email: (form.get("email") ?? "").trim(),
           password: form.get("password") ?? "",
         };
+        const action = form.get("action") === "create" ? "create" : "login";
         const client = auth();
         let data: { session: Session | null } = { session: null };
-        let error: { status?: number } | null = null;
+        let error: { status?: number; code?: string } | null = null;
         try {
           const authResult =
-            form.get("action") === "create"
+            action === "create"
               ? await client.signUp({
                   ...credentials,
                   options: { emailRedirectTo: url.origin + "/signin" },
@@ -212,6 +213,7 @@ const worker = {
           error = authResult.error;
         } catch (authError) {
           console.error("worker_signin_exception", {
+            action,
             name: authError instanceof Error ? authError.name : "Unknown",
           });
           return loginForm(
@@ -219,15 +221,25 @@ const worker = {
             503,
           );
         }
-        if (error)
+        if (error) {
+          const rateLimited = error.status === 429;
+          const outage = !rateLimited && isAuthOutageError(error);
+          console.error("worker_signin_error", {
+            action,
+            status: typeof error.status === "number" ? error.status : null,
+            code: error.code ?? error.status ?? "unknown",
+            rateLimited,
+            outage,
+          });
           return loginForm(
-            error.status === 429
+            rateLimited
               ? "Too many attempts. Try again later."
-              : isAuthOutageError(error)
+              : outage
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            isAuthOutageError(error) ? 503 : 400,
+            rateLimited ? 429 : outage ? 503 : 400,
           );
+        }
         if (!data.session)
           return loginForm(
             "Check your email to confirm your account, then sign in.",
