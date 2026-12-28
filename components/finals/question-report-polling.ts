@@ -3,6 +3,8 @@ import { isTransientRequestError, type RetryableRequestError } from "./client";
 export const POLL_BACKOFF_MS = [3000, 5000, 8000, 12000, 15000] as const;
 export const MAX_POLL_ATTEMPTS = 8;
 export const MAX_POLL_DURATION_MS = 60_000;
+export const POLL_TIMEOUT_NOTICE =
+  "Automatic refresh paused while AI review is still running. Click Refresh reports to check for updates.";
 
 const PENDING_STATUSES = new Set(["pending", "reviewing"]);
 const NON_RETRYABLE_STATUSES = new Set([401, 403, 404]);

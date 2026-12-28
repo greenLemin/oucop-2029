@@ -7287,7 +7287,7 @@
         "figures": [
           {
             "id": "health-v1-q10-figure",
-            "alt": "Original question 10 diagram or data table",
+            "alt": "Ring-deletion opioid structure series labeled I through IV",
             "documentId": "practice-v1",
             "page": 4,
             "image": "/finals/figures/health-v1-q10-figure.webp"
@@ -7344,7 +7344,7 @@
         "figures": [
           {
             "id": "health-v1-q11-figure",
-            "alt": "Original question 11 diagram or data table",
+            "alt": "Chemical structure of an anti-inflammatory analgesic with a highlighted bulky substituent",
             "documentId": "practice-v1",
             "page": 5,
             "image": "/finals/figures/health-v1-q11-figure.webp"
@@ -7483,7 +7483,7 @@
         "figures": [
           {
             "id": "health-v1-q14-figure",
-            "alt": "Original question 14 diagram or data table",
+            "alt": "Summary table of Sweden and Japan population-based cohort data on prenatal acetaminophen exposure and ASD",
             "documentId": "practice-v1",
             "page": 6,
             "image": "/finals/figures/health-v1-q14-figure.webp"
@@ -7530,7 +7530,7 @@
         "figures": [
           {
             "id": "health-v1-q15-figure",
-            "alt": "Original question 15 diagram or data table",
+            "alt": "Comparison of three unlabeled opioid structures (A, B, and C) with positions 3 and 6 highlighted",
             "documentId": "practice-v1",
             "page": 6,
             "image": "/finals/figures/health-v1-q15-figure.webp"
@@ -7813,7 +7813,7 @@
         "figures": [
           {
             "id": "health-v1-q21-figure",
-            "alt": "Original question 21 diagram or data table",
+            "alt": "Chemical diagram of acetaminophen metabolic pathways and N-acetylcysteine hepatoprotection",
             "documentId": "practice-v1",
             "page": 8,
             "image": "/finals/figures/health-v1-q21-figure.webp"
@@ -8225,7 +8225,7 @@
         "figures": [
           {
             "id": "health-v1-q30-figure",
-            "alt": "Original question 30 diagram or data table",
+            "alt": "Clinical risk comparison table for COX-2 selective NSAID therapy in a patient with cardiovascular and renal comorbidities",
             "documentId": "practice-v1",
             "page": 11,
             "image": "/finals/figures/health-v1-q30-figure.webp"
@@ -8368,7 +8368,7 @@
         "figures": [
           {
             "id": "health-v1-q33-figure",
-            "alt": "Original question 33 diagram or data table",
+            "alt": "Comparison of two unlabeled analgesic structures evaluated for acute kidney injury risk",
             "documentId": "practice-v1",
             "page": 12,
             "image": "/finals/figures/health-v1-q33-figure.webp"
@@ -9267,7 +9267,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v1-q53-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -9326,7 +9326,7 @@
         "figures": [
           {
             "id": "health-v1-q54-figure",
-            "alt": "Original question 54 diagram or data table",
+            "alt": "Comparison of two unlabeled test synthetic amine structures (Compound X and Compound Y)",
             "documentId": "practice-v1",
             "page": 17,
             "image": "/finals/figures/health-v1-q54-figure.webp"
@@ -9636,7 +9636,7 @@
         "figures": [
           {
             "id": "health-v1-q61-figure",
-            "alt": "Original question 61 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating corrected serum sodium concentration",
             "documentId": "practice-v1",
             "page": 20,
             "image": "/finals/figures/health-v1-q61-figure.webp"
@@ -9698,7 +9698,7 @@
         "figures": [
           {
             "id": "health-v1-q62-figure",
-            "alt": "Original question 62 diagram or data table",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "practice-v1",
             "page": 20,
             "image": "/finals/figures/health-v1-q62-figure.webp"
@@ -9755,7 +9755,7 @@
         "figures": [
           {
             "id": "health-v1-q63-figure",
-            "alt": "Original question 63 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "practice-v1",
             "page": 21,
             "image": "/finals/figures/health-v1-q63-figure.webp"
@@ -9822,7 +9822,7 @@
         "figures": [
           {
             "id": "health-v1-q64-figure",
-            "alt": "Original question 64 diagram or data table",
+            "alt": "Intravenous fluid order table for calculating total daily amount of sodium he receives",
             "documentId": "practice-v1",
             "page": 21,
             "image": "/finals/figures/health-v1-q64-figure.webp"
@@ -9874,7 +9874,7 @@
         "figures": [
           {
             "id": "health-v1-q65-figure",
-            "alt": "Original question 65 diagram or data table",
+            "alt": "Clinical laboratory and order table for calculating total daily calories provided by this PN regimen",
             "documentId": "practice-v1",
             "page": 22,
             "image": "/finals/figures/health-v1-q65-figure.webp"
@@ -9979,7 +9979,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v2-q02-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -10276,7 +10276,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v2-q09-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -10583,7 +10583,7 @@
         "figures": [
           {
             "id": "health-v2-q16-figure",
-            "alt": "Original question 16 diagram or data table",
+            "alt": "Chemical structure of ketorolac illustrating features relevant to renal prostaglandin inhibition",
             "documentId": "practice-v2",
             "page": 5,
             "image": "/finals/figures/health-v2-q16-figure.webp"
@@ -10835,7 +10835,7 @@
         "figures": [
           {
             "id": "health-v2-q22-figure",
-            "alt": "Original question 22 diagram or data table",
+            "alt": "Chemical structure of an irreversible COX inhibitor with its ortho O-acetyl ester highlighted",
             "documentId": "practice-v2",
             "page": 7,
             "image": "/finals/figures/health-v2-q22-figure.webp"
@@ -11156,7 +11156,7 @@
         "figures": [
           {
             "id": "health-v2-q29-figure",
-            "alt": "Original question 29 diagram or data table",
+            "alt": "Chemical structure of an analgesic with a highlighted functional group affecting COX selectivity",
             "documentId": "practice-v2",
             "page": 10,
             "image": "/finals/figures/health-v2-q29-figure.webp"
@@ -11544,7 +11544,7 @@
         "figures": [
           {
             "id": "health-v2-q38-figure",
-            "alt": "Original question 38 diagram or data table",
+            "alt": "Comparison of three unlabeled opioid structures (A, B, and C) differing at the basic nitrogen substituent",
             "documentId": "practice-v2",
             "page": 12,
             "image": "/finals/figures/health-v2-q38-figure.webp"
@@ -12169,7 +12169,7 @@
         "figures": [
           {
             "id": "health-v2-q52-figure",
-            "alt": "Original question 52 diagram or data table",
+            "alt": "Comparison of three labeled opioid structures (A, B, and C) with positions 3 and 6 highlighted",
             "documentId": "practice-v2",
             "page": 16,
             "image": "/finals/figures/health-v2-q52-figure.webp"
@@ -12217,7 +12217,7 @@
         "figures": [
           {
             "id": "health-v2-q53-figure",
-            "alt": "Original question 53 diagram or data table",
+            "alt": "Chemical structure of a peripheral antidiarrheal opioid scaffold with aromatic ring and piperidine core",
             "documentId": "practice-v2",
             "page": 17,
             "image": "/finals/figures/health-v2-q53-figure.webp"
@@ -12385,7 +12385,7 @@
         "figures": [
           {
             "id": "health-v2-q57-figure",
-            "alt": "Original question 57 diagram or data table",
+            "alt": "Chemical structure of remifentanil highlighting ester groups relevant to extrahepatic clearance",
             "documentId": "practice-v2",
             "page": 18,
             "image": "/finals/figures/health-v2-q57-figure.webp"
@@ -12582,7 +12582,7 @@
         "figures": [
           {
             "id": "health-v2-q61-figure",
-            "alt": "Original question 61 diagram or data table",
+            "alt": "Serum laboratory panel table for calculating corrected serum calcium concentration",
             "documentId": "practice-v2",
             "page": 20,
             "image": "/finals/figures/health-v2-q61-figure.webp"
@@ -12634,7 +12634,7 @@
         "figures": [
           {
             "id": "health-v2-q62-figure",
-            "alt": "Original question 62 diagram or data table",
+            "alt": "Basic metabolic panel table for clinical pharmacy calculation",
             "documentId": "practice-v2",
             "page": 20,
             "image": "/finals/figures/health-v2-q62-figure.webp"
@@ -12691,7 +12691,7 @@
         "figures": [
           {
             "id": "health-v2-q63-figure",
-            "alt": "Original question 63 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "practice-v2",
             "page": 21,
             "image": "/finals/figures/health-v2-q63-figure.webp"
@@ -12758,7 +12758,7 @@
         "figures": [
           {
             "id": "health-v2-q64-figure",
-            "alt": "Original question 64 diagram or data table",
+            "alt": "Parenteral nutrition and intravenous fluid order table for calculating total daily sodium she receives from all IV/PN sources combined",
             "documentId": "practice-v2",
             "page": 21,
             "image": "/finals/figures/health-v2-q64-figure.webp"
@@ -12810,7 +12810,7 @@
         "figures": [
           {
             "id": "health-v2-q65-figure",
-            "alt": "Original question 65 diagram or data table",
+            "alt": "3-in-1 parenteral nutrition order table for calculating non-protein calories provided by this PN regimen",
             "documentId": "practice-v2",
             "page": 22,
             "image": "/finals/figures/health-v2-q65-figure.webp"
@@ -12862,7 +12862,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v3-q01-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -12987,7 +12987,7 @@
         "figures": [
           {
             "id": "health-v3-q04-figure",
-            "alt": "Original question 4 diagram or data table",
+            "alt": "Comparison of two unlabeled analgesic structures (Structure X and Structure Y) evaluated for gastric mucosal ionization",
             "documentId": "practice-v3",
             "page": 2,
             "image": "/finals/figures/health-v3-q04-figure.webp"
@@ -13839,7 +13839,7 @@
         "figures": [
           {
             "id": "health-v3-q24-figure",
-            "alt": "Original question 24 diagram or data table",
+            "alt": "Comparison of aspirin and celecoxib chemical structures and COX isoform interactions",
             "documentId": "practice-v3",
             "page": 9,
             "image": "/finals/figures/health-v3-q24-figure.webp"
@@ -13891,7 +13891,7 @@
         "figures": [
           {
             "id": "health-v3-q25-figure",
-            "alt": "Original question 25 diagram or data table",
+            "alt": "Metabolic pathway diagram of morphine glucuronidation in renal impairment",
             "documentId": "practice-v3",
             "page": 9,
             "image": "/finals/figures/health-v3-q25-figure.webp"
@@ -14036,7 +14036,7 @@
         "figures": [
           {
             "id": "health-v3-q28-figure",
-            "alt": "Original question 28 diagram or data table",
+            "alt": "Metabolic pathway diagram of acetaminophen bioactivation and glutathione depletion with chronic alcohol use",
             "documentId": "practice-v3",
             "page": 10,
             "image": "/finals/figures/health-v3-q28-figure.webp"
@@ -14131,7 +14131,7 @@
         "figures": [
           {
             "id": "health-v3-q30-figure",
-            "alt": "Original question 30 diagram or data table",
+            "alt": "CYP2D6 phenotype distribution chart for opioid pharmacogenomic risk assessment",
             "documentId": "practice-v3",
             "page": 11,
             "image": "/finals/figures/health-v3-q30-figure.webp"
@@ -14698,10 +14698,10 @@
         "figures": [
           {
             "id": "health-v3-q43-figure",
-            "alt": "Original question 43 diagram or data table",
+            "alt": "Comparison of two unlabeled test synthetic amine structures (Compound X and Compound Y)",
             "documentId": "practice-v3",
             "page": 15,
-            "image": "/finals/figures/health-v3-q43-figure.webp"
+            "image": "/finals/figures/health-v1-q54-figure.webp"
           }
         ]
       },
@@ -14816,7 +14816,7 @@
         "figures": [
           {
             "id": "health-v3-q46-figure",
-            "alt": "Original question 46 diagram or data table",
+            "alt": "Comparison of three unlabeled nitrogen-substituted opioid scaffolds (A, B, and C)",
             "documentId": "practice-v3",
             "page": 16,
             "image": "/finals/figures/health-v3-q46-figure.webp"
@@ -15217,7 +15217,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v3-q55-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -15262,7 +15262,7 @@
         "figures": [
           {
             "id": "health-v3-q56-figure",
-            "alt": "Original question 56 diagram or data table",
+            "alt": "Comparison of two dual-mechanism oral analgesic structures (A and B) in the setting of CYP2D6 inhibition",
             "documentId": "practice-v3",
             "page": 20,
             "image": "/finals/figures/health-v3-q56-figure.webp"
@@ -15392,7 +15392,7 @@
         "figures": [
           {
             "id": "health-v3-q59-figure",
-            "alt": "Original question 59 diagram or data table",
+            "alt": "Chemical structure of a parent O-acetyl ester analgesic with the ester group highlighted",
             "documentId": "practice-v3",
             "page": 21,
             "image": "/finals/figures/health-v3-q59-figure.webp"
@@ -15482,7 +15482,7 @@
         "figures": [
           {
             "id": "health-v3-q61-figure",
-            "alt": "Original question 61 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating corrected serum sodium concentration",
             "documentId": "practice-v3",
             "page": 23,
             "image": "/finals/figures/health-v3-q61-figure.webp"
@@ -15534,7 +15534,7 @@
         "figures": [
           {
             "id": "health-v3-q62-figure",
-            "alt": "Original question 62 diagram or data table",
+            "alt": "Basic metabolic panel table for clinical pharmacy calculation",
             "documentId": "practice-v3",
             "page": 23,
             "image": "/finals/figures/health-v3-q62-figure.webp"
@@ -15591,7 +15591,7 @@
         "figures": [
           {
             "id": "health-v3-q63-figure",
-            "alt": "Original question 63 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "practice-v3",
             "page": 24,
             "image": "/finals/figures/health-v3-q63-figure.webp"
@@ -15658,7 +15658,7 @@
         "figures": [
           {
             "id": "health-v3-q64-figure",
-            "alt": "Original question 64 diagram or data table",
+            "alt": "Continuous parenteral nutrition order table for clinical pharmacy calculation",
             "documentId": "practice-v3",
             "page": 24,
             "image": "/finals/figures/health-v3-q64-figure.webp"
@@ -15710,7 +15710,7 @@
         "figures": [
           {
             "id": "health-v3-q65-figure",
-            "alt": "Original question 65 diagram or data table",
+            "alt": "2-in-1 parenteral nutrition and lipid emulsion order table for calculating total daily calories provided",
             "documentId": "practice-v3",
             "page": 25,
             "image": "/finals/figures/health-v3-q65-figure.webp"
@@ -15962,7 +15962,7 @@
         "figures": [
           {
             "id": "health-v4-q06-figure",
-            "alt": "Original question 6 diagram or data table",
+            "alt": "Comparison of two dual-mechanism oral analgesic structures (A and B) for a CYP2D6 ultrarapid metabolizer",
             "documentId": "practice-v4",
             "page": 3,
             "image": "/finals/figures/health-v4-q06-figure.webp"
@@ -16430,7 +16430,7 @@
         "figures": [
           {
             "id": "health-v4-q16-figure",
-            "alt": "Original question 16 diagram or data table",
+            "alt": "Chemical structure of ibuprofen illustrating protein-binding and antiplatelet interactions with warfarin",
             "documentId": "practice-v4",
             "page": 6,
             "image": "/finals/figures/health-v4-q16-figure.webp"
@@ -16708,7 +16708,7 @@
         "figures": [
           {
             "id": "health-v4-q22-figure",
-            "alt": "Original question 22 diagram or data table",
+            "alt": "Comparison of four ring-deleted opioid structures labeled I through IV",
             "documentId": "practice-v4",
             "page": 8,
             "image": "/finals/figures/health-v4-q22-figure.webp"
@@ -17319,7 +17319,7 @@
         "figures": [
           {
             "id": "health-v4-q36-figure",
-            "alt": "Original question 36 diagram or data table",
+            "alt": "Comparison of three unlabeled opioid structures (A, B, and C) with positions 3 and 6 highlighted",
             "documentId": "practice-v4",
             "page": 13,
             "image": "/finals/figures/health-v4-q36-figure.webp"
@@ -17532,7 +17532,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v4-q41-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -17799,7 +17799,7 @@
         "figures": [
           {
             "id": "health-v4-q47-figure",
-            "alt": "Original question 47 diagram or data table",
+            "alt": "Comparison table of metabolic activation pathways across four oral opioids by CYP2D6 genotype",
             "documentId": "practice-v4",
             "page": 17,
             "image": "/finals/figures/health-v4-q47-figure.webp"
@@ -17990,10 +17990,10 @@
         "figures": [
           {
             "id": "health-v4-q51-figure",
-            "alt": "Original question 51 diagram or data table",
+            "alt": "Chemical structure of a peripheral antidiarrheal opioid scaffold compared against methylnaltrexone",
             "documentId": "practice-v4",
             "page": 18,
-            "image": "/finals/figures/health-v4-q51-figure.webp"
+            "image": "/finals/figures/health-v2-q53-figure.webp"
           }
         ]
       },
@@ -18122,7 +18122,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v4-q54-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -18373,7 +18373,7 @@
         "figures": [
           {
             "id": "health-v4-q60-figure",
-            "alt": "Original question 60 diagram or data table",
+            "alt": "Chemical structure of a COX-2 selective inhibitor compared against arylpropionic acid NSAIDs",
             "documentId": "practice-v4",
             "page": 21,
             "image": "/finals/figures/health-v4-q60-figure.webp"
@@ -18440,7 +18440,7 @@
         "figures": [
           {
             "id": "health-v4-q61-figure",
-            "alt": "Original question 61 diagram or data table",
+            "alt": "Serum laboratory panel table for calculating corrected serum calcium concentration",
             "documentId": "practice-v4",
             "page": 22,
             "image": "/finals/figures/health-v4-q61-figure.webp"
@@ -18502,7 +18502,7 @@
         "figures": [
           {
             "id": "health-v4-q62-figure",
-            "alt": "Original question 62 diagram or data table",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "practice-v4",
             "page": 22,
             "image": "/finals/figures/health-v4-q62-figure.webp"
@@ -18559,7 +18559,7 @@
         "figures": [
           {
             "id": "health-v4-q63-figure",
-            "alt": "Original question 63 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "practice-v4",
             "page": 23,
             "image": "/finals/figures/health-v4-q63-figure.webp"
@@ -18626,7 +18626,7 @@
         "figures": [
           {
             "id": "health-v4-q64-figure",
-            "alt": "Original question 64 diagram or data table",
+            "alt": "Intravenous fluid order table for calculating total amount of sodium she receives over this 24-hour period",
             "documentId": "practice-v4",
             "page": 23,
             "image": "/finals/figures/health-v4-q64-figure.webp"
@@ -18678,7 +18678,7 @@
         "figures": [
           {
             "id": "health-v4-q65-figure",
-            "alt": "Original question 65 diagram or data table",
+            "alt": "3-in-1 parenteral nutrition order table for calculating non-protein calories provided by this PN regimen",
             "documentId": "practice-v4",
             "page": 24,
             "image": "/finals/figures/health-v4-q65-figure.webp"
@@ -19029,7 +19029,7 @@
         "figures": [
           {
             "id": "health-v5-q08-figure",
-            "alt": "Original question 8 diagram or data table",
+            "alt": "Comparison of two unlabeled candidate molecules (Compound X and Compound Y) for opioid pharmacophore classification",
             "documentId": "practice-v5",
             "page": 4,
             "image": "/finals/figures/health-v5-q08-figure.webp"
@@ -19672,7 +19672,7 @@
         "figures": [
           {
             "id": "health-v5-q22-figure",
-            "alt": "Original question 22 diagram or data table",
+            "alt": "Chemical structure of a non-carboxylic-acid analgesic evaluated for renal safety in stage 3b CKD",
             "documentId": "practice-v5",
             "page": 8,
             "image": "/finals/figures/health-v5-q22-figure.webp"
@@ -19918,7 +19918,7 @@
         "figures": [
           {
             "id": "health-v5-q27-figure",
-            "alt": "Original question 27 diagram or data table",
+            "alt": "Comparison of two analgesic structures (Structure X and Structure Y) evaluated for CYP2E1-mediated hepatotoxicity",
             "documentId": "practice-v5",
             "page": 10,
             "image": "/finals/figures/health-v5-q27-figure.webp"
@@ -20137,7 +20137,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v5-q32-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -20680,7 +20680,7 @@
             "alt": "Course equianalgesic dosing table",
             "documentId": "l7-slides",
             "page": 84,
-            "image": "/finals/figures/health-v5-q44-equianalgesic.webp"
+            "image": "/finals/figures/health-v1-q50-equianalgesic.webp"
           }
         ]
       },
@@ -20811,7 +20811,7 @@
         "figures": [
           {
             "id": "health-v5-q47-figure",
-            "alt": "Original question 47 diagram or data table",
+            "alt": "Comparison of three unlabeled opioid scaffolds (A, B, and C) differing solely at the nitrogen substituent",
             "documentId": "practice-v5",
             "page": 17,
             "image": "/finals/figures/health-v5-q47-figure.webp"
@@ -20955,7 +20955,7 @@
         "figures": [
           {
             "id": "health-v5-q50-figure",
-            "alt": "Original question 50 diagram or data table",
+            "alt": "Comparison of three opioid structures (A, B, and C) with positions 3 and 6 highlighted",
             "documentId": "practice-v5",
             "page": 18,
             "image": "/finals/figures/health-v5-q50-figure.webp"
@@ -21452,7 +21452,7 @@
         "figures": [
           {
             "id": "health-v5-q61-figure",
-            "alt": "Original question 61 diagram or data table",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "practice-v5",
             "page": 22,
             "image": "/finals/figures/health-v5-q61-figure.webp"
@@ -21504,7 +21504,7 @@
         "figures": [
           {
             "id": "health-v5-q62-figure",
-            "alt": "Original question 62 diagram or data table",
+            "alt": "Basic metabolic panel table for clinical pharmacy calculation",
             "documentId": "practice-v5",
             "page": 22,
             "image": "/finals/figures/health-v5-q62-figure.webp"
@@ -21561,7 +21561,7 @@
         "figures": [
           {
             "id": "health-v5-q63-figure",
-            "alt": "Original question 63 diagram or data table",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "practice-v5",
             "page": 23,
             "image": "/finals/figures/health-v5-q63-figure.webp"
@@ -21628,7 +21628,7 @@
         "figures": [
           {
             "id": "health-v5-q64-figure",
-            "alt": "Original question 64 diagram or data table",
+            "alt": "Parenteral nutrition and intravenous fluid order table for clinical pharmacy calculation",
             "documentId": "practice-v5",
             "page": 23,
             "image": "/finals/figures/health-v5-q64-figure.webp"
@@ -21680,7 +21680,7 @@
         "figures": [
           {
             "id": "health-v5-q65-figure",
-            "alt": "Original question 65 diagram or data table",
+            "alt": "2-in-1 parenteral nutrition and lipid emulsion order table for calculating total daily calories provided",
             "documentId": "practice-v5",
             "page": 24,
             "image": "/finals/figures/health-v5-q65-figure.webp"
@@ -21747,7 +21747,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q02-figure",
-            "alt": "Question 2 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 73-year-old non-verbal woman in the surgical ICU is receiving mechanical ventilation and continuous propofol after bowel resection.",
             "documentId": "mock-v1",
             "page": 1,
             "image": "/finals/figures/health-mock-v1-q02.webp"
@@ -21784,7 +21784,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q03-figure",
-            "alt": "Question 3 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 4-year-old boy with fever, rash, and recent tick exposure is suspected of having Rocky Mountain spotted fever (a serious rickettsial infection).",
             "documentId": "mock-v1",
             "page": 2,
             "image": "/finals/figures/health-mock-v1-q03.webp"
@@ -21821,7 +21821,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q04-figure",
-            "alt": "Question 4 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old hospitalized man with metastatic lung cancer on scheduled oxycodone ER develops severe abdominal distension, absent bowel sounds, and persistent...",
             "documentId": "mock-v1",
             "page": 2,
             "image": "/finals/figures/health-mock-v1-q04.webp"
@@ -21887,7 +21887,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q06-figure",
-            "alt": "Question 6 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 31-year-old sprinter feels a sudden sharp pop in his posterior thigh during acceleration and presents 12 hours later with localized bruising, swelling,...",
             "documentId": "mock-v1",
             "page": 3,
             "image": "/finals/figures/health-mock-v1-q06.webp"
@@ -21925,7 +21925,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q07-figure",
-            "alt": "Question 7 supporting data",
+            "alt": "Clinical data table (Older Adults): An 84-year-old man with heart failure, COPD, osteoarthritis, stage 3b CKD, and atrial fibrillation lives in assisted living and needs help with bathing and dressing.",
             "documentId": "mock-v1",
             "page": 4,
             "image": "/finals/figures/health-mock-v1-q07.webp"
@@ -21962,7 +21962,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q08-figure",
-            "alt": "Question 8 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 24-month-old girl transitions from toddlerhood into early childhood during her well-child visit.",
             "documentId": "mock-v1",
             "page": 4,
             "image": "/finals/figures/health-mock-v1-q08.webp"
@@ -21999,7 +21999,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q09-figure",
-            "alt": "Question 9 supporting data",
+            "alt": "Analgesic chemical structure figure: During topic discussions, a pharmacy intern claims that the pictured agent selectively inhibits COX-2 because its red- highlighted sulfonamide...",
             "documentId": "mock-v1",
             "page": 5,
             "image": "/finals/figures/health-mock-v1-q09.webp"
@@ -22037,7 +22037,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q10-figure",
-            "alt": "Question 10 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 57-year-old man with mild renal impairment (CrCl 48 mL/min) and moderate-to-severe chronic lower back pain takes oxycodone IR 10 mg PO q6h.",
             "documentId": "mock-v1",
             "page": 5,
             "image": "/finals/figures/health-mock-v1-q10.webp"
@@ -22131,7 +22131,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q13-figure",
-            "alt": "Question 13 supporting data",
+            "alt": "Clinical data table (Non-Narcotic Analgesics): In a preclinical pain pharmacology laboratory, investigators compare four distinct behavioral states in rodents following local paw injury or analgesic dosing,...",
             "documentId": "mock-v1",
             "page": 7,
             "image": "/finals/figures/health-mock-v1-q13.webp"
@@ -22168,7 +22168,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q14-figure",
-            "alt": "Question 14 supporting data",
+            "alt": "Analgesic chemical structure figure: A 29-year-old postpartum woman prescribed Structure B for severe perineal pain brings her 10-day-old breastfed neonate to the emergency department...",
             "documentId": "mock-v1",
             "page": 7,
             "image": "/finals/figures/health-mock-v1-q14.webp"
@@ -22205,7 +22205,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q15-figure",
-            "alt": "Question 15 supporting data",
+            "alt": "Clinical data table (Pediatrics): A pharmacist compares body fluid compartments and gentamicin volume of distribution (Vd in L/kg) between a full- term neonate (78% TBW, 45% ECF) and a 1-year-old...",
             "documentId": "mock-v1",
             "page": 8,
             "image": "/finals/figures/health-mock-v1-q15.webp"
@@ -22270,7 +22270,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q17-figure",
-            "alt": "Question 17 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 44-year-old man taking high-dose extended-release oxycodone for 14 months for severe refractory spine pain reports progressive fatigue, depressed mood,...",
             "documentId": "mock-v1",
             "page": 9,
             "image": "/finals/figures/health-mock-v1-q17.webp"
@@ -22307,7 +22307,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q18-figure",
-            "alt": "Question 18 supporting data",
+            "alt": "Clinical data table (Narcotic Analgesics): A hospital pain stewardship committee is evaluating population-level pharmacogenetic risks for postoperative codeine and tramadol toxicity in unrecognized CYP2D6...",
             "documentId": "mock-v1",
             "page": 9,
             "image": "/finals/figures/health-mock-v1-q18.webp"
@@ -22457,7 +22457,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q23-figure",
-            "alt": "Question 23 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 63-year-old man with chronic pancreatic cancer pain currently stabilized on scheduled oral morphine ER 60 mg q12h (120 mg/day) is being rotated to transdermal...",
             "documentId": "mock-v1",
             "page": 11,
             "image": "/finals/figures/health-mock-v1-q23.webp"
@@ -22522,7 +22522,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q25-figure",
-            "alt": "Question 25 supporting data",
+            "alt": "Clinical data table (Older Adults): A 79-year-old woman hospitalized for a urinary tract infection develops acute, fluctuating inattention and disorganized speech on hospital day 2.",
             "documentId": "mock-v1",
             "page": 12,
             "image": "/finals/figures/health-mock-v1-q25.webp"
@@ -22559,7 +22559,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q26-figure",
-            "alt": "Question 26 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 33-year-old woman with severe viral gastroenteritis and 4 days of near-total fasting (zero alcohol history) takes acetaminophen 1,000 mg every 6...",
             "documentId": "mock-v1",
             "page": 12,
             "image": "/finals/figures/health-mock-v1-q26.webp"
@@ -22766,7 +22766,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q33-figure",
-            "alt": "Question 33 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 64-year-old man asks the pharmacist for an OTC analgesic for dull, worsening mid-back pain that has persisted for 3 weeks.",
             "documentId": "mock-v1",
             "page": 15,
             "image": "/finals/figures/health-mock-v1-q33.webp"
@@ -22832,7 +22832,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q35-figure",
-            "alt": "Question 35 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 41-year-old woman is prescribed suzetrigine (Journavx) 100 mg loading dose followed by 50 mg PO q12h for acute postoperative pain after abdominal wall repair.",
             "documentId": "mock-v1",
             "page": 16,
             "image": "/finals/figures/health-mock-v1-q35.webp"
@@ -22870,7 +22870,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q36-figure",
-            "alt": "Question 36 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 59-year-old man with painful diabetic peripheral neuropathy and a history of chronic low back pain is evaluated for venlafaxine versus milnacipran versus...",
             "documentId": "mock-v1",
             "page": 16,
             "image": "/finals/figures/health-mock-v1-q36.webp"
@@ -22937,7 +22937,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q38-figure",
-            "alt": "Question 38 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 47-year-old woman with multiple sclerosis develops painful lower-extremity hypertonicity and hyperreflexia (upper motor neuron spasticity).",
             "documentId": "mock-v1",
             "page": 17,
             "image": "/finals/figures/health-mock-v1-q38.webp"
@@ -23060,7 +23060,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q42-figure",
-            "alt": "Question 42 supporting data",
+            "alt": "Clinical data table (Older Adults): An 81-year-old man with type 2 diabetes and hypertension presents to an outpatient nephrology-pharmacy clinic.",
             "documentId": "mock-v1",
             "page": 18,
             "image": "/finals/figures/health-mock-v1-q42.webp"
@@ -23099,7 +23099,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q43-figure",
-            "alt": "Question 43 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 39-year-old woman purchases OTC lidocaine 4% patches for localized myofascial upper-back pain and OTC capsaicin 0.1% cream for chronic finger joint pain.",
             "documentId": "mock-v1",
             "page": 19,
             "image": "/finals/figures/health-mock-v1-q43.webp"
@@ -23222,7 +23222,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q47-figure",
-            "alt": "Question 47 supporting data",
+            "alt": "Clinical data table (Older Adults): An 80-year-old man with type 2 diabetes, history of two falls last year, and a newly diagnosed unprovoked proximal DVT (CrCl 55 mL/min, weight 82 kg) presents...",
             "documentId": "mock-v1",
             "page": 20,
             "image": "/finals/figures/health-mock-v1-q47.webp"
@@ -23259,7 +23259,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q48-figure",
-            "alt": "Question 48 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 65-year-old man who took 325 mg of aspirin 36 hours ago requires emergency coronary artery bypass grafting (CABG).",
             "documentId": "mock-v1",
             "page": 21,
             "image": "/finals/figures/health-mock-v1-q48.webp"
@@ -23297,7 +23297,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q49-figure",
-            "alt": "Question 49 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old man with gout and rheumatoid arthritis takes probenecid 500 mg PO BID and methotrexate 15 mg PO weekly.",
             "documentId": "mock-v1",
             "page": 21,
             "image": "/finals/figures/health-mock-v1-q49.webp"
@@ -23391,7 +23391,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q52-figure",
-            "alt": "Question 52 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 68-year-old woman with severe post-herpetic neuralgia (PHN) over her right flank is scheduled for an in-clinic application of the prescription capsaicin 8%...",
             "documentId": "mock-v1",
             "page": 22,
             "image": "/finals/figures/health-mock-v1-q52.webp"
@@ -23429,7 +23429,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q53-figure",
-            "alt": "Question 53 supporting data",
+            "alt": "Analgesic chemical structure figure: A 48-year-old marathon runner with acute ankle tenosynovitis (inflamed synovial fluid pH 6.6) compares the two unlabeled analgesics shown below...",
             "documentId": "mock-v1",
             "page": 23,
             "image": "/finals/figures/health-mock-v1-q53.webp"
@@ -23466,7 +23466,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q54-figure",
-            "alt": "Question 54 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 6-day-old full-term neonate (weight 3.3 kg) in the ICU is mechanically ventilated, sedated with an opioid infusion, and hypotensive.",
             "documentId": "mock-v1",
             "page": 23,
             "image": "/finals/figures/health-mock-v1-q54.webp"
@@ -23537,7 +23537,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q56-figure",
-            "alt": "Question 56 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 61-year-old hospitalized woman with post-surgical orthopedic pain has the following 24-hour Medication Administration Record (MAR).",
             "documentId": "mock-v1",
             "page": 25,
             "image": "/finals/figures/health-mock-v1-q56.webp"
@@ -23579,7 +23579,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q57-figure",
-            "alt": "Question 57 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 48-year-old opioid-tolerant man with metastatic sarcoma received multimodal opioid analgesia over the past 24 hours via an IV hydromorphone patient-controlled...",
             "documentId": "mock-v1",
             "page": 26,
             "image": "/finals/figures/health-mock-v1-q57.webp"
@@ -23621,7 +23621,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q58-figure",
-            "alt": "Question 58 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 6-year-old girl weighing 41 lb is diagnosed with severe acute otitis media and prescribed high-dose oral amoxicillin 90 mg/kg/day divided every 12 hours.",
             "documentId": "mock-v1",
             "page": 26,
             "image": "/finals/figures/health-mock-v1-q58.webp"
@@ -23663,7 +23663,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q59-figure",
-            "alt": "Question 59 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 10-year-old boy weighing 105 lb (BMI >= 95th percentile, obese) who cannot swallow tablets is prescribed high- dose oral amoxicillin-clavulanate at the...",
             "documentId": "mock-v1",
             "page": 27,
             "image": "/finals/figures/health-mock-v1-q59.webp"
@@ -23705,7 +23705,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q60-figure",
-            "alt": "Question 60 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 3-year-old girl weighing 14.8 kg with impetigo receives a prescription for cephalexin 250 mg/5 mL oral suspension: 'Give 4.5 mL by mouth every 8 hours.' The...",
             "documentId": "mock-v1",
             "page": 27,
             "image": "/finals/figures/health-mock-v1-q60.webp"
@@ -23747,7 +23747,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q61-figure",
-            "alt": "Question 61 supporting data",
+            "alt": "Serum laboratory panel table for calculating corrected serum calcium concentration",
             "documentId": "mock-v1",
             "page": 28,
             "image": "/finals/figures/health-mock-v1-q61.webp"
@@ -23789,7 +23789,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q62-figure",
-            "alt": "Question 62 supporting data",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "mock-v1",
             "page": 28,
             "image": "/finals/figures/health-mock-v1-q62.webp"
@@ -23831,7 +23831,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q63-figure",
-            "alt": "Question 63 supporting data",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "mock-v1",
             "page": 29,
             "image": "/finals/figures/health-mock-v1-q63.webp"
@@ -23873,7 +23873,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q64-figure",
-            "alt": "Question 64 supporting data",
+            "alt": "Intravenous fluid order table for calculating total daily amount of sodium he receives",
             "documentId": "mock-v1",
             "page": 29,
             "image": "/finals/figures/health-mock-v1-q64.webp"
@@ -23915,7 +23915,7 @@
         "figures": [
           {
             "id": "health-mock-v1-q65-figure",
-            "alt": "Question 65 supporting data",
+            "alt": "3-in-1 parenteral nutrition order table for calculating total daily calories provided by this PN regimen",
             "documentId": "mock-v1",
             "page": 30,
             "image": "/finals/figures/health-mock-v1-q65.webp"
@@ -24011,7 +24011,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q03-figure",
-            "alt": "Question 3 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 58-year-old woman post-laparotomy receives IV hydromorphone 0.4 mg q4h PRN alongside scheduled IV acetaminophen.",
             "documentId": "mock-v2",
             "page": 2,
             "image": "/finals/figures/health-mock-v2-q03.webp"
@@ -24106,7 +24106,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q06-figure",
-            "alt": "Question 6 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 55-year-old opioid-tolerant man with chronic cancer pain takes oral morphine ER 90 mg PO every 12 hours (180 mg/day) and experiences predictable severe...",
             "documentId": "mock-v2",
             "page": 3,
             "image": "/finals/figures/health-mock-v2-q06.webp"
@@ -24143,7 +24143,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q07-figure",
-            "alt": "Question 7 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 68-year-old woman developed shingles across her right thoracic dermatome 5 months ago.",
             "documentId": "mock-v2",
             "page": 3,
             "image": "/finals/figures/health-mock-v2-q07.webp"
@@ -24208,7 +24208,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q09-figure",
-            "alt": "Question 9 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 38-year-old woman asks the community pharmacist for OTC migraine tablets after developing the sudden, explosive onset of the worst headache of her life 45...",
             "documentId": "mock-v2",
             "page": 4,
             "image": "/finals/figures/health-mock-v2-q09.webp"
@@ -24245,7 +24245,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q10-figure",
-            "alt": "Question 10 supporting data",
+            "alt": "Clinical data table (Pediatrics): A pediatric hospital updates its pain order sets using the 2025 KIDs List for codeine and tramadol across three surgical patients: a 9-year-old after fracture...",
             "documentId": "mock-v2",
             "page": 4,
             "image": "/finals/figures/health-mock-v2-q10.webp"
@@ -24283,7 +24283,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q11-figure",
-            "alt": "Question 11 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 64-year-old man underwent coronary artery bypass graft (CABG) surgery 4 days ago and has persistent incisional chest pain (6/10).",
             "documentId": "mock-v2",
             "page": 4,
             "image": "/finals/figures/health-mock-v2-q11.webp"
@@ -24349,7 +24349,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q13-figure",
-            "alt": "Question 13 supporting data",
+            "alt": "Clinical data table (Pediatrics): A pediatric triage nurse documents systolic blood pressures for three febrile patients: a 2-week-old term neonate (SBP 56 mm Hg), a 7-month-old infant (SBP 66 mm...",
             "documentId": "mock-v2",
             "page": 5,
             "image": "/finals/figures/health-mock-v2-q13.webp"
@@ -24386,7 +24386,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q14-figure",
-            "alt": "Question 14 supporting data",
+            "alt": "Clinical data table (Older Adults): A 76-year-old man with bilateral below-knee amputations and severe sarcopenia (weight 48 kg, SCr 0.5 mg/dL) requires dosing of renally eliminated vancomycin.",
             "documentId": "mock-v2",
             "page": 6,
             "image": "/finals/figures/health-mock-v2-q14.webp"
@@ -24423,7 +24423,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q15-figure",
-            "alt": "Question 15 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 62-year-old man in Oklahoma who has taken stable-dose morphine ER 30 mg PO q12h for 10 months asks if his driving counseling differs from that of his...",
             "documentId": "mock-v2",
             "page": 6,
             "image": "/finals/figures/health-mock-v2-q15.webp"
@@ -24516,7 +24516,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q18-figure",
-            "alt": "Question 18 supporting data",
+            "alt": "Clinical data table (Older Adults): During a Geriatric 5Ms Mobility and Matters Most visit, an 81-year-old woman (life expectancy ~1 year due to end- stage pulmonary fibrosis) completes the Timed...",
             "documentId": "mock-v2",
             "page": 7,
             "image": "/finals/figures/health-mock-v2-q18.webp"
@@ -24582,7 +24582,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q20-figure",
-            "alt": "Question 20 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 19-year-old college student with postoperative dental pain asks about taking an OTC acetaminophen/caffeine product (Excedrin-type: 250 mg APAP / 65 mg caffeine...",
             "documentId": "mock-v2",
             "page": 8,
             "image": "/finals/figures/health-mock-v2-q20.webp"
@@ -24619,7 +24619,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q21-figure",
-            "alt": "Question 21 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 3-week-old neonate in the NICU undergoes heel-stick blood sampling and displays crying, facial grimacing, and thrashing limb movements.",
             "documentId": "mock-v2",
             "page": 8,
             "image": "/finals/figures/health-mock-v2-q21.webp"
@@ -24656,7 +24656,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q22-figure",
-            "alt": "Question 22 supporting data",
+            "alt": "Clinical data table (Non-Narcotic Analgesics): A clinical pharmacy journal club reviews the observational cohort studies from Denmark and Spain cited in debates following the September 2025 US HHS...",
             "documentId": "mock-v2",
             "page": 9,
             "image": "/finals/figures/health-mock-v2-q22.webp"
@@ -24693,7 +24693,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q23-figure",
-            "alt": "Question 23 supporting data",
+            "alt": "Clinical data table (Older Adults): An 82-year-old woman presents to the emergency department with acute waxing-and-waning confusion, visual hallucinations, and dry mouth over 24 hours.",
             "documentId": "mock-v2",
             "page": 9,
             "image": "/finals/figures/health-mock-v2-q23.webp"
@@ -24787,7 +24787,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q26-figure",
-            "alt": "Question 26 supporting data",
+            "alt": "Clinical data table (Older Adults): A geriatric pharmacist is comparing the four frailty screening instruments below for an ambulatory 75-year-old patient with intact cognition who is being...",
             "documentId": "mock-v2",
             "page": 11,
             "image": "/finals/figures/health-mock-v2-q26.webp"
@@ -24883,7 +24883,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q29-figure",
-            "alt": "Question 29 supporting data",
+            "alt": "Clinical data table (Non-Narcotic Analgesics): A clinical neurophysiology fellow classifies peripheral somatosensory nerve fibers by myelination, diameter, conduction velocity, and activation threshold, as...",
             "documentId": "mock-v2",
             "page": 12,
             "image": "/finals/figures/health-mock-v2-q29.webp"
@@ -25063,7 +25063,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q35-figure",
-            "alt": "Question 35 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 63-year-old man with hip osteoarthritis and prior ibuprofen-induced dyspepsia is prescribed the agent shown below at 7.5 mg once daily.",
             "documentId": "mock-v2",
             "page": 14,
             "image": "/finals/figures/health-mock-v2-q35.webp"
@@ -25158,7 +25158,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q38-figure",
-            "alt": "Question 38 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 29-year-old postpartum woman who is exclusively breastfeeding her 3-week-old infant is discharged after dental extraction with a prescription for...",
             "documentId": "mock-v2",
             "page": 15,
             "image": "/finals/figures/health-mock-v2-q38.webp"
@@ -25195,7 +25195,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q39-figure",
-            "alt": "Question 39 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 36-year-old runner sustains an acute Grade 1 ankle sprain with swelling after stepping off a trail.",
             "documentId": "mock-v2",
             "page": 16,
             "image": "/finals/figures/health-mock-v2-q39.webp"
@@ -25260,7 +25260,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q41-figure",
-            "alt": "Question 41 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 59-year-old man with chronic non-cancer pain starting morphine ER 15 mg PO q12h asks whether drinking extra water and eating bran alone will prevent...",
             "documentId": "mock-v2",
             "page": 16,
             "image": "/finals/figures/health-mock-v2-q41.webp"
@@ -25297,7 +25297,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q42-figure",
-            "alt": "Question 42 supporting data",
+            "alt": "Analgesic chemical structure figure: Examine the four ring-deleted structures (I through IV) shown below.",
             "documentId": "mock-v2",
             "page": 17,
             "image": "/finals/figures/health-mock-v2-q42.webp"
@@ -25393,7 +25393,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q45-figure",
-            "alt": "Question 45 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 62-year-old man of South Asian (Indian) ancestry with lancinating trigeminal neuralgia asks why his neurologist ordered genetic testing before prescribing...",
             "documentId": "mock-v2",
             "page": 18,
             "image": "/finals/figures/health-mock-v2-q45.webp"
@@ -25458,7 +25458,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q47-figure",
-            "alt": "Question 47 supporting data",
+            "alt": "Analgesic chemical structure figure: Inspect the structure shown below with its ortho O-acetyl ester highlighted in red.",
             "documentId": "mock-v2",
             "page": 19,
             "image": "/finals/figures/health-mock-v2-q47.webp"
@@ -25496,7 +25496,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q48-figure",
-            "alt": "Question 48 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 45-year-old man presents with 2 weeks of diffuse, dull, constant muscle aching and proximal weakness without joint swelling or sharp pain.",
             "documentId": "mock-v2",
             "page": 19,
             "image": "/finals/figures/health-mock-v2-q48.webp"
@@ -25562,7 +25562,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q50-figure",
-            "alt": "Question 50 supporting data",
+            "alt": "Clinical data table (Older Adults): Compare two older adults seen in clinic today (table below) alongside national ADE surveillance data.",
             "documentId": "mock-v2",
             "page": 20,
             "image": "/finals/figures/health-mock-v2-q50.webp"
@@ -25627,7 +25627,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q52-figure",
-            "alt": "Question 52 supporting data",
+            "alt": "Clinical data table (Pediatrics): Using the neonatal/pediatric gentamicin dosing schedule from lecture, how does the recommended dosing interval progress from a premature neonate (32 weeks PMA, 3...",
             "documentId": "mock-v2",
             "page": 21,
             "image": "/finals/figures/health-mock-v2-q52.webp"
@@ -25753,7 +25753,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q56-figure",
-            "alt": "Question 56 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 64-year-old inpatient with severe cancer-related pain received a continuous IV morphine infusion plus scheduled oral hydromorphone and PRN oral oxycodone over...",
             "documentId": "mock-v2",
             "page": 23,
             "image": "/finals/figures/health-mock-v2-q56.webp"
@@ -25795,7 +25795,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q57-figure",
-            "alt": "Question 57 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): Following abdominal surgery, a 53-year-old inpatient received scheduled extended-release oxycodone alongside three as-needed analgesics (oxycodone IR, IV...",
             "documentId": "mock-v2",
             "page": 24,
             "image": "/finals/figures/health-mock-v2-q57.webp"
@@ -25837,7 +25837,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q58-figure",
-            "alt": "Question 58 supporting data",
+            "alt": "Clinical data table (Pediatrics): During an urgent care evaluation for fever, an 8-month-old infant (19 lb) is prescribed oral ibuprofen 10 mg/kg/dose every 6 hours PRN.",
             "documentId": "mock-v2",
             "page": 24,
             "image": "/finals/figures/health-mock-v2-q58.webp"
@@ -25879,7 +25879,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q59-figure",
-            "alt": "Question 59 supporting data",
+            "alt": "Clinical data table (Pediatrics): A premature neonate (postmenstrual age 31 weeks, postnatal age 4 days) weighing 1.64 kg is ordered IV gentamicin 4.5 mg/kg/dose every 36 hours for suspected...",
             "documentId": "mock-v2",
             "page": 25,
             "image": "/finals/figures/health-mock-v2-q59.webp"
@@ -25921,7 +25921,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q60-figure",
-            "alt": "Question 60 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 4-year-old boy weighing 39 lb with a soft-tissue infection is prescribed clindamycin 75 mg/5 mL oral solution: 'Give 8 mL by mouth every 8 hours.' The...",
             "documentId": "mock-v2",
             "page": 25,
             "image": "/finals/figures/health-mock-v2-q60.webp"
@@ -25963,7 +25963,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q61-figure",
-            "alt": "Question 61 supporting data",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "mock-v2",
             "page": 26,
             "image": "/finals/figures/health-mock-v2-q61.webp"
@@ -26005,7 +26005,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q62-figure",
-            "alt": "Question 62 supporting data",
+            "alt": "Basic metabolic panel table for clinical pharmacy calculation",
             "documentId": "mock-v2",
             "page": 26,
             "image": "/finals/figures/health-mock-v2-q62.webp"
@@ -26047,7 +26047,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q63-figure",
-            "alt": "Question 63 supporting data",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "mock-v2",
             "page": 27,
             "image": "/finals/figures/health-mock-v2-q63.webp"
@@ -26089,7 +26089,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q64-figure",
-            "alt": "Question 64 supporting data",
+            "alt": "Intravenous fluid order table for calculating total daily sodium she receives",
             "documentId": "mock-v2",
             "page": 27,
             "image": "/finals/figures/health-mock-v2-q64.webp"
@@ -26131,7 +26131,7 @@
         "figures": [
           {
             "id": "health-mock-v2-q65-figure",
-            "alt": "Question 65 supporting data",
+            "alt": "2-in-1 parenteral nutrition and lipid emulsion order table for calculating non-protein calories provided by this PN regimen",
             "documentId": "mock-v2",
             "page": 28,
             "image": "/finals/figures/health-mock-v2-q65.webp"
@@ -26312,7 +26312,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q06-figure",
-            "alt": "Question 6 supporting data",
+            "alt": "Analgesic chemical structure figure: A 54-year-old man with severe post-laminectomy pain is taking paroxetine 40 mg daily (an SSRI and potent CYP2D6 inhibitor).",
             "documentId": "mock-v3",
             "page": 3,
             "image": "/finals/figures/health-mock-v3-q06.webp"
@@ -26349,7 +26349,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q07-figure",
-            "alt": "Question 7 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 40-year-old man recovering from lumbar laminectomy has leftover oxycodone IR 5 mg tablets in his medicine cabinet and asks whether he can keep them in a daily...",
             "documentId": "mock-v3",
             "page": 3,
             "image": "/finals/figures/health-mock-v3-q07.webp"
@@ -26443,7 +26443,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q10-figure",
-            "alt": "Question 10 supporting data",
+            "alt": "Clinical data table (Older Adults): An 81-year-old man with chronic atrial fibrillation, hypertension, and trigeminal neuralgia takes the three scheduled medications below at baseline without...",
             "documentId": "mock-v3",
             "page": 5,
             "image": "/finals/figures/health-mock-v3-q10.webp"
@@ -26509,7 +26509,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q12-figure",
-            "alt": "Question 12 supporting data",
+            "alt": "Clinical data table (Older Adults): An 81-year-old woman (weight 60 kg) with HFpEF, HTN, T2DM, and knee OA reports large KCl pills get stuck in her throat and she feels lightheaded each morning.",
             "documentId": "mock-v3",
             "page": 6,
             "image": "/finals/figures/health-mock-v3-q12.webp"
@@ -26547,7 +26547,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q13-figure",
-            "alt": "Question 13 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 50-year-old woman taking fluoxetine 40 mg PO daily for major depression and topiramate for seizures requires a short-term opioid after orthopedic ankle surgery.",
             "documentId": "mock-v3",
             "page": 6,
             "image": "/finals/figures/health-mock-v3-q13.webp"
@@ -26727,7 +26727,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q19-figure",
-            "alt": "Question 19 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 69-year-old woman (weight 47 kg, SCr 0.8 mg/dL) with acute post-operative abdominal pain is ordered ketorolac 30 mg IV q6h (120 mg/day).",
             "documentId": "mock-v3",
             "page": 8,
             "image": "/finals/figures/health-mock-v3-q19.webp"
@@ -26765,7 +26765,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q20-figure",
-            "alt": "Question 20 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 30-year-old man presents with a Grade 1 ankle sprain (pain 5/10, mild swelling, able to bear weight, no exclusions to self-care, no NSAID/APAP contraindications).",
             "documentId": "mock-v3",
             "page": 9,
             "image": "/finals/figures/health-mock-v3-q20.webp"
@@ -26918,7 +26918,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q25-figure",
-            "alt": "Question 25 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 3-year-old child in the PICU receives a continuous infusion of a sedative containing propylene glycol as a co- solvent, resulting in a cumulative propylene...",
             "documentId": "mock-v3",
             "page": 10,
             "image": "/finals/figures/health-mock-v3-q25.webp"
@@ -26955,7 +26955,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q26-figure",
-            "alt": "Question 26 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): During a pharmacist-led pain intake interview using PQRSTU, the patient states: 'It feels like a sharp stabbing ache that starts in my lower back and shoots down...",
             "documentId": "mock-v3",
             "page": 11,
             "image": "/finals/figures/health-mock-v3-q26.webp"
@@ -27020,7 +27020,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q28-figure",
-            "alt": "Question 28 supporting data",
+            "alt": "Clinical data table (Older Adults): An 84-year-old man with stage IV pancreatic cancer (estimated life expectancy ~5 months) wants to prioritize comfort at home with minimal pill burden.",
             "documentId": "mock-v3",
             "page": 11,
             "image": "/finals/figures/health-mock-v3-q28.webp"
@@ -27143,7 +27143,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q32-figure",
-            "alt": "Question 32 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 67-year-old woman with chronic hip osteoarthritis and new-onset moderate acute post-op pain is prescribed hydromorphone IR 2 mg PO q4h PRN after experiencing...",
             "documentId": "mock-v3",
             "page": 13,
             "image": "/finals/figures/health-mock-v3-q32.webp"
@@ -27181,7 +27181,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q33-figure",
-            "alt": "Question 33 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old woman with narrow-angle glaucoma, paroxysmal atrial fibrillation (baseline QTc 478 ms), and chronic fibromyalgia asks about starting amitriptyline...",
             "documentId": "mock-v3",
             "page": 13,
             "image": "/finals/figures/health-mock-v3-q33.webp"
@@ -27218,7 +27218,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q34-figure",
-            "alt": "Question 34 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 12-day-old neonate develops abdominal distension, hypothermia, ashen-gray cyanosis, and cardiovascular collapse after receiving unmonitored IV chloramphenicol.",
             "documentId": "mock-v3",
             "page": 14,
             "image": "/finals/figures/health-mock-v3-q34.webp"
@@ -27255,7 +27255,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q35-figure",
-            "alt": "Question 35 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 26-year-old woman presents with 2 days of diffuse, cramping, deep lower-abdominal and pelvic pain accompanying onset of menses that is difficult to pinpoint to...",
             "documentId": "mock-v3",
             "page": 14,
             "image": "/finals/figures/health-mock-v3-q35.webp"
@@ -27292,7 +27292,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q36-figure",
-            "alt": "Question 36 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 12-year-old boy with chronic severe pain from osteogenesis imperfecta on chronic scheduled oxycodone develops laxative-refractory OIC after failing scheduled...",
             "documentId": "mock-v3",
             "page": 14,
             "image": "/finals/figures/health-mock-v3-q36.webp"
@@ -27358,7 +27358,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q38-figure",
-            "alt": "Question 38 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 63-year-old opioid-naive man with acute abdominal pain is admitted to a general medical floor.",
             "documentId": "mock-v3",
             "page": 15,
             "image": "/finals/figures/health-mock-v3-q38.webp"
@@ -27395,7 +27395,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q39-figure",
-            "alt": "Question 39 supporting data",
+            "alt": "Clinical data table (Older Adults): An 85-year-old woman (weight 49 kg, SCr 0.9 mg/dL) is prescribed narrow-therapeutic-index sotalol.",
             "documentId": "mock-v3",
             "page": 16,
             "image": "/finals/figures/health-mock-v3-q39.webp"
@@ -27432,7 +27432,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q40-figure",
-            "alt": "Question 40 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 22-year-old woman presents 6 hours after an intentional salicylate overdose with mixed respiratory alkalosis and high-anion-gap metabolic acidosis.",
             "documentId": "mock-v3",
             "page": 16,
             "image": "/finals/figures/health-mock-v3-q40.webp"
@@ -27469,7 +27469,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q41-figure",
-            "alt": "Question 41 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 52-year-old woman in her 24th week of pregnancy with chronic low back strain asks whether she can use a TENS unit at home, and her 45-year-old husband asks...",
             "documentId": "mock-v3",
             "page": 17,
             "image": "/finals/figures/health-mock-v3-q41.webp"
@@ -27535,7 +27535,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q43-figure",
-            "alt": "Question 43 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 52-year-old man with chronic cancer pain refractory to oral morphine ER 120 mg/day, ibuprofen, and gabapentin requires an interventional pain procedure...",
             "documentId": "mock-v3",
             "page": 17,
             "image": "/finals/figures/health-mock-v3-q43.webp"
@@ -27686,7 +27686,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q48-figure",
-            "alt": "Question 48 supporting data",
+            "alt": "Analgesic chemical structure figure: Examine the two novel, unlabeled synthetic amines (Compound X and Compound Y) shown below.",
             "documentId": "mock-v3",
             "page": 19,
             "image": "/finals/figures/health-mock-v3-q48.webp"
@@ -27779,7 +27779,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q51-figure",
-            "alt": "Question 51 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 54-year-old man with chronic gout and systemic lupus erythematosus (SLE) presents with progressive proximal muscle weakness and dull aching myalgia.",
             "documentId": "mock-v3",
             "page": 20,
             "image": "/finals/figures/health-mock-v3-q51.webp"
@@ -27934,7 +27934,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q56-figure",
-            "alt": "Question 56 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 59-year-old man with chronic pancreatic cancer pain received scheduled oral hydromorphone, PRN oral oxycodone/acetaminophen, and PRN IV morphine boluses over...",
             "documentId": "mock-v3",
             "page": 23,
             "image": "/finals/figures/health-mock-v3-q56.webp"
@@ -27976,7 +27976,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q57-figure",
-            "alt": "Question 57 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 67-year-old woman hospitalized for severe post-operative pain received a morphine IV PCA plus oral PRN opioids over the past 24 hours.",
             "documentId": "mock-v3",
             "page": 24,
             "image": "/finals/figures/health-mock-v3-q57.webp"
@@ -28018,7 +28018,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q58-figure",
-            "alt": "Question 58 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 2-year-old toddler weighing 27 lb is prescribed oral azithromycin 10 mg/kg/dose once on Day 1 for community- acquired pneumonia.",
             "documentId": "mock-v3",
             "page": 24,
             "image": "/finals/figures/health-mock-v3-q58.webp"
@@ -28060,7 +28060,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q59-figure",
-            "alt": "Question 59 supporting data",
+            "alt": "Clinical data table (Pediatrics): An 11-year-old boy weighing 115 lb (BMI >= 95th percentile, obese) with influenza A who refuses capsules is prescribed oral oseltamivir 3 mg/kg/dose every 12...",
             "documentId": "mock-v3",
             "page": 25,
             "image": "/finals/figures/health-mock-v3-q59.webp"
@@ -28102,7 +28102,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q60-figure",
-            "alt": "Question 60 supporting data",
+            "alt": "Clinical data table (Pediatrics): An 18-month-old girl weighing 11.4 kg with acute otitis media is prescribed amoxicillin 400 mg/5 mL oral suspension: 'Give 6.5 mL by mouth every 12 hours.' The...",
             "documentId": "mock-v3",
             "page": 25,
             "image": "/finals/figures/health-mock-v3-q60.webp"
@@ -28144,7 +28144,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q61-figure",
-            "alt": "Question 61 supporting data",
+            "alt": "Basic metabolic panel table for calculating corrected serum sodium concentration",
             "documentId": "mock-v3",
             "page": 26,
             "image": "/finals/figures/health-mock-v3-q61.webp"
@@ -28186,7 +28186,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q62-figure",
-            "alt": "Question 62 supporting data",
+            "alt": "Serum laboratory panel table for calculating corrected serum calcium concentration",
             "documentId": "mock-v3",
             "page": 26,
             "image": "/finals/figures/health-mock-v3-q62.webp"
@@ -28228,7 +28228,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q63-figure",
-            "alt": "Question 63 supporting data",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "mock-v3",
             "page": 27,
             "image": "/finals/figures/health-mock-v3-q63.webp"
@@ -28270,7 +28270,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q64-figure",
-            "alt": "Question 64 supporting data",
+            "alt": "Continuous parenteral nutrition order table for clinical pharmacy calculation",
             "documentId": "mock-v3",
             "page": 27,
             "image": "/finals/figures/health-mock-v3-q64.webp"
@@ -28312,7 +28312,7 @@
         "figures": [
           {
             "id": "health-mock-v3-q65-figure",
-            "alt": "Question 65 supporting data",
+            "alt": "3-in-1 parenteral nutrition order table for clinical pharmacy calculation",
             "documentId": "mock-v3",
             "page": 28,
             "image": "/finals/figures/health-mock-v3-q65.webp"
@@ -28465,7 +28465,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q05-figure",
-            "alt": "Question 5 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 58-year-old man with chronic musculoskeletal pain has been taking oxycodone ER 20 mg PO q12h (equianalgesic to 60 mg oral morphine/day) continuously for the...",
             "documentId": "mock-v4",
             "page": 2,
             "image": "/finals/figures/health-mock-v4-q05.webp"
@@ -28503,7 +28503,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q06-figure",
-            "alt": "Question 6 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 37-year-old woman with aspirin-induced asthma asks if she can apply OTC Bengay (methyl salicylate/menthol) cream to her calves before going for a 5-mile...",
             "documentId": "mock-v4",
             "page": 3,
             "image": "/finals/figures/health-mock-v4-q06.webp"
@@ -28569,7 +28569,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q08-figure",
-            "alt": "Question 8 supporting data",
+            "alt": "Clinical data table (Non-Narcotic Analgesics): A pharmacology PhD student builds a reference table matching less commonly discussed peripheral noxious mediators and thermal ranges to their specific nociceptor...",
             "documentId": "mock-v4",
             "page": 3,
             "image": "/finals/figures/health-mock-v4-q08.webp"
@@ -28635,7 +28635,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q10-figure",
-            "alt": "Question 10 supporting data",
+            "alt": "Clinical data table (Older Adults): An 80-year-old man with knee OA, depression, and HFpEF presents with worsening confusion, dry mouth, and SCr 1.5 mg/dL (baseline 1.0 mg/dL).",
             "documentId": "mock-v4",
             "page": 4,
             "image": "/finals/figures/health-mock-v4-q10.webp"
@@ -28672,7 +28672,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q11-figure",
-            "alt": "Question 11 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 70-year-old man is receiving oxycodone IR 10 mg PO q4h PRN after hip replacement and develops severe sedation and a respiratory rate of 7 breaths/min with O2...",
             "documentId": "mock-v4",
             "page": 5,
             "image": "/finals/figures/health-mock-v4-q11.webp"
@@ -28709,7 +28709,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q12-figure",
-            "alt": "Question 12 supporting data",
+            "alt": "Clinical data table (Older Adults): An 81-year-old woman with hypertension, stage 3b CKD (CrCl 36 mL/min), and chronic low back pain brings the medications below.",
             "documentId": "mock-v4",
             "page": 5,
             "image": "/finals/figures/health-mock-v4-q12.webp"
@@ -28746,7 +28746,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q13-figure",
-            "alt": "Question 13 supporting data",
+            "alt": "Analgesic chemical structure figure: Examine Structure Y (containing a phenol and an amide) in the panel below.",
             "documentId": "mock-v4",
             "page": 6,
             "image": "/finals/figures/health-mock-v4-q13.webp"
@@ -28784,7 +28784,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q14-figure",
-            "alt": "Question 14 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 31-year-old woman at 32 weeks gestation asks about taking OTC ibuprofen 400 mg PO TID for lower back pain, and her 14-year-old brother who is recovering from...",
             "documentId": "mock-v4",
             "page": 6,
             "image": "/finals/figures/health-mock-v4-q14.webp"
@@ -28849,7 +28849,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q16-figure",
-            "alt": "Question 16 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 64-year-old man with chronic non-cancer pain, CrCl 78 mL/min, and Child-Pugh Class C (severe) hepatic impairment has laxative-refractory OIC (GI obstruction...",
             "documentId": "mock-v4",
             "page": 7,
             "image": "/finals/figures/health-mock-v4-q16.webp"
@@ -28943,7 +28943,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q19-figure",
-            "alt": "Question 19 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 26-year-old man presents to the emergency department with pinpoint pupils, a respiratory rate of 6 breaths/min, and a QTc interval of 590 ms...",
             "documentId": "mock-v4",
             "page": 9,
             "image": "/finals/figures/health-mock-v4-q19.webp"
@@ -28980,7 +28980,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q20-figure",
-            "alt": "Question 20 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 10-year-old girl has her anthropometric measurements plotted on the CDC 2 to 20 years chart showing a BMI at the 96th percentile, and her repeat blood pressure...",
             "documentId": "mock-v4",
             "page": 9,
             "image": "/finals/figures/health-mock-v4-q20.webp"
@@ -29018,7 +29018,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q21-figure",
-            "alt": "Question 21 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 49-year-old man with chronic knee pain, heavy daily alcohol use, and normal renal function asks about switching from ibuprofen to acetaminophen.",
             "documentId": "mock-v4",
             "page": 10,
             "image": "/finals/figures/health-mock-v4-q21.webp"
@@ -29083,7 +29083,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q23-figure",
-            "alt": "Question 23 supporting data",
+            "alt": "Analgesic chemical structure figure: Examine the three unlabeled opioid scaffolds (Structures A, B, and C) sharing the identical ring skeleton and differing only at the nitrogen atom.",
             "documentId": "mock-v4",
             "page": 11,
             "image": "/finals/figures/health-mock-v4-q23.webp"
@@ -29206,7 +29206,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q27-figure",
-            "alt": "Question 27 supporting data",
+            "alt": "Medicinal chemistry reference diagram: A 73-year-old woman with stage 5 chronic kidney disease (CrCl 12 mL/min) receiving high-dose IV morphine for surgical pain develops diffuse...",
             "documentId": "mock-v4",
             "page": 12,
             "image": "/finals/figures/health-mock-v4-q27.webp"
@@ -29328,7 +29328,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q31-figure",
-            "alt": "Question 31 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 62-year-old man with chronic cancer pain is stable on oral hydrocodone ER (Hysingla ER) 40 mg PO daily.",
             "documentId": "mock-v4",
             "page": 13,
             "image": "/finals/figures/health-mock-v4-q31.webp"
@@ -29424,7 +29424,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q34-figure",
-            "alt": "Question 34 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 49-year-old man with acute post-exercise calf soreness asks about non-pharmacologic prevention strategies and OTC topical options such as trolamine salicylate...",
             "documentId": "mock-v4",
             "page": 15,
             "image": "/finals/figures/health-mock-v4-q34.webp"
@@ -29520,7 +29520,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q37-figure",
-            "alt": "Question 37 supporting data",
+            "alt": "Clinical data table (Older Adults): An 80-year-old man with obesity (BMI 35 kg/m2), type 2 diabetes, Graves hyperthyroidism, and a COPD flare receiving oral prednisone 40 mg daily has a CKD-EPI...",
             "documentId": "mock-v4",
             "page": 16,
             "image": "/finals/figures/health-mock-v4-q37.webp"
@@ -29585,7 +29585,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q39-figure",
-            "alt": "Question 39 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 22-year-old collegiate volleyball player lands awkwardly on her left ankle and has immediate severe pain, marked swelling/bruising, inability to bear weight,...",
             "documentId": "mock-v4",
             "page": 16,
             "image": "/finals/figures/health-mock-v4-q39.webp"
@@ -29653,7 +29653,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q41-figure",
-            "alt": "Question 41 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 53-year-old man with acute lumbar spasm and moderate-to-severe hepatic impairment (Child-Pugh B) plus CrCl 28 mL/min is prescribed metaxalone (Skelaxin) 800 mg...",
             "documentId": "mock-v4",
             "page": 17,
             "image": "/finals/figures/health-mock-v4-q41.webp"
@@ -29747,7 +29747,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q44-figure",
-            "alt": "Question 44 supporting data",
+            "alt": "Clinical data table (Older Adults): Three 78-year-old patients present with cognitive or mood symptoms during a Geriatric 5Ms clinic day (table below).",
             "documentId": "mock-v4",
             "page": 18,
             "image": "/finals/figures/health-mock-v4-q44.webp"
@@ -29784,7 +29784,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q45-figure",
-            "alt": "Question 45 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A pharmacist prepares to evaluate a 55-year-old woman presenting with new neck and shoulder pain.",
             "documentId": "mock-v4",
             "page": 18,
             "image": "/finals/figures/health-mock-v4-q45.webp"
@@ -29823,7 +29823,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q46-figure",
-            "alt": "Question 46 supporting data",
+            "alt": "Clinical data table (Narcotic Analgesics): A clinical pharmacist compares three KOR agonist / MOR antagonist (or weak MOR partial agonist) analgesics for hospital formulary review, as summarized below.",
             "documentId": "mock-v4",
             "page": 19,
             "image": "/finals/figures/health-mock-v4-q46.webp"
@@ -29860,7 +29860,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q47-figure",
-            "alt": "Question 47 supporting data",
+            "alt": "Clinical data table (Older Adults): A 78-year-old woman with insomnia, urinary urgency, and neuropathy takes the medications below, and experiences nocturnal confusion and dry mouth.",
             "documentId": "mock-v4",
             "page": 19,
             "image": "/finals/figures/health-mock-v4-q47.webp"
@@ -29925,7 +29925,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q49-figure",
-            "alt": "Question 49 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 47-year-old woman comes to the pharmacy requesting OTC ibuprofen for acute right-sided back and flank pain rated 8/10 that prevents her from dressing or...",
             "documentId": "mock-v4",
             "page": 20,
             "image": "/finals/figures/health-mock-v4-q49.webp"
@@ -30106,7 +30106,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q55-figure",
-            "alt": "Question 55 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old woman with severe chemotherapy-induced peripheral neuropathy (CIPN) and CrCl 28 mL/min is started on pregabalin 150 mg PO BID (300 mg/day) and...",
             "documentId": "mock-v4",
             "page": 22,
             "image": "/finals/figures/health-mock-v4-q55.webp"
@@ -30148,7 +30148,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q56-figure",
-            "alt": "Question 56 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 55-year-old surgical ward patient with acute post-operative pain had three opioid orders active during the past day, as summarized in the medication record below.",
             "documentId": "mock-v4",
             "page": 23,
             "image": "/finals/figures/health-mock-v4-q56.webp"
@@ -30190,7 +30190,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q57-figure",
-            "alt": "Question 57 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 61-year-old man with metastatic bone pain received an IV hydromorphone PCA pump alongside scheduled ER oxycodone and PRN hydrocodone/acetaminophen over the...",
             "documentId": "mock-v4",
             "page": 24,
             "image": "/finals/figures/health-mock-v4-q57.webp"
@@ -30232,7 +30232,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q58-figure",
-            "alt": "Question 58 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 5-year-old boy weighing 43 lb is prescribed oral cefuroxime axetil 30 mg/kg/day divided every 12 hours for acute bacterial sinusitis.",
             "documentId": "mock-v4",
             "page": 24,
             "image": "/finals/figures/health-mock-v4-q58.webp"
@@ -30274,7 +30274,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q59-figure",
-            "alt": "Question 59 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 14-month-old toddler weighing 23 lb is prescribed oral acyclovir 20 mg/kg/dose every 8 hours for varicella.",
             "documentId": "mock-v4",
             "page": 25,
             "image": "/finals/figures/health-mock-v4-q59.webp"
@@ -30316,7 +30316,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q60-figure",
-            "alt": "Question 60 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 6-year-old girl weighing 46 lb with an uncomplicated urinary tract infection is prescribed trimethoprim/sulfamethoxazole (40 mg TMP / 200 mg SMX per 5 mL) oral...",
             "documentId": "mock-v4",
             "page": 25,
             "image": "/finals/figures/health-mock-v4-q60.webp"
@@ -30358,7 +30358,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q61-figure",
-            "alt": "Question 61 supporting data",
+            "alt": "Basic metabolic panel table for clinical pharmacy calculation",
             "documentId": "mock-v4",
             "page": 26,
             "image": "/finals/figures/health-mock-v4-q61.webp"
@@ -30400,7 +30400,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q62-figure",
-            "alt": "Question 62 supporting data",
+            "alt": "Basic metabolic panel table for calculating corrected serum sodium concentration",
             "documentId": "mock-v4",
             "page": 26,
             "image": "/finals/figures/health-mock-v4-q62.webp"
@@ -30442,7 +30442,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q63-figure",
-            "alt": "Question 63 supporting data",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "mock-v4",
             "page": 27,
             "image": "/finals/figures/health-mock-v4-q63.webp"
@@ -30484,7 +30484,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q64-figure",
-            "alt": "Question 64 supporting data",
+            "alt": "Continuous parenteral nutrition order table for clinical pharmacy calculation",
             "documentId": "mock-v4",
             "page": 27,
             "image": "/finals/figures/health-mock-v4-q64.webp"
@@ -30526,7 +30526,7 @@
         "figures": [
           {
             "id": "health-mock-v4-q65-figure",
-            "alt": "Question 65 supporting data",
+            "alt": "2-in-1 parenteral nutrition and lipid emulsion order table for calculating total daily calories provided",
             "documentId": "mock-v4",
             "page": 28,
             "image": "/finals/figures/health-mock-v4-q65.webp"
@@ -30566,7 +30566,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q01-figure",
-            "alt": "Question 1 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 32-year-old man is prescribed suzetrigine (Journavx) 100 mg PO once followed by 50 mg PO q12h after orthopedic knee surgery.",
             "documentId": "mock-v5",
             "page": 1,
             "image": "/finals/figures/health-mock-v5-q01.webp"
@@ -30603,7 +30603,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q02-figure",
-            "alt": "Question 2 supporting data",
+            "alt": "Clinical data table (Pediatrics): A pediatric pharmacist reviews two outpatient prescriptions using the 2025 KIDs List: (1) oral doxycycline x 14 days for a 7-year-old with early Lyme disease,...",
             "documentId": "mock-v5",
             "page": 2,
             "image": "/finals/figures/health-mock-v5-q02.webp"
@@ -30753,7 +30753,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q07-figure",
-            "alt": "Question 7 supporting data",
+            "alt": "Analgesic chemical structure figure: Compare Structure III (2 rings) and Structure IV (1 ring, open chain) in the ring-deletion panel below.",
             "documentId": "mock-v5",
             "page": 4,
             "image": "/finals/figures/health-mock-v5-q07.webp"
@@ -30961,7 +30961,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q14-figure",
-            "alt": "Question 14 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 68-year-old man with chronic non-cancer pain on scheduled hydrocodone ER has laxative-refractory OIC (failed scheduled senna + PEG for 4 weeks; GI obstruction...",
             "documentId": "mock-v5",
             "page": 6,
             "image": "/finals/figures/health-mock-v5-q14.webp"
@@ -30999,7 +30999,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q15-figure",
-            "alt": "Question 15 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old man with end-stage liver disease (cirrhosis) and chronic neuropathic cancer pain is evaluated for opioid therapy.",
             "documentId": "mock-v5",
             "page": 7,
             "image": "/finals/figures/health-mock-v5-q15.webp"
@@ -31065,7 +31065,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q17-figure",
-            "alt": "Question 17 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 59-year-old woman receiving scheduled morphine IV post-operatively reports mild nausea on day 1 and moderate itching without rash or hypotension.",
             "documentId": "mock-v5",
             "page": 7,
             "image": "/finals/figures/health-mock-v5-q17.webp"
@@ -31158,7 +31158,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q20-figure",
-            "alt": "Question 20 supporting data",
+            "alt": "Clinical data table (Pediatrics): A pediatric clinic nurse reviews four patient charts: Patient A (born at 35 weeks gestation, now 3 days old), Patient B (6 months old), Patient C (18 months...",
             "documentId": "mock-v5",
             "page": 8,
             "image": "/finals/figures/health-mock-v5-q20.webp"
@@ -31224,7 +31224,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q22-figure",
-            "alt": "Question 22 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 61-year-old man with diabetic peripheral neuropathy (CrCl 80 mL/min) is prescribed gabapentin 300 mg PO TID with plans to titrate upward as tolerated.",
             "documentId": "mock-v5",
             "page": 9,
             "image": "/finals/figures/health-mock-v5-q22.webp"
@@ -31261,7 +31261,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q23-figure",
-            "alt": "Question 23 supporting data",
+            "alt": "Clinical data table (Older Adults): A 78-year-old woman with HTN, depression, and seasonal allergies takes the medications below and reports daytime drowsiness and word-finding trouble.",
             "documentId": "mock-v5",
             "page": 9,
             "image": "/finals/figures/health-mock-v5-q23.webp"
@@ -31299,7 +31299,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q24-figure",
-            "alt": "Question 24 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 58-year-old woman with chronic myofascial neck stiffness asks about alternating heat therapy with an OTC menthol 0.5% cream versus applying a heat wrap over...",
             "documentId": "mock-v5",
             "page": 10,
             "image": "/finals/figures/health-mock-v5-q24.webp"
@@ -31336,7 +31336,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q25-figure",
-            "alt": "Question 25 supporting data",
+            "alt": "Medicinal chemistry reference diagram: In 1897, Felix Hoffmann acetylated salicylic acid to produce the molecule shown below with its red-highlighted O- acetyl group.",
             "documentId": "mock-v5",
             "page": 10,
             "image": "/finals/figures/health-mock-v5-q25.webp"
@@ -31430,7 +31430,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q28-figure",
-            "alt": "Question 28 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 6-year-old boy admitted for forearm fracture repair is initially calm and able to point to cartoon faces to rate his pain as 6/10.",
             "documentId": "mock-v5",
             "page": 12,
             "image": "/finals/figures/health-mock-v5-q28.webp"
@@ -31467,7 +31467,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q29-figure",
-            "alt": "Question 29 supporting data",
+            "alt": "Analgesic chemical structure figure: Inspect the structure of the COX-2 selective agent shown below.",
             "documentId": "mock-v5",
             "page": 12,
             "image": "/finals/figures/health-mock-v5-q29.webp"
@@ -31532,7 +31532,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q31-figure",
-            "alt": "Question 31 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 60-year-old man with chronic knee osteoarthritis experiences sudden episodic flares of severe pain whenever he climbs stairs, forcing him to become fearful of...",
             "documentId": "mock-v5",
             "page": 13,
             "image": "/finals/figures/health-mock-v5-q31.webp"
@@ -31711,7 +31711,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q37-figure",
-            "alt": "Question 37 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 50-year-old man with acute mechanical lumbar muscle spasms asks why his provider wrote a 5-day supply of cyclobenzaprine 5 mg PO TID rather than a 90-day...",
             "documentId": "mock-v5",
             "page": 15,
             "image": "/finals/figures/health-mock-v5-q37.webp"
@@ -31748,7 +31748,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q38-figure",
-            "alt": "Question 38 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 44-year-old woman calls the pharmacy asking for an OTC pain reliever for worsening abdominal and pelvic cramping that started 5 days ago, accompanied by...",
             "documentId": "mock-v5",
             "page": 15,
             "image": "/finals/figures/health-mock-v5-q38.webp"
@@ -31816,7 +31816,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q40-figure",
-            "alt": "Question 40 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 45-year-old woman picks up OTC diclofenac 1% gel (Voltaren) for hand osteoarthritis and OTC capsaicin 0.1% cream for localized neuropathic foot pain.",
             "documentId": "mock-v5",
             "page": 16,
             "image": "/finals/figures/health-mock-v5-q40.webp"
@@ -31853,7 +31853,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q41-figure",
-            "alt": "Question 41 supporting data",
+            "alt": "Clinical data table (Older Adults): An 83-year-old woman (complex/intermediate health, A1c 7.5%, SCr 1.3 from 0.9 mg/dL, 1 fall last month, Stay Independent score 6) wants to remain independent at...",
             "documentId": "mock-v5",
             "page": 17,
             "image": "/finals/figures/health-mock-v5-q41.webp"
@@ -32004,7 +32004,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q46-figure",
-            "alt": "Question 46 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 51-year-old man with chronic pain and opioid use disorder maintained on buprenorphine/naloxone sublingual tablets (Suboxone) develops severe acute...",
             "documentId": "mock-v5",
             "page": 18,
             "image": "/finals/figures/health-mock-v5-q46.webp"
@@ -32186,7 +32186,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q52-figure",
-            "alt": "Question 52 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 68-year-old man with hypertension, CKD stage 3a (CrCl 52 mL/min), and intermittent knee pain takes lisinopril 10 mg daily and is neutropenic on chemotherapy...",
             "documentId": "mock-v5",
             "page": 20,
             "image": "/finals/figures/health-mock-v5-q52.webp"
@@ -32313,7 +32313,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q56-figure",
-            "alt": "Question 56 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 66-year-old hospitalized man with metastatic prostate cancer received scheduled OxyContin, PRN oxycodone IR, and PRN IV hydromorphone boluses over the past 24...",
             "documentId": "mock-v5",
             "page": 22,
             "image": "/finals/figures/health-mock-v5-q56.webp"
@@ -32355,7 +32355,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q57-figure",
-            "alt": "Question 57 supporting data",
+            "alt": "Clinical data table (Therapeutics of Pain Management): A 57-year-old hospitalized woman with severe cancer pain received scheduled oral morphine ER, PRN IV morphine boluses, and PRN oral hydromorphone over the past...",
             "documentId": "mock-v5",
             "page": 23,
             "image": "/finals/figures/health-mock-v5-q57.webp"
@@ -32397,7 +32397,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q58-figure",
-            "alt": "Question 58 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 7-month-old girl weighing 17 lb develops post-vaccination fever and receives an order for acetaminophen 15 mg/kg/dose PO q6h PRN.",
             "documentId": "mock-v5",
             "page": 23,
             "image": "/finals/figures/health-mock-v5-q58.webp"
@@ -32439,7 +32439,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q59-figure",
-            "alt": "Question 59 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 12-year-old boy weighing 158 lb (BMI >= 95th percentile, obese) who has difficulty swallowing large tablets is prescribed oral amoxicillin-clavulanate at 45...",
             "documentId": "mock-v5",
             "page": 24,
             "image": "/finals/figures/health-mock-v5-q59.webp"
@@ -32481,7 +32481,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q60-figure",
-            "alt": "Question 60 supporting data",
+            "alt": "Clinical data table (Pediatrics): A 6-year-old boy weighing 21.4 kg with recurrent acute otitis media is prescribed amoxicillin-clavulanate 400 mg/5 mL (amoxicillin component) oral suspension:...",
             "documentId": "mock-v5",
             "page": 24,
             "image": "/finals/figures/health-mock-v5-q60.webp"
@@ -32523,7 +32523,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q61-figure",
-            "alt": "Question 61 supporting data",
+            "alt": "Serum laboratory panel table for calculating corrected serum calcium concentration",
             "documentId": "mock-v5",
             "page": 25,
             "image": "/finals/figures/health-mock-v5-q61.webp"
@@ -32565,7 +32565,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q62-figure",
-            "alt": "Question 62 supporting data",
+            "alt": "Simultaneous basic metabolic panel and arterial blood gas table for calculating serum anion gap",
             "documentId": "mock-v5",
             "page": 25,
             "image": "/finals/figures/health-mock-v5-q62.webp"
@@ -32607,7 +32607,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q63-figure",
-            "alt": "Question 63 supporting data",
+            "alt": "Basic metabolic panel table for calculating plasma osmolarity",
             "documentId": "mock-v5",
             "page": 26,
             "image": "/finals/figures/health-mock-v5-q63.webp"
@@ -32649,7 +32649,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q64-figure",
-            "alt": "Question 64 supporting data",
+            "alt": "Clinical laboratory and order table for calculating total daily sodium she receives from all IV/PN sources combined",
             "documentId": "mock-v5",
             "page": 26,
             "image": "/finals/figures/health-mock-v5-q64.webp"
@@ -32691,7 +32691,7 @@
         "figures": [
           {
             "id": "health-mock-v5-q65-figure",
-            "alt": "Question 65 supporting data",
+            "alt": "Clinical laboratory and order table for clinical pharmacy calculation",
             "documentId": "mock-v5",
             "page": 27,
             "image": "/finals/figures/health-mock-v5-q65.webp"

@@ -9,6 +9,7 @@ import {
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
+import { runScheduledSchemaParityCheck } from "../lib/schema-parity";
 import {
   runWithExecutionContext,
   runWithRequestSignal,
@@ -197,12 +198,13 @@ const worker = {
           email: (form.get("email") ?? "").trim(),
           password: form.get("password") ?? "",
         };
+        const action = form.get("action") === "create" ? "create" : "login";
         const client = auth();
         let data: { session: Session | null } = { session: null };
-        let error: { status?: number } | null = null;
+        let error: { status?: number; code?: string } | null = null;
         try {
           const authResult =
-            form.get("action") === "create"
+            action === "create"
               ? await client.signUp({
                   ...credentials,
                   options: { emailRedirectTo: url.origin + "/signin" },
@@ -212,6 +214,7 @@ const worker = {
           error = authResult.error;
         } catch (authError) {
           console.error("worker_signin_exception", {
+            action,
             name: authError instanceof Error ? authError.name : "Unknown",
           });
           return loginForm(
@@ -219,15 +222,25 @@ const worker = {
             503,
           );
         }
-        if (error)
+        if (error) {
+          const rateLimited = error.status === 429;
+          const outage = !rateLimited && isAuthOutageError(error);
+          console.error("worker_signin_error", {
+            action,
+            status: typeof error.status === "number" ? error.status : null,
+            code: error.code ?? error.status ?? "unknown",
+            rateLimited,
+            outage,
+          });
           return loginForm(
-            error.status === 429
+            rateLimited
               ? "Too many attempts. Try again later."
-              : isAuthOutageError(error)
+              : outage
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            isAuthOutageError(error) ? 503 : 400,
+            rateLimited ? 429 : outage ? 503 : 400,
           );
+        }
         if (!data.session)
           return loginForm(
             "Check your email to confirm your account, then sign in.",
@@ -288,70 +301,79 @@ const worker = {
     env: Cloudflare.Env,
     ctx: ExecutionContext,
   ) {
-    const task = runStorageGc(
-      {
-        db: study,
-        bucket: env.COURSE_PDFS,
-        sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
-          const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
-            p_now: now,
-            p_batch_size: batchSize,
-            p_dry_run: dryRun,
-            p_calls_cutoff_day: callsCutoffDay,
-          });
-          if (error) throw new Error(error.message);
-          const row = (data ?? {}) as Record<string, unknown>;
-          return {
-            finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
-            finalsAiActive: Number(row.finals_ai_active ?? 0),
-            finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
-            finalsAiCalls: Number(row.finals_ai_calls ?? 0),
-            hasMore: Boolean(row.has_more),
-          };
-        },
-        loadCatalogDocumentKeys: async (courseIds) => {
-          if (!courseIds.length) return { documents: [], manifests: {} };
-          const client = database();
-          const [documentsResult, coursesResult] = await Promise.all([
-            client
-              .from("documents")
-              .select("course,id,sha256,pages,r2_key")
-              .in("course", courseIds),
-            client
-              .from("courses")
-              .select("id,manifest,revision")
-              .in("id", courseIds),
-          ]);
-          if (documentsResult.error) throw new Error(documentsResult.error.message);
-          if (coursesResult.error) throw new Error(coursesResult.error.message);
-          return {
-            documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
-              course: typeof row.course === "string" ? row.course : "",
-              id: typeof row.id === "string" ? row.id : "",
-              sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-              pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
-              r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
-            })),
-            manifests: Object.fromEntries(
-              (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                typeof row.id === "string" ? row.id : "",
-                typeof row.manifest === "string" ? row.manifest : "",
-              ]),
-            ),
-            revisions: Object.fromEntries(
-              (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                typeof row.id === "string" ? row.id : "",
-                typeof row.revision === "string" ? row.revision : "",
-              ]),
-            ),
-          };
-        },
-      },
-      {
+    const task = (async () => {
+      const parityPromise = runScheduledSchemaParityCheck({
         cron: controller.cron,
-        dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-      },
-    );
+      });
+      try {
+        await runStorageGc(
+          {
+            db: study,
+            bucket: env.COURSE_PDFS,
+            sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+              const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+                p_now: now,
+                p_batch_size: batchSize,
+                p_dry_run: dryRun,
+                p_calls_cutoff_day: callsCutoffDay,
+              });
+              if (error) throw new Error(error.message);
+              const row = (data ?? {}) as Record<string, unknown>;
+              return {
+                finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+                finalsAiActive: Number(row.finals_ai_active ?? 0),
+                finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+                finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+                hasMore: Boolean(row.has_more),
+              };
+            },
+            loadCatalogDocumentKeys: async (courseIds) => {
+              if (!courseIds.length) return { documents: [], manifests: {} };
+              const client = database();
+              const [documentsResult, coursesResult] = await Promise.all([
+                client
+                  .from("documents")
+                  .select("course,id,sha256,pages,r2_key")
+                  .in("course", courseIds),
+                client
+                  .from("courses")
+                  .select("id,manifest,revision")
+                  .in("id", courseIds),
+              ]);
+              if (documentsResult.error) throw new Error(documentsResult.error.message);
+              if (coursesResult.error) throw new Error(coursesResult.error.message);
+              return {
+                documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+                  course: typeof row.course === "string" ? row.course : "",
+                  id: typeof row.id === "string" ? row.id : "",
+                  sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+                  pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+                  r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+                })),
+                manifests: Object.fromEntries(
+                  (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                    typeof row.id === "string" ? row.id : "",
+                    typeof row.manifest === "string" ? row.manifest : "",
+                  ]),
+                ),
+                revisions: Object.fromEntries(
+                  (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                    typeof row.id === "string" ? row.id : "",
+                    typeof row.revision === "string" ? row.revision : "",
+                  ]),
+                ),
+              };
+            },
+          },
+          {
+            cron: controller.cron,
+            dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+          },
+        );
+      } finally {
+        await parityPromise;
+      }
+    })();
     ctx.waitUntil(task);
     await task;
   },

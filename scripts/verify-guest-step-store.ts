@@ -1558,11 +1558,13 @@ try {
   } finally {
     console.error = origConsoleError;
   }
-  assert.deepEqual(
-    loggedErrors,
-    [["admit_rate_scopes", "40001"]],
-    "admitRateScopes logs error.code before throwing",
-  );
+  assert.equal(loggedErrors.length, 1, "admitRateScopes logs one structured error before throwing");
+  assert.equal(loggedErrors[0][0], "admit_rate_scopes");
+  const rpcErrorPayload = loggedErrors[0][1] as Record<string, unknown>;
+  assert.equal(typeof rpcErrorPayload, "object");
+  assert.ok(rpcErrorPayload && typeof rpcErrorPayload.callId === "string" && rpcErrorPayload.callId.length > 0);
+  assert.deepEqual(rpcErrorPayload.scopes, ["test:error"]);
+  assert.equal(rpcErrorPayload.code, "40001");
 } finally {
   Date.now = realDateNow;
 }

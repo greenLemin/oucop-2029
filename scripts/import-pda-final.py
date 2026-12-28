@@ -25,6 +25,8 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfReader
 
+from lib.pdf_text import normalize_pua_text
+
 VERSIONS: Final = ("V1", "V2", "V3", "V4", "V5")
 EXPECTED_QUESTIONS: Final = 50
 QUESTION: Final = re.compile(r"^\s*(\d{1,2})\.\s+")
@@ -287,7 +289,9 @@ def compact(text: str) -> str:
 
 
 def sanitize(text: str) -> str:
-    return CASE_IDENTIFIER.sub(r"\1[omitted]", PHONE.sub("[phone omitted]", EMAIL.sub("[email omitted]", text)))
+    return normalize_pua_text(
+        CASE_IDENTIFIER.sub(r"\1[omitted]", PHONE.sub("[phone omitted]", EMAIL.sub("[email omitted]", text)))
+    )
 
 
 def comparable(text: str) -> str:

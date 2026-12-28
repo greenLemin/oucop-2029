@@ -25,8 +25,8 @@ const migration0014 = await readFile(
   new URL("../supabase/migrations/202612180014_search_rpcs_plpgsql_dispatch.sql", import.meta.url),
   "utf8",
 );
-const migration0030 = await readFile(
-  new URL("../supabase/migrations/202612180030_incremental_replace_corpus.sql", import.meta.url),
+const migration0031 = await readFile(
+  new URL("../supabase/migrations/202612180031_incremental_replace_corpus.sql", import.meta.url),
   "utf8",
 );
 
@@ -768,38 +768,38 @@ try {
   }
   await pg.exec("set enable_seqscan = on");
 
-  // 4. Apply 0030 incremental replace_corpus in a transaction + idempotency re-run
+  // 4. Apply 0031 incremental replace_corpus in a transaction + idempotency re-run
   // and verify single-page edits preserve unchanged chunk IDs and embeddings.
   assert.ok(
-    !/^\s*(begin|commit)\s*;/im.test(migration0030),
-    "migration 0030 must not open/commit its own transaction",
+    !/^\s*(begin|commit)\s*;/im.test(migration0031),
+    "migration 0031 must not open/commit its own transaction",
   );
   assert.ok(
-    migration0030.includes("and p.purpose in ('teaching', 'reference', 'formula', 'practice', 'key')"),
-    "migration 0030 replace_corpus must preserve chunkable purposes",
+    migration0031.includes("and p.purpose in ('teaching', 'reference', 'formula', 'practice', 'key')"),
+    "migration 0031 replace_corpus must preserve chunkable purposes",
   );
   assert.ok(
-    migration0030.includes("substr(p.body, 1 + i * 1640, 1800)"),
-    "migration 0030 replace_corpus must preserve 1800-char / 1640-stride chunking window",
+    migration0031.includes("substr(p.body, 1 + i * 1640, 1800)"),
+    "migration 0031 replace_corpus must preserve 1800-char / 1640-stride chunking window",
   );
   assert.ok(
-    migration0030.includes("revoke all on function public.replace_corpus(text, text, text, jsonb) from public, anon, authenticated;"),
-    "migration 0030 replace_corpus must revoke access from public, anon, authenticated",
+    migration0031.includes("revoke all on function public.replace_corpus(text, text, text, jsonb) from public, anon, authenticated;"),
+    "migration 0031 replace_corpus must revoke access from public, anon, authenticated",
   );
   assert.ok(
-    migration0030.includes("grant execute on function public.replace_corpus(text, text, text, jsonb) to service_role;"),
-    "migration 0030 replace_corpus must grant execute to service_role",
+    migration0031.includes("grant execute on function public.replace_corpus(text, text, text, jsonb) to service_role;"),
+    "migration 0031 replace_corpus must grant execute to service_role",
   );
 
   await pg.exec("begin");
   try {
-    await pg.exec(adaptForPglite(migration0030));
+    await pg.exec(adaptForPglite(migration0031));
     await pg.exec("commit");
   } catch (error) {
     await pg.exec("rollback");
     throw error;
   }
-  await pg.exec(adaptForPglite(migration0030));
+  await pg.exec(adaptForPglite(migration0031));
 
   const pkBefore = await pg.query(`
     select id, document_id, page, ordinal, purpose, embedding
@@ -914,7 +914,7 @@ try {
   assert.equal(Number(pkChunksAfterFail.rows[0].n), 4, "failed replace_corpus must roll back chunk deletions atomically");
 
   console.log(
-    `Verified migrations 0011, 0014 & 0030 static contracts, ${benchmarkQueries.length} hybrid_search + ${searchCoursePagesCases.length} search_course_pages equivalence cases, ` +
+    `Verified migrations 0011, 0014 & 0031 static contracts, ${benchmarkQueries.length} hybrid_search + ${searchCoursePagesCases.length} search_course_pages equivalence cases, ` +
     "invalid course_id rejection, duplicate pages_search removal, partial index & composite GIN EXPLAIN plans, MAIN storage, and incremental replace_corpus/save_embeddings against PGlite.",
   );
 } finally {
