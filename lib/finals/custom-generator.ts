@@ -15,7 +15,7 @@ import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
 import { settleCleanup } from "../worker-context";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { builderModelProfiles } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Objective, Question } from "./types";
@@ -829,8 +829,8 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
   const accepted = candidates.slice(0, content.items.length).flatMap(({ question, excerpt }, i) => {
     const result = responses.get(i);
     if (!result || result.answer !== question.answer) return [];
-    const quote = normalizedQuote(result.quote);
-    if (quote.length < 15 || quoteQualityIssue(quote) || !quoteMatchesSource(excerpt.text, result.quote)) return [];
+    const quote = validNormalizedQuote(result.quote);
+    if (!quote || !quoteMatchesSource(excerpt.text, result.quote)) return [];
     if(detailed&&(!result.reasoning||!result.trap||result.explanations?.length!==width))return [];
     const rationale=detailed?[result.reasoning,...result.explanations!.map((t,i)=>choices[i]+". "+t),"Common pitfall: "+result.trap,"Course evidence: “"+quote+"”"].join("\n\n"):"“"+quote+"”";
     return [{ ...question, rationale, provenance: "course-evidence" as const }];
@@ -1102,6 +1102,7 @@ export async function probeBuilderProfile(
     const solution = solved.safeParse(parseSolvedItems(verification.value, 1)[0]);
     const expected = choices[proposed.data.answer];
     if (!solution.success || solution.data.answer !== expected ||
+        !validNormalizedQuote(solution.data.quote) ||
         !quoteMatchesSource(citation.text, solution.data.quote)) {
       const failure = new BuilderOutputError("canary_course_verification", "items.0");
       logOutputFailure(verification.meta, failure);

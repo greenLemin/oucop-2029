@@ -175,6 +175,34 @@ if (mrSciRes.ok) {
   assert.equal(mrSciRes.value, "-2e-7");
 }
 
+// Scientific notation sign toggle & CE regression checks
+const toggledSci = toggleExpressionSign("1.5e-3");
+assert.equal(toggledSci, "-1.5e-3");
+assert.equal(toggleExpressionSign(toggledSci), "1.5e-3");
+assert.equal(toggleExpressionSign("-1.5e-3"), "1.5e-3");
+const toggledSciEval = evaluateCalculatorExpression(toggledSci);
+assert.equal(toggledSciEval.ok, true, 'evaluateCalculatorExpression("-1.5e-3") must succeed');
+if (toggledSciEval.ok) {
+  assert.equal(toggledSciEval.value, "-0.0015");
+}
+
+assert.equal(toggleExpressionSign("10 + 1.5e-3"), "10 + (-1.5e-3)");
+assert.equal(toggleExpressionSign("10 + (-1.5e-3)"), "10 + 1.5e-3");
+assert.equal(toggleExpressionSign("2.5E+4"), "-2.5E+4");
+assert.equal(toggleExpressionSign("-2.5E+4"), "2.5E+4");
+assert.equal(toggleExpressionSign("10 + 2.5E+4"), "10 + (-2.5E+4)");
+assert.equal(toggleExpressionSign("10 + (-2.5E+4)"), "10 + 2.5E+4");
+assert.equal(toggleExpressionSign("2e-3 + 1.5e-3"), "2e-3 + (-1.5e-3)");
+assert.equal(toggleExpressionSign("2e-3 + (-1.5e-3)"), "2e-3 + 1.5e-3");
+
+assert.equal(clearLastEntry("1.5e-3"), "");
+assert.equal(clearLastEntry("-1.5e-3"), "-");
+assert.equal(clearLastEntry("2.5E+4"), "");
+assert.equal(clearLastEntry("10 + 1.5e-3"), "10 +");
+assert.equal(clearLastEntry("10 + (-1.5e-3)"), "10 +");
+assert.equal(clearLastEntry("10 + 2.5E+4"), "10 +");
+assert.equal(clearLastEntry("2e-3 + 1.5e-3"), "2e-3 +");
+
 // 4. Viewport drag clamping
 assert.deepEqual(
   clampCalculatorPosition({
