@@ -25,7 +25,7 @@ import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import { splitStreamingMarkdownBlocks } from "./markdown-blocks";
 import {
-  hasFencedCodeBlock,
+  hasHighlightableCodeBlock,
   hasMathSyntax,
   useHighlightPlugins,
   useMathPlugins,
@@ -497,7 +497,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }: ChatMarkdownProps) {
   const mathPlugins = useMathPlugins(hasMathSyntax(text));
   const highlightPlugins = useHighlightPlugins(
-    highlight && hasFencedCodeBlock(text),
+    highlight && hasHighlightableCodeBlock(text),
   );
 
   const remarkPlugins = useMemo(() => {

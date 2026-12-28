@@ -825,6 +825,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     await queueRef.current?.retry();
   }, [attempt, expired, submitting, gradingDeferred, draft, dirty, deadline]);
 
+  const keepLatestSaved = useCallback(() => {
+    setLoadError("");
+    setDraft(undefined);
+    triedDraft.current = undefined;
+    queueRef.current?.discardPending();
+  }, []);
+
   const canAutoRetryOnline = Boolean(attempt && submittedAt === null && !expired);
   const onlineRetryUsed = useRef(false);
   useEffect(() => {
@@ -1678,9 +1685,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </Notice>
     ))}
     {error && <Notice error>{error}{" "}
-      {canRetrySave
-        ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
-        : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
+      {canRetrySave ? (
+        queueState.pauseReason === "conflict" ? (
+          <>
+            <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Apply my changes</button>
+            {" "}
+            <button className="inline-action" type="button" disabled={queueState.saving || submitting} onClick={keepLatestSaved}>Keep latest</button>
+          </>
+        ) : (
+          <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
+        )
+      ) : (
+        <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>
+      )}
     </Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}

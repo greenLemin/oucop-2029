@@ -232,6 +232,7 @@ registerHooks({
         format: "module",
         shortCircuit: true,
         source: `
+          export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
           export async function currentCorpusRevisions() { return new Map(); }
           export async function manifestDigest() { return "m"; }
           export async function retrieveWorkspaceCourseEvidence() { return []; }
