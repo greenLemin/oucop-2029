@@ -255,13 +255,31 @@ try {
   styleStubHook.deregister();
 }
 
+const futureCard: StudyItem = {
+  id: "card-upcoming",
+  kind: "card",
+  title: "Vancomycin trough monitoring window",
+  body: "Draw 30 minutes before the 4th dose at steady state.",
+  dueAt: Date.now() + 2 * 24 * 60 * 60 * 1000,
+  updatedAt: 1700000003000,
+};
+
+const suspendedCard: StudyItem = {
+  id: "card-suspended",
+  kind: "card",
+  title: "Old warfarin protocol",
+  body: "Superseded note.",
+  suspended: true,
+  updatedAt: 1700000004000,
+};
+
 const studyDeskHtml = renderToStaticMarkup(
   React.createElement(StudyDesk, {
     course: "pharmacokinetics",
     coverage: [],
     misses: [],
     study: {
-      items: [...sampleCards, ...sampleNotes],
+      items: [...sampleCards, futureCard, suspendedCard, ...sampleNotes],
       itemsById: new Map(),
       ready: true,
       status: "",
@@ -277,6 +295,43 @@ assert.ok(studyDeskHtml.includes("Export Anki (.tsv)"), "StudyDesk must render E
 assert.ok(studyDeskHtml.includes("Export CSV (.csv)"), "StudyDesk must render Export CSV (.csv)");
 assert.ok(studyDeskHtml.includes("Export Markdown (.md)"), "StudyDesk must render Export Markdown (.md)");
 assert.ok(studyDeskHtml.includes('role="status"'), "StudyDesk must render StatusAnnouncer");
+
+const upcomingStart = studyDeskHtml.indexOf("Upcoming cards");
+const suspendedStart = studyDeskHtml.indexOf("Suspended cards");
+assert.ok(upcomingStart > 0 && suspendedStart > upcomingStart, "StudyDesk must render Upcoming and Suspended disclosures");
+const upcomingSlice = studyDeskHtml.slice(upcomingStart, suspendedStart);
+assert.ok(upcomingSlice.includes("Vancomycin trough monitoring window"), "Upcoming row renders card title");
+assert.ok(upcomingSlice.includes(">Edit<"), "Upcoming row renders Edit button");
+assert.ok(upcomingSlice.includes(">Suspend<"), "Upcoming row renders Suspend button");
+assert.ok(upcomingSlice.includes(">Delete<"), "Upcoming row renders Delete button");
+
+const suspendedSlice = studyDeskHtml.slice(suspendedStart, suspendedStart + 1200);
+assert.ok(suspendedSlice.includes("Old warfarin protocol"), "Suspended row renders card title");
+assert.ok(suspendedSlice.includes(">Edit<"), "Suspended row renders Edit button");
+assert.ok(suspendedSlice.includes(">Resume<"), "Suspended row renders Resume button");
+assert.ok(suspendedSlice.includes(">Delete<"), "Suspended row renders Delete button");
+
+const studyDeskSource = fs.readFileSync(path.join(root, "components/finals/StudyDesk.tsx"), "utf8");
+assert.match(
+  studyDeskSource,
+  /document\.querySelector\(['"]dialog\[open\]['"]\)/,
+  "StudyDesk keydown handler must guard against open native <dialog open> modals",
+);
+assert.match(
+  studyDeskSource,
+  /kind:\s*'guide'\s*\|\s*'quiz'\s*\|\s*'card'/,
+  "DeleteTarget must support kind: 'card'",
+);
+assert.match(
+  studyDeskSource,
+  /update\(card,\s*\{\s*title:\s*trimmedFront,\s*body:\s*trimmedBack\s*\}\)/,
+  "StudyDesk saveEdit must save trimmed Front (title) and Back (body)",
+);
+assert.match(
+  studyDeskSource,
+  /disabled=\{!canSave\}/,
+  "CardInlineEditor must disable Save card when Front or Back is blank",
+);
 
 const examSource = fs.readFileSync(path.join(root, "components/finals/Exam.tsx"), "utf8");
 assert.ok(examSource.includes("Clip to Note"), "Exam.tsx must include Clip to Note action");
