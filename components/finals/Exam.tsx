@@ -1541,6 +1541,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       {deadline && (
         <ExamClock deadline={deadline} serverClock={serverClock} onExpire={handleClockExpire} />
       )}
+      {labValuesTrigger}
       {formulaPage && attempt.version && (
         <button
           type="button"
