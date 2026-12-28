@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QuickDrillsPanel } from "../components/finals/QuickDrillsPanel";
+import type { DrillPoolItem } from "../lib/finals/drill-pool";
 import { allQuestions, drillPoolItems, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { findEvidence } from "../lib/finals/evidence";
 
@@ -127,6 +131,114 @@ const evidence = findEvidence(data, "occlusive ointment corticosteroid vehicle",
 assert.ok(evidence.length && evidence.some((item) => item.text.toLowerCase().includes("ointment")));
 assert.ok(evidence.every((item) => !item.source.documentId.startsWith("practice-v")));
 assert.equal(findEvidence(data, "suddenlynonexistentnoun").length, 0);
+
+// QuickDrillsPanel count clamping, oversized preset disabling, and noValidate regression checks
+{
+  const makeItems = (count: number): DrillPoolItem[] =>
+    Array.from({ length: count }, (_, idx) => ({
+      id: `q-${idx + 1}`,
+      objectiveIds: ["OBJ-1"],
+      answered: false,
+      missed: false,
+      flagged: false,
+    }));
+
+  const renderQuickDrills = (drillItems: DrillPoolItem[] | undefined, drillPoolLoading = false) =>
+    renderToStaticMarkup(
+      React.createElement(QuickDrillsPanel, {
+        hasCatalogDrills: true,
+        objectives: [{ id: "OBJ-1", topic: "Topic A", title: "Objective 1" }],
+        drillableObjectiveIds: ["OBJ-1"],
+        calculationTopics: [],
+        drillItems,
+        drillPoolLoading,
+        calculationFocus: "mixed",
+        onCalculationFocusChange: () => {},
+        busy: false,
+        onStartQuickDrill: () => {},
+        onStartCalculationDrill: () => {},
+      }),
+    );
+
+  const parsePresets = (html: string) =>
+    [...html.matchAll(/<button[^>]*class="drill-count-btn"[^>]*>(\d+)<\/button>/g)].map((match) => ({
+      preset: Number(match[1]),
+      disabled: /\bdisabled(?:=""|(?=\s|>))/.test(match[0]),
+      pressed: /aria-pressed="true"/.test(match[0]),
+    }));
+
+  const parseCountInput = (html: string) => {
+    const match = /<input[^>]*class="drill-count-input"[^>]*>/.exec(html);
+    assert.ok(match, "expected .drill-count-input in QuickDrillsPanel");
+    const max = /\bmax="(\d+)"/.exec(match[0])?.[1];
+    const value = /\bvalue="(\d+)"/.exec(match[0])?.[1];
+    return { max: Number(max), value: Number(value) };
+  };
+
+  // 1. Small pool (3 items < default 10): clamps input value & max to 3, disables all presets, sets noValidate
+  const smallHtml = renderQuickDrills(makeItems(3));
+  assert.match(smallHtml, /<form[^>]*class="drill-form"[^>]*\bnovalidate(?:=""|(?=\s|>))/i, "drill-form has noValidate");
+  assert.deepEqual(parseCountInput(smallHtml), { max: 3, value: 3 }, "small pool clamps count input to availableCount");
+  assert.deepEqual(parsePresets(smallHtml), [
+    { preset: 5, disabled: true, pressed: false },
+    { preset: 10, disabled: true, pressed: false },
+    { preset: 20, disabled: true, pressed: false },
+    { preset: 40, disabled: true, pressed: false },
+  ]);
+  assert.match(smallHtml, /<button type="submit" class="button primary">Start study drill \(3 questions\)<\/button>/);
+
+  // 2. Exact-preset pool (5 items): clamps to 5, enables & presses 5, disables 10/20/40
+  const fiveHtml = renderQuickDrills(makeItems(5));
+  assert.deepEqual(parseCountInput(fiveHtml), { max: 5, value: 5 });
+  assert.deepEqual(parsePresets(fiveHtml), [
+    { preset: 5, disabled: false, pressed: true },
+    { preset: 10, disabled: true, pressed: false },
+    { preset: 20, disabled: true, pressed: false },
+    { preset: 40, disabled: true, pressed: false },
+  ]);
+
+  // 3. Medium pool (7 items): clamps to 7, enables 5 (not pressed), disables 10/20/40
+  const sevenHtml = renderQuickDrills(makeItems(7));
+  assert.deepEqual(parseCountInput(sevenHtml), { max: 7, value: 7 });
+  assert.deepEqual(parsePresets(sevenHtml), [
+    { preset: 5, disabled: false, pressed: false },
+    { preset: 10, disabled: true, pressed: false },
+    { preset: 20, disabled: true, pressed: false },
+    { preset: 40, disabled: true, pressed: false },
+  ]);
+
+  // 4. Larger pool (25 items): keeps default 10, enables 5/10/20 (10 pressed), disables 40
+  const largeHtml = renderQuickDrills(makeItems(25));
+  assert.deepEqual(parseCountInput(largeHtml), { max: 25, value: 10 });
+  assert.deepEqual(parsePresets(largeHtml), [
+    { preset: 5, disabled: false, pressed: false },
+    { preset: 10, disabled: false, pressed: true },
+    { preset: 20, disabled: false, pressed: false },
+    { preset: 40, disabled: true, pressed: false },
+  ]);
+
+  // 5. Empty pool (0 items): disables all presets and submit button, renders empty pool notice
+  const emptyHtml = renderQuickDrills(makeItems(0));
+  assert.deepEqual(parsePresets(emptyHtml), [
+    { preset: 5, disabled: true, pressed: false },
+    { preset: 10, disabled: true, pressed: false },
+    { preset: 20, disabled: true, pressed: false },
+    { preset: 40, disabled: true, pressed: false },
+  ]);
+  assert.match(emptyHtml, /<button type="submit" class="button primary" disabled="">Start study drill<\/button>/);
+  assert.match(emptyHtml, /drill-empty-notice/);
+
+  // 6. Loading pool (undefined): keeps default 10, max 40, all presets enabled with 10 pressed
+  const loadingHtml = renderQuickDrills(undefined, true);
+  assert.deepEqual(parseCountInput(loadingHtml), { max: 40, value: 10 });
+  assert.deepEqual(parsePresets(loadingHtml), [
+    { preset: 5, disabled: false, pressed: false },
+    { preset: 10, disabled: false, pressed: true },
+    { preset: 20, disabled: false, pressed: false },
+    { preset: 40, disabled: false, pressed: false },
+  ]);
+}
+
 console.log(
   `Verified ${allQuestions(data).length} items, ${data.objectives.length} objectives and ${data.documents.length} files across ${Object.keys(data.exams).length} versions; grade and retrieval checks passed.`,
 );
