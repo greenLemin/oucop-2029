@@ -365,7 +365,227 @@ assert.equal(
   "Each completed prefix block must be parsed exactly once across all streaming deltas",
 );
 
-// 7. Static memoization, debounce, and resize-listener guards for ChatDesk sibling subtrees.
+// 7. Curated lowlight highlight plugin invariants, plain-text skip, 8-language tokens, and fallback safety.
+const highlightPluginSource = read("components/chat/markdown-highlight-plugins.ts");
+assert.doesNotMatch(
+  highlightPluginSource,
+  /from\s+["']rehype-highlight["']/,
+  "markdown-highlight-plugins.ts must not import rehype-highlight",
+);
+assert.doesNotMatch(
+  highlightPluginSource,
+  /\b(?:common|all)\b[\s\S]*?from\s+["']lowlight["']/,
+  "markdown-highlight-plugins.ts must not import common or all from lowlight",
+);
+assert.match(
+  highlightPluginSource,
+  /import\s*\{\s*createLowlight\s*\}\s*from\s*["']lowlight["']/,
+  "markdown-highlight-plugins.ts must use createLowlight from lowlight",
+);
+assert.match(
+  highlightPluginSource,
+  /import\s+["']highlight\.js\/styles\/github\.css["']/,
+  "markdown-highlight-plugins.ts must keep highlight.js/styles/github.css in the deferred chunk",
+);
+
+const { renderToStaticMarkup } = await import("react-dom/server");
+const markdownPluginsMod = (await importFromRoot(
+  "components/chat/markdown-plugins.ts",
+)) as typeof import("../components/chat/markdown-plugins");
+const {
+  hasHighlightableCodeBlock,
+  loadHighlightPlugins,
+  __setHighlightPluginsLoaderForTests,
+} = markdownPluginsMod;
+
+const nonHighlightableSamples = [
+  "```\nVancomycin 15 mg/kg IV q12h\n```",
+  "```plaintext\nVancomycin 15 mg/kg IV q12h\n```",
+  "```text\nCL = ke * Vd\n```",
+  "```txt\nAUC = Dose / CL\n```",
+  "```no-highlight\nconst x = 1;\n```",
+  "```nohighlight\nconst x = 1;\n```",
+  "Use ```inline code``` in a sentence.",
+];
+for (const sample of nonHighlightableSamples) {
+  assert.equal(
+    hasHighlightableCodeBlock(sample),
+    false,
+    `Expected non-highlightable block to skip highlight chunk: ${sample}`,
+  );
+}
+
+const highlightableLanguageSamples: Array<[string, string, boolean]> = [
+  ["python", "def clearance(ke, vd):\n    return ke * vd", true],
+  ["py", "def half_life(ke):\n    return 0.693 / ke", true],
+  ["r", "pk_model <- function(dose, cl) { dose / cl }", true],
+  ["sql", "SELECT drug_name, half_life_h FROM kinetics WHERE renal = 1;", true],
+  ["json", '{"drug": "vancomycin", "doseMg": 1000}', true],
+  ["bash", 'if [ -n "$DOSE" ]; then echo "$DOSE"; fi', true],
+  ["sh", 'export COURSE="p2-finals"', true],
+  ["shell", 'echo "Loading dose"', true],
+  ["markdown", "# Pharmacokinetics\n\n- **Clearance**: `CL = ke * Vd`", true],
+  ["md", "## Dosing\n\n1. Check renal function", true],
+  ["javascript", "const auc = (dose, cl) => dose / cl;", true],
+  ["js", "function loadingDose(cp, vd) { return cp * vd; }", true],
+  ["plaintext", "Vancomycin 15 mg/kg q12h", false],
+  ["text", "Plain dosing table", false],
+  ["txt", "Notes", false],
+];
+
+for (const [lang, snippet, shouldTriggerLoad] of highlightableLanguageSamples) {
+  const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+  assert.equal(
+    hasHighlightableCodeBlock(fenced),
+    shouldTriggerLoad,
+    `hasHighlightableCodeBlock mismatch for language "${lang}"`,
+  );
+}
+
+// Import the real curated rehypeHighlight plugin using the CSS stub hook.
+const highlightStyleStub = module.registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return {
+        format: "module",
+        source: "export default {};",
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+let curatedHighlightMod: typeof import("../components/chat/markdown-highlight-plugins");
+try {
+  curatedHighlightMod = (await importFromRoot(
+    "components/chat/markdown-highlight-plugins.ts",
+  )) as typeof import("../components/chat/markdown-highlight-plugins");
+} finally {
+  highlightStyleStub.deregister();
+}
+
+let highlightLoadCount = 0;
+try {
+  __setHighlightPluginsLoaderForTests(async () => {
+    highlightLoadCount += 1;
+    return curatedHighlightMod;
+  });
+
+  // Unlabeled and plaintext blocks must not load the highlight chunk.
+  for (const plainFenced of [
+    "```\nDrug | Dose\nVancomycin | 15 mg/kg\n```",
+    "```plaintext\nDrug | Dose\nVancomycin | 15 mg/kg\n```",
+  ]) {
+    if (hasHighlightableCodeBlock(plainFenced)) {
+      await loadHighlightPlugins();
+    }
+    const html = renderToStaticMarkup(
+      createElement(ChatMarkdown as never, {
+        text: plainFenced,
+        highlight: true,
+      }),
+    );
+    assert.match(
+      html,
+      /<pre\b[\s\S]*<code[\s\S]*Vancomycin[\s\S]*<\/code>[\s\S]*<\/pre>/,
+    );
+    assert.doesNotMatch(html, /hljs-/);
+  }
+  assert.equal(
+    highlightLoadCount,
+    0,
+    "Unlabeled and plaintext fenced blocks must trigger zero loadHighlightPlugins calls",
+  );
+
+  // Highlightable blocks load the plugin once and render syntax tokens for all supported languages + aliases.
+  await loadHighlightPlugins();
+  assert.equal(highlightLoadCount, 1);
+
+  for (const [lang, snippet, expectHighlight] of highlightableLanguageSamples) {
+    const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+    const html = renderToStaticMarkup(
+      createElement(ChatMarkdown as never, {
+        text: fenced,
+        highlight: true,
+      }),
+    );
+    if (expectHighlight) {
+      assert.match(
+        html,
+        /class="[^"]*\bhljs\b[^"]*"/,
+        `Expected hljs class for supported language "${lang}"`,
+      );
+      assert.match(
+        html,
+        /class="hljs-[^"]+"/,
+        `Expected hljs-* syntax token spans for supported language "${lang}"`,
+      );
+    } else {
+      assert.match(
+        html,
+        /<pre\b[\s\S]*<code[\s\S]*<\/code>[\s\S]*<\/pre>/,
+        `Expected plain <pre><code> for non-highlightable language "${lang}"`,
+      );
+      assert.doesNotMatch(
+        html,
+        /class="hljs-[^"]+"/,
+        `Plain-text language "${lang}" must not emit hljs-* token spans`,
+      );
+    }
+  }
+
+  // Plaintext + code in the same message: python is highlighted and plaintext/txt/text render cleanly.
+  const mixedDoc = [
+    "```python\ndef clearance(ke, vd):\n    return ke * vd\n```",
+    "```plaintext\nVancomycin 15 mg/kg q12h\n```",
+    "```txt\nPlain notes\n```",
+    "```text\nMore notes\n```",
+  ].join("\n\n");
+  const mixedHtml = renderToStaticMarkup(
+    createElement(ChatMarkdown as never, {
+      text: mixedDoc,
+      highlight: true,
+    }),
+  );
+  assert.match(mixedHtml, /class="hljs-keyword"/);
+  assert.match(mixedHtml, /Vancomycin 15 mg\/kg q12h/);
+  assert.match(mixedHtml, /Plain notes/);
+  assert.match(mixedHtml, /More notes/);
+
+  // Fallback safety: unregistered languages (e.g. rust, kotlin) and no-highlight render cleanly without throwing.
+  for (const [lang, snippet] of [
+    ["rust", "fn half_life(ke: f64) -> f64 { 0.693 / ke }"],
+    ["kotlin", "fun clearance(ke: Double, vd: Double) = ke * vd"],
+    ["no-highlight", "const untouched = 42;"],
+    ["nohighlight", "const untouched2 = 43;"],
+  ]) {
+    const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+    const html = renderToStaticMarkup(
+      createElement(ChatMarkdown as never, {
+        text: fenced,
+        highlight: true,
+      }),
+    );
+    assert.match(
+      html,
+      /<pre\b[\s\S]*<code[\s\S]*<\/code>[\s\S]*<\/pre>/,
+      `Expected <pre><code> output for unregistered/disabled language "${lang}"`,
+    );
+    assert.doesNotMatch(
+      html,
+      /class="hljs-[^"]+"/,
+      `Unregistered/disabled language "${lang}" must not emit hljs-* token spans`,
+    );
+    assert.ok(
+      html.includes(snippet.split(" ")[0]),
+      `Code text must be preserved for language "${lang}"`,
+    );
+  }
+} finally {
+  __setHighlightPluginsLoaderForTests(null);
+}
+
+// 8. Static memoization, debounce, and resize-listener guards for ChatDesk sibling subtrees.
 assert.match(
   sidebar,
   /export const ChatSidebar = memo\(function ChatSidebar/,
@@ -498,7 +718,7 @@ for (const tag of [
   );
 }
 
-// 8. Runtime check: ChatSidebar, StudyOptions, ChatComposer, and all 7 ChatDialogs are React.memo wrappers.
+// 9. Runtime check: ChatSidebar, StudyOptions, ChatComposer, and all 7 ChatDialogs are React.memo wrappers.
 const siblingStyleHook = module.registerHooks({
   load(url, context, nextLoad) {
     if (url.endsWith(".css")) {
