@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "supabase/migrations/**"
+      - "db/**"
       - "r2-lifecycle.json"
       - "wrangler.jsonc"
       - "app/**"
@@ -17,6 +18,8 @@ on:
       - "scripts/verify-live-ai-and-parity.mjs"
       - "package.json"
       - "package-lock.json"
+  schedule:
+    - cron: "0 11 * * *"
   workflow_dispatch:
     inputs:
       dry_run_only:
@@ -48,8 +51,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  scheduled-drift-check:
+    name: Daily live schema parity drift check
+    if: ${{ github.event_name == 'schedule' }}
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Verify live Supabase schema parity (read-only)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: npm run verify:schema-parity
+
   validate-migrations:
     name: Validate & replay migrations (offline)
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

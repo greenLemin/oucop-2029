@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import {measured} from "./meter";
+import { measured, type MeterReporter } from "./meter";
 import {
   POST_STREAM_RESERVE,
   remainingSubrequests,
@@ -8,6 +8,7 @@ import {
 import {
   MAX_RETRIES,
   RETRY_MAX_MS,
+  connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
   jitteredBackoffMs,
@@ -111,6 +112,8 @@ export class ProviderError extends Error {
     readonly code: string,
     readonly status?: number,
     readonly responseFormat?: "HTML" | "JSON",
+    readonly requestId?: string,
+    readonly retries?: number,
   ) {
     super(code);
   }
@@ -138,7 +141,16 @@ async function fetchWithRetry(
   buildInit: () => RequestInit & { duplex?: "half" },
   signal: AbortSignal,
   reserve = 1,
-): Promise<Response & { body: NonNullable<Response["body"]> }> {
+  telemetry?: {
+    model: string;
+    requestId: string;
+    onRetry?: (retries: number) => void;
+  },
+): Promise<{
+  response: Response & { body: NonNullable<Response["body"]> };
+  attempts: number;
+  retries: number;
+}> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     let response: Response;
@@ -151,13 +163,26 @@ async function fetchWithRetry(
         remainingSubrequests(reserve) > 0
       ) {
         const delay = retryDelayMs(attempt);
+        const retries = attempt + 1;
+        telemetry?.onRetry?.(retries);
+        console.warn("chat_provider_retry", {
+          attempt: retries,
+          delayMs: delay,
+          errorKind: connectFailureCode(cause) ?? "transport",
+          model: telemetry?.model,
+          requestId: telemetry?.requestId,
+        });
         await waitForRetry(delay, signal);
         continue;
       }
       throw cause;
     }
     if (response.ok && response.body) {
-      return response as Response & { body: NonNullable<Response["body"]> };
+      return {
+        response: response as Response & { body: NonNullable<Response["body"]> },
+        attempts: attempt + 1,
+        retries: attempt,
+      };
     }
     if (
       attempt < MAX_RETRIES &&
@@ -166,11 +191,21 @@ async function fetchWithRetry(
       remainingSubrequests(reserve) > 0
     ) {
       const delay = retryDelayMs(attempt, response);
+      const retries = attempt + 1;
+      telemetry?.onRetry?.(retries);
+      console.warn("chat_provider_retry", {
+        attempt: retries,
+        delayMs: delay,
+        status: response.status,
+        errorKind: "http_status",
+        model: telemetry?.model,
+        requestId: telemetry?.requestId,
+      });
       await response.body?.cancel().catch(() => {});
       await waitForRetry(delay, signal);
       continue;
     }
-    throw await failedResponse(code, response);
+    throw await failedResponse(code, response, telemetry?.requestId, attempt);
   }
 }
 
@@ -312,7 +347,12 @@ export function createJsonBody(payload: unknown): {
   return { body: stream, duplex: "half" };
 }
 
-async function failedResponse(code: string, response: Response) {
+async function failedResponse(
+  code: string,
+  response: Response,
+  requestId?: string,
+  retries?: number,
+) {
   const contentType = response.headers.get("content-type") ?? "";
   const format = contentType.includes("text/html")
     ? "HTML"
@@ -320,7 +360,7 @@ async function failedResponse(code: string, response: Response) {
       ? "JSON"
       : undefined;
   await response.body?.cancel().catch(() => {});
-  return new ProviderError(code, response.status, format);
+  return new ProviderError(code, response.status, format, requestId, retries);
 }
 
 type Packet = {
@@ -415,18 +455,31 @@ class LeadingReasoning {
   }
 }
 
-export function streamCompletion(...args:Parameters<typeof streamCompletionRaw>){return measured('chat',()=>streamCompletionRaw(...args))}
-async function streamCompletionRaw(input: {
-  key: string;
-  alias: string;
-  messages: ProviderMessage[];
-  effort: string;
-  signal: AbortSignal;
-  maxTokens?: number;
-  includeUsage?: boolean;
-  subrequestReserve?: number;
-  callbacks?: StreamCallbacks;
-}) {
+export function streamCompletion(
+  input: Parameters<typeof streamCompletionRaw>[0],
+) {
+  return measured(
+    "chat",
+    (report) => streamCompletionRaw(input, report),
+    { model: input.alias },
+  );
+}
+async function streamCompletionRaw(
+  input: {
+    key: string;
+    alias: string;
+    messages: ProviderMessage[];
+    effort: string;
+    signal: AbortSignal;
+    maxTokens?: number;
+    includeUsage?: boolean;
+    subrequestReserve?: number;
+    callbacks?: StreamCallbacks;
+  },
+  report: MeterReporter,
+) {
+  const requestId = crypto.randomUUID().replaceAll("-", "");
+  report({ model: input.alias, requestId, retries: 0 });
   const payload = {
     model: input.alias,
     messages: input.messages,
@@ -439,97 +492,126 @@ async function streamCompletionRaw(input: {
       ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
       : { reasoning_effort: input.effort }),
   };
-  const response = await fetchWithRetry(
-    env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
-    "chat_http",
-    () => ({
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        Authorization: "Bearer " + input.key,
-        "User-Agent": "P2-Finals-Launcher/1.0",
-        "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
+  let retries = 0;
+  try {
+    const { response, attempts, retries: finalRetries } = await fetchWithRetry(
+      env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
+      "chat_http",
+      () => ({
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Authorization: "Bearer " + input.key,
+          "User-Agent": "P2-Finals-Launcher/1.0",
+          "X-Request-Id": requestId,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        ...createJsonBody(payload),
+      }),
+      input.signal,
+      input.subrequestReserve ?? POST_STREAM_RESERVE,
+      {
+        model: input.alias,
+        requestId,
+        onRetry(count) {
+          retries = count;
+          report({ retries: count });
+        },
       },
-      ...createJsonBody(payload),
-    }),
-    input.signal,
-    input.subrequestReserve ?? POST_STREAM_RESERVE,
-  );
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    await response.body.cancel().catch(() => {});
-    throw new ProviderError("stream_unavailable");
-  }
+    );
+    retries = finalRetries;
+    report({ retries });
+    if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+      await response.body.cancel().catch(() => {});
+      throw new ProviderError("stream_unavailable", undefined, undefined, requestId, retries);
+    }
 
-  let ended = false;
-  let finish: string | null = null;
-  let tokens = 0;
-  let reasoningEvents = 0;
-  let usage: ProviderUsage | undefined;
-  const leading = new LeadingReasoning();
-  const publish = async (segments: ReturnType<LeadingReasoning["push"]>) => {
-    for (const segment of segments) {
-      if (segment.reasoning) {
+    let ended = false;
+    let finish: string | null = null;
+    let tokens = 0;
+    let reasoningEvents = 0;
+    let usage: ProviderUsage | undefined;
+    const leading = new LeadingReasoning();
+    const publish = async (segments: ReturnType<LeadingReasoning["push"]>) => {
+      for (const segment of segments) {
+        if (segment.reasoning) {
+          reasoningEvents++;
+          await input.callbacks?.reasoning?.(segment.text, false);
+        } else {
+          tokens++;
+          await input.callbacks?.delta?.(segment.text);
+        }
+      }
+    };
+    for await (const raw of ssePackets(response.body, input.signal)) {
+      input.signal.throwIfAborted();
+      if (raw === "[DONE]") {
+        ended = true;
+        break;
+      }
+      let packet: Packet;
+      try {
+        packet = JSON.parse(raw);
+      } catch {
+        throw new ProviderError("invalid_stream_event", undefined, undefined, requestId, retries);
+      }
+      if (!packet || packet.error)
+        throw new ProviderError("upstream_stream_error", undefined, undefined, requestId, retries);
+      const choice = packet.choices?.[0];
+      if (choice?.finish_reason) finish = choice.finish_reason;
+      const delta = choice?.delta;
+      if (
+        typeof delta?.reasoning_summary === "string" &&
+        delta.reasoning_summary
+      ) {
         reasoningEvents++;
-        await input.callbacks?.reasoning?.(segment.text, false);
-      } else {
-        tokens++;
-        await input.callbacks?.delta?.(segment.text);
+        await input.callbacks?.reasoning?.(delta.reasoning_summary, true);
+      }
+      const trace =
+        typeof delta?.reasoning_content === "string" && delta.reasoning_content
+          ? delta.reasoning_content
+          : typeof delta?.reasoning === "string" && delta.reasoning
+            ? delta.reasoning
+            : "";
+      if (trace) {
+        reasoningEvents++;
+        await input.callbacks?.reasoning?.(trace, false);
+      }
+      if (typeof delta?.content === "string" && delta.content)
+        await publish(leading.push(delta.content));
+      const prompt = packet.usage?.prompt_tokens;
+      const completion = packet.usage?.completion_tokens;
+      if (
+        typeof prompt === "number" &&
+        typeof completion === "number" &&
+        prompt >= 0 &&
+        completion >= 0
+      ) {
+        usage = { input: prompt, output: completion };
+        report({ inputTokens: prompt, outputTokens: completion });
+        input.callbacks?.usage?.(usage);
       }
     }
-  };
-  for await (const raw of ssePackets(response.body, input.signal)) {
-    input.signal.throwIfAborted();
-    if (raw === "[DONE]") {
-      ended = true;
-      break;
-    }
-    let packet: Packet;
-    try {
-      packet = JSON.parse(raw);
-    } catch {
-      throw new ProviderError("invalid_stream_event");
-    }
-    if (!packet || packet.error)
-      throw new ProviderError("upstream_stream_error");
-    const choice = packet.choices?.[0];
-    if (choice?.finish_reason) finish = choice.finish_reason;
-    const delta = choice?.delta;
+    if (!ended || !finish)
+      throw new ProviderError("stream_incomplete", undefined, undefined, requestId, retries);
+    await publish(leading.push("", true));
+    return { finish, tokens, reasoningEvents, usage, attempts, retries, requestId };
+  } catch (cause) {
     if (
-      typeof delta?.reasoning_summary === "string" &&
-      delta.reasoning_summary
+      cause instanceof ProviderError &&
+      (cause.requestId === undefined || cause.retries === undefined)
     ) {
-      reasoningEvents++;
-      await input.callbacks?.reasoning?.(delta.reasoning_summary, true);
+      throw new ProviderError(
+        cause.code,
+        cause.status,
+        cause.responseFormat,
+        cause.requestId ?? requestId,
+        cause.retries ?? retries,
+      );
     }
-    const trace =
-      typeof delta?.reasoning_content === "string" && delta.reasoning_content
-        ? delta.reasoning_content
-        : typeof delta?.reasoning === "string" && delta.reasoning
-          ? delta.reasoning
-          : "";
-    if (trace) {
-      reasoningEvents++;
-      await input.callbacks?.reasoning?.(trace, false);
-    }
-    if (typeof delta?.content === "string" && delta.content)
-      await publish(leading.push(delta.content));
-    const prompt = packet.usage?.prompt_tokens;
-    const completion = packet.usage?.completion_tokens;
-    if (
-      typeof prompt === "number" &&
-      typeof completion === "number" &&
-      prompt >= 0 &&
-      completion >= 0
-    ) {
-      usage = { input: prompt, output: completion };
-      input.callbacks?.usage?.(usage);
-    }
+    throw cause;
   }
-  if (!ended || !finish) throw new ProviderError("stream_incomplete");
-  await publish(leading.push("", true));
-  return { finish, tokens, reasoningEvents, usage };
 }
 
 export async function collectCompletion(
@@ -553,65 +635,112 @@ export async function collectCompletion(
   return text.trim();
 }
 
-export function embedContent(...args:Parameters<typeof embedContentRaw>){return measured('embedding',()=>embedContentRaw(...args))}
-async function embedContentRaw(
+export function embedContent(
   key: string,
   alias: string,
   input: string[] | ChatContent[][],
   signal: AbortSignal,
   subrequestReserve = POST_STREAM_RESERVE,
 ) {
-  const payload = { model: alias, input };
-  const response = await fetchWithRetry(
-    env.FINALS_EMBEDDING_ENDPOINT,
-    "embeddings_http",
-    () => ({
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        Authorization: "Bearer " + key,
-        "User-Agent": "P2-Finals-Launcher/1.0",
-        "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
-        "Content-Type": "application/json",
-      },
-      ...createJsonBody(payload),
-    }),
-    signal,
-    subrequestReserve,
+  return measured(
+    "embedding",
+    (report) => embedContentRaw(key, alias, input, signal, subrequestReserve, report),
+    { model: alias },
   );
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
+}
+async function embedContentRaw(
+  key: string,
+  alias: string,
+  input: string[] | ChatContent[][],
+  signal: AbortSignal,
+  subrequestReserve = POST_STREAM_RESERVE,
+  report: MeterReporter = () => {},
+) {
+  const requestId = crypto.randomUUID().replaceAll("-", "");
+  report({ model: alias, requestId, retries: 0 });
+  const payload = { model: alias, input };
+  let retries = 0;
   try {
-    for (;;) {
-      const result = await reader.read();
-      if (result.done) break;
-      text += decoder.decode(result.value, { stream: true });
-      if (text.length > 1_500_000)
-        throw new ProviderError("embedding_response_limit");
+    const { response, retries: finalRetries } = await fetchWithRetry(
+      env.FINALS_EMBEDDING_ENDPOINT,
+      "embeddings_http",
+      () => ({
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Authorization: "Bearer " + key,
+          "User-Agent": "P2-Finals-Launcher/1.0",
+          "X-Request-Id": requestId,
+          "Content-Type": "application/json",
+        },
+        ...createJsonBody(payload),
+      }),
+      signal,
+      subrequestReserve,
+      {
+        model: alias,
+        requestId,
+        onRetry(count) {
+          retries = count;
+          report({ retries: count });
+        },
+      },
+    );
+    retries = finalRetries;
+    report({ retries });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      for (;;) {
+        const result = await reader.read();
+        if (result.done) break;
+        text += decoder.decode(result.value, { stream: true });
+        if (text.length > 1_500_000)
+          throw new ProviderError("embedding_response_limit", undefined, undefined, requestId, retries);
+      }
+      text += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
-    text += decoder.decode();
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+    const body = JSON.parse(text) as {
+      data?: { index: number; embedding: number[] }[];
+      usage?: { prompt_tokens?: number; total_tokens?: number };
+    };
+    const promptTokens = body?.usage?.prompt_tokens ?? body?.usage?.total_tokens;
+    if (typeof promptTokens === "number" && promptTokens >= 0) {
+      report({ inputTokens: promptTokens });
+    }
+    const vectors = body?.data?.sort((left, right) => left.index - right.index);
+    if (
+      !vectors ||
+      vectors.length !== input.length ||
+      vectors.some(
+        (row, index) =>
+          row.index !== index ||
+          !Array.isArray(row.embedding) ||
+          row.embedding.length < 64 ||
+          row.embedding.length > 8192 ||
+          row.embedding.some((value) => !Number.isFinite(value)),
+      )
+    ) {
+      throw new ProviderError("invalid_embedding", undefined, undefined, requestId, retries);
+    }
+    return vectors.map((row) => row.embedding);
+  } catch (cause) {
+    if (
+      cause instanceof ProviderError &&
+      (cause.requestId === undefined || cause.retries === undefined)
+    ) {
+      throw new ProviderError(
+        cause.code,
+        cause.status,
+        cause.responseFormat,
+        cause.requestId ?? requestId,
+        cause.retries ?? retries,
+      );
+    }
+    throw cause;
   }
-  const body = JSON.parse(text) as {
-    data?: { index: number; embedding: number[] }[];
-  };
-  const vectors = body?.data?.sort((left, right) => left.index - right.index);
-  if (
-    !vectors ||
-    vectors.length !== input.length ||
-    vectors.some(
-      (row, index) =>
-        row.index !== index ||
-        !Array.isArray(row.embedding) ||
-        row.embedding.length < 64 ||
-        row.embedding.length > 8192 ||
-        row.embedding.some((value) => !Number.isFinite(value)),
-    )
-  ) {
-    throw new ProviderError("invalid_embedding");
-  }
-  return vectors.map((row) => row.embedding);
 }

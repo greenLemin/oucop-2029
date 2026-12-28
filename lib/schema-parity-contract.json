@@ -1,0 +1,200 @@
+{
+  "expectedMigrations": [
+    { "version": "202612180001", "filename": "202612180001_catalog.sql" },
+    { "version": "202612180002", "filename": "202612180002_study.sql" },
+    { "version": "202612180003", "filename": "202612180003_embeddings.sql" },
+    { "version": "202612180004", "filename": "202612180004_transactions.sql" },
+    { "version": "202612180005", "filename": "202612180005_corpus.sql" },
+    { "version": "202612180006", "filename": "202612180006_dual_fts_purpose_filter.sql" },
+    { "version": "202612180007", "filename": "202612180007_ai_admission_and_study_batch.sql" },
+    { "version": "202612180008", "filename": "202612180008_storage_gc_index.sql" },
+    { "version": "202612180009", "filename": "202612180009_catalog_read_rpc.sql" },
+    { "version": "202612180010", "filename": "202612180010_narrow_corpus_retrieval.sql" },
+    { "version": "202612180011", "filename": "202612180011_course_scoped_indexes.sql" },
+    { "version": "202612180012", "filename": "202612180012_nfkc_fts_normalization.sql" },
+    { "version": "202612180013", "filename": "202612180013_admit_ai_call_scoped_counters.sql" },
+    { "version": "202612180014", "filename": "202612180014_search_rpcs_plpgsql_dispatch.sql" },
+    { "version": "202612180015", "filename": "202612180015_chat_fts_indexes.sql" },
+    { "version": "202612180016", "filename": "202612180016_catalog_lightweight_lookups.sql" },
+    { "version": "202612180017", "filename": "202612180017_finals_custom_exams_summary_json.sql" },
+    { "version": "202612180018", "filename": "202612180018_sweep_expired_ai_admissions.sql" },
+    { "version": "202612180019", "filename": "202612180019_admit_ai_call_usage_logging.sql" },
+    { "version": "202612180020", "filename": "202612180020_storage_gc_cursors.sql" },
+    { "version": "202612180021", "filename": "202612180021_scoped_study_batch_locks_and_rate_rpc.sql" },
+    { "version": "202612180022", "filename": "202612180022_study_indexes.sql" },
+    { "version": "202612180023", "filename": "202612180023_chat_quota_scope_and_batch_gate.sql" },
+    { "version": "202612180024", "filename": "202612180024_tutor_import_rpc_and_attachment_index.sql" },
+    { "version": "202612180025", "filename": "202612180025_finals_custom_exams_dedup_json.sql" },
+    { "version": "202612180026", "filename": "202612180026_shared_question_id_indexes.sql" },
+    { "version": "202612180027", "filename": "202612180027_finals_question_reports_note.sql" },
+    { "version": "202612180028", "filename": "202612180028_bound_workspace_hybrid_page_match.sql" },
+    { "version": "202612180029", "filename": "202612180029_search_course_pages_semantic_similarity.sql" },
+    { "version": "202612180030", "filename": "202612180030_schema_parity_status_rpc.sql" }
+  ],
+  "expectedOutOfBandRemoteMigrations": {
+    "20261218075810": "chat_passages",
+    "20261218080606": "chat_term_ranking"
+  },
+  "requiredRpcs": [
+    {
+      "schema": "public",
+      "name": "study_batch",
+      "argTypes": ["jsonb", "text[]"],
+      "description": "2-argument study_batch with scoped lock_keys (202612180021)"
+    },
+    {
+      "schema": "public",
+      "name": "admit_ai_call",
+      "argTypes": [
+        "text",
+        "text",
+        "integer",
+        "integer",
+        "text",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "bigint",
+        "bigint",
+        "bigint",
+        "bigint",
+        "text",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "text",
+        "text",
+        "text"
+      ],
+      "description": "21-argument admit_ai_call with usage logging (202612180019)"
+    },
+    {
+      "schema": "public",
+      "name": "admit_rate_scopes",
+      "argTypes": ["text", "jsonb", "bigint", "bigint", "bigint"],
+      "description": "atomic multi-scope rate admission RPC (202612180021)"
+    },
+    {
+      "schema": "public",
+      "name": "course_has_drill_pool",
+      "argTypes": ["text", "text[]", "text[]"],
+      "description": "lightweight drill pool lookup RPC (202612180016)"
+    },
+    {
+      "schema": "public",
+      "name": "sweep_expired_ai_admissions",
+      "argTypes": ["bigint", "integer", "boolean", "text"],
+      "description": "atomic AI storage sweep RPC (202612180018)"
+    },
+    {
+      "schema": "public",
+      "name": "schema_parity_status",
+      "argTypes": [],
+      "description": "read-only runtime schema parity snapshot RPC (202612180030)"
+    }
+  ],
+  "forbiddenLegacyRpcs": [
+    {
+      "schema": "public",
+      "name": "study_batch",
+      "argTypes": ["jsonb"],
+      "description": "legacy 1-argument study_batch with global lock 290010"
+    }
+  ],
+  "requiredColumns": [
+    {
+      "schema": "public",
+      "table": "chunks",
+      "column": "purpose",
+      "description": "denormalized chunk purpose (202612180011)"
+    },
+    {
+      "schema": "study",
+      "table": "chat_messages",
+      "column": "search",
+      "dataType": "tsvector",
+      "isGenerated": "ALWAYS",
+      "description": "stored generated FTS tsvector on chat_messages (202612180015)"
+    },
+    {
+      "schema": "study",
+      "table": "chat_attachment_chunks",
+      "column": "search",
+      "dataType": "tsvector",
+      "isGenerated": "ALWAYS",
+      "description": "stored generated FTS tsvector on chat_attachment_chunks (202612180015)"
+    },
+    {
+      "schema": "study",
+      "table": "finals_custom_exams",
+      "column": "summary_json",
+      "description": "materialized custom exam library summary (202612180017)"
+    }
+  ],
+  "requiredIndexes": [
+    {
+      "schema": "public",
+      "table": "pages",
+      "name": "pages_course_purpose_search_gin",
+      "accessMethod": "gin"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_pharmaceutical_biotechnology",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_pharmaceutical_care_i_health_module",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_pharmacokinetics",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_pharmacy_practice_iii",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_principles_of_drug_action_ii",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "public",
+      "table": "chunks",
+      "name": "chunks_embedding_public_health_policy",
+      "accessMethod": "hnsw"
+    },
+    {
+      "schema": "study",
+      "table": "finals_ai_admissions",
+      "name": "finals_ai_admissions_expires_at"
+    },
+    {
+      "schema": "study",
+      "table": "finals_question_reports",
+      "name": "finals_question_reports_reporter_created_at"
+    },
+    {
+      "schema": "study",
+      "table": "finals_question_corrections",
+      "name": "finals_question_corrections_report_id"
+    },
+    {
+      "schema": "study",
+      "table": "finals_attempts",
+      "name": "finals_attempts_course_submitted_id"
+    }
+  ]
+}

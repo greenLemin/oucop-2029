@@ -426,7 +426,7 @@
     {
       "documentId": "l1-handout",
       "page": 13,
-      "text": "Sources of Variability: Intrinsic Factors\n• Renal failure may increase the T1/2 by ~16-fold Cl decreases proportionally to CrCl\n• Severe burns (>30% of BSA) decrease T1/2 by ~2-fold by increasing GFR\n• Hematological malignancies  Vd and  Cl\n• Obesity\n•  Cl due to  GFR (use ABW to dose)\n• No change in Vd which is best estimated by IBW when ABW>30% over IBW\n• Age\n• Pediatrics\n• Clearance increases with age until maturity is reached at ~12-14y/o\n• Premature infants (<32 weeks gestational age) have even lower Cl due to immature\nglomerular filtration"
+      "text": "Sources of Variability: Intrinsic Factors\n• Renal failure may increase the T1/2 by ~16-fold Cl decreases proportionally to CrCl\n• Severe burns (>30% of BSA) decrease T1/2 by ~2-fold by increasing GFR\n• Hematological malignancies ↑ Vd and ↑ Cl\n• Obesity\n• ↑ Cl due to ↑ GFR (use ABW to dose)\n• No change in Vd which is best estimated by IBW when ABW>30% over IBW\n• Age\n• Pediatrics\n• Clearance increases with age until maturity is reached at ~12-14y/o\n• Premature infants (<32 weeks gestational age) have even lower Cl due to immature\nglomerular filtration"
     },
     {
       "documentId": "l1-handout",
@@ -436,7 +436,7 @@
     {
       "documentId": "l1-handout",
       "page": 15,
-      "text": "Sources of Variability: Concomitant Medications\n• Most drug interactions exert PD consequences rather than PK\n• Aminoglycosides  risk of nephrotoxicity during vancomycin\ntherapy by >2-fold\n• Vancomycin  prothrombin time by 45% when used with warfarin"
+      "text": "Sources of Variability: Concomitant Medications\n• Most drug interactions exert PD consequences rather than PK\n• Aminoglycosides ↑ risk of nephrotoxicity during vancomycin\ntherapy by >2-fold\n• Vancomycin ↑ prothrombin time by 45% when used with warfarin"
     },
     {
       "documentId": "l1-handout",
@@ -456,7 +456,7 @@
     {
       "documentId": "l1-handout",
       "page": 19,
-      "text": "PK/PD: Vancomycin Efficacy and Toxicity\nImage from Ryback M. Clin Infect Dis. 2006 Jan 1:42 Suppl 1:S35- 9.\nImage from Pai. Advanced Drug Delivery Reviews. 2014. 77: 50-\n57.\nAUC:MIC Target is 400-600mg*hr/L:1mg/L AUC Correlates with Risk\nVancomycin PK/PD Index\n2-fold  risk\n5-fold  risk"
+      "text": "PK/PD: Vancomycin Efficacy and Toxicity\nImage from Ryback M. Clin Infect Dis. 2006 Jan 1:42 Suppl 1:S35- 9.\nImage from Pai. Advanced Drug Delivery Reviews. 2014. 77: 50-\n57.\nAUC:MIC Target is 400-600mg*hr/L:1mg/L AUC Correlates with Risk\nVancomycin PK/PD Index\n2-fold ↑ risk\n5-fold ↑ risk"
     },
     {
       "documentId": "l1-handout",
@@ -611,7 +611,7 @@
     {
       "documentId": "l1-slides",
       "page": 13,
-      "text": "Sources of Variability: Intrinsic Factors\n• Renal failure may increase the T1/2 by ~16-fold and Cl decreases proportionally to CrCl\n• Severe burns (>30% of BSA) decrease T1/2 by ~2-fold by increasing GFR\n• Hematological malignancies  Vd and  Cl\n• Obesity\n• No change in Vd but  in Cl due to  GFR\n• Increasing dosing interval rather than dose is better approach to obesity adjustment\n• Age: Pediatrics\n• Clearance increases with age until maturity is reached at ~12-14y/o\n• Premature infants (<32 weeks gestational age) have even lower Cl due to immature\nglomerular filtration"
+      "text": "Sources of Variability: Intrinsic Factors\n• Renal failure may increase the T1/2 by ~16-fold and Cl decreases proportionally to CrCl\n• Severe burns (>30% of BSA) decrease T1/2 by ~2-fold by increasing GFR\n• Hematological malignancies ↑ Vd and ↑ Cl\n• Obesity\n• No change in Vd but ↑ in Cl due to ↑ GFR\n• Increasing dosing interval rather than dose is better approach to obesity adjustment\n• Age: Pediatrics\n• Clearance increases with age until maturity is reached at ~12-14y/o\n• Premature infants (<32 weeks gestational age) have even lower Cl due to immature\nglomerular filtration"
     },
     {
       "documentId": "l1-slides",
@@ -621,7 +621,7 @@
     {
       "documentId": "l1-slides",
       "page": 15,
-      "text": "Sources of Variability: Concomitant Medications\n• Most drug interactions exert PD consequences rather than PK\n• Aminoglycosides  risk of nephrotoxicity during vancomycin\ntherapy by >2-fold\n• Vancomycin  prothrombin time by 45% when used with warfarin"
+      "text": "Sources of Variability: Concomitant Medications\n• Most drug interactions exert PD consequences rather than PK\n• Aminoglycosides ↑ risk of nephrotoxicity during vancomycin\ntherapy by >2-fold\n• Vancomycin ↑ prothrombin time by 45% when used with warfarin"
     },
     {
       "documentId": "l1-slides",
@@ -641,7 +641,7 @@
     {
       "documentId": "l1-slides",
       "page": 19,
-      "text": "PK/PD: Vancomycin Efficacy and Toxicity\nImage from Ryback M. Clin Infect Dis. 2006 Jan 1:42 Suppl 1:S35-9.\nImage from Pai. Advanced Drug Delivery Reviews. 2014. 77: 50-\n57.\nAUC:MIC Target is 400-600mg*hr/L:1mg/L AUC Correlates with Risk\nVancomycin PK/PD Index\n2-fold  risk\n5-fold  risk"
+      "text": "PK/PD: Vancomycin Efficacy and Toxicity\nImage from Ryback M. Clin Infect Dis. 2006 Jan 1:42 Suppl 1:S35-9.\nImage from Pai. Advanced Drug Delivery Reviews. 2014. 77: 50-\n57.\nAUC:MIC Target is 400-600mg*hr/L:1mg/L AUC Correlates with Risk\nVancomycin PK/PD Index\n2-fold ↑ risk\n5-fold ↑ risk"
     },
     {
       "documentId": "l1-slides",
@@ -941,17 +941,17 @@
     {
       "documentId": "l2-slides",
       "page": 6,
-      "text": "Pharmacokinetics\n• Absorption\n– 100% oral bioavailability\n– Peak absorption (Tmax)  4 hours\n• Distribution\n– Small Vd  0.14 L/kg\n– 99% protein bound (primarily albumin)\n– 6-12 hours for full distribution\n• Metabolism  see next slide\n• Elimination\n– 92% in urine as (inactive) metabolites"
+      "text": "Pharmacokinetics\n• Absorption\n– 100% oral bioavailability\n– Peak absorption (Tmax) → 4 hours\n• Distribution\n– Small Vd → 0.14 L/kg\n– 99% protein bound (primarily albumin)\n– 6-12 hours for full distribution\n• Metabolism → see next slide\n• Elimination\n– 92% in urine as (inactive) metabolites"
     },
     {
       "documentId": "l2-slides",
       "page": 7,
-      "text": "Metabolism\n• Manufactured as a racemic mixture (R/S)\n– S isomer is 3-5x more potent\n• Undergoes extensive hepatic metabolism to\ninactive metabolites\n• Half-life\n– Pharmacokinetic: 36-42 hours\n– Anticoagulation: ≥60 hours  see next slide\n– CYP3A4 (major for R)\n– CYP1A2 (major for R)\n– CYP2C9 (major for S)\n– CYP2C18\n– CYP2C19\n– CYP2D6"
+      "text": "Metabolism\n• Manufactured as a racemic mixture (R/S)\n– S isomer is 3-5x more potent\n• Undergoes extensive hepatic metabolism to\ninactive metabolites\n• Half-life\n– Pharmacokinetic: 36-42 hours\n– Anticoagulation: ≥60 hours → see next slide\n– CYP3A4 (major for R)\n– CYP1A2 (major for R)\n– CYP2C9 (major for S)\n– CYP2C18\n– CYP2C19\n– CYP2D6"
     },
     {
       "documentId": "l2-slides",
       "page": 8,
-      "text": "Vitamin K Dependent Clotting Factors\nSubstance t1/2 (hr)\nFactor VII 3-6\nFactor IX 18-24\nFactor X 30-40\nFactor II 60-72\nProtein C ~8\nProtein S ~30\n“SNTT”  ↑ duration of t1/2\n(Seven, Nine, Ten, Two)"
+      "text": "Vitamin K Dependent Clotting Factors\nSubstance t1/2 (hr)\nFactor VII 3-6\nFactor IX 18-24\nFactor X 30-40\nFactor II 60-72\nProtein C ~8\nProtein S ~30\n“SNTT” → ↑ duration of t1/2\n(Seven, Nine, Ten, Two)"
     },
     {
       "documentId": "l2-slides",
@@ -1076,7 +1076,7 @@
     {
       "documentId": "l2-slides",
       "page": 33,
-      "text": "Reversal\n• Vitamin K: warfarin antagonist\n– Oral\no Preferred route (in absence of major bleeding)\no Reassess in 24-48 hours\n– Intravenous\no Preferred route if urgent reversal needed, active bleeding\no Risks: anaphylaxis (administer <1 mg/min)\no Reassess in 6-12 hours\n– SQ route not recommended (erratic absorption)\n– High doses (≥10 mg)  prolonged resistance may occur"
+      "text": "Reversal\n• Vitamin K: warfarin antagonist\n– Oral\no Preferred route (in absence of major bleeding)\no Reassess in 24-48 hours\n– Intravenous\no Preferred route if urgent reversal needed, active bleeding\no Risks: anaphylaxis (administer <1 mg/min)\no Reassess in 6-12 hours\n– SQ route not recommended (erratic absorption)\n– High doses (≥10 mg) → prolonged resistance may occur"
     },
     {
       "documentId": "l2-slides",
@@ -1116,7 +1116,7 @@
     {
       "documentId": "l3-slides",
       "page": 5,
-      "text": "THE PROBLEM: Many Models and Curves\nV\nCL\nV1\nCL\nV2\nCLD\nV1\nCL\nV3\nCLD2\nV2\nCLD1\nlog Cp log Cp log Cp\nt\nt\nt\nNumber of compartments = Number of curve exponentials.\nt\nPP eCC \n0\ntt\nP eCeCC   21 21\n\n\nt\ntt\nP\neC\neCeCC\n\n\n\n\n3\n21\n3\n21\n\n\n\nTHE PROBLEM: Many Models and Curves\nlog C\np\nlog C\np\nlog C\np\n0 □□t\nC □ C □ eP P\n□□ □t □□ □t\nC □ □ e □ e1 2 P 1 2\n□□ □t □□ □t□ □ e □ e1 2 Cp =CP 1 2\n□□ □t□ C □ e 3 3\nNumber of compartments = Number of curve exponentials.f compartments = Number of curve exponentials.\nV\nCL\nV1\nCL\nV2\nCLD\nV1\nCL\nV3\nCLD2\nV2\nCLD1\nt\nt\nt"
+      "text": "THE PROBLEM: Many Models and Curves\nV\nCL\nV1\nCL\nV2\nCLD\nV1\nCL\nV3\nCLD2\nV2\nCLD1\nlog Cp log Cp log Cp\nt\nt\nt\nNumber of compartments = Number of curve exponentials.\nt\nPP eCC ×-×=\nλ0\ntt\nP eCeCC ×-×- ×+×= 21 21\nλ\nλ\nt\ntt\nP\neC\neCeCC\n×-\n×-×-\n×+\n×+×=\n3\n21\n3\n21\nλ\nλ\nλ\nTHE PROBLEM: Many Models and Curves\nlog C\np\nlog C\np\nlog C\np\n0 □□t\nC □ C □ eP P\n□□ □t □□ □t\nC □ □ e □ e1 2 P 1 2\n□□ □t □□ □t□ □ e □ e1 2 Cp =CP 1 2\n□□ □t□ C □ e 3 3\nNumber of compartments = Number of curve exponentials.f compartments = Number of curve exponentials.\nV\nCL\nV1\nCL\nV2\nCLD\nV1\nCL\nV3\nCLD2\nV2\nCLD1\nt\nt\nt"
     },
     {
       "documentId": "l3-slides",
@@ -1126,37 +1126,37 @@
     {
       "documentId": "l3-slides",
       "page": 7,
-      "text": "THE ANSWER: Moment Analysis\ndttftM n n    0 )(\nMoment Statistics Physics Pharmacokinetics\nM0 Numbers Weight AUC\nM1 Mean Center of Mass Mean Residence Time,\nAUMC\nDefinition for a continuous\nfunction, f(t) ; (t = time)\n Non‐Compartmental Analysis (NCA):\nCalculate the areas of the Cp versus time curve (AUC; zero\nmoment) and the first moment (t×Cp) curve (AUMC) using\nthe trapezoidal rule without making any assumption\nconcerning the number of compartments.\n⁞\nTHE ANSWER: Moment AnalysisTHEANsWER: Moment Analysis\nDefinition for a continuous\nfunction, f(t) ; (t = time)\nMoment Statistics\nNumbers\nn □\nPhysics\nWeight\nCenter of Mass\nf (t) □\nAUC\nAUMC\nthe trapezoidal rule without making any assumption\nconcerning the number of compartments.\ntM\nn□□ □\n0\nM0\nM1 Mean\n⁞"
+      "text": "THE ANSWER: Moment Analysis\ndttftM n n ∫ ∞Δ ××= 0 )(\nMoment Statistics Physics Pharmacokinetics\nM0 Numbers Weight AUC\nM1 Mean Center of Mass Mean Residence Time,\nAUMC\nDefinition for a continuous\nfunction, f(t) ; (t = time)\n• Non‐Compartmental Analysis (NCA):\nCalculate the areas of the Cp versus time curve (AUC; zero\nmoment) and the first moment (t×Cp) curve (AUMC) using\nthe trapezoidal rule without making any assumption\nconcerning the number of compartments.\n⁞\nTHE ANSWER: Moment AnalysisTHEANsWER: Moment Analysis\nDefinition for a continuous\nfunction, f(t) ; (t = time)\nMoment Statistics\nNumbers\nn □\nPhysics\nWeight\nCenter of Mass\nf (t) □\nAUC\nAUMC\nthe trapezoidal rule without making any assumption\nconcerning the number of compartments.\ntM\nn□□ □\n0\nM0\nM1 Mean\n⁞"
     },
     {
       "documentId": "l3-slides",
       "page": 8,
-      "text": "Moment Functions in PK: AUC\nAUCdtCdtCtM pp  \n\n00\n0\n0\n Numerical Calculation:\nZ\nlast\nt\nCAUCAUC\nlast\n 0\nCalculated\nInterval Areas\n(Trapezoidal Rule)\nAUClast‐∞\n(Extrapolate from\ntlast to t=∞)\nz\nlast\n-last\nλ\nCAUC \nwhere, λz is the terminal slope from\nthe semi‐log graph of Cp vs. timeClast\nMoment Functions in PK: AUCMoment Functions in PK: AUC\ndt=I C dt=AUCM. =\n□ Numerical Calculation:\nClast\nNumerical Calculation:\nCAUC □ last 0□t\n□\nlast\nZ\nCalculated AUClast‐∞\nInterval Areas (Extrapolate from\n(Trapezoidal Rule) tlast to t=∞)\nwhere, λz is the terminal slope from where, Az is the terminal slope from\nthe semi‐log graph of Cp vs. time the semi-log graph of Cp vs. time\nC t7 t8 □ last Time (hr)last -□\nλz\nAUCdtCdtCtM pp □□□□ □□\n□□\n00\n0\n0\nAUC □\nAUC"
+      "text": "Moment Functions in PK: AUC\nAUCdtCdtCtM pp ==×= ∫∫\n∞∞\n00\n0\n0\n• Numerical Calculation:\nZ\nlast\nt\nCAUCAUC\nlast\nλ+= -0\nCalculated\nInterval Areas\n(Trapezoidal Rule)\nAUClast‐∞\n(Extrapolate from\ntlast to t=∞)\nz\nlast\n-last\nλ\nCAUC =∞\nwhere, λz is the terminal slope from\nthe semi‐log graph of Cp vs. timeClast\nMoment Functions in PK: AUCMoment Functions in PK: AUC\ndt=I C dt=AUCM. =\n□ Numerical Calculation:\nClast\nNumerical Calculation:\nCAUC □ last 0□t\n□\nlast\nZ\nCalculated AUClast‐∞\nInterval Areas (Extrapolate from\n(Trapezoidal Rule) tlast to t=∞)\nwhere, λz is the terminal slope from where, Az is the terminal slope from\nthe semi‐log graph of Cp vs. time the semi-log graph of Cp vs. time\nC t7 t8 □ last Time (hr)last -□\nλz\nAUCdtCdtCtM pp □□□□ □□\n□□\n00\n0\n0\nAUC □\nAUC"
     },
     {
       "documentId": "l3-slides",
       "page": 9,
-      "text": "Utility of AUC\n Bioavailability (F)\nThe fraction of the dose available\nto the systemic circulation\nIV\nPO\nCp\nt\nPO\nIV\nDose\nDose\n\n\nIV\nPO\nAUC\nAUCF\n Total Clearance (CL)\nDoes not depend on shape of IV disposition curve.\nRequires elimination from plasma compartment.\nAUC\nDoseFCL \nUtility of AUC Utility of AUC\n□ Bioavailability (F)\nThe fraction of the dose available\nto the systemic circulation\n□ Total Clearance (CL)\nI.I....The fraction of the dose available\nto the systemic circulation\nPO\nt\nF x DoseCL =\nAUC\nDoes not depend on shape of IV disposition curve.Does not depend on shape of IV disposition curve.\nRequires elimination from plasma compartment.Requires elimination from plasma compartment.\nIV\nCp\nPO\nIV\nDose\nDose\n□\n□\n□\nIV\nPO\nAUC\nAUCF\nAUC\nDoseFCL □ □"
+      "text": "Utility of AUC\n• Bioavailability (F)\nThe fraction of the dose available\nto the systemic circulation\nIV\nPO\nCp\nt\nPO\nIV\nDose\nDose\n×\n×=\nIV\nPO\nAUC\nAUCF\n• Total Clearance (CL)\nDoes not depend on shape of IV disposition curve.\nRequires elimination from plasma compartment.\nAUC\nDoseFCL ×=\nUtility of AUC Utility of AUC\n□ Bioavailability (F)\nThe fraction of the dose available\nto the systemic circulation\n□ Total Clearance (CL)\nI.I....The fraction of the dose available\nto the systemic circulation\nPO\nt\nF x DoseCL =\nAUC\nDoes not depend on shape of IV disposition curve.Does not depend on shape of IV disposition curve.\nRequires elimination from plasma compartment.Requires elimination from plasma compartment.\nIV\nCp\nPO\nIV\nDose\nDose\n□\n□\n□\nIV\nPO\nAUC\nAUCF\nAUC\nDoseFCL □ □"
     },
     {
       "documentId": "l3-slides",
       "page": 10,
-      "text": "Moment Functions in PK: AUMC\nAUMCdtCtM p \n\n01\n20\nZ\nlast\nZ\nlastlast\nt\nCtCAUMCAUMC\nlast\n\n  \n Numerical Calculation:\nCalculated Interval Areas\n(Trapezoidal)\nAUMClast‐∞\n(Extrapolation)\nwhere, λz is the terminal slope from\nthe semi‐log graph of Cp vs. time\n(Same λz used for AUClast‐∞ )\n: Area Under the first Moment Curve\nAUMC\nClast∙tlast\nMoment Functions in PK: AUMC\n□ □\n□ Numerical Calculation:\nNumerical Calculation:\nC\n□t C□ □last last last\n□ □\n2\nZ Z\nAUMClast‐∞\n(Extrapolation)\nthe semi‐log graph of Cp vs. time\nCalculated Interval Areas\n(Trapezoidal)\nClast∙tlast\nAUMCdtCtM p □□\n□\n01\n0 tAUMCAUMC last □ □\nAUMC"
+      "text": "Moment Functions in PK: AUMC\nAUMCdtCtM p =×=∫\n∞\n01\n20\nZ\nlast\nZ\nlastlast\nt\nCtCAUMCAUMC\nlast\nλ\nλ +×+= -\n• Numerical Calculation:\nCalculated Interval Areas\n(Trapezoidal)\nAUMClast‐∞\n(Extrapolation)\nwhere, λz is the terminal slope from\nthe semi‐log graph of Cp vs. time\n(Same λz used for AUClast‐∞ )\n: Area Under the first Moment Curve\nAUMC\nClast∙tlast\nMoment Functions in PK: AUMC\n□ □\n□ Numerical Calculation:\nNumerical Calculation:\nC\n□t C□ □last last last\n□ □\n2\nZ Z\nAUMClast‐∞\n(Extrapolation)\nthe semi‐log graph of Cp vs. time\nCalculated Interval Areas\n(Trapezoidal)\nClast∙tlast\nAUMCdtCtM p □□\n□\n01\n0 tAUMCAUMC last □ □\nAUMC"
     },
     {
       "documentId": "l3-slides",
       "page": 11,
-      "text": "Numerical Calculation of AUMC:\nTime\n(hr)\nCp\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\nAUMC\n(mg∙hr2/L)\n08 0 00\n17.097.09 7.55 3.55\n26.2912.58 14.24 13.39\n35.5816.74 20.18 28.05\n44.9519.80 25.45 46.32\n63.8923.34 34.29 89.46\n92.7124.39 44.19 161.06\n12 1.89 22.68 51.09 231.67\n18 0.92 16.56 59.52 349.39\n24 0.44 10.56 63.60 430.75\n∞ 67.27 549.31\ndtCt p\n\n\n0\nPlot of Cp x t vs Time (IV)\nPlot of Cp vs Time (IV)\nλz = 0.12\n□\n□□ t □ C dtp0 Numerical Calculation of AUMC:\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\n12.58\n16.74\n19.80\n23.34\n24.39\n22.68\n16.56\n10.56\n14.24\n20.18\n25.45\n34.29\n44.19\n51.09\n59.52\n63.60\n67.27\nAUMC\n(mg∙hr2/L)\n13.39\n28.05\n46.32\n89.46\n161.06\n231.67\n349.39\n430.75\n549.31\nPlot of Cp vs Time (IV)\nλz = 0.12\nPlot of Cp x t vs Time (IV)\nPlot of Cp vs Time (IV)\nTime\n(hr)\nCp\n0 8 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29\n3 5.58\n4 4.95\n6 3.89\n9 2.71\n12 1.89\n18 0.92\n24 0.44\n∞"
+      "text": "Numerical Calculation of AUMC:\nTime\n(hr)\nCp\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\nAUMC\n(mg∙hr2/L)\n08 0 00\n17.097.09 7.55 3.55\n26.2912.58 14.24 13.39\n35.5816.74 20.18 28.05\n44.9519.80 25.45 46.32\n63.8923.34 34.29 89.46\n92.7124.39 44.19 161.06\n12 1.89 22.68 51.09 231.67\n18 0.92 16.56 59.52 349.39\n24 0.44 10.56 63.60 430.75\n∞ 67.27 549.31\ndtCt p∫\n∞\n×=\n0\nPlot of Cp x t vs Time (IV)\nPlot of Cp vs Time (IV)\nλz = 0.12\n□\n□□ t □ C dtp0 Numerical Calculation of AUMC:\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\n12.58\n16.74\n19.80\n23.34\n24.39\n22.68\n16.56\n10.56\n14.24\n20.18\n25.45\n34.29\n44.19\n51.09\n59.52\n63.60\n67.27\nAUMC\n(mg∙hr2/L)\n13.39\n28.05\n46.32\n89.46\n161.06\n231.67\n349.39\n430.75\n549.31\nPlot of Cp vs Time (IV)\nλz = 0.12\nPlot of Cp x t vs Time (IV)\nPlot of Cp vs Time (IV)\nTime\n(hr)\nCp\n0 8 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29\n3 5.58\n4 4.95\n6 3.89\n9 2.71\n12 1.89\n18 0.92\n24 0.44\n∞"
     },
     {
       "documentId": "l3-slides",
       "page": 12,
-      "text": "Numerical Calculation of AUMC:\nTime\n(hr)\nCp\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\nAUMC\n(mg∙hr2/L)\n08 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29 12.58 14.24 13.39\n3 5.58 16.74 20.18 28.05\n4 4.95 19.80 25.45 46.32\n6 3.89 23.34 34.29 89.46\n9 2.71 24.39 44.19 161.06\n12 1.89 22.68 51.09 231.67\n18 0.92 16.56 59.52 349.39\n24 0.44 10.56 63.60 430.75\n∞ 67.27 549.31\ndtCt p\n\n\n0\nZ\nlast\nt\nCAUCAUC\nlast\n  00\n67.27 = 63.60 + 0.44/0.12\n  lastlast tt AUMCAUMCAUMC 00\n56.11812.0 44.0 12.0 56.10 2\n2\n\n\nZ\nlast\nZ\nlastlast\nt\nCtCAUMC\nlast\n\n\nLhrmg\nAUMC\n/31.549\n56.11875.430\n2\n0\n\n\n□\n□□ t □ C dtp0 Numerical Calculation of AUMC:\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\n12.58\n16.74\n19.80\n23.34\n24.39\n22.68\n16.56\n10.56\n14.24\n20.18\n25.45\n34.29\n44.19\n51.09\n59.52\n63.60\n67.27\nAUMC\n(mg∙hr2/L)\n13.39\n28.05\n46.32\n89.46\n161.06\n231.67\n349.39\n430.75\n549.31\nCAUC □ AUC □ last\n□0□□ 0□tlast Z\n67.27 = 63.60 + 0.44/0.12\nAUMC □ AUMC □ AUMC0□□ 0□t t □□last last\nC\n□ t CAUMC □ □last last last □□t 2\n□ □\nlast\nZ Z\n10.56 .044□ □ □ 118.562\n.012 .012\n□ 430.75 □118.560□□\n□ 549.31 mg □ hr / L 2\nTime\n(hr)\nCp\n0 8 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29\n3 5.58\n4 4.95\n6 3.89\n9 2.71\n12 1.89\n18 0.92\n24 0.44\n∞"
+      "text": "Numerical Calculation of AUMC:\nTime\n(hr)\nCp\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\nAUMC\n(mg∙hr2/L)\n08 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29 12.58 14.24 13.39\n3 5.58 16.74 20.18 28.05\n4 4.95 19.80 25.45 46.32\n6 3.89 23.34 34.29 89.46\n9 2.71 24.39 44.19 161.06\n12 1.89 22.68 51.09 231.67\n18 0.92 16.56 59.52 349.39\n24 0.44 10.56 63.60 430.75\n∞ 67.27 549.31\ndtCt p∫\n∞\n×=\n0\nZ\nlast\nt\nCAUCAUC\nlast\nλ+= -∞- 00\n67.27 = 63.60 + 0.44/0.12\n∞--∞- += lastlast tt AUMCAUMCAUMC 00\n56.11812.0 44.0 12.0 56.10 2\n2\n=+=\n+×=∞-\nZ\nlast\nZ\nlastlast\nt\nCtCAUMC\nlast\nλ\nλ\nLhrmg\nAUMC\n/31.549\n56.11875.430\n2\n0\n×=\n+=∞-\n□\n□□ t □ C dtp0 Numerical Calculation of AUMC:\n(mg/L)\nCp × t\n(mg∙hr/L)\nAUC\n(mg∙hr/L)\n12.58\n16.74\n19.80\n23.34\n24.39\n22.68\n16.56\n10.56\n14.24\n20.18\n25.45\n34.29\n44.19\n51.09\n59.52\n63.60\n67.27\nAUMC\n(mg∙hr2/L)\n13.39\n28.05\n46.32\n89.46\n161.06\n231.67\n349.39\n430.75\n549.31\nCAUC □ AUC □ last\n□0□□ 0□tlast Z\n67.27 = 63.60 + 0.44/0.12\nAUMC □ AUMC □ AUMC0□□ 0□t t □□last last\nC\n□ t CAUMC □ □last last last □□t 2\n□ □\nlast\nZ Z\n10.56 .044□ □ □ 118.562\n.012 .012\n□ 430.75 □118.560□□\n□ 549.31 mg □ hr / L 2\nTime\n(hr)\nCp\n0 8 0 0 0\n1 7.09 7.09 7.55 3.55\n2 6.29\n3 5.58\n4 4.95\n6 3.89\n9 2.71\n12 1.89\n18 0.92\n24 0.44\n∞"
     },
     {
       "documentId": "l3-slides",
       "page": 13,
-      "text": "Utility of AUMC\n• MRT: Mean Residence Time, the average time that\ndrug molecules remain in the body after dosing.\n• Apparent elimination rate constant (kel’)\n• Used for calculation of other parameters,\nparticularly, Vss = MRT ∙ CL\nMRT = AUMC AUC\nMRTlke 1 for an IV dose of drug\nUtility of AUMC Utility of AUMC\nMRT = AUMC\n• MRT: Mean Residence Time, the average time that\ndrug molecules remain in the body after dosing.\n• Apparent elimination rate constant (kel’)Apparent elimination rate constant (kel'\nfor an IV dose of drug\n1kel' =\nMRT\nfor an IV dose of drug\n• Used for calculation of other parameters,\nparticularly, Vss = MRT ∙ CL\nAUC\nMRTlke 1□□"
+      "text": "Utility of AUMC\n• MRT: Mean Residence Time, the average time that\ndrug molecules remain in the body after dosing.\n• Apparent elimination rate constant (kel’)\n• Used for calculation of other parameters,\nparticularly, Vss = MRT ∙ CL\nMRT = AUMC AUC\nMRTlke 1=′ for an IV dose of drug\nUtility of AUMC Utility of AUMC\nMRT = AUMC\n• MRT: Mean Residence Time, the average time that\ndrug molecules remain in the body after dosing.\n• Apparent elimination rate constant (kel’)Apparent elimination rate constant (kel'\nfor an IV dose of drug\n1kel' =\nMRT\nfor an IV dose of drug\n• Used for calculation of other parameters,\nparticularly, Vss = MRT ∙ CL\nAUC\nMRTlke 1□□"
     },
     {
       "documentId": "l3-slides",
@@ -1171,12 +1171,12 @@
     {
       "documentId": "l3-slides",
       "page": 16,
-      "text": "Mean Residence Time: Drug Disposition\nVV\nCL\nCp\nt\nIV Dose\nCL\nV\nAUC\nAUMCMRT SS\nIV\nIV\nIV \nIVMRTlke 1\nkel‘: Apparent Elimination\nRate Constant\nIV Dose\nCL\nIV Dose\nV 1 AUMC1v 1V□ kel □ □IV SS kel' =MRT1y SS\nCL MRT AUC CL MRTIV IV\nkel': Apparent Elimination\nRate Constant Rate Constant\nV\nCp\nt\nAUC\nAUMCMRT\nIV\nIV □"
+      "text": "Mean Residence Time: Drug Disposition\nVV\nCL\nCp\nt\nIV Dose\nCL\nV\nAUC\nAUMCMRT SS\nIV\nIV\nIV ==\nIVMRTlke 1=′\nkel‘: Apparent Elimination\nRate Constant\nIV Dose\nCL\nIV Dose\nV 1 AUMC1v 1V□ kel □ □IV SS kel' =MRT1y SS\nCL MRT AUC CL MRTIV IV\nkel': Apparent Elimination\nRate Constant Rate Constant\nV\nCp\nt\nAUC\nAUMCMRT\nIV\nIV □"
     },
     {
       "documentId": "l3-slides",
       "page": 17,
-      "text": "Mean Residence Time: Drug Absorption\nVV\nInput\nMAT\nCL\nCp\nt\nCp\nt\nIV Dose\nPO Dose\nIV\nSS\nIV\nIV\nIV\nMRTlkeCL V AUC AUMCMRT 1\nIV\nPO\nPO\nPO MRTMATAUC AUMCMRT \nNOTE: We don't calculate Vss using oral data.\nIVPO MRTMRTMAT  MATak 1\nka‘: Apparent Absorption\nRate Constant\nMAT: Mean Absorption Time\nMAT: Mean Absorption Time\nIV Dose\nInput\nPO Dose\nNOTE: We don't calculate Vss using oral data.\nMAT: Mean Absorption Time\nCL\n1 AUMCy V. 1 □ kel □ □IV SS ss kel' =MRTy =CL MRT MRTAUC CLIV IV I\\\n□ MAT □ MRTPO IV\nPO\n1MRT ka □ □IV\nMAT\nka‘: Apparent Absorption ka': Apparent Absorption\nRate Constant\nNOTE: We don't calculate V.. using oral data.\nRate Constant\nV\nMAT\nCp\nt\nCp\nt\nIV\nAUC\nAUMCMRT □\nPO\nAUC\nAUMCMRT □\nPOMRTMAT □□"
+      "text": "Mean Residence Time: Drug Absorption\nVV\nInput\nMAT\nCL\nCp\nt\nCp\nt\nIV Dose\nPO Dose\nIV\nSS\nIV\nIV\nIV\nMRTlkeCL V AUC AUMCMRT 1=′==\nIV\nPO\nPO\nPO MRTMATAUC AUMCMRT +==\nNOTE: We don't calculate Vss using oral data.\nIVPO MRTMRTMAT -= MATak 1=′\nka‘: Apparent Absorption\nRate Constant\nMAT: Mean Absorption Time\nMAT: Mean Absorption Time\nIV Dose\nInput\nPO Dose\nNOTE: We don't calculate Vss using oral data.\nMAT: Mean Absorption Time\nCL\n1 AUMCy V. 1 □ kel □ □IV SS ss kel' =MRTy =CL MRT MRTAUC CLIV IV I\\\n□ MAT □ MRTPO IV\nPO\n1MRT ka □ □IV\nMAT\nka‘: Apparent Absorption ka': Apparent Absorption\nRate Constant\nNOTE: We don't calculate V.. using oral data.\nRate Constant\nV\nMAT\nCp\nt\nCp\nt\nIV\nAUC\nAUMCMRT □\nPO\nAUC\nAUMCMRT □\nPOMRTMAT □□"
     },
     {
       "documentId": "l3-slides",
@@ -1201,7 +1201,7 @@
     {
       "documentId": "l3-slides",
       "page": 22,
-      "text": "Case Study I, cont’d\nParameter IV Oral\nCmax ሺmg/Lሻ 12.1 15.8\nAUC0-∞ ሺmg൉hr/Lሻ 28.9 49.5\nt1/2 ሺhrሻ 3.65 3.66\nCL ሺL/hrሻ 3.46 -\nVss ሺLሻ 27.78 -\nF -0.69\nc. CL\nd. Vss\ne. Bioavailability (F)\nb. MAT\na. MRT\nhrAUC AUMCMRT IV IV IV 03.89.28 232 \nhrAUC AUMCMRT PO PO PO 71.85.49 431 \nhrMRTMRTMAT IVPO 68.003.871.8 \n69.02509.28 1005.49 AUC AUCF IV PO    PO IV Dose Dose\nhrLAUCDoseCL /46.39.28/100/ \nLMRTCLV IVSS 78.2703.846.3 \nIV\nOral\nSolution:\nTable. Estimated PK parameters\nIV Oral\nAUC\n(mg∙hr/L) 28.9 49.5\nAUMC\n(mg∙hr2/L) 232 431Solution:\na. MRT\nb. MAT\nCase Study I, cont’d Case Study I, cont'd\n232 □\n431 □\nSolution:\na. MRT AUC\n28.9 49.5\nAUMC\n431\nIV\nb. MAT\nc. CL\nd. Vss\ne. Bioavailability (F)\nTable. Estimated PK parametersc. CL\nCmax □mg/L□\nd. VssAUC0-∞ □mg□hr/L□\nCL □L/hr□\n27.78 -\n-\nlable. Estimated Pr parammeters\nParameter IV Oral\nCmax (mg/L) 12.1 15.8\nAUC,- (mg.hr/L) 28.9 49.5\nt1/2 (hr) 3.65 3.66\nCL (L/hr) 3.46\nVss (L) 27.78\nF 0.69\n12.1 15.8\n28.9 49.5\n3.46 -\nF\nhr\nAUC\nAUMCMRT\nIV\nIV\nIV 03.8 9.28 □□\nhr\nAUC\nAUMCMRT\nPO\nPO\nPO 71.8 5.49 □□\nhrMRTMRTMAT IVPO 68.003.871.8 □□□□□\n69.0\n2509.28\n1005.49\nAUC\nAUCF\nIV\nPO □\n□\n□\n□\n□\n□\n□\nPO\nIV\nDose\nDose\nhrLAUCDoseCL /46.39.28/100/ □□□\nLMRTCLV IVSS 78.2703.846.3 □□□□□\nOral IV Oral"
+      "text": "Case Study I, cont’d\nParameter IV Oral\nCmax ሺmg/Lሻ 12.1 15.8\nAUC0-∞ ሺmg൉hr/Lሻ 28.9 49.5\nt1/2 ሺhrሻ 3.65 3.66\nCL ሺL/hrሻ 3.46 -\nVss ሺLሻ 27.78 -\nF -0.69\nc. CL\nd. Vss\ne. Bioavailability (F)\nb. MAT\na. MRT\nhrAUC AUMCMRT IV IV IV 03.89.28 232 ===\nhrAUC AUMCMRT PO PO PO 71.85.49 431 ===\nhrMRTMRTMAT IVPO 68.003.871.8 =-=-=\n69.02509.28 1005.49 AUC AUCF IV PO =× ×=× ×= PO IV Dose Dose\nhrLAUCDoseCL /46.39.28/100/ ===\nLMRTCLV IVSS 78.2703.846.3 =×=×=\nIV\nOral\nSolution:\nTable. Estimated PK parameters\nIV Oral\nAUC\n(mg∙hr/L) 28.9 49.5\nAUMC\n(mg∙hr2/L) 232 431Solution:\na. MRT\nb. MAT\nCase Study I, cont’d Case Study I, cont'd\n232 □\n431 □\nSolution:\na. MRT AUC\n28.9 49.5\nAUMC\n431\nIV\nb. MAT\nc. CL\nd. Vss\ne. Bioavailability (F)\nTable. Estimated PK parametersc. CL\nCmax □mg/L□\nd. VssAUC0-∞ □mg□hr/L□\nCL □L/hr□\n27.78 -\n-\nlable. Estimated Pr parammeters\nParameter IV Oral\nCmax (mg/L) 12.1 15.8\nAUC,- (mg.hr/L) 28.9 49.5\nt1/2 (hr) 3.65 3.66\nCL (L/hr) 3.46\nVss (L) 27.78\nF 0.69\n12.1 15.8\n28.9 49.5\n3.46 -\nF\nhr\nAUC\nAUMCMRT\nIV\nIV\nIV 03.8 9.28 □□\nhr\nAUC\nAUMCMRT\nPO\nPO\nPO 71.8 5.49 □□\nhrMRTMRTMAT IVPO 68.003.871.8 □□□□□\n69.0\n2509.28\n1005.49\nAUC\nAUCF\nIV\nPO □\n□\n□\n□\n□\n□\n□\nPO\nIV\nDose\nDose\nhrLAUCDoseCL /46.39.28/100/ □□□\nLMRTCLV IVSS 78.2703.846.3 □□□□□\nOral IV Oral"
     },
     {
       "documentId": "l3-slides",
@@ -1246,7 +1246,7 @@
     {
       "documentId": "l4-slides",
       "page": 6,
-      "text": "Linear Kinetics: Definition\nDefinition Measures Linear PK (as Dose )\nSuperposition principle\n(Dose proportionality)\nExposure (AUC, Cmax, Cpss)\nvs. dose\nIncrease proportionally\nDose dependency PK parameters (CL, V, Vss, t1/2, F)\nvs. dose\nRemain constant\n(Dose‐independent)\nDose (mg) Dose (mg)1‐CM IV Dose 1‐CM Oral Dose\n1‐CM IV Dose\nLinear Kinetics: Definition Linear Kinetics: Definition\nDose (mg) Dose (mg)\n100\n10\nTIME\nDose (mg) Dose (mg)\n1-CM Oral Dose 100\nDefinition\nSuperposition principle\n(Dose proportionality)\nDose dependency\nLinear PK (as Dose □)\n(Dose‐independent)\nMeasures\nExposure (AUC, Cmax, Cpss)\nvs. dose\nPK parameters (CL, V, Vss, t1/2, F)\nvs. dose"
+      "text": "Linear Kinetics: Definition\nDefinition Measures Linear PK (as Dose ↑)\nSuperposition principle\n(Dose proportionality)\nExposure (AUC, Cmax, Cpss)\nvs. dose\nIncrease proportionally\nDose dependency PK parameters (CL, V, Vss, t1/2, F)\nvs. dose\nRemain constant\n(Dose‐independent)\nDose (mg) Dose (mg)1‐CM IV Dose 1‐CM Oral Dose\n1‐CM IV Dose\nLinear Kinetics: Definition Linear Kinetics: Definition\nDose (mg) Dose (mg)\n100\n10\nTIME\nDose (mg) Dose (mg)\n1-CM Oral Dose 100\nDefinition\nSuperposition principle\n(Dose proportionality)\nDose dependency\nLinear PK (as Dose □)\n(Dose‐independent)\nMeasures\nExposure (AUC, Cmax, Cpss)\nvs. dose\nPK parameters (CL, V, Vss, t1/2, F)\nvs. dose"
     },
     {
       "documentId": "l4-slides",
@@ -1261,17 +1261,17 @@
     {
       "documentId": "l4-slides",
       "page": 9,
-      "text": "Relationship between Cp and Dose Rate\nfor Drugs that Display Linear PK\n1. A successive doubling of the rate of drug administration doubles\nPlasma concentration (Cp) at any time\n2. Cpss is directly proportional to the rate of drug administration\n3. Time to reach steady‐state is independent of the dose rate\nCL\nKCp 0 ss \nPlasma concentration (Cp) at any time\nss □\n1.\n2.\n3.\nCL\nKCp 0"
+      "text": "Relationship between Cp and Dose Rate\nfor Drugs that Display Linear PK\n1. A successive doubling of the rate of drug administration doubles\nPlasma concentration (Cp) at any time\n2. Cpss is directly proportional to the rate of drug administration\n3. Time to reach steady‐state is independent of the dose rate\nCL\nKCp 0 ss =\nPlasma concentration (Cp) at any time\nss □\n1.\n2.\n3.\nCL\nKCp 0"
     },
     {
       "documentId": "l4-slides",
       "page": 10,
-      "text": "Nonlinear Kinetics: Definition\nDefinition Measures Linear PK (as Dose ) Nonlinear PK (as Dose )\nSuperposition principle\n(Dose proportionality)\nExposure (AUC, Cmax,\nCpss) vs. dose\nIncrease proportionally Increase\ndisproportionally\nDose dependency PK parameters (CL, V,\nVss, t1/2, F) vs. dose\nRemain constant\n(Dose‐independent)\nEither increase or\ndecrease\n(Dose‐dependent)\nDose (mg) Dose (mg)Linear Kinetics (1‐CM IV) Nonlinear Kinetics (1‐CM IV)\n10Nonlinear Kinetics: DefinitionNonlinear Kinetics: Definition\nLinear Kinetics (1‐CM IV) Dose (mg)\nNonlinear Kinetics (1-CM IV\n10 10\nDefinition\nSuperposition principle\n(Dose proportionality)\nDose dependency\nMeasures\nExposure (AUC, Cmax,\nCpss) vs. dose\nPK parameters (CL, V,\nVss, t1/2, F) vs. dose\nLinear PK (as Dose □)\n(Dose‐independent) decrease\n(Dose‐dependent)\nTIMETIME"
+      "text": "Nonlinear Kinetics: Definition\nDefinition Measures Linear PK (as Dose ↑) Nonlinear PK (as Dose ↑)\nSuperposition principle\n(Dose proportionality)\nExposure (AUC, Cmax,\nCpss) vs. dose\nIncrease proportionally Increase\ndisproportionally\nDose dependency PK parameters (CL, V,\nVss, t1/2, F) vs. dose\nRemain constant\n(Dose‐independent)\nEither increase or\ndecrease\n(Dose‐dependent)\nDose (mg) Dose (mg)Linear Kinetics (1‐CM IV) Nonlinear Kinetics (1‐CM IV)\n10Nonlinear Kinetics: DefinitionNonlinear Kinetics: Definition\nLinear Kinetics (1‐CM IV) Dose (mg)\nNonlinear Kinetics (1-CM IV\n10 10\nDefinition\nSuperposition principle\n(Dose proportionality)\nDose dependency\nMeasures\nExposure (AUC, Cmax,\nCpss) vs. dose\nPK parameters (CL, V,\nVss, t1/2, F) vs. dose\nLinear PK (as Dose □)\n(Dose‐independent) decrease\n(Dose‐dependent)\nTIMETIME"
     },
     {
       "documentId": "l4-slides",
       "page": 11,
-      "text": "Cause of Nonlinearity in PK\n Nonlinear kinetics occurs when one or more processes of\nabsorption, distribution, metabolism, or excretion (ADME)\nare saturable (i.e., not first‐order process).\n Saturability: the rate or extent of a process fails to increase\nin direct proportion to dose or concentration and\napproaches an upper limit.\nCause of Nonlinearity in PK\napproaches an upper limit."
+      "text": "Cause of Nonlinearity in PK\n• Nonlinear kinetics occurs when one or more processes of\nabsorption, distribution, metabolism, or excretion (ADME)\nare saturable (i.e., not first‐order process).\n• Saturability: the rate or extent of a process fails to increase\nin direct proportion to dose or concentration and\napproaches an upper limit.\nCause of Nonlinearity in PK\napproaches an upper limit."
     },
     {
       "documentId": "l4-slides",
@@ -1301,22 +1301,22 @@
     {
       "documentId": "l4-slides",
       "page": 17,
-      "text": "One Compartment Model with\nMichaelis‐Menten Elimination\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n\n\nParameters\nVm = Maximum rate of elimination\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nKm = Michaelis‐Menten constant at Vm/2\nunit [mg/L] or same as Cp\n(compare with linear PK Model equation: )\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nParameters\nVm = Maximum rate of elimination\nKm = Michaelis‐Menten constant at Vm/2\nunit [mg/L] or same as Cp\nDrug Elimination Rate =\nCP\nCP\nParameters\nVm = Maximum rate of elimination\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nKm = Michaelis-Menten constant at Vm/2\nunit [mg/L] or same as Cp\n(compare with linear PK Model equation: )\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□"
+      "text": "One Compartment Model with\nMichaelis‐Menten Elimination\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n+\n•=\nParameters\nVm = Maximum rate of elimination\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nKm = Michaelis‐Menten constant at Vm/2\nunit [mg/L] or same as Cp\n(compare with linear PK Model equation: )\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nParameters\nVm = Maximum rate of elimination\nKm = Michaelis‐Menten constant at Vm/2\nunit [mg/L] or same as Cp\nDrug Elimination Rate =\nCP\nCP\nParameters\nVm = Maximum rate of elimination\nunit [mg/L/day], [mg/day] or [mg/kg/day]\nKm = Michaelis-Menten constant at Vm/2\nunit [mg/L] or same as Cp\n(compare with linear PK Model equation: )\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□"
     },
     {
       "documentId": "l4-slides",
       "page": 18,
-      "text": "Michaelis‐Menten Kinetics\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n\n\nA. Low Cp ‐> approximation to first order\nwhere Km >> Cp, then Km + Cp ≈ Km\n(Note. km = first‐order metabolic rate constant)\n Therapeutic Cp less than Km (low Cp),\ndrug elimination follow the first order\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n20\n10\nA CB\nMichaelis‐Menten KineticsMichaelis-Menten Kinetics\nDrug Elimination Rate =\nCP\nCP\nA. Low Cp ‐> approximation to first orderA. Low Cp -> approximation to first orderuvoiddn da so-\nwhere Km >> Cp, then Km + Cp ≈ Km\n□Therapeutic Cp less than Km (low Cp),\ndrug elimination follow the first order\n(Note. km = first‐order metabolic rate constant)\nwhere Km >> Cp, then Km + Cp = Km\n□□\nRate of Metabolism\n20\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n10\nA CB"
+      "text": "Michaelis‐Menten Kinetics\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n+\n•=\nA. Low Cp ‐> approximation to first order\nwhere Km >> Cp, then Km + Cp ≈ Km\n(Note. km = first‐order metabolic rate constant)\n→ Therapeutic Cp less than Km (low Cp),\ndrug elimination follow the first order\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n20\n10\nA CB\nMichaelis‐Menten KineticsMichaelis-Menten Kinetics\nDrug Elimination Rate =\nCP\nCP\nA. Low Cp ‐> approximation to first orderA. Low Cp -> approximation to first orderuvoiddn da so-\nwhere Km >> Cp, then Km + Cp ≈ Km\n□Therapeutic Cp less than Km (low Cp),\ndrug elimination follow the first order\n(Note. km = first‐order metabolic rate constant)\nwhere Km >> Cp, then Km + Cp = Km\n□□\nRate of Metabolism\n20\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n10\nA CB"
     },
     {
       "documentId": "l4-slides",
       "page": 19,
-      "text": "Michaelis‐Menten Kinetics, cont’d\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n\n\nB. At Cp = Km ‐> mixed (first + zero)\n2\nm\nPP\nPmP V\nCC\nCV\ndt\ndC  \n Km is the concentration producing 50% of\nthe maximum rate of metabolism, Vm\n Km is the concentration above which\nsaturation of drug elimination is likely.\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n20\n10\nA CB\nDrug Elimination Rate =\nCP\nCP\nB. At Cp = Km ‐> mixed (first + zero)\n□Km is the concentration producing 50% of\nthe maximum rate of metabolism, Vm\n□Km is the concentration above which\nsaturation of drug elimination is likely.\nA B C\nPlasma Conc. (Cp)\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n2\nm\nPP\nPmP V\nCC\nCV\ndt\ndC □□\n□\n□\n□□\n10"
+      "text": "Michaelis‐Menten Kinetics, cont’d\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n+\n•=\nB. At Cp = Km ‐> mixed (first + zero)\n2\nm\nPP\nPmP V\nCC\nCV\ndt\ndC -=+ •-=\n→ Km is the concentration producing 50% of\nthe maximum rate of metabolism, Vm\n→ Km is the concentration above which\nsaturation of drug elimination is likely.\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n20\n10\nA CB\nDrug Elimination Rate =\nCP\nCP\nB. At Cp = Km ‐> mixed (first + zero)\n□Km is the concentration producing 50% of\nthe maximum rate of metabolism, Vm\n□Km is the concentration above which\nsaturation of drug elimination is likely.\nA B C\nPlasma Conc. (Cp)\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n2\nm\nPP\nPmP V\nCC\nCV\ndt\ndC □□\n□\n□\n□□\n10"
     },
     {
       "documentId": "l4-slides",
       "page": 20,
-      "text": "Michaelis‐Menten Kinetics, cont’d\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n\n\nC. High Cp ‐> approximation to zero order\nwhere Cp >> Km, then Km + Cp ≈ Cp\n At high Cp, drug elimination follows the\nzero order kinetics\n(i.e., independent of drug concentration)\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n10\nA CB\nDrug Elimination Rate =\nCP\nCP\nC. High Cp ‐> approximation to zero orderC. High Cp -> approximation to zero orderI 16 Cp uyo Iddn..\nwhere Cp >> Km, then Km + Cp ≈ Cp\n□ At high Cp, drug elimination follows the\nzero order kinetics\n(i.e., independent of drug concentration)\nwhere Cp >> Km, then Km + Cp = Cp\nRate of Metabolism\n□□\nA B\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n10\nC"
+      "text": "Michaelis‐Menten Kinetics, cont’d\nDrug Elimination Rate =\nPm\nPmP\nCK\nCV\ndt\ndC\n+\n•=\nC. High Cp ‐> approximation to zero order\nwhere Cp >> Km, then Km + Cp ≈ Cp\n→ At high Cp, drug elimination follows the\nzero order kinetics\n(i.e., independent of drug concentration)\n࢓ࢂ\nRate of Metabolism\nPlasma Conc. (Cp)\n/࢓ࢂ૛\n࢓ࡷ\n10\nA CB\nDrug Elimination Rate =\nCP\nCP\nC. High Cp ‐> approximation to zero orderC. High Cp -> approximation to zero orderI 16 Cp uyo Iddn..\nwhere Cp >> Km, then Km + Cp ≈ Cp\n□ At high Cp, drug elimination follows the\nzero order kinetics\n(i.e., independent of drug concentration)\nwhere Cp >> Km, then Km + Cp = Cp\nRate of Metabolism\n□□\nA B\n□□\nm\nmP\nK\nV\ndt\ndC\n□\n□\n□\n10\nC"
     },
     {
       "documentId": "l4-slides",
@@ -1331,7 +1331,7 @@
     {
       "documentId": "l4-slides",
       "page": 23,
-      "text": "Dose‐Dependent Clearance\nDrug Concentration (Cp)\nDrug Clearance\nc\nc\nwhere,\nPm\nPm\nCK\nCV\ndt\ndX\n\n\nPm\nm\nCK\nVCL \nNote. By definition:\nPC\ndtdXCL /\n• Clearance changes with Cp (Dose)\n• As Cp (Dose) ↑, CL decreases\n• Thus, kel (or β) decreases\nt1/2 increases\nm\nPm\nV\nCKV\nVCLt )(693.0 / 693.0 2/1 \nDose-Dependent Clearance\nClearance changes with Cp (Dose)\nAs Cp (Dose) ↑, CL decreases\nThus, kel (or β) decreases\nt1/2 increases\nDrug Clearance\nc\nNote. By definition:\nP\ndX V □ C□ m P\nK □ Cm P\ndX 1 dtNote. By definition: CL\nC p\ndX V..C pwhere, m\n1p K m?+\nc\nPm\nm\nCK\nVCL\n□\n□\nC\ndtdXCL / □\n•\n•\n•\nm\nPm\nV\nCKV\nVCL\nt )(693.0\n/\n693.0\n2/1\n□□□\n□□"
+      "text": "Dose‐Dependent Clearance\nDrug Concentration (Cp)\nDrug Clearance\nc\nc\nwhere,\nPm\nPm\nCK\nCV\ndt\ndX\n+\n•=\nPm\nm\nCK\nVCL +=\nNote. By definition:\nPC\ndtdXCL /=\n• Clearance changes with Cp (Dose)\n• As Cp (Dose) ↑, CL decreases\n• Thus, kel (or β) decreases\nt1/2 increases\nm\nPm\nV\nCKV\nVCLt )(693.0 / 693.0 2/1 +××==\nDose-Dependent Clearance\nClearance changes with Cp (Dose)\nAs Cp (Dose) ↑, CL decreases\nThus, kel (or β) decreases\nt1/2 increases\nDrug Clearance\nc\nNote. By definition:\nP\ndX V □ C□ m P\nK □ Cm P\ndX 1 dtNote. By definition: CL\nC p\ndX V..C pwhere, m\n1p K m?+\nc\nPm\nm\nCK\nVCL\n□\n□\nC\ndtdXCL / □\n•\n•\n•\nm\nPm\nV\nCKV\nVCL\nt )(693.0\n/\n693.0\n2/1\n□□□\n□□"
     },
     {
       "documentId": "l4-slides",
@@ -1341,32 +1341,32 @@
     {
       "documentId": "l4-slides",
       "page": 25,
-      "text": "Average Concentration at Steady State\nAt the steady‐state, dose is equal to the drug metabolized during the dosing interval:\nRate of Administration (Dose Rate, DR) = Rate of Elimination\nCpss Versus Dose Per Day\nThen, rearrange for steady‐state\naverage concentration ( ):ssCp\nssm\nssm\nCpK\nCpV(DR)RateDose  \nDRV\nDRKCp\nm\nm\nss\n\n\nDose Rate (mg/day)\ne, dose is equal to the drug metabolized during the dosing interval:\nRate of Administration (Dose Rate, DR) = Rate of Elimination\nDose\nThen, rearrange for steady‐state\naverage concentration ( ):\nThen, rearrange for steady-state\naverage concentration (Cp.. ):\nDose Rate (mg/day)\nssm\nssm\nCpK\nCpV(DR)Rate\n□\n□\n□\nDRV\nDRKCp\nm\nm\nss\n□\n□\n□"
+      "text": "Average Concentration at Steady State\nAt the steady‐state, dose is equal to the drug metabolized during the dosing interval:\nRate of Administration (Dose Rate, DR) = Rate of Elimination\nCpss Versus Dose Per Day\nThen, rearrange for steady‐state\naverage concentration ( ):ssCp\nssm\nssm\nCpK\nCpV(DR)RateDose + ×=\nDRV\nDRKCp\nm\nm\nss\n-\n×=\nDose Rate (mg/day)\ne, dose is equal to the drug metabolized during the dosing interval:\nRate of Administration (Dose Rate, DR) = Rate of Elimination\nDose\nThen, rearrange for steady‐state\naverage concentration ( ):\nThen, rearrange for steady-state\naverage concentration (Cp.. ):\nDose Rate (mg/day)\nssm\nssm\nCpK\nCpV(DR)Rate\n□\n□\n□\nDRV\nDRKCp\nm\nm\nss\n□\n□\n□"
     },
     {
       "documentId": "l4-slides",
       "page": 26,
-      "text": "Nonlinear PK ‐ Dosing Approaches\nPatient parameters (Vm & Km):\neither population values or\npatient‐specific values\nTarget ࢙࢙࢖࡯ at\nsteady‐state\nssm\nssm\nCpK\nCpV(DR)RateDose  \nDose (rate) needed to\nachieve target ݌ܥ௦௦ for a\npatient with Vm & Km\nCan be used:\n• To determine a maintenance dose (D) or dose rate (D/τ) to achieve a desired Cpss\n• To calculate patient‐specific Km & Vm from clinical data (Dose and Cpss)\n• To calculate Cpss during a steady‐state interval\nPatient parameters (Vm & Km):\neither population values or\npatient‐specific values\nDose\nDose (rate) needed to\nachieve target □□□□ for a\npatient with Vm & Km\nPatient parameters (Vm & Km):\neither population values or\npatient-specific values\nTarget □□□□ at\nsteady‐state\nDose (rate) needed to\nachieve target Cpss for a\npatient with Vm & Km\nCan be used: Can be used:\nTcuiate patienlt-specnnic Nnnldvnnllronl\nTo calculate Cpss during a steady-state intervalTo calculate Cpss during a steady‐state interval\nssm\nssm\nCpK\nCpV(DR)Rate\n□\n□\n□\n•\n•\n•"
+      "text": "Nonlinear PK ‐ Dosing Approaches\nPatient parameters (Vm & Km):\neither population values or\npatient‐specific values\nTarget ࢙࢙࢖࡯ at\nsteady‐state\nssm\nssm\nCpK\nCpV(DR)RateDose + ×=\nDose (rate) needed to\nachieve target ݌ܥ௦௦ for a\npatient with Vm & Km\nCan be used:\n• To determine a maintenance dose (D) or dose rate (D/τ) to achieve a desired Cpss\n• To calculate patient‐specific Km & Vm from clinical data (Dose and Cpss)\n• To calculate Cpss during a steady‐state interval\nPatient parameters (Vm & Km):\neither population values or\npatient‐specific values\nDose\nDose (rate) needed to\nachieve target □□□□ for a\npatient with Vm & Km\nPatient parameters (Vm & Km):\neither population values or\npatient-specific values\nTarget □□□□ at\nsteady‐state\nDose (rate) needed to\nachieve target Cpss for a\npatient with Vm & Km\nCan be used: Can be used:\nTcuiate patienlt-specnnic Nnnldvnnllronl\nTo calculate Cpss during a steady-state intervalTo calculate Cpss during a steady‐state interval\nssm\nssm\nCpK\nCpV(DR)Rate\n□\n□\n□\n•\n•\n•"
     },
     {
       "documentId": "l4-slides",
       "page": 27,
-      "text": "Estimate Patient‐Specific Vm and Km\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK  \nss\nssm\nCp\nCpKDRV )( max \n• Calculated Km\n• Calculated Vmax\nIn order to estimate patient‐specific Vm and Km values, we need two pairs of steady\nstate plasma concentrations & dose rates: (,࢙࢙࢖࡯૚ measured after DR1 ) and ሺ,࢙࢙࢖࡯૛\nmeasured after DR2)\nThen, rearrange these to solve for the calculated Vm and Km\nAND\nࡾࡰ૛ ൌ ࢓ࢂ ·,࢙࢙࢖࡯૛ ࢓ࡷ ൅,࢙࢙࢖࡯૛ ࡾࡰ૚ ൌ ࢓ࢂ ·,࢙࢙࢖࡯૚ ࢓ࡷ ൅,࢙࢙࢖࡯૚\nmeasured after DR2)\n□□□ □\n□□ · □□□□,□\n□□□ □\n□□ · □□□□,□\n□□ □□□□□,□□□ □□□□□,□\nThen, rearrange these to solve for the calculated Vm and Km\n• Calculated Km Calculated Km\n• Calculated Vmax Calculated Vmax\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK\n□\n□\n□□\nss\nssm\nCp\nCpKDRV )( max □□ □\nAND"
+      "text": "Estimate Patient‐Specific Vm and Km\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK - -=-\nss\nssm\nCp\nCpKDRV )( max +×=\n• Calculated Km\n• Calculated Vmax\nIn order to estimate patient‐specific Vm and Km values, we need two pairs of steady\nstate plasma concentrations & dose rates: (,࢙࢙࢖࡯૚ measured after DR1 ) and ሺ,࢙࢙࢖࡯૛\nmeasured after DR2)\nThen, rearrange these to solve for the calculated Vm and Km\nAND\nࡾࡰ૛ ൌ ࢓ࢂ ·,࢙࢙࢖࡯૛ ࢓ࡷ ൅,࢙࢙࢖࡯૛ ࡾࡰ૚ ൌ ࢓ࢂ ·,࢙࢙࢖࡯૚ ࢓ࡷ ൅,࢙࢙࢖࡯૚\nmeasured after DR2)\n□□□ □\n□□ · □□□□,□\n□□□ □\n□□ · □□□□,□\n□□ □□□□□,□□□ □□□□□,□\nThen, rearrange these to solve for the calculated Vm and Km\n• Calculated Km Calculated Km\n• Calculated Vmax Calculated Vmax\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK\n□\n□\n□□\nss\nssm\nCp\nCpKDRV )( max □□ □\nAND"
     },
     {
       "documentId": "l4-slides",
       "page": 28,
-      "text": "Application: Calculation of\nPatient‐Specific Vm and Km\nA 60 kg female (LCM) with generalized tonic‐clonic seizures attained a steady state\nserum concentration of 10 mg/L on 200 mg daily of phenytoin. She was transferred\nto a rehabilitation hospital and received 280 mg/day phenytoin. Two weeks later, a\nnew steady Cp level was 25 mg/L. Calculate Km and Vm for this patient.\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK  \nss\nssm\nCp\nCpKDRV )( max \n)25/280()10/200(\n280200\n\n\n10\n)109(200 \nKm = 9 mg/L\nVm = 380 mg/day\n28Application: Calculation of Application: Calculation of\nPatient-Specific Vm and KmPatient‐Specific Vm and Km\nKm = 9 mg/L\nVm = 380 mg/day\n□\n) □ ( /\nKm = 9 mg/L\nVm = 380 mg/day\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK\n□\n□\n□□\nss\nssm\nCp\nCpKDRV )( max □□ □\n10/200(\n200□\n10\n)109(200 □□\n□"
+      "text": "Application: Calculation of\nPatient‐Specific Vm and Km\nA 60 kg female (LCM) with generalized tonic‐clonic seizures attained a steady state\nserum concentration of 10 mg/L on 200 mg daily of phenytoin. She was transferred\nto a rehabilitation hospital and received 280 mg/day phenytoin. Two weeks later, a\nnew steady Cp level was 25 mg/L. Calculate Km and Vm for this patient.\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK - -=-\nss\nssm\nCp\nCpKDRV )( max +×=\n)25/280()10/200(\n280200\n-\n-=\n10\n)109(200 +×=\nKm = 9 mg/L\nVm = 380 mg/day\n28Application: Calculation of Application: Calculation of\nPatient-Specific Vm and KmPatient‐Specific Vm and Km\nKm = 9 mg/L\nVm = 380 mg/day\n□\n) □ ( /\nKm = 9 mg/L\nVm = 380 mg/day\n)/()/( 2,21,1\n21\nssss\nm\nCpDRCpDR\nDRDRK\n□\n□\n□□\nss\nssm\nCp\nCpKDRV )( max □□ □\n10/200(\n200□\n10\n)109(200 □□\n□"
     },
     {
       "documentId": "l4-slides",
       "page": 29,
-      "text": "Dosing Approaches: Phenytoin\nPhenytoin\n• Vm = 7 mg/kg/day\n• Km = 4 mg/L\n• Therapeutic range = 10 ~ 20 mg/L\nPopulation values\nssm\nssm\nCpK\nCpVDR  \nssm\nssm\nCpK\nCpVDR(F)(S)  \n• Calculated recommended maintenance dose\n(S = salt factor ; F = bioavailability)\n• Concentration at steady state\nDRV\nDRKCp\nm\nm\nss\n\n )()( )()( FS FS\n(Recall: )\n(Recall: )DRV DRKCp m m ss  \nPhenytoin\nVm = 7 mg/kg/day\nKm = 4 mg/L Population values\nTherapeutic range = 10 ~ 20 mg/L\nPhenytoin\nVm = 7 mg/kg/day Population valuesKm = 4 mg/L\nTherapeutic range = 10 ~ 20 mg/L\nCalculated recommended maintenance dose\nV\n□\nCp\nK □ Cpm ss\n(S = salt factor ; F = bioavailability)\n.Cp ssV(Recall: DR = + CpK\n(S = salt factor ; F = bioavailability)\nConcentration at steady state Concentration at steady state\nK\n□\nDR\nV □ DRm\nK.. . DR(Recall: Cpss V.. -DR\n•\n•\n•\nssm\nssm\nCpK\nCpVDR(F)(S) □\n□\n□□□\n•\n•\nDRV\nDRKCp\nm\nm\nss\n□□□\n□□□\n□\n)()(\n)()(\nFS\nFS"
+      "text": "Dosing Approaches: Phenytoin\nPhenytoin\n• Vm = 7 mg/kg/day\n• Km = 4 mg/L\n• Therapeutic range = 10 ~ 20 mg/L\nPopulation values\nssm\nssm\nCpK\nCpVDR + ×=\nssm\nssm\nCpK\nCpVDR(F)(S) + ×=××\n• Calculated recommended maintenance dose\n(S = salt factor ; F = bioavailability)\n• Concentration at steady state\nDRV\nDRKCp\nm\nm\nss\n××-\n×××= )()( )()( FS FS\n(Recall: )\n(Recall: )DRV DRKCp m m ss - ×=\nPhenytoin\nVm = 7 mg/kg/day\nKm = 4 mg/L Population values\nTherapeutic range = 10 ~ 20 mg/L\nPhenytoin\nVm = 7 mg/kg/day Population valuesKm = 4 mg/L\nTherapeutic range = 10 ~ 20 mg/L\nCalculated recommended maintenance dose\nV\n□\nCp\nK □ Cpm ss\n(S = salt factor ; F = bioavailability)\n.Cp ssV(Recall: DR = + CpK\n(S = salt factor ; F = bioavailability)\nConcentration at steady state Concentration at steady state\nK\n□\nDR\nV □ DRm\nK.. . DR(Recall: Cpss V.. -DR\n•\n•\n•\nssm\nssm\nCpK\nCpVDR(F)(S) □\n□\n□□□\n•\n•\nDRV\nDRKCp\nm\nm\nss\n□□□\n□□□\n□\n)()(\n)()(\nFS\nFS"
     },
     {
       "documentId": "l4-slides",
       "page": 30,
-      "text": "Dosing Approaches: Phenytoin\n(Dose Estimation Based on Population Values)\nPhenytoin\n• Vm = 7 mg/kg/day\n• Km = 4 mg/L\n• Therapeutic range = 10 ~ 20 mg/L\nPopulation values\nA patient (JS, 70 kg) is to begin taking phenytoin. A steady plasma\nconcentration of 15 mg/L is desired. Using the population values for\nVm and Km, what rate of administration of phenytoin (S = 1, F =1)\nshould be used?\ndaymg /387154 15707    ssm ssm CpK CpVDR(F)(S)\nPhenytoin\nVm = 7 mg/kg/day\nKm = 4 mg/L Population values\nTherapeutic range = 10 ~ 20 mg/L\nPhenytoin\nVm = 7 mg/kg/day Population valuesKm = 4 mg/L\nTherapeutic range = 10 ~ 20 mg/L\nshould be used?\n•\n•\n•\n387\n154\n15707 □\n□\n□□\n□\n□\n□\n□□□\nssm\nssm\nCpK\nCpVDR(F)(S)"
+      "text": "Dosing Approaches: Phenytoin\n(Dose Estimation Based on Population Values)\nPhenytoin\n• Vm = 7 mg/kg/day\n• Km = 4 mg/L\n• Therapeutic range = 10 ~ 20 mg/L\nPopulation values\nA patient (JS, 70 kg) is to begin taking phenytoin. A steady plasma\nconcentration of 15 mg/L is desired. Using the population values for\nVm and Km, what rate of administration of phenytoin (S = 1, F =1)\nshould be used?\ndaymg /387154 15707 =+ ××=+ ×=×× ssm ssm CpK CpVDR(F)(S)\nPhenytoin\nVm = 7 mg/kg/day\nKm = 4 mg/L Population values\nTherapeutic range = 10 ~ 20 mg/L\nPhenytoin\nVm = 7 mg/kg/day Population valuesKm = 4 mg/L\nTherapeutic range = 10 ~ 20 mg/L\nshould be used?\n•\n•\n•\n387\n154\n15707 □\n□\n□□\n□\n□\n□\n□□□\nssm\nssm\nCpK\nCpVDR(F)(S)"
     },
     {
       "documentId": "l4-slides",
@@ -1376,7 +1376,7 @@
     {
       "documentId": "l4-slides",
       "page": 32,
-      "text": "Dosing Approaches: Phenytoin, cont’d\n(Modification of Dose Based on Two Data Pairs)\n Vm = 380 mg/day and Km = 9 mg/L\nWith the patient’s Vm = 380 mg/day and Km=9 mg/L, a new, better dosing\nregimen (S=1, F=1) can be calculated for this patient, aiming at Cpss = 15 mg/L\nmg/day238159 15380 CpKm CpVmDR(F)(S) ss ss   \n• With two Cp‐Dose pairs, estimate patient’s Vm and Km\nSolution:\n(refer to the Slide #25)\n(also, refer to Dr. Splinter’s note\nfor other graphical methods)\n• Using the estimated patient’s Vm and Km, calculate the new dose\nRound down to the nearest available formulation form (30 mg‐ or 100 mg‐capsule)\nMD = 230 mg/day\nSolution: Solution:\nWith two Cp-Dose pairs, estimate patient's Vm and Km\n□ Vm = 380 mg/day and Km = 9 mg/L (refer to the Slide #25)\n(also, refer to Dr. Splinter’s note (also, refer to Dr. Splinter's note\nfor other graphical methods) for other graphical methods)\nmg/day\nMD = 230 mg/day\n238\n159\n15380\nCpKm\nCpVmDR(F)(S)\nss\nss □\n□\n□\n□\n□\n□\n□□□\n•\n•"
+      "text": "Dosing Approaches: Phenytoin, cont’d\n(Modification of Dose Based on Two Data Pairs)\n→ Vm = 380 mg/day and Km = 9 mg/L\nWith the patient’s Vm = 380 mg/day and Km=9 mg/L, a new, better dosing\nregimen (S=1, F=1) can be calculated for this patient, aiming at Cpss = 15 mg/L\nmg/day238159 15380 CpKm CpVmDR(F)(S) ss ss =+ ×=+ ×=××\n• With two Cp‐Dose pairs, estimate patient’s Vm and Km\nSolution:\n(refer to the Slide #25)\n(also, refer to Dr. Splinter’s note\nfor other graphical methods)\n• Using the estimated patient’s Vm and Km, calculate the new dose\nRound down to the nearest available formulation form (30 mg‐ or 100 mg‐capsule)\nMD = 230 mg/day\nSolution: Solution:\nWith two Cp-Dose pairs, estimate patient's Vm and Km\n□ Vm = 380 mg/day and Km = 9 mg/L (refer to the Slide #25)\n(also, refer to Dr. Splinter’s note (also, refer to Dr. Splinter's note\nfor other graphical methods) for other graphical methods)\nmg/day\nMD = 230 mg/day\n238\n159\n15380\nCpKm\nCpVmDR(F)(S)\nss\nss □\n□\n□\n□\n□\n□\n□□□\n•\n•"
     },
     {
       "documentId": "l4-slides",
@@ -1736,7 +1736,7 @@
     {
       "documentId": "l6-slides",
       "page": 11,
-      "text": "Pediatric Subpopulations (FYI)\n• Neonate (≤1 month)\n– Pre-term: gestational age (GA) <37 weeks\n– Term: GA ≥37 weeks\n– Other terminologies in neonates\no Postnatal age (PNA) = 0 week and 1 day at birth\no Postmenstrual age (PMA) = gestational age (in uterus) + \npostnatal age (after birth)\n• Infants (1-12 months)\n• Children (2-12 years)\n– Young children 2-6 years\n– Older children 7-12 years\n• Adolescent (13-17 years)\n11\n"
+      "text": "Pediatric Subpopulations (FYI)\n• Neonate (≤1 month)\n– Pre-term: gestational age (GA) <37 weeks\n– Term: GA ≥37 weeks\n– Other terminologies in neonates\no Postnatal age (PNA) = 0 week and 1 day at birth\no Postmenstrual age (PMA) = gestational age (in uterus) + \npostnatal age (after birth)\n• Infants (1-12 months)\n• Children (2-12 years)\n– Young children →2-6 years\n– Older children →7-12 years\n• Adolescent (13-17 years)\n11\n"
     },
     {
       "documentId": "l6-slides",
@@ -1751,7 +1751,7 @@
     {
       "documentId": "l6-slides",
       "page": 14,
-      "text": "Oral Absorption \n• Physiological effects\n– Gastric pH\no First weeks of life higher pH (>4)\no 3 years old adult level (~2)\n– Gastric emptying and motility\no Prolonged in early months\n– Proportionally larger small intestine area\nNEJM. 2003;349:1157-1167\nAJHP. 2019;76:1472-1480\nSignificance: \n•\nIncreased Cmax and bioavailability (F) of acid-labile drugs\n•\nSlower overall absorption rate (ka)\n14\n"
+      "text": "Oral Absorption \n• Physiological effects\n– Gastric pH\no First weeks of life →higher pH (>4)\no 3 years old →adult level (~2)\n– Gastric emptying and motility\no Prolonged in early months\n– Proportionally larger small intestine area\nNEJM. 2003;349:1157-1167\nAJHP. 2019;76:1472-1480\nSignificance: \n•\nIncreased Cmax and bioavailability (F) of acid-labile drugs\n•\nSlower overall absorption rate (ka)\n14\n"
     },
     {
       "documentId": "l6-slides",
@@ -1811,7 +1811,7 @@
     {
       "documentId": "l6-slides",
       "page": 26,
-      "text": "Other Protein Binding\n• Alpha-fetoprotein\n– Most abundant plasma binding protein in fetus\n– Weaker binding affinity than albumin\n– Replaced by albumin within 3-4 weeks \n• Alpha-1 acid glycoprotein (AAG)\n– Binds to lipophilic, basic drugs\n– 1/3 at birth, adult level ~1-2 years\n• Blood pH level can affect drug binding capacity \n– Lower blood pH in neonates higher free drug \nconcentrations\n26\n"
+      "text": "Other Protein Binding\n• Alpha-fetoprotein\n– Most abundant plasma binding protein in fetus\n– Weaker binding affinity than albumin\n– Replaced by albumin within 3-4 weeks \n• Alpha-1 acid glycoprotein (AAG)\n– Binds to lipophilic, basic drugs\n– 1/3 at birth, adult level ~1-2 years\n• Blood pH level can affect drug binding capacity \n– Lower blood pH in neonates →higher free drug \nconcentrations\n26\n"
     },
     {
       "documentId": "l6-slides",
@@ -1826,7 +1826,7 @@
     {
       "documentId": "l6-slides",
       "page": 29,
-      "text": "Significance of Phase 1 Enzymes\n• Midazolam, carbamazepine\n– Primarily metabolized by CYP3A4 \n– Clearance is lower in children than adults \n• Caffeine \n– Used to treat apnea of prematurity in neonates\n– Metabolism primarily by CYP1A2 in adults\no Neonates/infants: CYP2E1 and CYP3A4\n– Half life\no Adults 5 hours; neonates 3-4 days \n– Loading dose needed in neonates (Why?)\n29\n"
+      "text": "Significance of Phase 1 Enzymes\n• Midazolam, carbamazepine\n– Primarily metabolized by CYP3A4 \n– Clearance is lower in children than adults \n• Caffeine \n– Used to treat apnea of prematurity in neonates\n– Metabolism primarily by CYP1A2 in adults\no Neonates/infants: CYP2E1 and CYP3A4\n– Half life\no Adults →5 hours; neonates →3-4 days \n– Loading dose needed in neonates (Why?)\n29\n"
     },
     {
       "documentId": "l6-slides",
@@ -1901,7 +1901,7 @@
     {
       "documentId": "l6-slides",
       "page": 44,
-      "text": "ADR Risk in Elderly\n• Polypharmacy, # of drugs risk of ADRs, hospitalization\n– PK/PD changes\n– Drug-drug interactions\n• Multiple disease states\n– Drug-disease interactions\n• Frailty\n– Decreased reserve and reduced resistance to stressors\n• Pharmacy toolkits\n– E.g., Beers Criteria®, STOPP/START, anticholinergic burden\nMaturitas. 2010;66:246-250\nJ Am Geriatr Soc. 2019;67:674-694\n44\n"
+      "text": "ADR Risk in Elderly\n• Polypharmacy, # of drugs →risk of ADRs, hospitalization\n– PK/PD changes\n– Drug-drug interactions\n• Multiple disease states\n– Drug-disease interactions\n• Frailty\n– Decreased reserve and reduced resistance to stressors\n• Pharmacy toolkits\n– E.g., Beers Criteria®, STOPP/START, anticholinergic burden\nMaturitas. 2010;66:246-250\nJ Am Geriatr Soc. 2019;67:674-694\n44\n"
     },
     {
       "documentId": "l6-slides",
@@ -1946,7 +1946,7 @@
     {
       "documentId": "l6-slides",
       "page": 53,
-      "text": "Apixaban Dose Adjustment\n• AUC ~30% higher in low body weight\n• Age, low body weight, low CrCl alone not enough to affect outcome\n– Having two or more of the above higher plasma concentration\n– Dose reduction (2.5 mg BID) recommended to decrease bleeding risk\nAge\nCrCl\nBr J Clin Pharmacol. 2013;76:776-786\nOlder\nYounger\n53\n"
+      "text": "Apixaban Dose Adjustment\n• AUC ~30% higher in low body weight\n• Age, low body weight, low CrCl alone not enough to affect outcome\n– Having two or more of the above →higher plasma concentration\n– Dose reduction (2.5 mg BID) recommended to decrease bleeding risk\nAge\nCrCl\nBr J Clin Pharmacol. 2013;76:776-786\nOlder\nYounger\n53\n"
     },
     {
       "documentId": "l6-slides",
@@ -2006,7 +2006,7 @@
     {
       "documentId": "l6-slides",
       "page": 65,
-      "text": "Vd Alterations in Obese Patients\n• ↑ adipose tissue\n• ↑ lean body weight\n• ↑ blood volume\n• ↑ cardiac output, blood flow\n• ↓ tissue perfusion\n• Effect of physicochemical properties of drugs:\n– Smaller molecular weight, unionized, lipophilic, large \nfraction unbound (↑fu) larger volume of distribution\nClin Pharmacokinet. 2010;48(2):71-87\n65\n"
+      "text": "Vd Alterations in Obese Patients\n• ↑ adipose tissue\n• ↑ lean body weight\n• ↑ blood volume\n• ↑ cardiac output, blood flow\n• ↓ tissue perfusion\n• Effect of physicochemical properties of drugs:\n– Smaller molecular weight, unionized, lipophilic, large \nfraction unbound (↑fu) →larger volume of distribution\nClin Pharmacokinet. 2010;48(2):71-87\n65\n"
     },
     {
       "documentId": "l6-slides",
@@ -2016,12 +2016,12 @@
     {
       "documentId": "l6-slides",
       "page": 67,
-      "text": "“Weight-Normalized” Vd\n• Calculating Vd, relative to TBW (L/kg), to determine extent of \ndistribution of a given medication\n• Three scenarios (assuming giving doses of 1 mg/kg)\n1. Vd/TBW obese ≥ lean\n• Marked uptake into adipose tissue\n• Use TBW for dosing\na) Lean (wt = 70 kg); Vd = 70 L\nVd/TBW = 1\nb) Obese (wt = 200 kg); Vd = 200 L\nVd/TBW = 1\n67\n"
+      "text": "“Weight-Normalized” Vd\n• Calculating Vd, relative to TBW (L/kg), to determine extent of \ndistribution of a given medication\n• Three scenarios (assuming giving doses of 1 mg/kg)\n1. Vd/TBW →obese ≥ lean\n• Marked uptake into adipose tissue\n• Use TBW for dosing\na) Lean (wt = 70 kg); Vd = 70 L\nVd/TBW = 1\nb) Obese (wt = 200 kg); Vd = 200 L\nVd/TBW = 1\n67\n"
     },
     {
       "documentId": "l6-slides",
       "page": 68,
-      "text": "“Weight-Normalized” Vd, cont.\n2. Vd/TBW obese < lean AND greater absolute Vd in obese\n•\nIncreased (but incomplete) distribution in obese patients\n•\nUse “in-between” weight (i.e., AdjBW) for dosing\na) Lean (wt = 70 kg); Vd = 70 L \nVd/TBW = 1\nb) Obese (wt = 200 kg) Vd = 100 L \nVd/TBW = 0.5\n3. Vd/TBW obese < lean AND similar absolute Vd in obese\n•\nSimilar distribution in lean and obese patients\n•\nUse IBW for dosing\na) Lean (wt = 70 kg); Vd = 70 L \nVd/TBW = 1\nb) Obese (wt = 200 kg) Vd = 70 L\nVd/TBW = 0.35\n68\n"
+      "text": "“Weight-Normalized” Vd, cont.\n2. Vd/TBW →obese < lean AND greater absolute Vd in obese\n•\nIncreased (but incomplete) distribution in obese patients\n•\nUse “in-between” weight (i.e., AdjBW) for dosing\na) Lean (wt = 70 kg); Vd = 70 L \nVd/TBW = 1\nb) Obese (wt = 200 kg) Vd = 100 L \nVd/TBW = 0.5\n3. Vd/TBW →obese < lean AND similar absolute Vd in obese\n•\nSimilar distribution in lean and obese patients\n•\nUse IBW for dosing\na) Lean (wt = 70 kg); Vd = 70 L \nVd/TBW = 1\nb) Obese (wt = 200 kg) Vd = 70 L\nVd/TBW = 0.35\n68\n"
     },
     {
       "documentId": "l6-slides",
@@ -2061,17 +2061,17 @@
     {
       "documentId": "l6-slides",
       "page": 76,
-      "text": "Renal Clearance in Obesity\n• Effect of obesity on GFR, tubular secretion, and tubular \nreabsorption unclear\n• Slight increase in GFR in morbidly obese females using [125I]-\nNa iothalamate clearance as marker\n• CrCl used for drug dosing use IBW or AdjBW, depending \non degree of obesity and specific drug\n76\n"
+      "text": "Renal Clearance in Obesity\n• Effect of obesity on GFR, tubular secretion, and tubular \nreabsorption unclear\n• Slight increase in GFR in morbidly obese females using [125I]-\nNa iothalamate clearance as marker\n• CrCl used for drug dosing →use IBW or AdjBW, depending \non degree of obesity and specific drug\n76\n"
     },
     {
       "documentId": "l6-slides",
       "page": 77,
-      "text": "Altered Hepatic Clearance in Obesity\nHepatic 𝐶𝐶𝐶𝐶=\n𝑄𝑄𝐻𝐻×𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖×𝑓𝑓𝑓𝑓\n𝑄𝑄𝐻𝐻+𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖×𝑓𝑓𝑓𝑓\n• Accumulation of fat in the liver (nonalcoholic fatty liver disease) \nreduced hepatic blood flow (𝑄𝑄𝐻𝐻)\n• May have increased CYP2E1 (𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖) activity (not clinically \nsignificant) \n• May have increased phase II conjugation (𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖) activity \n(glucuronidation and sulfation) \n• No significant influence of changes in protein (fu)\n• In general, CL increases with body weight, but not proportionally\nClin Pharmacokinet. 2010;48(2):71-87\n77\n"
+      "text": "Altered Hepatic Clearance in Obesity\nHepatic 𝐶𝐶𝐶𝐶=\n𝑄𝑄𝐻𝐻×𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖×𝑓𝑓𝑓𝑓\n𝑄𝑄𝐻𝐻+𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖×𝑓𝑓𝑓𝑓\n• Accumulation of fat in the liver (nonalcoholic fatty liver disease) →\nreduced hepatic blood flow (𝑄𝑄𝐻𝐻)\n• May have increased CYP2E1 (𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖) activity (not clinically \nsignificant) \n• May have increased phase II conjugation (𝐶𝐶𝐶𝐶𝑖𝑖𝑖𝑖𝑖𝑖) activity \n(glucuronidation and sulfation) \n• No significant influence of changes in protein (fu)\n• In general, CL increases with body weight, but not proportionally\nClin Pharmacokinet. 2010;48(2):71-87\n77\n"
     },
     {
       "documentId": "l6-slides",
       "page": 78,
-      "text": "Fentanyl Clearance in Obesity\n1. Increased CL in obese \npatients (hepatic CL)\n2. CL does not increase \nproportionally to TBW\nDosing based on mcg/kg \nacross all weights \nlikely overdose in obese \npatients\nBr J Anaesth. 2005;95(3):377-383\n78\n"
+      "text": "Fentanyl Clearance in Obesity\n1. Increased CL in obese \npatients (hepatic CL)\n2. CL does not increase \nproportionally to TBW\nDosing based on mcg/kg \nacross all weights →\nlikely overdose in obese \npatients\nBr J Anaesth. 2005;95(3):377-383\n78\n"
     },
     {
       "documentId": "l6-slides",
@@ -2106,7 +2106,7 @@
     {
       "documentId": "l6-slides",
       "page": 85,
-      "text": "Renal Elimination in Critically Ill\n• Critically ill patients often have alterations in renal elimination\n• Acute kidney injury is common, though difficult to determine:\n– Chronic vs. acute injury\n– Transient vs. persistent renal impairment\n– Impact of various renal replacement modalities\n• Augmented renal clearance is a unique consideration\n– Enhanced CrCl above normal values (i.e., >130 mL/min)\n– Exaggerated inflammatory response hyperdynamic state\no ↑ cardiac output ↑ renal perfusion and glomerular filtration\n– Prevalence between 14% and 80%\no Common in traumatic brain injury, burns, and cystic fibrosis\n85\nCrit Care Clin. 2006;22(2):255-271\n"
+      "text": "Renal Elimination in Critically Ill\n• Critically ill patients often have alterations in renal elimination\n• Acute kidney injury is common, though difficult to determine:\n– Chronic vs. acute injury\n– Transient vs. persistent renal impairment\n– Impact of various renal replacement modalities\n• Augmented renal clearance is a unique consideration\n– Enhanced CrCl above normal values (i.e., >130 mL/min)\n– Exaggerated inflammatory response →hyperdynamic state\no ↑ cardiac output →↑ renal perfusion and glomerular filtration\n– Prevalence between 14% and 80%\no Common in traumatic brain injury, burns, and cystic fibrosis\n85\nCrit Care Clin. 2006;22(2):255-271\n"
     },
     {
       "documentId": "l6-slides",
