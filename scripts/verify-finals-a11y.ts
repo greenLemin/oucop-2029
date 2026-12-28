@@ -1165,42 +1165,54 @@ assert.match(
 );
 
 const workerSource = read("worker/index.ts");
-const loginFormMatch = /function loginForm\([\s\S]*?\n\}/.exec(workerSource);
-assert.ok(loginFormMatch, "worker/index.ts must define loginForm");
-const loginFormBody = loginFormMatch[0];
-const loginAnchorMatch = /\ba\{([^}]*)\}/.exec(loginFormBody);
-assert.ok(loginAnchorMatch, "loginForm inline style must define an anchor rule");
-const loginAnchorRule = loginAnchorMatch[1];
+assert.doesNotMatch(
+  workerSource,
+  /function loginForm\(/,
+  "worker/index.ts must not render legacy inline loginForm HTML",
+);
+assert.doesNotMatch(
+  workerSource,
+  /#782c37\b/i,
+  "worker/index.ts must not contain legacy #782c37 burgundy styling",
+);
+
+const signInPageSource = read("app/signin/page.tsx");
 assert.match(
-  loginAnchorRule,
-  /color:\s*#782c37\b/i,
-  "loginForm anchor must keep #782c37 link color",
+  signInPageSource,
+  /safeRelativeReturnPath\(/,
+  "app/signin/page.tsx must validate return_to with safeRelativeReturnPath",
+);
+
+const signInFormSource = read("components/auth/SignInForm.tsx");
+assert.match(
+  signInFormSource,
+  /role="alert"/,
+  "SignInForm.tsx must render feedback inside a semantic role=\"alert\" region",
 );
 assert.match(
-  loginAnchorRule,
-  /display:\s*inline-flex\b/,
-  "loginForm anchor must use display: inline-flex",
+  signInFormSource,
+  /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
+  "SignInForm.tsx must bind the guest return link to validated returnTo",
 );
-assert.match(
-  loginAnchorRule,
-  /align-items:\s*center\b/,
-  "loginForm anchor must align items center",
-);
-assert.match(
-  loginAnchorRule,
-  /min-height:\s*2\.75rem\b/,
-  "loginForm anchor must enforce min-height: 2.75rem (44px)",
-);
-assert.ok(
-  loginFormBody.includes('<a href="/">Continue as guest</a>'),
-  "loginForm must preserve Continue as guest anchor markup",
-);
-assert.ok(
-  loginFormBody.includes(
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-  ),
-  "loginForm must preserve Content-Security-Policy header",
-);
+
+const signInCss = read("components/auth/SignInForm.module.css");
+for (const selector of [
+  ".headerGuestLink",
+  ".segmentButton",
+  ".inlineLink",
+  ".input",
+  ".submitButton",
+  ".guestLink",
+]) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ruleMatch = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(signInCss);
+  assert.ok(ruleMatch, `SignInForm.module.css must define ${selector}`);
+  assert.match(
+    ruleMatch[1],
+    /min-height:\s*var\(--target-min\)/,
+    `SignInForm.module.css ${selector} must enforce min-height: var(--target-min) (44px)`,
+  );
+}
 
 console.log(
   "All finals disclosure ARIA, popover trigger, heading order, live region, exam badge, and 44px target size checks passed.",

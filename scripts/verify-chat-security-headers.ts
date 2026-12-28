@@ -155,10 +155,15 @@ assert.match(
   /headers\.set\("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY\)/,
   "withSecurityHeaders must apply APP_CONTENT_SECURITY_POLICY",
 );
+assert.doesNotMatch(
+  workerSource,
+  /function loginForm\(/,
+  "worker/index.ts must delegate GET /signin to the App Router instead of inline loginForm HTML",
+);
 assert.match(
   workerSource,
-  /"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"/,
-  "Stricter sign-in page CSP must remain intact",
+  /pageHeaders\.set\("Cache-Control", "no-store"\)/,
+  "GET /signin App Router response must enforce Cache-Control: no-store",
 );
 
 const staticHeadersSource = readFileSync(

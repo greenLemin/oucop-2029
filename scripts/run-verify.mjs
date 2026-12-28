@@ -614,6 +614,12 @@ export const DIST_CHECKS = [
     args: ["scripts/verify-signin-errors.ts"],
   },
   {
+    name: "verify:signin",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-signin.ts"],
+  },
+  {
     name: "wrangler:dry-run",
     phase: "Phase 3 (dist)",
     bin: "wrangler",
