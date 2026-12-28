@@ -97,13 +97,6 @@ export function getCronTelemetry(): CronTelemetryContext | undefined {
 export const CLEANUP_TIMEOUT_MS = 2_000;
 export const CLEANUP_DEADLINE_MS = 5_000;
 
-export function runWithSupabaseAbortContext<T>(
-  context: SupabaseRequestContext,
-  fn: () => T,
-): T {
-  return supabaseAbortStore.run(context, fn);
-}
-
 export function runWithRequestSignal<T>(
   signal: AbortSignal | undefined,
   fn: () => T,
