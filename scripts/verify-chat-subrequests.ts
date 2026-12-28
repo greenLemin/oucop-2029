@@ -708,8 +708,8 @@ const bundled = await build({
       export { beginRun, cancelRun, getMessage } from './lib/chat/store';
       export { runWithWaitUntil } from './lib/worker-context';
       export { database } from './db/index';
-      export { clearCapabilityCache } from './lib/chat/models';
-      export { manifestDigest } from './lib/finals/corpus';
+      export { clearCapabilityCache, embeddingAliases } from './lib/chat/models';
+      export { DEFAULT_EMBEDDING_MODEL, manifestDigest, workspaceQueryVector } from './lib/finals/corpus';
       export { selectDeterministicVectorShards, retrieveContext, NATIVE_MEDIA_BUDGET } from './lib/chat/retrieval';
       export { fitContext } from './lib/chat/context';
       export {
@@ -800,7 +800,9 @@ try {
     cancelRun,
     runWithWaitUntil,
     getMessage,
+    DEFAULT_EMBEDDING_MODEL,
     manifestDigest,
+    workspaceQueryVector,
     selectDeterministicVectorShards,
     retrieveContext,
     NATIVE_MEDIA_BUDGET,
@@ -815,6 +817,7 @@ try {
     releaseProviderCall,
     database,
     clearCapabilityCache,
+    embeddingAliases,
     runWithSubrequestBudget,
     subrequestCount,
     remainingSubrequests,
@@ -837,7 +840,10 @@ try {
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
     runWithWaitUntil<T>(waitUntilFn: (promise: Promise<unknown>) => void, fn: () => T): T;
     getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
+    DEFAULT_EMBEDDING_MODEL: string;
     manifestDigest(data: unknown): Promise<string>;
+    workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined): number[] | undefined;
+    embeddingAliases(): string[];
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
     retrieveContext(input: Record<string, unknown>): Promise<{ evidence: unknown[]; mediaParts: unknown[]; mediaBytes: number; history: string[]; semantic: boolean }>;
     NATIVE_MEDIA_BUDGET: number;
@@ -3847,6 +3853,72 @@ try {
         } finally {
           state.attachments = savedAttachments;
           state.r2Gets = savedR2Gets;
+        }
+      }
+
+      // 19. Default Study Chat embedding alias aligns with corpus index model while keeping strict mismatch guard.
+      {
+        const savedChatEmbeddingModel = state.env.FINALS_CHAT_EMBEDDING_MODEL;
+        const savedChatEmbeddingFallback = state.env.FINALS_CHAT_EMBEDDING_FALLBACK;
+        const savedCorpusEmbeddingModel = state.env.FINALS_EMBEDDING_MODEL;
+        const realWarn = console.warn;
+        const warnings: unknown[][] = [];
+        console.warn = (...args: unknown[]) => {
+          warnings.push(args);
+        };
+        try {
+          delete state.env.FINALS_CHAT_EMBEDDING_MODEL;
+          delete state.env.FINALS_CHAT_EMBEDDING_FALLBACK;
+
+          const resolved = embeddingAliases();
+          assert.deepEqual(
+            resolved,
+            [String(savedCorpusEmbeddingModel)],
+            "unset FINALS_CHAT_EMBEDDING_MODEL must resolve to FINALS_EMBEDDING_MODEL",
+          );
+          assert.equal(resolved[0], DEFAULT_EMBEDDING_MODEL);
+
+          const sampleValues = Array.from({ length: 512 }, (_, idx) => (idx + 1) / 512);
+          const alignedVector = workspaceQueryVector({
+            alias: resolved[0],
+            values: sampleValues,
+          });
+          assert.ok(alignedVector && alignedVector.length === 512, "aligned Study Chat alias must produce a non-empty 512-dim workspace query vector");
+          assert.equal(warnings.length, 0, "aligned alias must not emit a mismatch warning");
+
+          // Explicit mismatched alias still returns undefined and logs a structured warning without query text.
+          const mismatchedVector = workspaceQueryVector({
+            alias: "Qwen3.8 VL Embedding 8B",
+            values: sampleValues,
+          });
+          assert.equal(mismatchedVector, undefined, "mismatched embedding alias must return undefined");
+          assert.equal(warnings.length, 1, "mismatched embedding alias must emit a structured warning");
+          assert.equal(warnings[0][0], "finals_workspace_embedding_alias_mismatch");
+          assert.deepEqual(warnings[0][1], {
+            chatAlias: "Qwen3.8 VL Embedding 8B",
+            corpusModel: DEFAULT_EMBEDDING_MODEL,
+          });
+
+          // Undefined embedding returns undefined without logging a mismatch warning.
+          assert.equal(workspaceQueryVector(undefined), undefined);
+          assert.equal(warnings.length, 1);
+
+          // Explicit override preserves the operator override as primary with corpus model fallback.
+          state.env.FINALS_CHAT_EMBEDDING_MODEL = "Custom Chat Embedding";
+          assert.deepEqual(embeddingAliases(), [
+            "Custom Chat Embedding",
+            String(savedCorpusEmbeddingModel),
+          ]);
+
+          // When both chat and corpus env vars are unset, fall back to DEFAULT_EMBEDDING_MODEL.
+          delete state.env.FINALS_CHAT_EMBEDDING_MODEL;
+          delete state.env.FINALS_EMBEDDING_MODEL;
+          assert.deepEqual(embeddingAliases(), [DEFAULT_EMBEDDING_MODEL]);
+        } finally {
+          console.warn = realWarn;
+          state.env.FINALS_CHAT_EMBEDDING_MODEL = savedChatEmbeddingModel;
+          state.env.FINALS_CHAT_EMBEDDING_FALLBACK = savedChatEmbeddingFallback;
+          state.env.FINALS_EMBEDDING_MODEL = savedCorpusEmbeddingModel;
         }
       }
     } finally {

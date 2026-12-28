@@ -1,12 +1,7 @@
-export const LINE_WRAP_HYPHEN_RE = /[-\u2010-\u2015\u2212]\s*\n\s*/u;
-export const LINE_WRAP_HYPHEN_GLOBAL_RE = /[-\u2010-\u2015\u2212]\s*\n\s*/gu;
-export const COMPACT_HYPHEN_RE = /(\S)-\s+(?=\S)/u;
-export const COMPACT_HYPHEN_GLOBAL_RE = /(\S)-\s+(?=\S)/gu;
-
-const WRAP_SENTINEL = "\uE000";
-const WRAP_SENTINEL_GLOBAL = /\uE000/gu;
-const lineWrapBoundaryGlobal = /(?<=\S)[-\u2010-\u2015\u2212][ \t]*\r?\n[ \t]*(?=\S)/gu;
-const compactedSoftWrapGlobal =
+export const WRAP_SENTINEL = "\uE000";
+export const WRAP_SENTINEL_GLOBAL = /\uE000/gu;
+export const lineWrapBoundaryGlobal = /(?<=\S)[-\u2010-\u2015\u2212][ \t]*\r?\n[ \t]*(?=\S)/gu;
+export const compactedSoftWrapGlobal =
   /(?<=\p{L})- (?=\p{L})(?!(?:and|or|to|vs|versus|nor|but|of|in|on|at|by|for|with|from|into|per|as|up|out|off|over|under|via)(?![\p{L}\p{N}_]))/giu;
 const letterPattern = /^\p{L}$/u;
 
@@ -14,7 +9,7 @@ function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildPerBoundaryWrapRegex(target: string) {
+export function buildPerBoundaryWrapRegex(target: string, flags = "u") {
   const chars = [...target];
   let pattern = "";
   for (let i = 0; i < chars.length; i += 1) {
@@ -38,7 +33,7 @@ function buildPerBoundaryWrapRegex(target: string) {
     }
     pattern += escapeRegex(ch);
   }
-  return new RegExp(pattern, "u");
+  return new RegExp(pattern, flags);
 }
 
 export function normalizedQuote(text: string) {
