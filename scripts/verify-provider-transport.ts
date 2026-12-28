@@ -1,26 +1,44 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 registerHooks({
   resolve(id, context, next) {
     if (id === "cloudflare:workers")
-      return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export const env = {
+              OU_LITELLM_BASE_URL: "https://litellm.test/v1",
+              FINALS_EMBEDDING_ENDPOINT: "https://embed.test/v1/embeddings",
+            };`,
+          ),
+        shortCircuit: true,
+      };
     return next(id, context);
   },
 });
 
 const {
   MAX_RETRIES,
+  MIN_RETRY_BUDGET_MS,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
   jitteredBackoffMs,
+  parseRetryAfterMs,
   readUtf8Lines,
   waitForRetry,
 } = await import("../lib/ai-transport");
-const { ProviderError, ssePackets } = await import("../lib/chat/provider");
+const {
+  ProviderError,
+  embedContent,
+  ssePackets,
+  streamCompletion,
+} = await import("../lib/chat/provider");
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
 
 const encoder = new TextEncoder();
@@ -422,10 +440,278 @@ function testRetryClassifiers() {
   assert.equal(isRetryableTransportError(connectErr, undefined, abortedB.signal), false);
 }
 
+function testParseRetryAfterMs() {
+  assert.equal(MIN_RETRY_BUDGET_MS, 150);
+
+  const now = Date.parse("2026-12-27T12:00:00.000Z");
+
+  // Numeric seconds (integer, decimal, zero, whitespace, un-clamped > RETRY_MAX_MS).
+  assert.equal(parseRetryAfterMs("0", now), 0);
+  assert.equal(parseRetryAfterMs("30", now), 30_000);
+  assert.equal(parseRetryAfterMs(" 1.5 ", now), 1_500);
+  assert.equal(parseRetryAfterMs("0.025", now), 25);
+
+  // HTTP-date in the future returns full un-clamped milliseconds.
+  const futureDate = new Date(now + 30_000).toUTCString();
+  assert.equal(parseRetryAfterMs(futureDate, now), 30_000);
+
+  // HTTP-date in the past clamps to 0.
+  const pastDate = new Date(now - 60_000).toUTCString();
+  assert.equal(parseRetryAfterMs(pastDate, now), 0);
+  assert.equal(parseRetryAfterMs("Wed, 21 Oct 2015 07:28:00 GMT", now), 0);
+
+  // Missing, negative, or malformed headers return undefined.
+  for (const invalid of [null, "", "   ", "-1", "-30", "-000001", "not-a-date", "NaN", "Infinity"]) {
+    assert.equal(
+      parseRetryAfterMs(invalid, now),
+      undefined,
+      `expected undefined for Retry-After=${JSON.stringify(invalid)}`,
+    );
+  }
+}
+
+async function testChatProviderRetryBudgetsAndRequestId() {
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  console.warn = () => {};
+
+  const sseOk = () =>
+    new Response(
+      chunkStream([
+        encoder.encode(
+          'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n' +
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+            "data: [DONE]\n\n",
+        ),
+      ]),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    );
+
+  const embeddingOk = () =>
+    new Response(
+      JSON.stringify({
+        data: [{ index: 0, embedding: Array.from({ length: 64 }, () => 0.1) }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+  try {
+    // 1. streamCompletion fails fast with 1 upstream call on HTTP 429 + Retry-After: 30 (signal-only and timeoutMs).
+    for (const mode of ["signal-only", "timeoutMs", "http-date"] as const) {
+      let calls = 0;
+      let bodyCanceled = false;
+      const retryHeader =
+        mode === "http-date"
+          ? new Date(Date.now() + 30_000).toUTCString()
+          : "30";
+
+      globalThis.fetch = (async () => {
+        calls++;
+        return new Response(
+          chunkStream([encoder.encode("rate limited")], {
+            closeAtEnd: false,
+            onCancel: () => {
+              bodyCanceled = true;
+            },
+          }),
+          { status: 429, headers: { "Retry-After": retryHeader } },
+        );
+      }) as typeof fetch;
+
+      const start = Date.now();
+      await assert.rejects(
+        () =>
+          runWithSubrequestBudget(() =>
+            streamCompletion({
+              key: "fixture-key",
+              alias: "DeepSeek V4 Flash 1017",
+              messages: [{ role: "user", content: "hi" }],
+              effort: "off",
+              signal: AbortSignal.timeout(15_000),
+              ...(mode === "timeoutMs" ? { timeoutMs: 15_000 } : {}),
+            }),
+          ),
+        (err: unknown) =>
+          err instanceof ProviderError &&
+          err.code === "chat_http" &&
+          err.status === 429 &&
+          err.retries === 0 &&
+          typeof err.requestId === "string" &&
+          err.requestId.length === 32,
+      );
+      assert.equal(calls, 1, `streamCompletion (${mode}) must fail fast with 1 upstream call`);
+      assert.equal(bodyCanceled, true, `streamCompletion (${mode}) must cancel 429 response body`);
+      assert.ok(Date.now() - start < 500, `streamCompletion (${mode}) must not wait before failing`);
+    }
+
+    // 2. streamCompletion recovers on short numeric Retry-After and past HTTP-date, reusing one X-Request-Id.
+    {
+      let calls = 0;
+      const requestIds: string[] = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls++;
+        const reqId = new Headers(init?.headers).get("x-request-id");
+        assert.ok(reqId && reqId.length === 32, "streamCompletion must send 32-char X-Request-Id");
+        requestIds.push(reqId);
+        if (calls === 1) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "0.02" },
+          });
+        }
+        if (calls === 2) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT" },
+          });
+        }
+        return sseOk();
+      }) as typeof fetch;
+
+      const start = Date.now();
+      const result = await runWithSubrequestBudget(() =>
+        streamCompletion({
+          key: "fixture-key",
+          alias: "DeepSeek V4 Flash 1017",
+          messages: [{ role: "user", content: "hi" }],
+          effort: "off",
+          signal: AbortSignal.timeout(15_000),
+          timeoutMs: 15_000,
+        }),
+      );
+      assert.equal(calls, 3);
+      assert.equal(result.attempts, 3);
+      assert.equal(result.retries, 2);
+      assert.ok(Date.now() - start >= 15, "short Retry-After delay must be awaited");
+      assert.equal(new Set(requestIds).size, 1, "streamCompletion retries must reuse one X-Request-Id");
+      assert.equal(result.requestId, requestIds[0]);
+    }
+
+    // 3. embedContent fails fast with 1 upstream call on HTTP 429 + Retry-After: 30.
+    for (const mode of ["signal-only", "timeoutMs"] as const) {
+      let calls = 0;
+      let bodyCanceled = false;
+      globalThis.fetch = (async () => {
+        calls++;
+        return new Response(
+          chunkStream([encoder.encode("rate limited")], {
+            closeAtEnd: false,
+            onCancel: () => {
+              bodyCanceled = true;
+            },
+          }),
+          { status: 429, headers: { "Retry-After": "30" } },
+        );
+      }) as typeof fetch;
+
+      const start = Date.now();
+      await assert.rejects(
+        () =>
+          runWithSubrequestBudget(() =>
+            embedContent(
+              "fixture-key",
+              "qwen-embed-v1",
+              ["hello"],
+              AbortSignal.timeout(15_000),
+              undefined,
+              mode === "timeoutMs" ? { timeoutMs: 15_000 } : undefined,
+            ),
+          ),
+        (err: unknown) =>
+          err instanceof ProviderError &&
+          err.code === "embeddings_http" &&
+          err.status === 429 &&
+          err.retries === 0 &&
+          typeof err.requestId === "string" &&
+          err.requestId.length === 32,
+      );
+      assert.equal(calls, 1, `embedContent (${mode}) must fail fast with 1 upstream call`);
+      assert.equal(bodyCanceled, true, `embedContent (${mode}) must cancel 429 response body`);
+      assert.ok(Date.now() - start < 500, `embedContent (${mode}) must not wait before failing`);
+    }
+
+    // 4. embedContent recovers on short Retry-After and malformed Retry-After (jittered fallback), reusing one X-Request-Id.
+    {
+      let calls = 0;
+      const requestIds: string[] = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls++;
+        const reqId = new Headers(init?.headers).get("x-request-id");
+        assert.ok(reqId && reqId.length === 32, "embedContent must send 32-char X-Request-Id");
+        requestIds.push(reqId);
+        if (calls === 1) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "0.02" },
+          });
+        }
+        if (calls === 2) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "malformed-header" },
+          });
+        }
+        return embeddingOk();
+      }) as typeof fetch;
+
+      const vectors = await runWithSubrequestBudget(() =>
+        embedContent(
+          "fixture-key",
+          "qwen-embed-v1",
+          ["hello"],
+          AbortSignal.timeout(15_000),
+          undefined,
+          { timeoutMs: 15_000 },
+        ),
+      );
+      assert.equal(calls, 3);
+      assert.equal(vectors.length, 1);
+      assert.equal(vectors[0].length, 64);
+      assert.equal(new Set(requestIds).size, 1, "embedContent retries must reuse one X-Request-Id");
+    }
+
+    // 5. completeWithOu shares parseRetryAfterMs and fails fast on Retry-After: 30 under 15s timeout.
+    {
+      let calls = 0;
+      const start = Date.now();
+      await assert.rejects(
+        () =>
+          completeWithOu(
+            { model: "fixture", system: "test", content: "test", maxTokens: 20 },
+            "fixture",
+            15_000,
+            {
+              fetcher: async () => {
+                calls++;
+                return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+                  status: 429,
+                  headers: { "Content-Type": "application/json", "Retry-After": "30" },
+                });
+              },
+            },
+          ),
+        (err: unknown) =>
+          err instanceof OuError &&
+          err.kind === "rate_limit" &&
+          err.status === 429 &&
+          err.retryAfterMs === 30_000 &&
+          err.attempts === 1,
+      );
+      assert.equal(calls, 1);
+      assert.ok(Date.now() - start < 500);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+  }
+}
+
 await testOuErrorClassification();
 testRetryClassifiers();
+testParseRetryAfterMs();
 testJitteredBackoffMs();
 await testWaitForRetry();
+await testChatProviderRetryBudgetsAndRequestId();
 await testReadUtf8Lines();
 await testSsePackets();
 console.log("Provider transport, retry timing, and SSE line reader verification passed.");

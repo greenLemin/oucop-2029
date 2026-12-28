@@ -1,6 +1,19 @@
 export const RETRY_BASE_MS = 250;
 export const RETRY_MAX_MS = 2_000;
 export const MAX_RETRIES = 3;
+export const MIN_RETRY_BUDGET_MS = 150;
+
+export function parseRetryAfterMs(
+  header: string | null,
+  now = Date.now(),
+): number | undefined {
+  const value = header?.trim();
+  if (!value || value.startsWith("-")) return undefined;
+  const delay = /^\d+(\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - now;
+  return Number.isFinite(delay) ? Math.max(0, Math.round(delay)) : undefined;
+}
 
 // POST /chat/completions is not idempotent. A 5xx or a network failure after
 // the request was dispatched may already have generated (and billed) a
