@@ -1,12 +1,14 @@
 import { SiteHeader } from "@/components/finals/Shell";
 import { RouteLoadingStatus } from "@/components/finals/RouteStatus";
+import { activeCourses } from "@/lib/finals/course-meta";
 
+const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
 const tabs = [0, 1, 2, 3];
 
 export default function CourseLoading() {
   return (
     <>
-      <SiteHeader signedIn={null} />
+      <SiteHeader signedIn={null} courses={courseList} />
       <main
         className="frame course-page"
         id="main-content"
@@ -15,13 +17,6 @@ export default function CourseLoading() {
       >
         <RouteLoadingStatus label="Loading course workspace…" />
         <div className="course-header-band skeleton-course-header-band" aria-hidden="true">
-          <div className="course-heading">
-            <span className="skeleton-block skeleton-course-glyph" />
-            <div className="course-heading-copy skeleton-course-heading-copy">
-              <span className="skeleton-block skeleton-course-title" />
-              <span className="skeleton-block is-raised skeleton-course-code" />
-            </div>
-          </div>
           <div className="course-nav">
             {tabs.map((tab) => (
               <span key={tab} className="skeleton-course-tab-slot">
