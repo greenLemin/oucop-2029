@@ -4,6 +4,9 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Decimal from "decimal.js";
 import { Check, ChevronDown, Copy, Delete, GripVertical, Trash2, X } from "lucide-react";
 import {
+  appendFunctionToken,
+  appendMemoryRecall,
+  backspaceExpression,
   clampCalculatorPosition,
   clearLastEntry,
   evaluateCalculatorExpression,
@@ -244,7 +247,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
 
     setEvaluated(false);
     setExpression((prev) => {
-      const next = prev === "0" ? token : `${prev}${token}`;
+      const next = appendFunctionToken(prev, token);
       setDisplay(next);
       return next;
     });
@@ -297,12 +300,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
       return;
     }
     setExpression((prev) => {
-      const trimmed = prev.replace(/\s+$/, "");
-      // Remove trailing function name + open paren as a single unit when present
-      const fnMatch = /(?:ln|log|sqrt|exp|pow10|inv)\($/.exec(trimmed);
-      const next = fnMatch
-        ? trimmed.slice(0, trimmed.length - fnMatch[0].length)
-        : trimmed.slice(0, -1).replace(/\s+$/, "");
+      const next = backspaceExpression(prev);
       setDisplay(next || "0");
       return next;
     });
@@ -369,18 +367,18 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
     if (memory === null) return;
     setError("");
     const memText = formatCalculatorDecimal(memory);
-    if (evaluated || !expression.trim() || expression === "0") {
+    if (evaluated) {
       setExpression(memText);
       setDisplay(memText);
       setEvaluated(false);
       return;
     }
     setExpression((prev) => {
-      const next = `${prev}${memText}`;
+      const next = appendMemoryRecall(prev, memText);
       setDisplay(next);
       return next;
     });
-  }, [evaluated, expression, memory]);
+  }, [evaluated, memory]);
 
   const handleMemoryAdd = useCallback(() => {
     const val = resolveCurrentDecimal();
