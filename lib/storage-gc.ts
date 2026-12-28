@@ -2143,185 +2143,48 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
   return { deleted, ...(errors ? { errors } : {}) };
 }
 
-export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
-  db: StorageGcDb<S>,
-  bucket: StorageGcBucket,
-  now: number,
-  dryRun: boolean,
-  limits: StorageGcLimits,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-  logger?: StorageGcLogger,
-  cursorContext?: R2CursorContext,
-): Promise<{ deleted: number; errors?: number }> {
-  const cursors = cursorContext
-    ? cursorContext.cursors
-    : await loadStorageGcCursors(db, [GUEST_STEPS_R2_PREFIX], budget, logger);
-  const pendingUpdates =
-    cursorContext?.pendingUpdates ?? new Map<string, StorageGcCursorUpdate>();
-  const workBudget =
-    !cursorContext && !dryRun && budget.remaining >= 2
-      ? budget.fork(budget.remaining - 1)
-      : budget;
-
-  let deleted = 0;
-  let errors = 0;
-  let cursor = cursors.get(GUEST_STEPS_R2_PREFIX)?.cursor ?? undefined;
-  let didResetCursor = false;
-  let pagesScanned = 0;
-  const queryChunkSize = Math.max(
-    1,
-    Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
-  );
-
-  try {
-    for (
-      let pageIndex = 0;
-      pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
-    ) {
-      const { listed, cursorReset } = await listR2PageWithCursorRecovery(
-        bucket,
-        {
-          prefix: GUEST_STEPS_R2_PREFIX,
-          limit: limits.r2ListPageSize,
-          include: ["customMetadata"],
-        },
-        GUEST_STEPS_R2_PREFIX,
-        cursor,
-        didResetCursor,
-        workBudget,
-        logger,
-      );
-      if (cursorReset) {
-        didResetCursor = true;
-        cursor = undefined;
-        pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
-          prefix: GUEST_STEPS_R2_PREFIX,
-          cursor: null,
-          completed: false,
-          pagesDelta: pagesScanned,
-          reset: true,
-        });
-        continue;
-      }
-      if (!listed) break;
-      pageIndex += 1;
-
-      const expiredCandidates: string[] = [];
-      for (const object of listed.objects) {
-        if (!object.key.startsWith(GUEST_STEPS_R2_PREFIX)) continue;
-        const rawExpiresAt = object.customMetadata?.expiresAt;
-        if (!rawExpiresAt) continue;
-        const expiresAt = Number(rawExpiresAt);
-        if (!Number.isFinite(expiresAt) || expiresAt > now) continue;
-        expiredCandidates.push(object.key);
-      }
-
-      const activeReferenced = new Set<string>();
-      const checkedKeys = new Set<string>();
-      let activeCheckComplete = true;
-      for (let i = 0; i < expiredCandidates.length; i += queryChunkSize) {
-        const slice = expiredCandidates.slice(i, i + queryChunkSize);
-        if (workBudget.remaining <= 0 || !workBudget.tryConsume(1)) {
-          activeCheckComplete = false;
-          break;
-        }
-        try {
-          const placeholders = slice.map(() => "?").join(", ");
-          const { results } = await db
-            .prepare(
-              `SELECT result_key FROM finals_guest_steps WHERE result_key IN (${placeholders}) AND expires_at > ?`,
-            )
-            .bind(...slice, now)
-            .all<{ result_key: string | null }>();
-          for (const row of results) {
-            if (row.result_key) activeReferenced.add(row.result_key);
-          }
-          for (const key of slice) checkedKeys.add(key);
-        } catch (error) {
-          errors += 1;
-          activeCheckComplete = false;
-          logger?.warn("storage_gc_guest_steps_r2_active_check_failed", {
-            name: error instanceof Error ? error.name : "Unknown",
-          });
-          break;
-        }
-      }
-
-      const remainingDeletes = limits.maxR2Deletes - deleted;
-      const allOrphanKeys = expiredCandidates.filter(
-        (key) => checkedKeys.has(key) && !activeReferenced.has(key),
-      );
-      const hitDeleteCap = allOrphanKeys.length > remainingDeletes;
-      const orphanKeys = allOrphanKeys.slice(0, remainingDeletes);
-
-      let deleteComplete = true;
-      if (orphanKeys.length) {
-        if (dryRun) {
-          deleted += orphanKeys.length;
-        } else {
-          const outcome = await deleteR2KeysInChunks(
-            bucket,
-            orphanKeys,
-            limits.r2DeleteChunkSize,
-            workBudget,
-            (chunk, error) => {
-              logger?.warn("storage_gc_guest_steps_r2_delete_failed", {
-                keys: chunk,
-                name: error instanceof Error ? error.name : "Unknown",
-              });
-            },
-          );
-          deleted += outcome.deletedCount;
-          errors += outcome.errors;
-          if (outcome.deletedCount < orphanKeys.length || outcome.errors > 0) {
-            deleteComplete = false;
-          }
-        }
-      }
-
-      if (!activeCheckComplete || hitDeleteCap || !deleteComplete) break;
-
-      pagesScanned += 1;
-      if (!listed.truncated || !listed.cursor) {
-        pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
-          prefix: GUEST_STEPS_R2_PREFIX,
-          cursor: null,
-          completed: true,
-          pagesDelta: pagesScanned,
-        });
-        break;
-      }
-      cursor = listed.cursor;
-      pendingUpdates.set(GUEST_STEPS_R2_PREFIX, {
-        prefix: GUEST_STEPS_R2_PREFIX,
-        cursor,
-        completed: false,
-        pagesDelta: pagesScanned,
-      });
-    }
-  } finally {
-    if (!cursorContext && !dryRun && pendingUpdates.size > 0) {
-      await persistStorageGcCursors(db, pendingUpdates, now, dryRun, budget, logger);
-    }
-  }
-
-  return { deleted, ...(errors ? { errors } : {}) };
+interface ReconcileR2OrphansOptions<S extends StudyPreparedStatement> {
+  db: StorageGcDb<S>;
+  bucket: StorageGcBucket;
+  now: number;
+  dryRun: boolean;
+  limits: StorageGcLimits;
+  budget: StorageGcBudget;
+  logger?: StorageGcLogger;
+  cursorContext?: R2CursorContext;
+  cursorPrefixes: readonly string[];
+  resolveScanPrefixes?: (cursors: ReadonlyMap<string, StorageGcCursorRow>) => readonly string[];
+  listOptions?: Omit<StorageGcR2ListOptions, "prefix" | "limit" | "cursor">;
+  isCandidate: (object: R2Object) => boolean;
+  findActiveKeys: (slice: string[], activeReferenced: Set<string>) => Promise<void>;
+  onActiveCheckError: (error: unknown, prefix: string) => void;
+  onDeleteError: (chunk: string[], error: unknown, prefix: string) => void;
 }
 
-export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatement>(
-  db: StorageGcDb<S>,
-  bucket: StorageGcBucket,
-  now: number,
-  dryRun: boolean,
-  limits: StorageGcLimits,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-  logger?: StorageGcLogger,
-  graceMs = CHAT_UPLOAD_LEASE_MS,
-  cursorContext?: R2CursorContext,
+async function reconcileR2Orphans<S extends StudyPreparedStatement>(
+  options: ReconcileR2OrphansOptions<S>,
 ): Promise<{ deleted: number; errors?: number }> {
+  const {
+    db,
+    bucket,
+    now,
+    dryRun,
+    limits,
+    budget,
+    logger,
+    cursorContext,
+    cursorPrefixes,
+    resolveScanPrefixes,
+    listOptions,
+    isCandidate,
+    findActiveKeys,
+    onActiveCheckError,
+    onDeleteError,
+  } = options;
+
   const cursors = cursorContext
     ? cursorContext.cursors
-    : await loadStorageGcCursors(db, CHAT_ATTACHMENT_R2_PREFIXES, budget, logger);
+    : await loadStorageGcCursors(db, cursorPrefixes, budget, logger);
   const pendingUpdates =
     cursorContext?.pendingUpdates ?? new Map<string, StorageGcCursorUpdate>();
   const workBudget =
@@ -2331,12 +2194,11 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
 
   let deleted = 0;
   let errors = 0;
-  const cutoff = now - graceMs;
   const queryChunkSize = Math.max(
     1,
     Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
   );
-  const prefixes = orderedChatPrefixes(cursors, now);
+  const prefixes = resolveScanPrefixes ? resolveScanPrefixes(cursors) : cursorPrefixes;
 
   try {
     for (let prefixIndex = 0; prefixIndex < prefixes.length; prefixIndex++) {
@@ -2360,6 +2222,7 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
           {
             prefix,
             limit: limits.r2ListPageSize,
+            ...(listOptions ?? {}),
           },
           prefix,
           cursor,
@@ -2384,10 +2247,7 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
 
         const candidates: string[] = [];
         for (const object of listed.objects) {
-          if (!object.key.startsWith(prefix)) continue;
-          if (!(object.uploaded instanceof Date)) continue;
-          const uploadedMs = object.uploaded.getTime();
-          if (!Number.isFinite(uploadedMs) || uploadedMs >= cutoff) continue;
+          if (!object.key.startsWith(prefix) || !isCandidate(object)) continue;
           candidates.push(object.key);
         }
 
@@ -2401,33 +2261,12 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
             break;
           }
           try {
-            const placeholders = slice.map(() => "?").join(", ");
-            const [attachments, shards] = await db.batch<{ object_key: string | null }>([
-              db
-                .prepare(
-                  `SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`,
-                )
-                .bind(...slice),
-              db
-                .prepare(
-                  `SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`,
-                )
-                .bind(...slice),
-            ]);
-            for (const row of attachments?.results ?? []) {
-              if (row.object_key) activeReferenced.add(row.object_key);
-            }
-            for (const row of shards?.results ?? []) {
-              if (row.object_key) activeReferenced.add(row.object_key);
-            }
+            await findActiveKeys(slice, activeReferenced);
             for (const key of slice) checkedKeys.add(key);
           } catch (error) {
             errors += 1;
             activeCheckComplete = false;
-            logger?.warn("storage_gc_chat_attachments_r2_active_check_failed", {
-              prefix,
-              name: error instanceof Error ? error.name : "Unknown",
-            });
+            onActiveCheckError(error, prefix);
             break;
           }
         }
@@ -2449,13 +2288,7 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
               orphanKeys,
               limits.r2DeleteChunkSize,
               prefixBudget,
-              (chunk, error) => {
-                logger?.warn("storage_gc_chat_attachments_r2_delete_failed", {
-                  prefix,
-                  keys: chunk,
-                  name: error instanceof Error ? error.name : "Unknown",
-                });
-              },
+              (chunk, error) => onDeleteError(chunk, error, prefix),
             );
             deleted += outcome.deletedCount;
             errors += outcome.errors;
@@ -2493,6 +2326,124 @@ export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatemen
   }
 
   return { deleted, ...(errors ? { errors } : {}) };
+}
+
+export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  bucket: StorageGcBucket,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  logger?: StorageGcLogger,
+  cursorContext?: R2CursorContext,
+): Promise<{ deleted: number; errors?: number }> {
+  return reconcileR2Orphans({
+    db,
+    bucket,
+    now,
+    dryRun,
+    limits,
+    budget,
+    logger,
+    cursorContext,
+    cursorPrefixes: [GUEST_STEPS_R2_PREFIX],
+    listOptions: { include: ["customMetadata"] },
+    isCandidate: (object) => {
+      const rawExpiresAt = object.customMetadata?.expiresAt;
+      if (!rawExpiresAt) return false;
+      const expiresAt = Number(rawExpiresAt);
+      return Number.isFinite(expiresAt) && expiresAt <= now;
+    },
+    findActiveKeys: async (slice, activeReferenced) => {
+      const placeholders = slice.map(() => "?").join(", ");
+      const { results } = await db
+        .prepare(
+          `SELECT result_key FROM finals_guest_steps WHERE result_key IN (${placeholders}) AND expires_at > ?`,
+        )
+        .bind(...slice, now)
+        .all<{ result_key: string | null }>();
+      for (const row of results) {
+        if (row.result_key) activeReferenced.add(row.result_key);
+      }
+    },
+    onActiveCheckError: (error) => {
+      logger?.warn("storage_gc_guest_steps_r2_active_check_failed", {
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    },
+    onDeleteError: (chunk, error) => {
+      logger?.warn("storage_gc_guest_steps_r2_delete_failed", {
+        keys: chunk,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    },
+  });
+}
+
+export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  bucket: StorageGcBucket,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  logger?: StorageGcLogger,
+  graceMs = CHAT_UPLOAD_LEASE_MS,
+  cursorContext?: R2CursorContext,
+): Promise<{ deleted: number; errors?: number }> {
+  const cutoff = now - graceMs;
+  return reconcileR2Orphans({
+    db,
+    bucket,
+    now,
+    dryRun,
+    limits,
+    budget,
+    logger,
+    cursorContext,
+    cursorPrefixes: CHAT_ATTACHMENT_R2_PREFIXES,
+    resolveScanPrefixes: (cursors) => orderedChatPrefixes(cursors, now),
+    isCandidate: (object) => {
+      if (!(object.uploaded instanceof Date)) return false;
+      const uploadedMs = object.uploaded.getTime();
+      return Number.isFinite(uploadedMs) && uploadedMs < cutoff;
+    },
+    findActiveKeys: async (slice, activeReferenced) => {
+      const placeholders = slice.map(() => "?").join(", ");
+      const [attachments, shards] = await db.batch<{ object_key: string | null }>([
+        db
+          .prepare(
+            `SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`,
+          )
+          .bind(...slice),
+        db
+          .prepare(
+            `SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`,
+          )
+          .bind(...slice),
+      ]);
+      for (const row of attachments?.results ?? []) {
+        if (row.object_key) activeReferenced.add(row.object_key);
+      }
+      for (const row of shards?.results ?? []) {
+        if (row.object_key) activeReferenced.add(row.object_key);
+      }
+    },
+    onActiveCheckError: (error, prefix) => {
+      logger?.warn("storage_gc_chat_attachments_r2_active_check_failed", {
+        prefix,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    },
+    onDeleteError: (chunk, error, prefix) => {
+      logger?.warn("storage_gc_chat_attachments_r2_delete_failed", {
+        prefix,
+        keys: chunk,
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    },
+  });
 }
 
 export async function runStorageGc<S extends StudyPreparedStatement>(
