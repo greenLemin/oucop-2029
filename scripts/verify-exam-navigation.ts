@@ -447,9 +447,9 @@ try {
   });
 
   try {
-    const [examMod, studyDeskMod] = await Promise.all([
+    const [examMod, mistakeNoteMod] = await Promise.all([
       import("../components/finals/Exam"),
-      import("../components/finals/StudyDesk"),
+      import("../components/finals/MistakeNoteControls"),
     ]);
 
     // Round-trip non-empty scratchpad notes under exam-scratchpad:<attemptId>
@@ -486,17 +486,17 @@ try {
 
     // Non-destructive carry-over into MistakeNoteDrawer.
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("", "  Check renal adjustment  "),
+      mistakeNoteMod.mergeScratchpadIntoNote("", "  Check renal adjustment  "),
       "Check renal adjustment",
       "empty mistake note receives trimmed scratchpad content",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("Forgot to convert mL/min", "Check renal adjustment"),
+      mistakeNoteMod.mergeScratchpadIntoNote("Forgot to convert mL/min", "Check renal adjustment"),
       "Forgot to convert mL/min\n\nCheck renal adjustment",
       "existing saved note is preserved when copying scratchpad content",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote(
+      mistakeNoteMod.mergeScratchpadIntoNote(
         "Forgot to convert mL/min\n\nCheck renal adjustment",
         "Check renal adjustment",
       ),
@@ -504,13 +504,13 @@ try {
       "copying scratchpad twice does not duplicate text",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("Keep existing", "   "),
+      mistakeNoteMod.mergeScratchpadIntoNote("Keep existing", "   "),
       "Keep existing",
       "whitespace-only scratchpad leaves existing note unchanged",
     );
 
     const drawerWithScratchpadHtml = renderToStaticMarkup(
-      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+      React.createElement(mistakeNoteMod.MistakeNoteDrawer, {
         questionId: "q1",
         stem: "Calculate loading dose",
         scratchpadText: "  LD = Cp * Vd\nCp = 10 mg/L  ",
@@ -539,7 +539,7 @@ try {
     );
 
     const drawerWithoutScratchpadHtml = renderToStaticMarkup(
-      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+      React.createElement(mistakeNoteMod.MistakeNoteDrawer, {
         questionId: "q1",
         stem: "Calculate loading dose",
         scratchpadText: "   ",
@@ -597,11 +597,11 @@ assert.match(
   /\.scratchpadReadOnly\s*\{[\s\S]*?white-space:\s*pre-wrap;[\s\S]*?resize:\s*none;/,
   "Exam.module.css styles .scratchpadReadOnly with preserved line breaks and no resize handle",
 );
-const studyDeskCss = source("../components/finals/StudyDesk.module.css");
+const mistakeNoteControlsCss = source("../components/finals/MistakeNoteControls.module.css");
 assert.match(
-  studyDeskCss,
+  mistakeNoteControlsCss,
   /\.noteScratchpadText\s*\{[\s\S]*?max-height:\s*[^;]+;[\s\S]*?overflow-y:\s*auto;[\s\S]*?white-space:\s*pre-wrap;/,
-  "StudyDesk.module.css styles .noteScratchpadText with preserved line breaks and bounded vertical scrolling",
+  "MistakeNoteControls.module.css styles .noteScratchpadText with preserved line breaks and bounded vertical scrolling",
 );
 
 const bookshelfSource = source("../components/finals/Bookshelf.tsx");

@@ -13,7 +13,7 @@ import { isReviewItemLaunchableForFilter } from "@/lib/finals/review-local";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
 import { Empty, Notice } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer } from "./MistakeNoteControls";
 import { useReviewBatchSize } from "./useReviewBatchSize";
 import type { useStudy } from "./useStudy";
 
