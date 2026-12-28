@@ -90,6 +90,7 @@
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:lazy-ai-builders": "npx tsx scripts/verify-lazy-ai-builders.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts",
+    "verify:question-report-polling": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts",
     "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts"
   },
   "dependencies": {

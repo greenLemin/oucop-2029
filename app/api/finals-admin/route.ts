@@ -3,7 +3,17 @@ import { findCourse, findDocument } from "@/lib/finals/catalog";
 import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
 import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch, retrieveEvidence } from "@/lib/finals/corpus";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
-import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
+import {
+  decideQuestionReport,
+  inspectQuestionReport,
+  listQuestionReports,
+  probeQuestionReport,
+  reportStatuses,
+  retryQuestionReport,
+  rollbackQuestionReport,
+  type ListQuestionReportsOptions,
+  type ReportStatus,
+} from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
 import { availableFiles, importPdf, verifyStoredPdf } from "@/lib/finals/files";
 
@@ -24,12 +34,45 @@ function reportId(params: URLSearchParams) {
   return id;
 }
 
+function parseReportListOptions(params: URLSearchParams): ListQuestionReportsOptions {
+  const options: ListQuestionReportsOptions = {};
+  const cursor = params.get("cursor")?.trim();
+  if (cursor) options.cursor = cursor;
+
+  const rawLimit = params.get("limit")?.trim();
+  if (rawLimit) {
+    if (!/^\d+$/.test(rawLimit)) throw new FinalsError("Invalid page size.", 400);
+    const parsedLimit = Number.parseInt(rawLimit, 10);
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+      throw new FinalsError("Invalid page size.", 400);
+    }
+    options.limit = parsedLimit;
+  }
+
+  const rawStatus = params.get("status")?.trim();
+  if (rawStatus) {
+    if (!reportStatuses.includes(rawStatus as ReportStatus)) {
+      throw new FinalsError("Invalid report status filter.", 400);
+    }
+    options.status = rawStatus as ReportStatus;
+  }
+
+  const course = params.get("course")?.trim();
+  if (course) options.course = course;
+
+  return options;
+}
+
 export async function GET(request: Request) {
   try {
     const search = new URL(request.url).searchParams;
     if (search.get("view") === "question-reports" || search.get("view") === "question-report") {
       await requireOwner(request);
-      return json(search.get("view") === "question-reports" ? await listQuestionReports() : await inspectQuestionReport(reportId(search)));
+      return json(
+        search.get("view") === "question-reports"
+          ? await listQuestionReports(parseReportListOptions(search))
+          : await inspectQuestionReport(reportId(search)),
+      );
     }
     if (search.get("view") === "verify-files") {
       await requireOwner(request);
