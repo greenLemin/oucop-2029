@@ -3102,8 +3102,13 @@
     transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
   }
 
-  .drill-count-btn:hover {
+  .drill-count-btn:hover:not(:disabled) {
     background: var(--surface-subtle);
+  }
+
+  .drill-count-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
   }
 
   .drill-count-btn[aria-pressed="true"] {
