@@ -201,35 +201,6 @@ export async function createThread(
   return getThread(owner, id);
 }
 
-export async function purgeExpiredGuestChats(
-  maxAgeMs = GUEST_CHAT_TTL_MS,
-  limit = 5,
-) {
-  const cutoff = Date.now() - maxAgeMs;
-  const { results } = await db()
-    .prepare(
-      "SELECT id, owner_id FROM chat_threads WHERE quota_tier=? AND updated_at<? ORDER BY updated_at LIMIT ?",
-    )
-    .bind("guest", cutoff, limit)
-    .all<{ id: string; owner_id: string }>();
-  for (const row of results) {
-    await deleteThread(row.owner_id, row.id).catch(() => {});
-  }
-  await db()
-    .prepare(
-      `DELETE FROM chat_skills WHERE quota_tier=? AND updated_at<?
-       AND NOT EXISTS (
-         SELECT 1 FROM chat_threads t
-         WHERE t.owner_id=chat_skills.owner_id
-           AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
-       )`,
-    )
-    .bind("guest", cutoff)
-    .run()
-    .catch(() => {});
-  return results.length;
-}
-
 export function fullTextQuery(query: string) {
   const normalized = normalizeFtsText(query);
   const matches = normalized.match(ftsWordPattern) ?? [];
