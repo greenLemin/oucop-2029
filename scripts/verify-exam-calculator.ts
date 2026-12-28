@@ -148,8 +148,21 @@ assert.equal(
 
 // 7. Exam.tsx integration checks
 const examSrc = read("components/finals/Exam.tsx");
-assert.match(examSrc, /data-exam-calculator-trigger="header"/, "Unified focus header must render Calculator trigger");
-assert.match(examSrc, /data-exam-calculator-trigger="status-bar"/, "Fallback status bar must render Calculator trigger");
+assert.match(
+  examSrc,
+  /data-exam-calculator-trigger=\{calculatorTrigger\}/,
+  "Toolbar helper must forward data-exam-calculator-trigger",
+);
+assert.match(
+  examSrc,
+  /renderToolbarControls\("header",\s*"citation-pill focus-formula-link"\)/,
+  "Unified focus header must render Calculator trigger via toolbar helper",
+);
+assert.match(
+  examSrc,
+  /renderToolbarControls\("status-bar",\s*"citation-pill"\)/,
+  "Fallback status bar must render Calculator trigger via toolbar helper",
+);
 assert.match(examSrc, /data-exam-calculator-trigger="written"/, "Written-answer fieldset must render inline Calculator trigger");
 assert.match(examSrc, /lazy\(\(\) => import\("\.\/ExamCalculator"\)\)/, "ExamCalculator must be lazy-loaded to keep Exam initial chunk lean");
 
