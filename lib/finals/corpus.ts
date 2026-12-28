@@ -5,6 +5,7 @@ import { database } from "@/db";
 import { z } from "zod";
 import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
+import { readUtf8Text } from "../ai-transport";
 import { trackedFetch } from "../subrequest-budget";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { ftsQuery } from "../fts-query";
@@ -590,7 +591,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
-class EmbeddingError extends Error {
+export class EmbeddingError extends Error {
   constructor(
     readonly status?: number,
     readonly contentType: string | null = null,
@@ -753,14 +754,15 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const lease=await admitProviderCall(user);
   try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
-async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
+export async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
   if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim()) throw new EmbeddingError();
   const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await trackedFetch(embeddingEndpoint, {
-      method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      method: "POST", signal: requestSignal,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
       body: JSON.stringify({ model, input }),
     });
@@ -773,9 +775,20 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
     const diagnostic = await providerDiagnostic(response);
     throw new EmbeddingError(response.status, diagnostic.contentType, diagnostic.providerCode, diagnostic.messageCategory);
   }
-  const payload = await response.json() as { data?: { index: number; embedding: number[] }[] };
+  let payload: { data?: { index: number; embedding: number[] }[] };
+  try {
+    if (!response.body) throw new Error("empty_embedding_body");
+    const text = await readUtf8Text(response.body, {
+      signal: requestSignal,
+      maxBytes: 1_500_000,
+    });
+    payload = JSON.parse(text) as { data?: { index: number; embedding: number[] }[] };
+  } catch {
+    signal?.throwIfAborted();
+    throw new EmbeddingError(response.status, contentType);
+  }
   signal?.throwIfAborted();
-  const sorted = payload.data?.sort((a, b) => a.index - b.index);
+  const sorted = payload?.data?.sort((a, b) => a.index - b.index);
   if (!sorted || sorted.length !== input.length || sorted.some(({ index, embedding }, i) => index !== i ||
       !Array.isArray(embedding) || embedding.length < 128 || !embedding.slice(0, requestedDimensions).every(Number.isFinite))) {
     throw new EmbeddingError(undefined, contentType);
