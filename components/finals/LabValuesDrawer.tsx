@@ -6,13 +6,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
-  type ReactNode,
   type RefObject,
 } from "react";
 import { FlaskConical, Search, X } from "lucide-react";
-import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
-import { useNativeDialog } from "@/hooks/use-native-dialog";
 import {
   filterLabValues,
   formatLabDisplayName,
@@ -21,84 +17,12 @@ import {
   type LabCategoryId,
   type LabUnitSystem,
 } from "@/lib/finals/lab-values";
+import {
+  MobileDrawerDialog,
+  useDesktopDrawerEscape,
+  useDesktopViewport,
+} from "./citation-drawer-dialog";
 import styles from "./LabValuesDrawer.module.css";
-
-const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
-
-function subscribeDesktopViewport(onChange: () => void): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
-  const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
-  media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
-}
-
-function getDesktopViewportSnapshot(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return true;
-  }
-  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
-}
-
-function getServerDesktopSnapshot(): boolean {
-  return true;
-}
-
-function hasOpenTopLayer(): boolean {
-  if (typeof document === "undefined") return false;
-  if (document.querySelector("dialog[open]")) return true;
-  try {
-    return Boolean(document.querySelector(":popover-open"));
-  } catch {
-    return false;
-  }
-}
-
-function MobileLabDialog({
-  drawerId,
-  onClose,
-  initialFocusRef,
-  children,
-}: {
-  drawerId: string;
-  onClose: () => void;
-  initialFocusRef: RefObject<HTMLInputElement | null>;
-  children: ReactNode;
-}) {
-  const { dialogRef, dialogHandlers } = useNativeDialog({
-    open: true,
-    onClose,
-    preventCancel: true,
-  });
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const initial = initialFocusRef.current;
-    if (dialog && initial && dialog.contains(initial)) {
-      initial.focus();
-    }
-  }, [dialogRef, initialFocusRef]);
-
-  return (
-    <dialog
-      ref={dialogRef}
-      id={drawerId}
-      className={styles.mobileDialog}
-      data-lab-drawer="true"
-      aria-modal="true"
-      aria-labelledby="lab-drawer-title"
-      closedby="any"
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        wrapModalTabFocus(event, dialogRef.current);
-      }}
-      {...dialogHandlers}
-    >
-      {children}
-    </dialog>
-  );
-}
 
 export type LabValuesDrawerProps = {
   open: boolean;
@@ -113,11 +37,7 @@ export function LabValuesDrawer({
   onClose,
   triggerRef,
 }: LabValuesDrawerProps) {
-  const isDesktop = useSyncExternalStore(
-    subscribeDesktopViewport,
-    getDesktopViewportSnapshot,
-    getServerDesktopSnapshot,
-  );
+  const isDesktop = useDesktopViewport();
   const [query, setQuery] = useState("");
   const [unit, setUnit] = useState<LabUnitSystem>("conventional");
   const [category, setCategory] = useState<LabCategoryId | "all">("all");
@@ -143,24 +63,11 @@ export function LabValuesDrawer({
   }, [open, isDesktop]);
 
   // Desktop drawer is non-modal: Escape closes it when focus is inside the drawer.
-  useEffect(() => {
-    if (!open || !isDesktop) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
-      const aside = desktopAsideRef.current;
-      if (!aside) return;
-      const targetNode = event.target instanceof Node ? event.target : null;
-      const activeNode = document.activeElement;
-      const focusInside =
-        (targetNode !== null && aside.contains(targetNode)) ||
-        (activeNode !== null && aside.contains(activeNode));
-      if (!focusInside) return;
-      event.preventDefault();
-      handleClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, isDesktop, handleClose]);
+  useDesktopDrawerEscape({
+    isDesktop: open && isDesktop,
+    onClose: handleClose,
+    asideRef: desktopAsideRef,
+  });
 
   const filtered = useMemo(() => filterLabValues(query, category), [query, category]);
   const hasQuery = query.trim().length > 0;
@@ -323,12 +230,15 @@ export function LabValuesDrawer({
   }
 
   return (
-    <MobileLabDialog
-      drawerId={drawerId}
+    <MobileDrawerDialog
+      id={drawerId}
+      className={styles.mobileDialog}
+      ariaLabelledBy="lab-drawer-title"
+      data-lab-drawer="true"
       onClose={handleClose}
       initialFocusRef={searchInputRef}
     >
       {drawerContent}
-    </MobileLabDialog>
+    </MobileDrawerDialog>
   );
 }
