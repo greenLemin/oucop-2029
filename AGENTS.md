@@ -150,3 +150,12 @@ GitHub repository ruleset `29886711` ("Copilot review for default branch") enfor
 ## Verify runner
 
 `npm run verify:ai-exam` runs `node scripts/run-verify.mjs`, executing static checks, offline verifiers, the production build, and dist-dependent checks in phases with bounded concurrency, per-check 3-minute timeout (`--timeout=<ms>` or `VERIFY_CHECK_TIMEOUT_MS` override), and stage flags (`--stage=static|offline|build|dist`). `verify:static`, `verify:offline`, and `verify:dist` wrap the corresponding stages; `verify:ci-parity` ensures every runner check is covered by `.github/workflows/ci.yml` and guards disk `scripts/verify-*.{ts,mjs}` files against `ALL_VERIFY_CHECKS` / `NON_OFFLINE_VERIFY_SCRIPTS`.
+
+### Deterministic Offline Verification Rule
+
+Because `scripts/run-verify.mjs` executes up to four Node processes in parallel on shared CI runners, offline verification scripts (`OFFLINE_CHECKS`) must **never** assert wall-clock `performance.now()` budgets or rely on real `setTimeout`/`setInterval` timing races:
+
+- Use deterministic fake clocks (stubbing `setTimeout`, `clearTimeout`, and `AbortSignal.timeout`, as in `scripts/verify-question-report-polling.ts` and `scripts/verify-supabase-timeouts.ts`) for timeout, backoff, and cleanup-deadline tests.
+- Use deferred Promise barriers (always settled/aborted in `finally` blocks) and synchronous stub-entry aborts to verify concurrency overlap, cancellation, and background `waitUntil` handoff.
+- Use structural invariants (exact output, ordering, deduplication, call/lifecycle counts, or spy hooks such as `globalThis.scheduler.yield`) rather than latency micro-benchmarks.
+- Keep any real-timer or wall-clock latency measurements behind an opt-in `--benchmark-only` CLI flag so they do not gate CI.
