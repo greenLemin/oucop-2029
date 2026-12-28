@@ -170,8 +170,16 @@ registerHooks({
         shortCircuit: true,
         source: `
           const pending = [];
-          export function waitUntil(promise) { pending.push(promise); }
-          export async function settleCleanup(promise) { return await promise; }
+          export function waitUntil(promise) { pending.push(promise); return promise; }
+          export function runWithDetachedSupabaseContext(fn) { return fn(); }
+          export async function settleCleanup(taskOrFactory) {
+            try {
+              const task = typeof taskOrFactory === "function" ? taskOrFactory() : taskOrFactory;
+              return await task;
+            } catch {
+              return undefined;
+            }
+          }
           export async function __drainWaitUntil() {
             while (pending.length) {
               const p = pending.shift();
