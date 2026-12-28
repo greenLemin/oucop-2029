@@ -4,13 +4,87 @@ import { useEffect, useRef, useState } from "react";
 import { messageFrom, readData } from "./client";
 import { Notice } from "./Shared";
 
-type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
+export type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
 type Status = { files: { id: string; available: boolean }[]; corpus: CorpusStatus | null };
 type VerificationState = "verified" | "mismatch" | "error";
 type VerifyFilesResponse = { files: { id: string; verified: boolean }[] };
 type EmbeddingProbe = {
   available: boolean;
 };
+
+export const EMBED_BATCH_DELAY_MS = 300;
+export const MAX_EMBED_BATCHES = 500;
+export const MAX_STALLED_EMBED_BATCHES = 3;
+
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function runEmbedCorpusLoop({
+  runBatch,
+  onNote,
+  signal,
+  sleep = sleepWithSignal,
+  batchDelayMs = EMBED_BATCH_DELAY_MS,
+  maxBatches = MAX_EMBED_BATCHES,
+  maxStalledBatches = MAX_STALLED_EMBED_BATCHES,
+}: {
+  runBatch: (signal?: AbortSignal) => Promise<CorpusStatus | null>;
+  onNote: (message: string) => void;
+  signal?: AbortSignal;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  batchDelayMs?: number;
+  maxBatches?: number;
+  maxStalledBatches?: number;
+}): Promise<CorpusStatus> {
+  let previousEmbedded: number | null = null;
+  let stalledBatches = 0;
+
+  for (let batch = 0; batch < maxBatches; batch++) {
+    if (signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    const result = await runBatch(signal);
+    if (!result) {
+      throw new Error("The course index status could not be loaded. Refresh status and try again.");
+    }
+    if (result.chunks === 0) {
+      onNote("No chunkable pages exist in this course index yet.");
+      return result;
+    }
+    onNote(result.embedded + " of " + result.chunks + " chunks embedded.");
+    if (result.vectorReady) {
+      return result;
+    }
+    if (previousEmbedded !== null && result.embedded <= previousEmbedded) {
+      stalledBatches += 1;
+      if (stalledBatches >= maxStalledBatches) {
+        throw new Error("Smart search indexing stalled without embedding additional chunks. Refresh status and try again.");
+      }
+    } else {
+      stalledBatches = 0;
+    }
+    previousEmbedded = result.embedded;
+    if (batch + 1 >= maxBatches) {
+      throw new Error("Smart search indexing reached the maximum batch limit before finishing. Refresh status and run it again to continue.");
+    }
+    await sleep(batchDelayMs, signal);
+  }
+  throw new Error("Smart search indexing reached the maximum batch limit before finishing. Refresh status and run it again to continue.");
+}
 
 export function CourseSetup({ course, customOnly, documents }: {
   course: string; customOnly?: boolean; documents: { id: string; file: string; bytes: number }[];
@@ -25,16 +99,17 @@ export function CourseSetup({ course, customOnly, documents }: {
   const [error, setError] = useState("");
   const builderTest = useRef<AbortController | undefined>(undefined);
   const verifyRun = useRef<AbortController | undefined>(undefined);
+  const embedLoop = useRef<AbortController | undefined>(undefined);
 
-  async function update() {
-    setStatus(await readData<Status>(await fetch(url, { cache: "no-store" })));
+  async function update(signal?: AbortSignal) {
+    setStatus(await readData<Status>(await fetch(url, { cache: "no-store", signal })));
   }
 
   useEffect(() => {
     const controller = new AbortController();
     void fetch(url, { cache: "no-store", signal: controller.signal }).then(readData<Status>).then(setStatus)
       .catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
-    return () => { controller.abort(); builderTest.current?.abort(); verifyRun.current?.abort(); };
+    return () => { controller.abort(); builderTest.current?.abort(); verifyRun.current?.abort(); embedLoop.current?.abort(); };
   }, [url]);
 
   async function upload() {
@@ -173,6 +248,12 @@ export function CourseSetup({ course, customOnly, documents }: {
     setWorking(true);
     setError("");
     setNote("Checking the course index…");
+    let controller: AbortController | undefined;
+    if (action === "embed-corpus") {
+      embedLoop.current?.abort();
+      controller = new AbortController();
+      embedLoop.current = controller;
+    }
     try {
       if (action === "import-corpus" && corpusFile) {
         const result = await readData<CorpusStatus>(await fetch(url + "&action=import-corpus", {
@@ -186,18 +267,28 @@ export function CourseSetup({ course, customOnly, documents }: {
           ? "Smart search is available. Full-text search also remains active."
           : "Smart search is currently unavailable. Full-text search remains active.");
       } else if (action === "embed-corpus") {
-        for (;;) {
-          const result = await readData<CorpusStatus>(await fetch(url + "&action=embed-corpus", { method: "POST" }));
-          setNote(result.embedded + " of " + result.chunks + " chunks embedded.");
-          if (result.vectorReady) break;
-          await new Promise<void>((resolve) => setTimeout(resolve, 300));
-        }
+        await runEmbedCorpusLoop({
+          signal: controller?.signal,
+          onNote: setNote,
+          runBatch: async (signal) =>
+            readData<CorpusStatus | null>(await fetch(url + "&action=embed-corpus", { method: "POST", signal })),
+        });
       }
-      await update();
+      await update(controller?.signal);
     } catch (cause) {
+      if (controller?.signal.aborted) return;
       setNote("");
       setError(messageFrom(cause));
-    } finally { setWorking(false); }
+    } finally {
+      if (controller) {
+        if (embedLoop.current === controller) {
+          embedLoop.current = undefined;
+          setWorking(false);
+        }
+      } else {
+        setWorking(false);
+      }
+    }
   }
 
   const present = status?.files.filter((file) => file.available).length;

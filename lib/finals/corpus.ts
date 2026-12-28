@@ -864,6 +864,12 @@ export async function indexEmbeddingBatch(course: string) {
     const {vectors}=await embeddings(data.map(row=>row.body));
     const saved=await client.rpc("save_embeddings",{items:data.map((row,i)=>({id:row.id,embedding:Array.from(vectors[i])}))});
     if(saved.error)throw new FinalsError("Embedding save failed.",503);
+    const savedCount = typeof saved.data === "number" || typeof saved.data === "string"
+      ? Number(saved.data)
+      : Number.NaN;
+    if(!Number.isFinite(savedCount)||savedCount<=0){
+      throw new FinalsError("Embedding save did not update any chunks. Refresh status and try again.",503);
+    }
   }
   return corpusStatus(course);
 }
