@@ -266,6 +266,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-corpus-snapshots.ts"],
   },
   {
+    name: "verify:corpus-text-quality",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-corpus-text-quality.ts"],
+  },
+  {
     name: "verify:chat-subrequests",
     phase: "Phase 1 (offline)",
     bin: "tsx",

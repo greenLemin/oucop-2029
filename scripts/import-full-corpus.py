@@ -16,6 +16,8 @@ import tempfile
 
 from pypdf import PdfReader
 
+from lib.pdf_text import OCR_CONFIDENCE_FLOOR, normalize_pua_text
+
 
 EMAIL = re.compile(r"\b[\w.%+\-]+\s*@\s*[\w\-]+(?:\s*\.\s*[\w\-]+)+\b", re.I)
 PHONE = re.compile(
@@ -27,7 +29,6 @@ EXAM_HEADER = re.compile(
     r"^(?:PHAR\s+7834\s*[–—-]\s*Pharmacokinetics\s+)?"
     r"PK Practice Final Exam V[1-5](?: KEY)?$", re.I,
 )
-BULLETS = str.maketrans({"\uf075": "•", "\uf076": "•", "\uf0b7": "•", "\uf0a7": "•"})
 
 NODE_OCR = """
 const fs = require('node:fs');
@@ -58,7 +59,7 @@ def alnum_count(text):
 
 def clean_text(raw, *, keep_columns=True):
     rows = []
-    for line in raw.translate(BULLETS).splitlines():
+    for line in normalize_pua_text(raw).splitlines():
         # Keep internal column boundaries. The generation/search layer can
         # normalize whitespace separately without flattening the source.
         line = line.strip()
@@ -131,7 +132,7 @@ def recognize_pages(jobs, scratch, node_modules, renderer):
 
 
 def additional_ocr(native, result):
-    if result.get("confidence", 0) < 55:
+    if result.get("confidence", 0) < OCR_CONFIDENCE_FLOOR:
         return ""
     seen = {re.sub(r"\W", "", line.casefold()) for line in native.splitlines()}
     extra = [

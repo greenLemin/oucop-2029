@@ -12,6 +12,8 @@ import unicodedata
 
 from pypdf import PdfReader
 
+from lib.pdf_text import normalize_pua_text
+
 
 TOPICS = {
     1: "PPCP Documentation",
@@ -103,7 +105,7 @@ def index_text(page, document, number):
     else:
         lines = [compact(line) for line in page.extract_text().splitlines()]
     lines = [
-        EMAIL.sub("[email omitted]", line).replace("\uf075", "•")
+        normalize_pua_text(EMAIL.sub("[email omitted]", line))
         for line in lines
         if line and line != str(number) and not PAGE_FOOTER.fullmatch(line)
     ]
