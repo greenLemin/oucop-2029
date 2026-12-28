@@ -410,6 +410,12 @@ export const OFFLINE_CHECKS = [
     args: ["--test", "scripts/verify-schema-parity.test.mjs"],
   },
   {
+    name: "verify:runtime-schema-parity",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-runtime-schema-parity.ts"],
+  },
+  {
     name: "verify:chat-thread-detail",
     phase: "Phase 1 (offline)",
     bin: "tsx",

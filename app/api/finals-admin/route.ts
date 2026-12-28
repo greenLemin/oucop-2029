@@ -6,6 +6,7 @@ import { probeBuilderProfile } from "@/lib/finals/custom-generator";
 import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
 import { availableFiles, importPdf, verifyStoredPdf } from "@/lib/finals/files";
+import { checkRuntimeSchemaParity } from "@/lib/schema-parity";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +41,11 @@ export async function GET(request: Request) {
       const document = findDocument(course.data, id);
       if (!document) throw new FinalsError("This course file is unavailable.", 404);
       return json({ files: [{ id: document.id, verified: await verifyStoredPdf(course.id, document) }] });
+    }
+    if (search.get("view") === "schema-parity") {
+      await requireOwner(request);
+      const report = await checkRuntimeSchemaParity({ signal: request.signal });
+      return json(report, report.ok ? 200 : 503);
     }
     const { course } = await access(request);
     const files = await availableFiles(course.id, course.data.documents);

@@ -74,6 +74,7 @@
     "verify:migrations:replay": "bash scripts/replay-supabase-migrations.sh",
     "verify:schema-parity": "node scripts/verify-schema-parity.mjs",
     "verify:schema-parity:test": "node --test scripts/verify-schema-parity.test.mjs",
+    "verify:runtime-schema-parity": "npx tsx scripts/verify-runtime-schema-parity.ts",
     "verify:static": "node scripts/run-verify.mjs --stage=static",
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
