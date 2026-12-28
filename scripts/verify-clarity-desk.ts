@@ -343,6 +343,48 @@ assert.match(
   "Mobile 44px touch-target min-height must be scoped to .book-readiness:has(.book-readiness-link)",
 );
 
+// Enforce flattened nested card borders, borderless recessed callouts, and single primary CTA hierarchy
+const activeCardMatch = /\.activeCard\s*\{([^}]+)\}/.exec(studyDeskCss);
+assert.ok(activeCardMatch, "Expected .activeCard rule in StudyDesk.module.css");
+assert.match(activeCardMatch[1], /background:\s*var\(--surface-subtle\)/, ".activeCard must use background: var(--surface-subtle)");
+assert.match(activeCardMatch[1], /border:\s*0\b/, ".activeCard must render borderless (border: 0)");
+assert.match(activeCardMatch[1], /box-shadow:\s*none\b/, ".activeCard must use box-shadow: none");
+
+assert.equal(
+  /\.newCardBtn[^{]*\{[^}]*--accent-fill/.test(studyDeskCss),
+  false,
+  ".newCardBtn must not use solid --accent-fill (keep secondary outline styling)",
+);
+
+for (const selector of [".cardComposer", ".cardEditor", ".mistakeEditor"]) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`${escaped}\\s*\\{([^}]+)\\}`).exec(studyDeskCss);
+  assert.ok(match, `Expected ${selector} rule in StudyDesk.module.css`);
+  assert.match(match[1], /background:\s*var\(--surface-subtle\)/, `${selector} must use background: var(--surface-subtle)`);
+  assert.match(match[1], /border:\s*0\b/, `${selector} must render borderless (border: 0)`);
+}
+
+const examCss = stripCssComments(readRepoFile("components/finals/Exam.module.css"));
+const scratchpadPanelMatch = /\.scratchpadPanel\s*\{([^}]+)\}/.exec(examCss);
+assert.ok(scratchpadPanelMatch, "Expected .scratchpadPanel rule in Exam.module.css");
+assert.match(scratchpadPanelMatch[1], /background:\s*var\(--surface-subtle\)/, ".scratchpadPanel must use background: var(--surface-subtle)");
+assert.match(scratchpadPanelMatch[1], /border:\s*0\b/, ".scratchpadPanel must render borderless (border: 0)");
+
+const chatCssClean = stripCssComments(readRepoFile("components/chat/chat.css"));
+const bulkBarMatch = /\.chat-source-bulk-bar\s*\{([^}]+)\}/.exec(chatCssClean);
+assert.ok(bulkBarMatch, "Expected .chat-source-bulk-bar rule in components/chat/chat.css");
+assert.match(bulkBarMatch[1], /background:\s*var\(--surface-subtle\)/, ".chat-source-bulk-bar must use background: var(--surface-subtle)");
+assert.match(bulkBarMatch[1], /border:\s*0\b/, ".chat-source-bulk-bar must render borderless (border: 0)");
+
+const bulkBtnMatch = /\.chat-source-bulk-btn\s*\{([^}]+)\}/.exec(chatCssClean);
+assert.ok(bulkBtnMatch, "Expected .chat-source-bulk-btn rule in components/chat/chat.css");
+assert.match(bulkBtnMatch[1], /border-radius:\s*var\(--radius-md\)/, ".chat-source-bulk-btn must use border-radius: var(--radius-md)");
+assert.match(
+  bulkBtnMatch[1],
+  /border:\s*1px solid var\(--(?:control-line|line-strong)\)/,
+  ".chat-source-bulk-btn must use --control-line or --line-strong border",
+);
+
 // Require @starting-style + transition-behavior: allow-discrete on modal <dialog> selectors
 const dialogTransitionFiles: Array<[string, string]> = [
   ["app/globals.css", ".app-dialog"],
