@@ -4,8 +4,9 @@ import module from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import React, { Profiler, act, createElement, useEffect, useMemo, useState } from "react";
-import type { Attempt } from "../lib/finals/types";
+import React, { Profiler, act, createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { writtenValues } from "../lib/finals/answers";
+import type { Answer, Attempt } from "../lib/finals/types";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -16,6 +17,8 @@ const pkg = JSON.parse(read("package.json")) as {
 };
 const verifyRunner = read("scripts/run-verify.mjs");
 const examSource = read("components/finals/Exam.tsx");
+const calcSource = read("components/finals/ExamCalculator.tsx");
+const labDrawerSource = read("components/finals/LabValuesDrawer.tsx");
 
 // 1. The verifier must be wired into package.json and the offline release suite.
 assert.equal(
@@ -64,6 +67,51 @@ assert.match(
   examSource,
   /export const QuestionStem = memo\(function QuestionStem/,
   "QuestionStem must be wrapped in React.memo",
+);
+assert.match(
+  examSource,
+  /export const ScratchpadPanel = memo\(function ScratchpadPanel/,
+  "ScratchpadPanel must be wrapped in React.memo",
+);
+assert.match(
+  examSource,
+  /export const SCRATCHPAD_DEBOUNCE_MS = 300;/,
+  "Exam.tsx must debounce scratchpad storage writes by 300ms",
+);
+assert.doesNotMatch(
+  examSource,
+  /useEffect\(\(\)\s*=>\s*\{[\s\S]{0,120}writeScratchpadStorage\(id,\s*scratchpadNotes\)/,
+  "Exam.tsx must not synchronously write scratchpadNotes to sessionStorage on every root state change",
+);
+assert.match(
+  examSource,
+  /export const ExamNavigator = memo\(function ExamNavigator/,
+  "ExamNavigator must be wrapped in React.memo",
+);
+assert.match(
+  examSource,
+  /export const Feedback = memo\(function Feedback/,
+  "Feedback must be wrapped in React.memo",
+);
+assert.match(
+  examSource,
+  /const baseActiveMetrics = useMemo\(/,
+  "Exam.tsx must compute baseActiveMetrics separately from draft",
+);
+assert.match(
+  examSource,
+  /onClose=\{closeLabDrawer\}/,
+  "Exam.tsx must pass a stable closeLabDrawer callback to LabValuesDrawer",
+);
+assert.match(
+  calcSource,
+  /const ExamCalculator = memo\(function ExamCalculator/,
+  "ExamCalculator must be wrapped in React.memo",
+);
+assert.match(
+  labDrawerSource,
+  /export const LabValuesDrawer = memo\(function LabValuesDrawer/,
+  "LabValuesDrawer must be wrapped in React.memo",
 );
 assert.match(
   examSource,
@@ -132,6 +180,8 @@ type MemoExport = {
   compare: unknown;
 };
 
+type QuestionCompletionStatus = "unanswered" | "partial" | "answered";
+
 type ExamModule = {
   ExamClock: MemoExport & React.ComponentType<{
     deadline: number;
@@ -151,6 +201,53 @@ type ExamModule = {
       updates: { segmentKey: string; range: { start: number; end: number } }[],
     ) => void;
   }>;
+  ScratchpadPanel: MemoExport & React.ComponentType<{
+    attemptId: string;
+    questionId: string;
+    questionNumber: number;
+    panelId: string;
+    inputId: string;
+    initialValue: string;
+    getAllNotes?: () => Record<string, string>;
+    submitted: boolean;
+    disabled: boolean;
+    onCommit: (questionId: string, value: string) => void;
+  }>;
+  ExamNavigator: MemoExport & React.ComponentType<{
+    submitted: boolean;
+    isExam: boolean;
+    total: number;
+    answered: number;
+    allCount: number;
+    unansweredCount: number;
+    partialCount: number;
+    flaggedCount: number;
+    activeFilter: "all" | "unanswered" | "partial" | "flagged";
+    navFilterStatus: string;
+    shown: Attempt["questions"];
+    questionIndexById: ReadonlyMap<string, number>;
+    feedback: Attempt["feedback"];
+    committedAnswer: (qid: string) => Answer | undefined;
+    draftQuestionId: string | undefined;
+    draftStatus: QuestionCompletionStatus | undefined;
+    effectiveFlagged: (qid: string) => boolean;
+    currentIndex: number;
+    disabled: boolean;
+    submitDisabled: boolean;
+    onToggleOpen: (open: boolean) => void;
+    onSelectFilter: (filter: "all" | "unanswered" | "partial" | "flagged") => void;
+    onJump: (at: number) => void;
+    onOpenSubmitDialog: () => void;
+  }>;
+  Feedback: MemoExport;
+  SCRATCHPAD_STORAGE_PREFIX: string;
+  SCRATCHPAD_DEBOUNCE_MS: number;
+  readScratchpadStorage: (attemptId: string) => Record<string, string>;
+  writeScratchpadStorage: (attemptId: string, state: Record<string, string>) => void;
+  classifyQuestionStatus: (
+    question: Attempt["questions"][number],
+    answer: Answer | undefined,
+  ) => QuestionCompletionStatus;
   computeRemainingSeconds: (
     deadline: number,
     serverClock: { time: number; received: number },
@@ -169,12 +266,35 @@ type ExamModule = {
   };
 };
 
+type ExamCalculatorComponent = MemoExport & React.ComponentType<{
+  open: boolean;
+  onClose: () => void;
+}>;
+
+type LabValuesDrawerComponent = MemoExport & React.ComponentType<{
+  open: boolean;
+  drawerId: string;
+  onClose: () => void;
+}>;
+
 const importFromRoot = (relPath: string) =>
   import(pathToFileURL(path.join(root, relPath)).href);
 
 let examMod: ExamModule;
+let ExamCalculator: ExamCalculatorComponent;
+let LabValuesDrawer: LabValuesDrawerComponent;
 try {
   examMod = (await importFromRoot("components/finals/Exam.tsx")) as ExamModule;
+  ExamCalculator = (
+    (await importFromRoot("components/finals/ExamCalculator.tsx")) as {
+      default: ExamCalculatorComponent;
+    }
+  ).default;
+  LabValuesDrawer = (
+    (await importFromRoot("components/finals/LabValuesDrawer.tsx")) as {
+      LabValuesDrawer: LabValuesDrawerComponent;
+    }
+  ).LabValuesDrawer;
 } finally {
   styleStubHook.deregister();
 }
@@ -183,6 +303,11 @@ const REACT_MEMO = Symbol.for("react.memo");
 for (const [name, component] of [
   ["ExamClock", examMod.ExamClock],
   ["QuestionStem", examMod.QuestionStem],
+  ["ScratchpadPanel", examMod.ScratchpadPanel],
+  ["ExamNavigator", examMod.ExamNavigator],
+  ["Feedback", examMod.Feedback],
+  ["ExamCalculator", ExamCalculator],
+  ["LabValuesDrawer", LabValuesDrawer],
 ] as const) {
   assert.equal(
     component.$$typeof,
@@ -396,11 +521,33 @@ class FakeElement extends FakeNode {
   dispatchEvent() {
     return true;
   }
+  focus() {}
+  contains(node: FakeNode | null): boolean {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
 
   querySelectorAllByAttr(attr: string, value: string): FakeElement[] {
     const matches: FakeElement[] = [];
     const walk = (node: FakeNode) => {
       if (node instanceof FakeElement && node.getAttribute(attr) === value) {
+        matches.push(node);
+      }
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(this);
+    return matches;
+  }
+
+  querySelectorAllByTag(tagName: string): FakeElement[] {
+    const upper = tagName.toUpperCase();
+    const matches: FakeElement[] = [];
+    const walk = (node: FakeNode) => {
+      if (node instanceof FakeElement && node.tagName === upper) {
         matches.push(node);
       }
       for (const child of node.childNodes) walk(child);
@@ -462,18 +609,62 @@ class FakeDocument extends FakeNode {
 }
 
 type FakeIntervalEntry = { id: number; fn: () => void; ms: number };
+type FakeTimeoutEntry = { id: number; fn: () => void; runAt: number };
+
+function getReactProps(el: FakeElement): Record<string, unknown> {
+  const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+  if (!key) throw new Error(`Missing React props on <${el.tagName}>`);
+  return (el as unknown as Record<string, Record<string, unknown>>)[key]!;
+}
 
 function installFakeDomAndClock() {
   const doc = new FakeDocument();
   let fakeNowMs = 1_000;
   let nextIntervalId = 1;
+  let nextTimeoutId = 1;
+  let nextRafId = 1;
   const intervals = new Map<number, FakeIntervalEntry>();
+  const timeouts = new Map<number, FakeTimeoutEntry>();
+  const windowListeners = new Map<string, Set<() => void>>();
+  const storageMap = new Map<string, string>();
+  let setItemCalls = 0;
+  let removeItemCalls = 0;
+
+  const sessionStorage = {
+    getItem(key: string): string | null {
+      return storageMap.has(key) ? storageMap.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      setItemCalls += 1;
+      storageMap.set(key, String(value));
+    },
+    removeItem(key: string) {
+      removeItemCalls += 1;
+      storageMap.delete(key);
+    },
+    clear() {
+      storageMap.clear();
+    },
+  };
+
+  const fakeRaf = () => nextRafId++;
+  const fakeCancelRaf = () => {};
 
   const fakeWindow = {
     document: doc,
     navigator: { userAgent: "node" },
-    addEventListener() {},
-    removeEventListener() {},
+    sessionStorage,
+    addEventListener(type: string, fn: () => void) {
+      let set = windowListeners.get(type);
+      if (!set) {
+        set = new Set();
+        windowListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      windowListeners.get(type)?.delete(fn);
+    },
     setInterval(fn: () => void, ms: number) {
       const id = nextIntervalId++;
       intervals.set(id, { id, fn, ms });
@@ -482,8 +673,16 @@ function installFakeDomAndClock() {
     clearInterval(id: number) {
       intervals.delete(id);
     },
-    setTimeout,
-    clearTimeout,
+    setTimeout(fn: () => void, ms = 0) {
+      const id = nextTimeoutId++;
+      timeouts.set(id, { id, fn, runAt: fakeNowMs + ms });
+      return id;
+    },
+    clearTimeout(id: number) {
+      timeouts.delete(id);
+    },
+    requestAnimationFrame: fakeRaf,
+    cancelAnimationFrame: fakeCancelRaf,
     performance: {
       now: () => fakeNowMs,
     },
@@ -505,20 +704,43 @@ function installFakeDomAndClock() {
   const prevDocument = (globalThis as Record<string, unknown>).document;
   const prevPerfNow = globalThis.performance.now;
   const prevActEnv = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+  const prevRaf = (globalThis as Record<string, unknown>).requestAnimationFrame;
+  const prevCancelRaf = (globalThis as Record<string, unknown>).cancelAnimationFrame;
 
   (globalThis as Record<string, unknown>).window = fakeWindow;
   (globalThis as Record<string, unknown>).document = doc;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as Record<string, unknown>).requestAnimationFrame = fakeRaf;
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = fakeCancelRaf;
   globalThis.performance.now = () => fakeNowMs;
 
   return {
     doc,
     intervals,
+    timeouts,
+    sessionStorage,
+    getSetItemCalls: () => setItemCalls,
+    getRemoveItemCalls: () => removeItemCalls,
+    resetStorageCounters() {
+      setItemCalls = 0;
+      removeItemCalls = 0;
+    },
+    dispatchWindowEvent(type: string) {
+      for (const fn of [...(windowListeners.get(type) ?? [])]) {
+        fn();
+      }
+    },
     getNow: () => fakeNowMs,
     advance(ms: number) {
       fakeNowMs += ms;
       for (const entry of [...intervals.values()]) {
         if (intervals.has(entry.id)) {
+          entry.fn();
+        }
+      }
+      for (const entry of [...timeouts.values()]) {
+        if (timeouts.has(entry.id) && entry.runAt <= fakeNowMs) {
+          timeouts.delete(entry.id);
           entry.fn();
         }
       }
@@ -530,6 +752,10 @@ function installFakeDomAndClock() {
       else (globalThis as Record<string, unknown>).window = prevWindow;
       if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
       else (globalThis as Record<string, unknown>).document = prevDocument;
+      if (prevRaf === undefined) delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+      else (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+      if (prevCancelRaf === undefined) delete (globalThis as Record<string, unknown>).cancelAnimationFrame;
+      else (globalThis as Record<string, unknown>).cancelAnimationFrame = prevCancelRaf;
     },
   };
 }
@@ -905,6 +1131,776 @@ try {
     `Expected O(1) Map/Set lookup (${optimizedLookupMs.toFixed(2)}ms) to beat O(Q^2) baseline (${baselineLookupMs.toFixed(2)}ms)`,
   );
 
+  // 8. 100-question React Profiler typing benchmark (40 scratchpad + 40 written-answer keystrokes).
+  const typingAttempt = buildAttemptFixture(100, false);
+  typingAttempt.questions[0] = {
+    id: "q-001",
+    number: 1,
+    stem: "Calculate loading dose and maintenance rate for vancomycin.",
+    options: [],
+    fields: [
+      { id: "dose", label: "Loading dose", unit: "mg", decimals: 1 },
+      { id: "rate", label: "Maintenance rate", unit: "mg/h", decimals: 1 },
+    ],
+  };
+  delete typingAttempt.answers["q-001"];
+
+  type TypingMetrics = {
+    examRenders: number;
+    navigatorRenders: number;
+    stemRenders: number;
+    calculatorRenders: number;
+    labDrawerRenders: number;
+    storageSetCalls: number;
+    activeMetricsFullScans: number;
+    wallMs: number;
+  };
+
+  const baselineScratch: TypingMetrics = {
+    examRenders: 0,
+    navigatorRenders: 0,
+    stemRenders: 0,
+    calculatorRenders: 0,
+    labDrawerRenders: 0,
+    storageSetCalls: 0,
+    activeMetricsFullScans: 0,
+    wallMs: 0,
+  };
+  const baselineWritten: TypingMetrics = {
+    examRenders: 0,
+    navigatorRenders: 0,
+    stemRenders: 0,
+    calculatorRenders: 0,
+    labDrawerRenders: 0,
+    storageSetCalls: 0,
+    activeMetricsFullScans: 0,
+    wallMs: 0,
+  };
+  const optimizedScratch: TypingMetrics = {
+    examRenders: 0,
+    navigatorRenders: 0,
+    stemRenders: 0,
+    calculatorRenders: 0,
+    labDrawerRenders: 0,
+    storageSetCalls: 0,
+    activeMetricsFullScans: 0,
+    wallMs: 0,
+  };
+  const optimizedWritten: TypingMetrics = {
+    examRenders: 0,
+    navigatorRenders: 0,
+    stemRenders: 0,
+    calculatorRenders: 0,
+    labDrawerRenders: 0,
+    storageSetCalls: 0,
+    activeMetricsFullScans: 0,
+    wallMs: 0,
+  };
+
+  const typingEnv = installFakeDomAndClock();
+  try {
+    const { createRoot } = await import("react-dom/client");
+    let activeTypingSink: TypingMetrics | null = null;
+
+    // Unmemoized wrappers mirroring pre-patch ExamCalculator, LabValuesDrawer, and inline navigatorPanel.
+    function UnmemoizedCalculator({ open, onClose }: { open: boolean; onClose: () => void }) {
+      return createElement(ExamCalculator, { open, onClose });
+    }
+    function UnmemoizedLabDrawer({
+      open,
+      drawerId,
+      onClose,
+    }: {
+      open: boolean;
+      drawerId: string;
+      onClose: () => void;
+    }) {
+      return createElement(LabValuesDrawer, { open, drawerId, onClose });
+    }
+
+    function BaselineTypingExam({ attempt }: { attempt: Attempt }) {
+      if (activeTypingSink) activeTypingSink.examRenders += 1;
+      const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
+      const [draft, setDraft] = useState<{ qid: string; values: Record<string, string> }>();
+      const [loaded, setLoaded] = useState(false);
+
+      useEffect(() => {
+        setLoaded(true);
+      }, []);
+
+      useEffect(() => {
+        if (!loaded) return;
+        examMod.writeScratchpadStorage(attempt.id, scratchpadNotes);
+      }, [attempt.id, loaded, scratchpadNotes]);
+
+      const questionIndexById = useMemo(() => {
+        const map = new Map<string, number>();
+        for (let i = 0; i < attempt.questions.length; i += 1) {
+          map.set(attempt.questions[i]!.id, i);
+        }
+        return map;
+      }, [attempt.questions]);
+      const flagSet = useMemo(() => new Set(attempt.flags), [attempt.flags]);
+
+      const effectiveAnswer = useCallback(
+        (qid: string): Answer | undefined => {
+          if (draft?.qid === qid) return writtenValues(draft.values);
+          return attempt.answers[qid];
+        },
+        [attempt.answers, draft],
+      );
+
+      const activeMetrics = useMemo(() => {
+        if (activeTypingSink) activeTypingSink.activeMetricsFullScans += 1;
+        let answeredCount = 0;
+        const unanswered: Attempt["questions"] = [];
+        const partiallyAnswered: Attempt["questions"] = [];
+        for (const q of attempt.questions) {
+          const ans = effectiveAnswer(q.id);
+          const status = examMod.classifyQuestionStatus(q, ans);
+          if (status === "unanswered") unanswered.push(q);
+          else if (status === "answered") answeredCount += 1;
+          else partiallyAnswered.push(q);
+        }
+        return { unanswered, partiallyAnswered, answeredCount };
+      }, [attempt.questions, effectiveAnswer]);
+
+      const current = attempt.questions[0]!;
+      const written = draft?.qid === current.id ? draft.values : {};
+      const currentScratchpad = scratchpadNotes[current.id] ?? "";
+
+      return createElement(
+        "div",
+        null,
+        createElement(
+          Profiler,
+          {
+            id: "BaselineNavigator",
+            onRender: () => {
+              if (activeTypingSink) activeTypingSink.navigatorRenders += 1;
+            },
+          },
+          createElement(
+            "div",
+            { className: "question-numbers" },
+            attempt.questions.map((q) => {
+              const at = questionIndexById.get(q.id) ?? -1;
+              const status = examMod.classifyQuestionStatus(q, effectiveAnswer(q.id));
+              return createElement(
+                "button",
+                {
+                  key: q.id,
+                  "data-state": status,
+                  "data-flagged": String(flagSet.has(q.id)),
+                },
+                String(at + 1),
+              );
+            }),
+          ),
+        ),
+        createElement("span", null, `${activeMetrics.answeredCount}/${activeMetrics.unanswered.length}`),
+        createElement("textarea", {
+          "data-bench": "scratchpad",
+          value: currentScratchpad,
+          onChange: (event: { target: { value: string } }) =>
+            setScratchpadNotes((prev) => ({ ...prev, [current.id]: event.target.value })),
+        }),
+        createElement("input", {
+          "data-bench": "written-dose",
+          value: written.dose ?? "",
+          onChange: (event: { target: { value: string } }) =>
+            setDraft({ qid: current.id, values: { ...written, dose: event.target.value } }),
+        }),
+        createElement(
+          Profiler,
+          {
+            id: "BaselineCalculator",
+            onRender: () => {
+              if (activeTypingSink) activeTypingSink.calculatorRenders += 1;
+            },
+          },
+          createElement(UnmemoizedCalculator, { open: true, onClose: () => {} }),
+        ),
+        createElement(
+          Profiler,
+          {
+            id: "BaselineLabDrawer",
+            onRender: () => {
+              if (activeTypingSink) activeTypingSink.labDrawerRenders += 1;
+            },
+          },
+          createElement(UnmemoizedLabDrawer, {
+            open: true,
+            drawerId: "bench-lab",
+            onClose: () => {},
+          }),
+        ),
+      );
+    }
+
+    // Run Baseline Typing Benchmark
+    const baseContainer = typingEnv.doc.createElement("div");
+    const baseRoot = createRoot(baseContainer as unknown as Element);
+    act(() => {
+      baseRoot.render(
+        createElement(
+          Profiler,
+          {
+            id: "BaselineTypingExam",
+            onRender: () => {},
+          },
+          createElement(BaselineTypingExam, { attempt: typingAttempt }),
+        ),
+      );
+    });
+
+    const baseTextarea = baseContainer.querySelectorAllByAttr("data-bench", "scratchpad")[0]!;
+    const baseInput = baseContainer.querySelectorAllByAttr("data-bench", "written-dose")[0]!;
+
+    typingEnv.resetStorageCounters();
+    activeTypingSink = baselineScratch;
+    const baseScratchStart = realPerfNow();
+    let baseText = "";
+    for (let i = 0; i < 40; i += 1) {
+      baseText += String.fromCharCode(97 + (i % 26));
+      act(() => {
+        const props = getReactProps(baseTextarea);
+        (props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: baseText },
+        });
+      });
+    }
+    baselineScratch.wallMs = realPerfNow() - baseScratchStart;
+    baselineScratch.storageSetCalls = typingEnv.getSetItemCalls();
+    activeTypingSink = null;
+
+    typingEnv.resetStorageCounters();
+    activeTypingSink = baselineWritten;
+    const baseWrittenStart = realPerfNow();
+    let baseNum = "";
+    for (let i = 0; i < 40; i += 1) {
+      baseNum += String(i % 10);
+      act(() => {
+        const props = getReactProps(baseInput);
+        (props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: baseNum },
+        });
+      });
+    }
+    baselineWritten.wallMs = realPerfNow() - baseWrittenStart;
+    baselineWritten.storageSetCalls = typingEnv.getSetItemCalls();
+    activeTypingSink = null;
+
+    act(() => {
+      baseRoot.unmount();
+    });
+
+    assert.equal(baselineScratch.examRenders, 40, "Baseline scratchpad must re-render Exam 40 times");
+    assert.equal(baselineScratch.storageSetCalls, 40, "Baseline scratchpad must call sessionStorage.setItem 40 times");
+    assert.equal(baselineWritten.activeMetricsFullScans, 40, "Baseline written typing must rescan activeMetrics 40 times");
+
+    // Optimized Typing Harness using real ScratchpadPanel, ExamNavigator, QuestionStem, ExamCalculator, LabValuesDrawer.
+    function spyOnMemo<T extends MemoExport>(
+      memoComp: T,
+      onActualRender: () => void,
+    ): T {
+      const Inner = memoComp.type as unknown as React.FunctionComponent<Record<string, unknown>>;
+      const SpiedInner = function (props: Record<string, unknown>) {
+        onActualRender();
+        return Inner(props);
+      };
+      Object.defineProperty(SpiedInner, "name", { value: Inner.name });
+      return {
+        ...memoComp,
+        type: SpiedInner,
+      } as unknown as T;
+    }
+
+    const SpiedExamNavigator = spyOnMemo(examMod.ExamNavigator, () => {
+      if (activeTypingSink) activeTypingSink.navigatorRenders += 1;
+    });
+    const SpiedQuestionStem = spyOnMemo(examMod.QuestionStem, () => {
+      if (activeTypingSink) activeTypingSink.stemRenders += 1;
+    });
+    const SpiedExamCalculator = spyOnMemo(ExamCalculator, () => {
+      if (activeTypingSink) activeTypingSink.calculatorRenders += 1;
+    });
+    const SpiedLabValuesDrawer = spyOnMemo(LabValuesDrawer, () => {
+      if (activeTypingSink) activeTypingSink.labDrawerRenders += 1;
+    });
+
+    let latestCommittedNotes: Record<string, string> = {};
+    let latestOptimizedMetrics: {
+      answeredCount: number;
+      unansweredIds: string[];
+      partialIds: string[];
+    } | null = null;
+    let switchQuestionFn: ((nextIdx: number) => void) | null = null;
+    let setDraftValuesFn: ((values: Record<string, string> | undefined) => void) | null = null;
+
+    function OptimizedTypingExam({ attempt }: { attempt: Attempt }) {
+      if (activeTypingSink) activeTypingSink.examRenders += 1;
+      const [index, setIndex] = useState(0);
+      const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
+      const scratchpadNotesRef = useRef<Record<string, string>>({});
+      const [draft, setDraft] = useState<{ qid: string; values: Record<string, string> }>();
+      const [activeFilter, setActiveFilter] = useState<"all" | "unanswered" | "partial" | "flagged">("all");
+      const current = attempt.questions[index]!;
+
+      const questionIndexById = useMemo(() => {
+        const map = new Map<string, number>();
+        for (let i = 0; i < attempt.questions.length; i += 1) {
+          map.set(attempt.questions[i]!.id, i);
+        }
+        return map;
+      }, [attempt.questions]);
+      const flagSet = useMemo(() => new Set(attempt.flags), [attempt.flags]);
+
+      const committedAnswer = useCallback(
+        (qid: string): Answer | undefined => attempt.answers[qid],
+        [attempt.answers],
+      );
+      const effectiveFlagged = useCallback(
+        (qid: string): boolean => flagSet.has(qid),
+        [flagSet],
+      );
+
+      const baseActiveMetrics = useMemo(() => {
+        if (activeTypingSink) activeTypingSink.activeMetricsFullScans += 1;
+        const unanswered: Attempt["questions"] = [];
+        const partiallyAnswered: Attempt["questions"] = [];
+        const flagged: Attempt["questions"] = [];
+        const statusById = new Map<string, QuestionCompletionStatus>();
+        let answeredCount = 0;
+        for (const q of attempt.questions) {
+          const status = examMod.classifyQuestionStatus(q, committedAnswer(q.id));
+          statusById.set(q.id, status);
+          if (status === "unanswered") unanswered.push(q);
+          else if (status === "answered") answeredCount += 1;
+          else partiallyAnswered.push(q);
+          if (effectiveFlagged(q.id)) flagged.push(q);
+        }
+        return { unanswered, partiallyAnswered, flagged, answeredCount, statusById };
+      }, [attempt.questions, committedAnswer, effectiveFlagged]);
+
+      const draftQid = draft?.qid;
+      const draftQuestion =
+        draftQid !== undefined
+          ? attempt.questions[questionIndexById.get(draftQid) ?? -1]
+          : undefined;
+      const draftStatus: QuestionCompletionStatus | undefined =
+        draft && draftQuestion
+          ? examMod.classifyQuestionStatus(draftQuestion, writtenValues(draft.values))
+          : undefined;
+
+      const activeMetrics = useMemo(() => {
+        if (!draftQuestion || !draftStatus) return baseActiveMetrics;
+        const baseStatus = baseActiveMetrics.statusById.get(draftQuestion.id);
+        if (!baseStatus || baseStatus === draftStatus) return baseActiveMetrics;
+        const answeredCount =
+          baseActiveMetrics.answeredCount +
+          (draftStatus === "answered" ? 1 : 0) -
+          (baseStatus === "answered" ? 1 : 0);
+        const updateBucket = (
+          list: Attempt["questions"],
+          targetStatus: QuestionCompletionStatus,
+        ): Attempt["questions"] => {
+          if (baseStatus === targetStatus) return list.filter((q) => q.id !== draftQuestion.id);
+          if (draftStatus === targetStatus) {
+            const draftIdx = questionIndexById.get(draftQuestion.id) ?? -1;
+            const next = [...list];
+            let insertAt = next.length;
+            for (let i = 0; i < next.length; i += 1) {
+              if ((questionIndexById.get(next[i]!.id) ?? -1) > draftIdx) {
+                insertAt = i;
+                break;
+              }
+            }
+            next.splice(insertAt, 0, draftQuestion);
+            return next;
+          }
+          return list;
+        };
+        return {
+          unanswered: updateBucket(baseActiveMetrics.unanswered, "unanswered"),
+          partiallyAnswered: updateBucket(baseActiveMetrics.partiallyAnswered, "partial"),
+          flagged: baseActiveMetrics.flagged,
+          answeredCount,
+          statusById: baseActiveMetrics.statusById,
+        };
+      }, [baseActiveMetrics, draftQuestion, draftStatus, questionIndexById]);
+
+      useEffect(() => {
+        latestOptimizedMetrics = {
+          answeredCount: activeMetrics.answeredCount,
+          unansweredIds: activeMetrics.unanswered.map((q) => q.id),
+          partialIds: activeMetrics.partiallyAnswered.map((q) => q.id),
+        };
+      }, [activeMetrics]);
+
+      useEffect(() => {
+        switchQuestionFn = (nextIdx: number) => setIndex(nextIdx);
+        setDraftValuesFn = (values: Record<string, string> | undefined) =>
+          setDraft(values ? { qid: attempt.questions[0]!.id, values } : undefined);
+      }, [attempt.questions]);
+
+      const getScratchpadNotes = useCallback(() => scratchpadNotesRef.current, []);
+      const commitScratchpadNote = useCallback((qid: string, value: string) => {
+        const nextNotes = { ...scratchpadNotesRef.current };
+        if (value.trim().length > 0) nextNotes[qid] = value;
+        else delete nextNotes[qid];
+        scratchpadNotesRef.current = nextNotes;
+        latestCommittedNotes = nextNotes;
+        setScratchpadNotes((prev) => {
+          if (value.length === 0) {
+            if (!(qid in prev)) return prev;
+            const next = { ...prev };
+            delete next[qid];
+            return next;
+          }
+          if (prev[qid] === value) return prev;
+          return { ...prev, [qid]: value };
+        });
+      }, []);
+
+      const noop = useCallback(() => {}, []);
+      const noopToggle = useCallback(() => {}, []);
+      const noopJump = useCallback(() => {}, []);
+      const noopHighlights = useCallback(() => {}, []);
+
+      const written = draft?.qid === current.id ? draft.values : {};
+
+      return createElement(
+        "div",
+        null,
+        createElement(
+          Profiler,
+          {
+            id: "ExamNavigator",
+            onRender: () => {},
+          },
+          createElement(SpiedExamNavigator, {
+            submitted: false,
+            isExam: true,
+            total: attempt.total,
+            answered: activeMetrics.answeredCount,
+            allCount: attempt.questions.length,
+            unansweredCount: activeMetrics.unanswered.length,
+            partialCount: activeMetrics.partiallyAnswered.length,
+            flaggedCount: activeMetrics.flagged.length,
+            activeFilter,
+            navFilterStatus: "",
+            shown: attempt.questions,
+            questionIndexById,
+            feedback: attempt.feedback,
+            committedAnswer,
+            draftQuestionId: draftQid,
+            draftStatus,
+            effectiveFlagged,
+            currentIndex: index,
+            disabled: false,
+            submitDisabled: false,
+            onToggleOpen: noopToggle,
+            onSelectFilter: setActiveFilter,
+            onJump: noopJump,
+            onOpenSubmitDialog: noop,
+          }),
+        ),
+        createElement(
+          Profiler,
+          {
+            id: "QuestionStem",
+            onRender: () => {},
+          },
+          createElement(SpiedQuestionStem, {
+            questionId: current.id,
+            text: current.stem,
+            onAddHighlights: noopHighlights,
+            onRemoveHighlights: noopHighlights,
+          }),
+        ),
+        createElement(examMod.ScratchpadPanel, {
+          attemptId: attempt.id,
+          questionId: current.id,
+          questionNumber: index + 1,
+          panelId: "bench-scratchpad-panel",
+          inputId: "bench-scratchpad-input",
+          initialValue: scratchpadNotes[current.id] ?? "",
+          getAllNotes: getScratchpadNotes,
+          submitted: false,
+          disabled: false,
+          onCommit: commitScratchpadNote,
+        }),
+        createElement("input", {
+          "data-bench": "opt-written-dose",
+          value: written.dose ?? "",
+          onChange: (event: { target: { value: string } }) =>
+            setDraft({ qid: current.id, values: { ...written, dose: event.target.value } }),
+        }),
+        createElement(
+          Profiler,
+          {
+            id: "ExamCalculator",
+            onRender: () => {},
+          },
+          createElement(SpiedExamCalculator, { open: true, onClose: noop }),
+        ),
+        createElement(
+          Profiler,
+          {
+            id: "LabValuesDrawer",
+            onRender: () => {},
+          },
+          createElement(SpiedLabValuesDrawer, {
+            open: true,
+            drawerId: "bench-opt-lab",
+            onClose: noop,
+          }),
+        ),
+      );
+    }
+
+    typingEnv.sessionStorage.clear();
+    typingEnv.resetStorageCounters();
+    const optContainer = typingEnv.doc.createElement("div");
+    const optRoot = createRoot(optContainer as unknown as Element);
+    act(() => {
+      optRoot.render(
+        createElement(
+          Profiler,
+          {
+            id: "OptimizedTypingExam",
+            onRender: () => {},
+          },
+          createElement(OptimizedTypingExam, { attempt: typingAttempt }),
+        ),
+      );
+    });
+
+    const optTextarea = optContainer.querySelectorAllByTag("textarea")[0]!;
+    const optInput = optContainer.querySelectorAllByAttr("data-bench", "opt-written-dose")[0]!;
+
+    // A. 40 continuous scratchpad keystrokes (50ms apart, < 300ms debounce)
+    typingEnv.resetStorageCounters();
+    activeTypingSink = optimizedScratch;
+    const optScratchStart = realPerfNow();
+    let optText = "";
+    for (let i = 0; i < 40; i += 1) {
+      optText += String.fromCharCode(97 + (i % 26));
+      act(() => {
+        const props = getReactProps(optTextarea);
+        (props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: optText },
+        });
+        typingEnv.advance(50);
+      });
+    }
+    optimizedScratch.wallMs = realPerfNow() - optScratchStart;
+
+    assert.equal(
+      typingEnv.getSetItemCalls(),
+      0,
+      "Continuous scratchpad typing must not call sessionStorage.setItem before 300ms idle debounce",
+    );
+    assert.equal(optimizedScratch.examRenders, 0, "Scratchpad typing must not re-render root Exam");
+    assert.equal(optimizedScratch.navigatorRenders, 0, "Scratchpad typing must not re-render ExamNavigator");
+    assert.equal(optimizedScratch.stemRenders, 0, "Scratchpad typing must not re-render QuestionStem");
+    assert.equal(optimizedScratch.calculatorRenders, 0, "Scratchpad typing must not re-render ExamCalculator");
+    assert.equal(optimizedScratch.labDrawerRenders, 0, "Scratchpad typing must not re-render LabValuesDrawer");
+
+    // Advance 300ms idle -> single debounced write, memoized siblings still 0 renders
+    act(() => {
+      typingEnv.advance(examMod.SCRATCHPAD_DEBOUNCE_MS);
+    });
+    optimizedScratch.storageSetCalls = typingEnv.getSetItemCalls();
+    activeTypingSink = null;
+
+    assert.equal(
+      optimizedScratch.storageSetCalls,
+      1,
+      "40 scratchpad keystrokes must coalesce to 1 sessionStorage.setItem call after 300ms debounce",
+    );
+    assert.equal(
+      examMod.readScratchpadStorage(typingAttempt.id)["q-001"],
+      optText,
+      "Debounced scratchpad write must persist the full 40-char note",
+    );
+    assert.equal(
+      latestCommittedNotes["q-001"],
+      optText,
+      "Debounced scratchpad write must commit latest note to parent state for Feedback",
+    );
+    assert.equal(optimizedScratch.navigatorRenders, 0, "Debounced scratchpad commit must not re-render ExamNavigator");
+    assert.equal(optimizedScratch.stemRenders, 0, "Debounced scratchpad commit must not re-render QuestionStem");
+    assert.equal(optimizedScratch.calculatorRenders, 0, "Debounced scratchpad commit must not re-render ExamCalculator");
+    assert.equal(optimizedScratch.labDrawerRenders, 0, "Debounced scratchpad commit must not re-render LabValuesDrawer");
+
+    // B. Synchronous flush checks: blur, pagehide, question switch, Clear, unmount
+    typingEnv.resetStorageCounters();
+    act(() => {
+      const props = getReactProps(optTextarea);
+      (props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: `${optText} blur` },
+      });
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 0, "Pending edit before blur must wait for debounce or flush");
+    act(() => {
+      const props = getReactProps(optTextarea);
+      (props.onBlur as () => void)();
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "Blur must flush pending scratchpad edit synchronously");
+    assert.equal(examMod.readScratchpadStorage(typingAttempt.id)["q-001"], `${optText} blur`);
+    act(() => {
+      typingEnv.advance(examMod.SCRATCHPAD_DEBOUNCE_MS);
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "Blur flush must cancel pending debounce timer");
+
+    // pagehide flush
+    typingEnv.resetStorageCounters();
+    act(() => {
+      const props = getReactProps(optTextarea);
+      (props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: `${optText} pagehide` },
+      });
+    });
+    act(() => {
+      typingEnv.dispatchWindowEvent("pagehide");
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "pagehide must flush pending scratchpad edit synchronously");
+    assert.equal(examMod.readScratchpadStorage(typingAttempt.id)["q-001"], `${optText} pagehide`);
+
+    // Question switch flush
+    typingEnv.resetStorageCounters();
+    act(() => {
+      const props = getReactProps(optTextarea);
+      (props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: `${optText} switched` },
+      });
+    });
+    act(() => {
+      switchQuestionFn!(1);
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "Question switch must flush previous question scratchpad synchronously");
+    assert.equal(examMod.readScratchpadStorage(typingAttempt.id)["q-001"], `${optText} switched`);
+
+    // Clear click flush on Q2 (preserves Q1)
+    typingEnv.resetStorageCounters();
+    act(() => {
+      const ta = optContainer.querySelectorAllByTag("textarea")[0]!;
+      const props = getReactProps(ta);
+      (props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "q2 temp note" },
+      });
+    });
+    const clearBtn = optContainer
+      .querySelectorAllByTag("button")
+      .find((b) => b.textContent.trim() === "Clear");
+    assert.ok(clearBtn, "ScratchpadPanel must render Clear button when note is non-empty");
+    act(() => {
+      const props = getReactProps(clearBtn);
+      (props.onClick as () => void)();
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "Clear click must persist synchronously");
+    assert.equal(examMod.readScratchpadStorage(typingAttempt.id)["q-002"], undefined, "Clear must remove Q2 note");
+    assert.equal(
+      examMod.readScratchpadStorage(typingAttempt.id)["q-001"],
+      `${optText} switched`,
+      "Clear on Q2 must preserve Q1 note",
+    );
+
+    // Switch back to Q1 for written-answer benchmark
+    act(() => {
+      switchQuestionFn!(0);
+    });
+
+    // C. 40 written-answer keystrokes on 2-field question (keystroke 1: unanswered -> partial; 2..40: partial)
+    typingEnv.resetStorageCounters();
+    activeTypingSink = optimizedWritten;
+    const optWrittenStart = realPerfNow();
+    let optNum = "";
+    for (let i = 0; i < 40; i += 1) {
+      optNum += String(i % 10);
+      act(() => {
+        const props = getReactProps(optInput);
+        (props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: optNum },
+        });
+      });
+    }
+    optimizedWritten.wallMs = realPerfNow() - optWrittenStart;
+    optimizedWritten.storageSetCalls = typingEnv.getSetItemCalls();
+    activeTypingSink = null;
+
+    assert.equal(
+      optimizedWritten.activeMetricsFullScans,
+      0,
+      "Written-answer typing must not trigger baseActiveMetrics full scan of attempt.questions",
+    );
+    assert.equal(
+      optimizedWritten.navigatorRenders,
+      1,
+      "ExamNavigator must re-render only once (when q-001 transitions unanswered -> partial), not on keystrokes 2..40",
+    );
+    assert.equal(optimizedWritten.stemRenders, 0, "Written-answer typing must not re-render QuestionStem");
+    assert.equal(optimizedWritten.calculatorRenders, 0, "Written-answer typing must not re-render ExamCalculator");
+    assert.equal(optimizedWritten.labDrawerRenders, 0, "Written-answer typing must not re-render LabValuesDrawer");
+
+    // Verify O(1) activeMetrics delta equivalence across all completion transitions
+    const expectedFullScan = (draftValues: Record<string, string> | undefined) => {
+      let answeredCount = 0;
+      const unansweredIds: string[] = [];
+      const partialIds: string[] = [];
+      for (const q of typingAttempt.questions) {
+        const ans =
+          q.id === "q-001" && draftValues ? writtenValues(draftValues) : typingAttempt.answers[q.id];
+        const st = examMod.classifyQuestionStatus(q, ans);
+        if (st === "unanswered") unansweredIds.push(q.id);
+        else if (st === "answered") answeredCount += 1;
+        else partialIds.push(q.id);
+      }
+      return { answeredCount, unansweredIds, partialIds };
+    };
+
+    for (const draftCase of [
+      { dose: "1000", rate: "" }, // partial
+      { dose: "1000", rate: "15" }, // answered
+      { dose: "", rate: "15" }, // partial
+      { dose: "", rate: "" }, // unanswered
+      undefined, // cleared
+    ]) {
+      act(() => {
+        setDraftValuesFn!(draftCase);
+      });
+      assert.deepEqual(
+        latestOptimizedMetrics,
+        expectedFullScan(draftCase),
+        `O(1) activeMetrics delta must match full-scan metrics for draft=${JSON.stringify(draftCase)}`,
+      );
+    }
+
+    // Unmount flush check
+    typingEnv.resetStorageCounters();
+    act(() => {
+      const ta = optContainer.querySelectorAllByTag("textarea")[0]!;
+      const props = getReactProps(ta);
+      (props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "unmount flush note" },
+      });
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 0, "Pending edit before unmount must not write early");
+    act(() => {
+      optRoot.unmount();
+    });
+    assert.equal(typingEnv.getSetItemCalls(), 1, "Unmount must flush pending scratchpad edit synchronously");
+    assert.equal(
+      examMod.readScratchpadStorage(typingAttempt.id)["q-001"],
+      "unmount flush note",
+      "Unmount flush must persist latest scratchpad text",
+    );
+  } finally {
+    typingEnv.restore();
+  }
+
   const speedup = baselineLookupMs / Math.max(0.001, optimizedLookupMs);
   console.log(
     `All exam memoization invariants passed.\n` +
@@ -914,6 +1910,12 @@ try {
       `    ExamClock leaf renders: ${examClockTickRenders} (${optimizedTickWallMs.toFixed(2)}ms)\n` +
       `  Navigator lookup benchmark (100 questions x ${iterations} renders):\n` +
       `    Baseline O(Q^2) findIndex+includes: ${baselineLookupMs.toFixed(2)}ms (${baselineComparisons} comparisons/render)\n` +
-      `    Optimized O(1) Map.get+Set.has:     ${optimizedLookupMs.toFixed(2)}ms (100 lookups/render, ${speedup.toFixed(1)}x faster)`,
+      `    Optimized O(1) Map.get+Set.has:     ${optimizedLookupMs.toFixed(2)}ms (100 lookups/render, ${speedup.toFixed(1)}x faster)\n` +
+      `  Scratchpad typing benchmark (100 questions, 40 keystrokes):\n` +
+      `    Baseline:  Exam=${baselineScratch.examRenders}, Navigator=${baselineScratch.navigatorRenders}, Calc=${baselineScratch.calculatorRenders}, Lab=${baselineScratch.labDrawerRenders}, storage.setItem=${baselineScratch.storageSetCalls} (${baselineScratch.wallMs.toFixed(2)}ms)\n` +
+      `    Optimized: Exam=${optimizedScratch.examRenders}, Navigator=${optimizedScratch.navigatorRenders}, Calc=${optimizedScratch.calculatorRenders}, Lab=${optimizedScratch.labDrawerRenders}, storage.setItem=${optimizedScratch.storageSetCalls} (${optimizedScratch.wallMs.toFixed(2)}ms)\n` +
+      `  Written-answer typing benchmark (100 questions, 40 keystrokes):\n` +
+      `    Baseline:  Exam=${baselineWritten.examRenders}, Navigator=${baselineWritten.navigatorRenders}, Calc=${baselineWritten.calculatorRenders}, Lab=${baselineWritten.labDrawerRenders}, fullScans=${baselineWritten.activeMetricsFullScans} (${baselineWritten.wallMs.toFixed(2)}ms)\n` +
+      `    Optimized: Exam=${optimizedWritten.examRenders}, Navigator=${optimizedWritten.navigatorRenders}, Calc=${optimizedWritten.calculatorRenders}, Lab=${optimizedWritten.labDrawerRenders}, fullScans=${optimizedWritten.activeMetricsFullScans} (${optimizedWritten.wallMs.toFixed(2)}ms)`,
   );
 }

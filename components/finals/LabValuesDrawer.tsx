@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -31,7 +32,7 @@ export type LabValuesDrawerProps = {
   triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
-export function LabValuesDrawer({
+export const LabValuesDrawer = memo(function LabValuesDrawer({
   open,
   drawerId,
   onClose,
@@ -241,4 +242,4 @@ export function LabValuesDrawer({
       {drawerContent}
     </MobileDrawerDialog>
   );
-}
+});

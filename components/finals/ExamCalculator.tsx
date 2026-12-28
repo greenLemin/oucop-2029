@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import Decimal from "decimal.js";
 import { Check, ChevronDown, Copy, Delete, GripVertical, Trash2, X } from "lucide-react";
 import {
@@ -37,7 +37,7 @@ export interface ExamCalculatorProps {
   onClose: () => void;
 }
 
-export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
+const ExamCalculator = memo(function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
   const [mode, setMode] = useState<CalculatorMode>("scientific");
   const [expression, setExpression] = useState("");
   const [display, setDisplay] = useState("0");
@@ -769,4 +769,6 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
       </div>
     </div>
   );
-}
+});
+
+export default ExamCalculator;
