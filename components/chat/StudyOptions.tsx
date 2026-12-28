@@ -6,7 +6,11 @@ import { modes, type Preferences } from "@/lib/chat/study";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
 import { ChatMarkdown } from "./LazyChatMarkdown";
-import { cardCitationSources, cardLines } from "./flashcards";
+import {
+  cardCitationSources,
+  cardLines,
+  parseFlashcardSegments,
+} from "./flashcards";
 import styles from "./StudyOptions.module.css";
 
 export { cardLines };
@@ -108,7 +112,9 @@ function FlashcardItem({
 }
 
 export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
-  const cards=cardLines(m);
+  const segments=parseFlashcardSegments(m.text);
+  const cards=segments.flatMap(segment=>segment.kind==="cards"?segment.cards:[]);
+  const firstCardSegmentIndex=segments.findIndex(segment=>segment.kind==="cards");
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
   const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({label,href})=>({label,href}));
@@ -117,18 +123,28 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");
   }).join("\n\n"):m.text;
   return <section className={styles.saved}>
-    {cards.length > 0 && (
-      <div className={styles.cardList}>
-        {cards.map((c,i)=>(
-          <FlashcardItem
-            key={i}
-            title={c.title}
-            body={c.body}
-            citations={m.citations}
-            defaultOpen={i===0}
-          />
-        ))}
-      </div>
+    {cards.length > 0 && segments.map((segment, segmentIndex) =>
+      segment.kind === "markdown" ? (
+        <ChatMarkdown
+          key={`md-${segmentIndex}`}
+          text={segment.text}
+          citations={m.citations}
+          highlight
+          className="chat-markdown"
+        />
+      ) : (
+        <div key={`cards-${segmentIndex}`} className={styles.cardList}>
+          {segment.cards.map((c, i) => (
+            <FlashcardItem
+              key={i}
+              title={c.title}
+              body={c.body}
+              citations={m.citations}
+              defaultOpen={segmentIndex === firstCardSegmentIndex && i === 0}
+            />
+          ))}
+        </div>
+      ),
     )}
     <div className={styles.actions}>{library&&(saved?<a href={library.review}>Saved in Study desk</a>:cards.length?<button type="button" onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
