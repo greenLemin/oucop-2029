@@ -2,6 +2,7 @@ import { decimalExactEqual, decimalRoundEqual } from "./decimal-compare";
 import { choices } from "./types";
 import type { Answer, Question, WrittenField } from "./types";
 
+const commaNumberPattern = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?(?:[eE][+-]?\d+)?$/;
 const leadingNumberPattern = /^([+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*(.*))?$/;
 
 const superscriptMap: Record<string, string> = {
@@ -20,7 +21,7 @@ const algebraicUnitTokens = new Set([
   "d", "day", "days",
   "week", "weeks", "wk", "wks",
   "m", "cm", "mm",
-  "meq", "mmol", "mol", "mosm", "osm", "kcal", "cal", "iu", "u",
+  "meq", "mmol", "mol", "mosm", "mosmol", "mosmols", "osm", "osmol", "osmols", "kcal", "cal", "iu", "u",
   "unit", "units", "dose", "doses", "application", "applications", "ftu",
 ]);
 
@@ -48,6 +49,12 @@ const unitAliasMap: Record<string, string> = {
   mins: "min",
   minute: "min",
   minutes: "min",
+  mosmol: "mosm",
+  mosmols: "mosm",
+  osmol: "osm",
+  osmols: "osm",
+  percent: "%",
+  pct: "%",
   units: "unit",
   doses: "dose",
   weeks: "week",
@@ -318,6 +325,13 @@ function serializeExponentMap(exponents: Map<string, number>): string {
 }
 
 function normalizeFallbackUnit(unit: string): string {
+  if (unit === "x" || unit === "×" || unit === "-fold" || unit === "- fold") {
+    return "fold";
+  }
+  if (/^:\s*1$/.test(unit)) {
+    return "ratio";
+  }
+
   let result = unit
     .replace(/\*\*/g, "^")
     .replace(/\s*\^\s*/g, "^")
@@ -347,6 +361,12 @@ function normalizeFallbackUnit(unit: string): string {
   result = result.replace(/^([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))$/, "1/$1");
   result = result.replace(/\*([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))(?=$|\*|\/)/g, "/$1");
 
+  result = result.replace(/(?<![a-z0-9µμ])q\s*(\d+)\s*(?:h|hr|hrs|hour|hours)(?![a-z0-9µμ])/g, "q$1h");
+
+  if (result === "mg mme/d") {
+    return "mme/d";
+  }
+
   return result;
 }
 
@@ -356,6 +376,8 @@ export function canonicalizeUnit(raw: string): string {
     .toLowerCase()
     .replace(/[−–—]/g, "-")
     .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\.+$/, "")
     .trim();
 
   if (!fallback) return "";
@@ -366,7 +388,8 @@ export function canonicalizeUnit(raw: string): string {
   const exponents = parseAlgebraicUnit(tokens);
   if (!exponents) return normalizeFallbackUnit(fallback);
 
-  return serializeExponentMap(exponents);
+  const serialized = serializeExponentMap(exponents);
+  return serialized === "mcg/ml" ? "mg/l" : serialized;
 }
 
 export function writtenValues(values: Record<string, string>): Record<string, string> {
@@ -398,6 +421,10 @@ function normalized(value: string) {
   return value.normalize("NFKC").toLowerCase().replace(/[−–—]/g, "-").trim();
 }
 
+function stripValidCommas(text: string): string {
+  return commaNumberPattern.test(text) ? text.replaceAll(",", "") : text;
+}
+
 function normalizeNumeric(value: string, unit: string) {
   let text = normalized(replaceSuperscripts(value));
   const match = text.match(leadingNumberPattern);
@@ -410,7 +437,7 @@ function normalizeNumeric(value: string, unit: string) {
       text = numericPart;
     }
   }
-  return /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text;
+  return stripValidCommas(text);
 }
 
 function roundEqual(a: string, b: string, decimals: number) {
@@ -476,6 +503,15 @@ function shouldKeepHyphenRun(text: string, start: number, end: number) {
   return hasDigits && (sciCursor < 0 || !/\p{L}/u.test(text[sciCursor]));
 }
 
+const greekLetterMap: Record<string, string> = {
+  "α": "alpha",
+  "β": "beta",
+  "γ": "gamma",
+  "δ": "delta",
+  "κ": "kappa",
+  "μ": "mu",
+};
+
 function comparableText(value: string) {
   // Insert "^" before superscript-minus exponents (e.g. "L⁻¹", "L⁻1", "10⁻³", "x-²", "1e-⁵")
   // before NFKC folds superscripts to plain digits/hyphens, avoiding full replaceSuperscripts()
@@ -486,7 +522,9 @@ function comparableText(value: string) {
   // still matches "Cl-", though both collide with "Cl").
   let text = normalized(
     value.replace(/(?<=[\p{L}\p{N}])(?:⁻(?=[⁰¹²³⁴⁵⁶⁷⁸⁹\d]|\s+[⁰¹²³⁴⁵⁶⁷⁸⁹])|[-−](?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]))/gu, "^-"),
-  );
+  )
+    .replace(/[αβγδκμ]/g, (letter) => greekLetterMap[letter]!)
+    .replace(/(?<=[\p{L}\p{N}]|[\p{L}\p{N}]\+)\s+\+\s+(?=\p{L})/gu, " ");
   let end = text.length;
   while (end > 0 && ".!?".includes(text[end - 1])) end -= 1;
   text = text.slice(0, end);
@@ -496,19 +534,59 @@ function comparableText(value: string) {
     .replace(/[^\p{L}\p{N}.+%\-]/gu, "");
 }
 
+function stripTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && ".!?".includes(value[end - 1])) end -= 1;
+  return value.slice(0, end).trimEnd();
+}
+
+function numericEqual(submitted: string, target: string, decimals: number, exactPrecision?: boolean): boolean {
+  if (exactPrecision) {
+    return decimalExactEqual(submitted, target);
+  }
+  return roundEqual(submitted, target, decimals);
+}
+
 export function fieldCorrect(field: WrittenField, response: string): boolean {
   if (!response.trim()) return false;
   const accepted = [field.expected, ...(field.accepted ?? [])];
-  const numericAlias = (value: string) => normalized(value).replace(/\s+/g, " ").replace(/(?<=\d) (?=[\p{L}%])/u, "");
-  if (field.decimals !== undefined && field.accepted?.some((alias) => numericAlias(alias) === numericAlias(response))) return true;
+  if (field.decimals !== undefined && field.accepted?.length) {
+    const decimals = field.decimals;
+    const normalizedResponse = normalized(replaceSuperscripts(response));
+    const responseMatch = normalizedResponse.match(leadingNumberPattern);
+    const collapseAlias = (value: string) =>
+      stripTrailingPunctuation(normalized(value).replace(/\s+/g, " ")).replace(/(?<=\d) (?=[\p{L}%])/u, "");
+    const collapsedResponse = collapseAlias(response);
+
+    const matchedAlias = field.accepted.some((alias) => {
+      const normalizedAlias = normalized(replaceSuperscripts(alias));
+      const aliasMatch = normalizedAlias.match(leadingNumberPattern);
+      if (aliasMatch) {
+        const [, aliasNum, aliasUnit = ""] = aliasMatch;
+        if (!aliasUnit) return false;
+        if (!responseMatch) return false;
+        const [, responseNum, responseUnit = ""] = responseMatch;
+        if (!responseUnit) return false;
+        const expectedAliasUnit = canonicalizeUnit(aliasUnit);
+        if (!expectedAliasUnit || canonicalizeUnit(responseUnit) !== expectedAliasUnit) return false;
+        return numericEqual(stripValidCommas(responseNum), stripValidCommas(aliasNum), decimals, field.exactPrecision);
+      }
+
+      const collapsedAlias = collapseAlias(alias);
+      if (collapsedAlias && collapsedAlias === collapsedResponse) return true;
+      if (!responseMatch) {
+        const canonicalAlias = canonicalizeUnit(stripTrailingPunctuation(alias));
+        if (canonicalAlias && canonicalAlias === canonicalizeUnit(stripTrailingPunctuation(response))) return true;
+      }
+      return false;
+    });
+    if (matchedAlias) return true;
+  }
   return accepted.some((expected) => {
     if (field.decimals === undefined) return comparableText(response) === comparableText(expected);
     const submitted = normalizeNumeric(response, field.unit);
     const target = normalizeNumeric(expected, field.unit);
-    if (field.exactPrecision) {
-      return decimalExactEqual(submitted, target);
-    }
-    return roundEqual(submitted, target, field.decimals);
+    return numericEqual(submitted, target, field.decimals, field.exactPrecision);
   });
 }
 

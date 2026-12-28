@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { importStudy } from "../components/finals/useStudy";
+import { importStudy, remapGuestStudyHrefs } from "../components/finals/useStudy";
 import {
   findMistakeNote,
   hasMistakeNoteContent,
@@ -7,6 +7,7 @@ import {
   mistakeNoteId,
   parseMistakeNoteId,
 } from "../lib/finals/mistake-notes";
+import { mergeReviewItemsWithLocalConfidence } from "../lib/finals/review-local";
 import type { StudyItem } from "../lib/finals/study-items";
 import {
   DEFAULT_CARD_EASE,
@@ -684,6 +685,135 @@ for (const fixture of fixtures) {
       { questionId: "pk-v1-q1", id: "mistake:att-2:pk-v1-q1", category: "Calculation" },
     ],
   );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 9: Guest study href remapping (premade, drill, AI) & deferral on failed attempt
+// ---------------------------------------------------------------------------
+{
+  const idb = createFakeStudyIndexedDB();
+  const prevIdb = globalThis.indexedDB;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "indexedDB", { value: idb.fakeIndexedDB, configurable: true, writable: true });
+
+  const premadeRaw = "11111111-1111-4111-8111-111111111111";
+  const premadeSrv = "11111111-1111-5111-8111-111111111111";
+  const drillRaw = "22222222-2222-4222-8222-222222222222";
+  const drillSrv = "22222222-2222-5222-8222-222222222222";
+  const aiRaw = "33333333-3333-4333-8333-333333333333";
+  const aiSrv = "33333333-3333-5333-8333-333333333333";
+  const failedRaw = "44444444-4444-4444-8444-444444444444";
+
+  const premadeNote: StudyItem = {
+    id: "mistake:pk-v1-q1",
+    kind: "note",
+    title: "Premade Q1",
+    body: "Missed clearance formula",
+    category: "Calculation",
+    href: `/courses/${course}?view=review&attempt=${premadeRaw}&question=pk-v1-q1`,
+    updatedAt: 5_001,
+  };
+  const drillConfidence: StudyItem = {
+    id: "confidence:pk-v1-q2",
+    kind: "note",
+    title: "Drill Q2",
+    body: "Unsure",
+    confidence: 1,
+    href: `/courses/${course}?view=review&attempt=${drillRaw}&question=pk-v1-q2`,
+    updatedAt: 5_002,
+  };
+  const aiNote: StudyItem = {
+    id: "mistake:custom-q3",
+    kind: "note",
+    title: "AI Q3",
+    body: "Review Vd",
+    category: "Knowledge gap",
+    href: `/courses/${course}?view=review&attempt=${aiRaw}&question=custom-q3`,
+    updatedAt: 5_003,
+  };
+  const plainNote: StudyItem = {
+    id: "note:plain",
+    kind: "note",
+    title: "Plain note",
+    body: "No attempt query param",
+    href: `/courses/${course}?view=study`,
+    updatedAt: 5_004,
+  };
+  const deferredNote: StudyItem = {
+    id: "mistake:pk-v1-q4",
+    kind: "note",
+    title: "Failed attempt Q4",
+    body: "Keep locally for retry",
+    category: "Other",
+    href: `/courses/${course}?view=review&attempt=${failedRaw}&question=pk-v1-q4`,
+    updatedAt: 5_005,
+  };
+
+  for (const item of [premadeNote, drillConfidence, aiNote, plainNote, deferredNote]) {
+    idb.seed("guest", course, item, true);
+  }
+
+  const uploaded: StudyItem[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      return new Response(JSON.stringify({ account, items: [], next: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const payload = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+    uploaded.push(...payload.items);
+    return new Response(JSON.stringify({ saved: payload.items.map(() => 1) }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+
+  try {
+    const attemptIdMap = new Map<string, string>([
+      [premadeRaw, premadeSrv],
+      [drillRaw, drillSrv],
+      [aiRaw, aiSrv],
+    ]);
+    // Persist premade + drill remaps in IndexedDB (simulating mid-sync remapGuestStudyHrefs);
+    // leave AI remap only in attemptIdMap to verify importStudy also remaps in-memory.
+    const persistedUpdates = await remapGuestStudyHrefs({ [premadeRaw]: premadeSrv, [drillRaw]: drillSrv });
+    assert.equal(persistedUpdates, 2, "remapGuestStudyHrefs must update only matching guest items");
+    assert.equal(
+      idb.rows.get(entryKey("guest", course, premadeNote.id))?.item.updatedAt,
+      premadeNote.updatedAt,
+      "remapGuestStudyHrefs must not mutate updatedAt",
+    );
+
+    const res = await importStudy(undefined, {
+      attemptIdMap,
+      deferAttemptIds: new Set([failedRaw]),
+    });
+    assert.equal(res.imported, 4, "all 4 non-deferred guest study items must import");
+    assert.equal(res.deferred, 1, "study item referencing failed attempt must be deferred");
+    assert.equal(res.rejected, 0);
+
+    const byId = new Map(uploaded.map((item) => [item.id, item]));
+    assert.equal(byId.get(premadeNote.id)?.href, `/courses/${course}?view=review&attempt=${premadeSrv}&question=pk-v1-q1`);
+    assert.equal(byId.get(drillConfidence.id)?.href, `/courses/${course}?view=review&attempt=${drillSrv}&question=pk-v1-q2`);
+    assert.equal(byId.get(aiNote.id)?.href, `/courses/${course}?view=review&attempt=${aiSrv}&question=custom-q3`);
+    assert.equal(byId.get(plainNote.id)?.href, `/courses/${course}?view=study`, "non-attempt href must remain untouched");
+    assert.equal(byId.has(deferredNote.id), false, "deferred study item must not be uploaded");
+
+    // Deferred guest item remains intact in IndexedDB with original raw attempt UUID for retry.
+    const retainedGuest = idb.rows.get(entryKey("guest", course, deferredNote.id));
+    assert.ok(retainedGuest, "deferred guest study item must remain in IndexedDB");
+    assert.equal(retainedGuest.item.href, deferredNote.href, "deferred guest study item must keep original raw attempt UUID");
+
+    // Unsure confidence overlay built by mergeReviewItemsWithLocalConfidence resolves to the remapped server attempt ID.
+    const overlay = mergeReviewItemsWithLocalConfidence([], byId, true, Date.now(), new Set([drillSrv]));
+    assert.equal(overlay.length, 1);
+    assert.equal(overlay[0]?.id, "pk-v1-q2");
+    assert.equal(overlay[0]?.attemptId, drillSrv, "confidence review item must resolve to remapped server attempt ID");
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
+  }
 }
 
 // SM-2 flashcard scheduler, legacy card defaults, ease floor, and batch size clamping checks.

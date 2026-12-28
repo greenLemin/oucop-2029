@@ -40,6 +40,7 @@ import {
   listGuestStudyEntries,
   listGuestTutorAttemptContexts,
   putGuestAI,
+  reconcileGuestDrill,
   reconcileGuestPreset,
   renameGuestAI,
   reviewItems,
@@ -3554,7 +3555,180 @@ function pause() {
   }
 }
 
-// 17. Auto-finalize expired guest attempts on guestDashboard load (premade + AI),
+// 17. Guest catalog and review drill reconciliation via drill-pool bank revisions.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const php = findCourse("public-health-policy");
+    assert.ok(php, "Public Health Policy course exists");
+    const phpQ11 = php.data.exams.V1?.find((q) => q.id === "php-v1-q11");
+    assert.ok(phpQ11, "php-v1-q11 exists in Public Health Policy");
+    assert.equal(phpQ11.answer, "C", "php-v1-q11 repaired answer is C");
+
+    // Stale cached snapshot before repair (e.g. old answer "B", renumbered to 2 inside a drill)
+    const stalePhpQ11: Question = { ...phpQ11, number: 2, answer: "B", rationale: "Old rationale" };
+    const repairedPhpQ11: Question = { ...phpQ11, number: 11, answer: "C", rationale: "Repaired rationale" };
+    const calcQ: Question = {
+      ...calculations[0]!,
+      id: "calc-mixed-1",
+      number: 1,
+      calculationSource: { templateId: "pk-half-life", inputs: { ke: 0.1 } },
+    };
+    const aiQ: Question = {
+      id: "ai-custom-99",
+      number: 3,
+      stem: "AI generated question",
+      options: ["A", "B", "C", "D"],
+      answer: "A",
+      rationale: "AI rationale",
+      objectiveIds: phpQ11.objectiveIds,
+      sources: [],
+    };
+
+    // Pure unit check on reconcileGuestDrill: preserves question.number, leaves calculationSource & AI untouched.
+    const mixedDraft: GuestRecord = {
+      id: "unit-mixed-review",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      title: "Review drill",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 2000,
+      deadline: null,
+      submittedAt: 2000,
+      answers: { [calcQ.id]: { [calcQ.fields![0]!.id]: calcQ.fields![0]!.expected }, [stalePhpQ11.id]: "C", [aiQ.id]: "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [calcQ, stalePhpQ11, aiQ],
+      bankRevision: "old-drill-rev",
+    };
+    // Even if pool hypothetically contained a colliding calc ID, calculationSource is never overwritten.
+    const reconciledMixed = reconcileGuestDrill(mixedDraft, [repairedPhpQ11, { ...calcQ, stem: "SHOULD NOT OVERWRITE" }]);
+    assert.equal(reconciledMixed.questions[0]!.stem, calcQ.stem, "calculationSource item in mixed review drill is untouched");
+    assert.equal(reconciledMixed.questions[1]!.answer, "C", "catalog item in mixed review drill is updated to repaired answer C");
+    assert.equal(reconciledMixed.questions[1]!.number, 2, "reconcileGuestDrill preserves the drill question's number");
+    assert.equal(reconciledMixed.questions[2]!.stem, aiQ.stem, "unmatched AI question in mixed review drill is untouched");
+
+    // Pure calculation drill is untouched by reconcileGuestDrill.
+    const pureCalc: GuestRecord = {
+      id: "pure-calc-drill",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      drillType: "calculation",
+      title: "Calculation drill",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 2000,
+      deadline: null,
+      submittedAt: 2000,
+      answers: { [stalePhpQ11.id]: "B" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [stalePhpQ11],
+    };
+    assert.equal(reconcileGuestDrill(pureCalc, [repairedPhpQ11]), pureCalc, "pure calculation drill is excluded from reconciliation");
+
+    // End-to-end IndexedDB test: guestDashboard, getGuestAttempt, verifyGuestAttempt, guestCourseReadiness, steady-state 0 fetches.
+    const catalogDrill: GuestRecord = {
+      id: "stale-catalog-drill",
+      course: php.id,
+      version: null,
+      kind: "drill",
+      drillType: "catalog",
+      title: "Quick drill · Mixed practice",
+      mode: "study",
+      createdAt: 1000,
+      updatedAt: 3000,
+      deadline: null,
+      submittedAt: 3000,
+      answers: { [stalePhpQ11.id]: "C" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [{ ...stalePhpQ11, number: 1 }],
+      bankRevision: "old-drill-rev",
+    };
+    const reviewDrillForGet: GuestRecord = {
+      ...mixedDraft,
+      id: "stale-review-for-get",
+      updatedAt: 2500,
+      submittedAt: 2500,
+    };
+    const drillForVerify: GuestRecord = {
+      ...catalogDrill,
+      id: "stale-drill-for-verify",
+      updatedAt: 2100,
+      submittedAt: 2100,
+    };
+
+    const seedBanks = { revisions: null, load: async () => { throw new Error("unused"); } };
+    await guestDashboard(php.id, php.data.objectives, seedBanks);
+    await putRaw(fake, "attempts", [catalogDrill, reviewDrillForGet, drillForVerify, pureCalc] as unknown as Record<string, unknown>[]);
+
+    let drillLoads = 0;
+    const liveBanks = {
+      revisions: { drills: "repaired-drill-rev" },
+      load: async () => { throw new Error("preset load not expected for drills"); },
+      loadDrills: async () => {
+        drillLoads += 1;
+        return { revision: "repaired-drill-rev", questions: [repairedPhpQ11] };
+      },
+    };
+
+    // 1) verifyGuestAttempt reconciles stale drill directly.
+    const verified = await verifyGuestAttempt(php.id, drillForVerify.id, php.data.objectives, liveBanks);
+    assert.ok(verified, "verifyGuestAttempt returns reconciled drill");
+    assert.equal(verified.score, 1, "verifyGuestAttempt grades repaired php-v1-q11 answer C as correct (1/1)");
+    assert.equal(verified.feedback["php-v1-q11"]?.correct, true);
+    assert.equal(verified.feedback["php-v1-q11"]?.answer, "C");
+    assert.equal(drillLoads, 1, "verifyGuestAttempt loaded drill pool once");
+
+    // 2) verifyGuestAttempt skips pure calculation drill without calling loadDrills.
+    const verifiedCalc = await verifyGuestAttempt(php.id, pureCalc.id, php.data.objectives, liveBanks);
+    assert.ok(verifiedCalc, "verifyGuestAttempt returns pure calculation drill unchanged");
+    assert.equal(drillLoads, 1, "pure calculation drill does not trigger loadDrills");
+
+    // 3) getGuestAttempt reconciles stale mixed review drill and preserves calc + AI + question numbering.
+    const loadedReview = await getGuestAttempt(php.id, reviewDrillForGet.id, php.data.objectives, liveBanks);
+    assert.ok(loadedReview, "getGuestAttempt returns reconciled mixed review drill");
+    assert.equal(loadedReview.score, 3, "reconciled mixed review drill grades all 3 items (calc + repaired php-v1-q11 + AI) as correct");
+    assert.equal(loadedReview.questions[1]!.number, 2, "reconciled review drill preserves question number");
+    assert.equal(loadedReview.feedback["php-v1-q11"]?.correct, true);
+    assert.equal(drillLoads, 2, "getGuestAttempt loaded drill pool once for stale review drill");
+
+    // 4) guestDashboard reconciles remaining stale catalog drill and updates readiness projection immediately.
+    const dash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.equal(dash.staleCount, 0, "reconciled drills have 0 staleCount");
+    const catSummary = dash.attempts.find((a) => a.id === catalogDrill.id);
+    assert.equal(catSummary?.score, 1, "guestDashboard grades reconciled catalog drill php-v1-q11 as 1/1");
+    assert.equal(drillLoads, 3, "guestDashboard only loaded drill pool for the remaining stale catalog drill");
+
+    // Readiness projection was synced by persistBank so latestPercent reflects repaired 100% score immediately.
+    const readiness = await guestCourseReadiness([php.id]);
+    assert.equal(readiness[php.id]?.latestPercent, 100, "syncReadiness updated local readiness projection to 100% immediately");
+
+    // 5) Steady-state guestDashboard load makes ZERO loadDrills calls when bankRevision matches.
+    const steadyDash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.equal(steadyDash.staleCount, 0);
+    assert.equal(drillLoads, 3, "steady-state guestDashboard performs zero ?pool=drills fetches when bankRevision matches");
+
+    // 6) startGuestDrill stores bankRevision for catalog drills and omits it for calculation drills.
+    const startedCatalog = await startGuestDrill(php.id, "Fresh catalog drill", [repairedPhpQ11], "catalog", { bankRevision: "repaired-drill-rev" });
+    const startedCalc = await startGuestDrill(php.id, "Fresh calc drill", [calcQ], "calculation", { bankRevision: "repaired-drill-rev" });
+    const postStartDash = await guestDashboard(php.id, php.data.objectives, liveBanks);
+    assert.ok(postStartDash.attempts.some((a) => a.id === startedCatalog.id));
+    assert.ok(postStartDash.attempts.some((a) => a.id === startedCalc.id));
+    assert.equal(drillLoads, 3, "newly started catalog drill with current bankRevision triggers zero ?pool=drills fetches");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 18. Auto-finalize expired guest attempts on guestDashboard load (premade + AI),
 //     grace window, single-transaction batching, concurrent tab safety, stale premade deferral,
 //     and Time ended / stale expired UI helpers.
 {

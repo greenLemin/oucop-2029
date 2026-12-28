@@ -101,8 +101,16 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 
   return <div className="workspace">
     <PracticeChoices selected={tool} onSelect={selectTool} hasPremade={hasPreset} hasDrills={hasDrills} />
-    {activityUnavailable && <Notice error>Couldn’t check for unfinished or timed practice.{" "}
-      <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a></Notice>}
+    {activityUnavailable && (
+      <Notice error>
+        <span className="notice-layout">
+          <span>Couldn’t check for unfinished or timed practice.</span>
+          <span className="notice-actions">
+            <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a>
+          </span>
+        </span>
+      </Notice>
+    )}
     {expired && <div className="resume">
       <div><strong>Time ended</strong><p>{expired.title}</p></div>
       <a className="button secondary" href={attemptLink(course, expired.id, { review: true })}>View results</a>

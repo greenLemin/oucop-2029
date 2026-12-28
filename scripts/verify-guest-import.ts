@@ -6,9 +6,15 @@ import { gradeAnswer } from "../lib/finals/answers";
 
 register("./verify-guest-import-hooks.mjs", import.meta.url);
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
+const { importGuestRecords } = await import("../lib/finals/guest-import");
 const { importGuestDrillRecords, MAX_BATCH_REVIEW_SOURCES } = await import("../lib/finals/guest-drill-import");
+const { importGuestTutorChats } = await import("../lib/finals/guest-chat-import");
 const { drillPool, findCourse } = await import("../lib/finals/catalog");
 const { SUBREQUEST_TARGET } = await import("../lib/subrequest-budget");
+const { signGuestBuild, signGuestExamArtifact } = await import("../lib/finals/guest-ai");
+const { POST: importGuestExamPOST } = await import("../app/api/guest/import-exam/route");
+const { POST: importGuestDraftPOST } = await import("../app/api/guest/import-draft/route");
+const { postMergeJson } = await import("../lib/finals/guest-merge");
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
 import { canonicalJson, stableUuidV5 } from "../lib/finals/guest-import-utils";
@@ -491,6 +497,14 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     dbSubrequests = 0;
     const mixedResult = await importGuestDrillRecords(batchUser, { version: 1, records: mixedRecords });
     assert.equal(mixedResult.acknowledgedIds.length, 20, "all 20 mixed catalog/calculation drills must be acknowledged");
+    assert.equal(Object.keys(mixedResult.attemptIdMap).length, 20, "attemptIdMap must include all 20 acknowledged drills");
+    for (const rec of mixedRecords) {
+      assert.equal(
+        mixedResult.attemptIdMap[rec.id],
+        await guestAttemptId(batchUser, rec.id),
+        "each acknowledged drill must map to its deterministic guestAttemptId",
+      );
+    }
     assert.ok(
       dbSubrequests <= 4 && dbSubrequests < SUBREQUEST_TARGET,
       `20-drill mixed catalog/calculation batch used ${dbSubrequests} DB subrequests (expected <= 4, target < ${SUBREQUEST_TARGET})`,
@@ -729,6 +743,10 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     });
     assert.deepEqual(partialRes.acknowledgedIds, [okRecordId1, okRecordId2],
       "legacy conflict must allow non-conflicting records in the same batch to be acknowledged");
+    assert.deepEqual(partialRes.attemptIdMap, {
+      [okRecordId1]: await guestAttemptId(batchUser, okRecordId1),
+      [okRecordId2]: await guestAttemptId(batchUser, okRecordId2),
+    }, "attemptIdMap must include only acknowledged drills and omit conflicted records");
     assert.ok(dbSubrequests <= 4, `partial conflict batch used ${dbSubrequests} DB subrequests`);
 
     // 5. Multi-record review batch exceeding MAX_BATCH_REVIEW_SOURCES rejects with HTTP 422 before querying DB,
@@ -784,9 +802,515 @@ assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
     assert.deepEqual(single15Res.acknowledgedIds, [oversizedRecords[0].id],
       "single review drill with 15 unique sources must always be permitted");
     assert.ok(dbSubrequests < SUBREQUEST_TARGET, `single 15-source review drill used ${dbSubrequests} DB subrequests`);
+
+    // 6. Premade exam import returns attemptIdMap for acknowledged records and omits conflicted legacy records.
+    const premadeOkId = crypto.randomUUID();
+    const premadeConflictId = crypto.randomUUID();
+    const pkExamV1 = findCourse("pharmacokinetics")!.data.exams.V1;
+    const premadeQ = pkExamV1[0]!;
+    const premadeConflictState: AttemptState = {
+      questionIds: pkExamV1.map(({ id }) => id),
+      answers: { [premadeQ.id]: premadeQ.answer === "A" ? "B" : "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: Object.fromEntries(pkExamV1.map(({ id, fields }) => [id, fields?.map(({ id: f }) => f) ?? []])),
+    };
+    insertAttempt.run(
+      premadeConflictId,
+      batchUser,
+      "pharmacokinetics",
+      "V1",
+      null,
+      "Practice Final V1",
+      "exam",
+      now - 5_000,
+      now - 4_000,
+      now - 4_000,
+      JSON.stringify(premadeConflictState),
+    );
+    const premadeRes = await importGuestRecords(batchUser, {
+      version: 1,
+      records: [
+        {
+          id: premadeOkId,
+          course: "pharmacokinetics",
+          version: "V1",
+          mode: "exam",
+          createdAt: now - 5_000,
+          updatedAt: now - 4_000,
+          deadline: null,
+          submittedAt: now - 4_000,
+          answers: { [premadeQ.id]: premadeQ.answer! },
+          flags: [],
+          checked: [],
+          cursor: 0,
+        },
+        {
+          id: premadeConflictId,
+          course: "pharmacokinetics",
+          version: "V1",
+          mode: "exam",
+          createdAt: now - 5_000,
+          updatedAt: now - 4_000,
+          deadline: null,
+          submittedAt: now - 4_000,
+          answers: { [premadeQ.id]: premadeQ.answer! },
+          flags: [],
+          checked: [],
+          cursor: 0,
+        },
+      ],
+    });
+    const premadeOkTargetId = await guestAttemptId(batchUser, premadeOkId);
+    assert.deepEqual(premadeRes.acknowledgedIds, [premadeOkId]);
+    assert.deepEqual(premadeRes.attemptIdMap, { [premadeOkId]: premadeOkTargetId });
+
+    // 7. Server-side guest tutor chat import remaps raw explanation.attemptId via guestAttemptId when derived attempt exists.
+    const alreadyRemappedAIId = crypto.randomUUID();
+    const missingGuestAttemptId = crypto.randomUUID();
+    const chatId = crypto.randomUUID();
+    const msg1Id = crypto.randomUUID();
+    const msg2Id = crypto.randomUUID();
+    const msg3Id = crypto.randomUUID();
+    const chatRes = await importGuestTutorChats(batchUser, [
+      {
+        id: chatId,
+        course: "pharmacokinetics",
+        title: "Exam explanation",
+        createdAt: now - 2_000,
+        updatedAt: now - 1_000,
+        messages: [
+          {
+            id: msg1Id,
+            role: "tutor",
+            text: "Premade explanation",
+            mode: "explain",
+            explanation: { attemptId: premadeOkId, qid: premadeQ.id },
+          },
+          {
+            id: msg2Id,
+            role: "tutor",
+            text: "Already remapped AI explanation",
+            mode: "explain",
+            explanation: { attemptId: alreadyRemappedAIId, qid: premadeQ.id },
+          },
+          {
+            id: msg3Id,
+            role: "tutor",
+            text: "Missing attempt explanation",
+            mode: "explain",
+            explanation: { attemptId: missingGuestAttemptId, qid: premadeQ.id },
+          },
+        ],
+      },
+    ]);
+    assert.deepEqual(chatRes.acknowledgedIds, [chatId], "remapped tutor chat must be acknowledged");
+    const storedChatId = await stableUuidV5(`${batchUser}\0guest-tutor-chat-v1\0${chatId}`);
+    const storedChat = sqlite.prepare("SELECT messages FROM finals_chats WHERE id=?").get(storedChatId) as { messages: string };
+    const storedMessages = JSON.parse(storedChat.messages) as Array<{ id: string; explanation?: { attemptId: string; qid: string } }>;
+    assert.equal(
+      storedMessages.find((m) => m.id === msg1Id)?.explanation?.attemptId,
+      premadeOkTargetId,
+      "raw guest premade attemptId must be remapped to derived guestAttemptId when that attempt exists for the user",
+    );
+    assert.equal(
+      storedMessages.find((m) => m.id === msg2Id)?.explanation?.attemptId,
+      alreadyRemappedAIId,
+      "already remapped AI attemptId must remain untouched",
+    );
+    assert.equal(
+      storedMessages.find((m) => m.id === msg3Id)?.explanation?.attemptId,
+      missingGuestAttemptId,
+      "unmapped attemptId without an existing derived attempt must remain untouched",
+    );
   } finally {
     delete globalTarget.__verifyGuestImportDb;
   }
 }
 
-console.log("Guest import idempotency, shared helper, built-in repair, and batched drill subrequest-budget checks passed.");
+// Atomic single-batch guest exam & draft import, pre-write 422 validation, owned retries, and 409 conflict checks
+{
+  const sqlite = new DatabaseSync(":memory:");
+  for (const file of readdirSync(new URL("../drizzle/", import.meta.url)).filter((name) => name.endsWith(".sql")).sort()) {
+    const sql = readFileSync(new URL("../drizzle/" + file, import.meta.url), "utf8");
+    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
+      sqlite.exec(statement);
+    }
+  }
+  sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN summary_json text");
+  sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN dedup_json text");
+
+  let batchCalls = 0;
+  let singleQueryCalls = 0;
+  const runSql = (sql: string, values: unknown[]) => {
+    const stmt = sqlite.prepare(sql);
+    const bound = values.map((v) => (v === undefined ? null : v)) as import("node:sqlite").SQLInputValue[];
+    if (/^(select|with)\b/i.test(sql.trim()) || /\breturning\b/i.test(sql)) {
+      const results = stmt.all(...bound);
+      return { results, meta: { changes: results.length }, success: true };
+    }
+    const info = stmt.run(...bound);
+    return { results: [], meta: { changes: Number(info.changes ?? 0) }, success: true };
+  };
+
+  class RouteMockStatement {
+    constructor(readonly sql: string, readonly values: unknown[] = []) {}
+    bind(...args: unknown[]) {
+      return new RouteMockStatement(this.sql, args);
+    }
+    async all() {
+      singleQueryCalls += 1;
+      return runSql(this.sql, this.values);
+    }
+    async run() {
+      return this.all();
+    }
+    async first(column?: string) {
+      const row = (await this.all()).results[0] as Record<string, unknown> | undefined;
+      return column ? (row?.[column] ?? null) : (row ?? null);
+    }
+  }
+
+  const routeDb = {
+    prepare(sql: string) {
+      return new RouteMockStatement(sql);
+    },
+    async batch(items: RouteMockStatement[]) {
+      if (!items.length) return [];
+      batchCalls += 1;
+      sqlite.exec("BEGIN");
+      try {
+        const out = items.map((item) => runSql(item.sql, item.values));
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+
+  const pkCatalog = findCourse("pharmacokinetics")!;
+  const pkQuestions = drillPool(pkCatalog.data)
+    .filter((q) => q.answer && !q.fields?.length && q.objectiveIds.length > 0)
+    .slice(0, 2)
+    .map((q, idx) => ({ ...q, number: idx + 1 }));
+  assert.equal(pkQuestions.length, 2, "need 2 pharmacokinetics MC questions with objectives");
+  const objectiveIds = [...new Set(pkQuestions.flatMap((q) => q.objectiveIds))];
+  const now = Date.now();
+
+  const globalTarget = globalThis as Record<string, unknown>;
+  globalTarget.__verifyGuestImportDb = routeDb;
+  globalTarget.__verifyGuestImportConfig = { FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key-32-bytes!!" };
+  globalTarget.__verifyGuestImportUser = { userId: "alice" };
+
+  const makePost = (path: string, body: unknown) =>
+    new Request(`http://localhost${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+      },
+      body: JSON.stringify(body),
+    });
+
+  try {
+    const artifactId = crypto.randomUUID();
+    const examSettings = {
+      total: pkQuestions.length,
+      multipleChoice: pkQuestions.length,
+      calculations: 0,
+      mode: "exam" as const,
+      minutes: 30,
+      focus: { kind: "objectives" as const, ids: objectiveIds },
+    };
+    const artifactToken = await signGuestExamArtifact({
+      version: 1,
+      kind: "p2-finals-guest-exam",
+      id: artifactId,
+      course: "pharmacokinetics",
+      createdAt: now - 60_000,
+      title: "Atomic Guest AI Exam",
+      settings: examSettings,
+      questions: pkQuestions,
+    });
+
+    const makeAttempt = (overrides: Record<string, unknown> = {}) => ({
+      id: crypto.randomUUID(),
+      guestAIId: artifactId,
+      mode: "exam" as const,
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+      deadline: now + 30 * 60_000,
+      submittedAt: now - 5_000,
+      answers: { [pkQuestions[0].id]: pkQuestions[0].answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      ...overrides,
+    });
+
+    // 1. Invalid attempt returns 422 before any DB write (zero rows in finals_custom_exams & finals_attempts).
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const validAttempt1 = makeAttempt();
+    const invalidAttempt = makeAttempt({ guestAIId: crypto.randomUUID() });
+    const invalidRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: artifactToken,
+      attempts: [validAttempt1, invalidAttempt],
+    }));
+    assert.equal(invalidRes.status, 422, "malformed attempt must return HTTP 422");
+    assert.equal(batchCalls, 0, "invalid attempt must fail before any database.batch call");
+    assert.equal(singleQueryCalls, 0, "invalid attempt must fail before any standalone DB query");
+    assert.equal(
+      (sqlite.prepare("SELECT COUNT(*) AS total FROM finals_custom_exams").get() as { total: number }).total,
+      0,
+      "invalid attempt must leave zero rows in finals_custom_exams",
+    );
+    assert.equal(
+      (sqlite.prepare("SELECT COUNT(*) AS total FROM finals_attempts").get() as { total: number }).total,
+      0,
+      "invalid attempt must leave zero rows in finals_attempts",
+    );
+
+    // 2. Valid import-exam executes a single database.batch call (and zero standalone queries).
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const validAttempt2 = makeAttempt();
+    const firstImportRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: artifactToken,
+      attempts: [validAttempt1, validAttempt2],
+    }));
+    assert.equal(firstImportRes.status, 201, `expected 201, got ${firstImportRes.status}`);
+    assert.equal(batchCalls, 1, "POST /api/guest/import-exam must execute exactly one database.batch call");
+    assert.equal(singleQueryCalls, 0, "POST /api/guest/import-exam must not execute standalone DB queries");
+    const firstImportBody = await firstImportRes.json() as {
+      exam: { id: string; artifactId: string; title: string; course: string; status: string };
+      acknowledgedArtifactIds: string[];
+      acknowledgedIds: string[];
+      attemptIdMap: Record<string, string>;
+    };
+    assert.deepEqual(firstImportBody.acknowledgedArtifactIds, [artifactId]);
+    assert.deepEqual(firstImportBody.acknowledgedIds, [validAttempt1.id, validAttempt2.id]);
+    assert.equal(Object.keys(firstImportBody.attemptIdMap).length, 2);
+
+    // 3. Retry after renaming/mutating the saved exam and progressing an already-merged attempt returns 201,
+    //    imports unmerged attempts, and acknowledges already-merged attempts in a single batch.
+    sqlite.prepare("UPDATE finals_custom_exams SET title = ?, state = ? WHERE id = ?")
+      .run("Renamed In Account", JSON.stringify({ mutated: true }), firstImportBody.exam.id);
+    const attempt1TargetId = firstImportBody.attemptIdMap[validAttempt1.id];
+    sqlite.prepare("UPDATE finals_attempts SET title = ?, updated_at = ?, state = ? WHERE id = ?")
+      .run("Renamed In Account", now - 1_000, JSON.stringify({ progressed: true }), attempt1TargetId);
+
+    const validAttempt3 = makeAttempt();
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const retryExamRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: artifactToken,
+      attempts: [validAttempt1, validAttempt3],
+    }));
+    assert.equal(retryExamRes.status, 201, "owned exam retry after rename/state mutation must return 201");
+    assert.equal(batchCalls, 1, "retried POST /api/guest/import-exam must execute a single database.batch call");
+    assert.equal(singleQueryCalls, 0);
+    const retryExamBody = await retryExamRes.json() as typeof firstImportBody;
+    assert.equal(retryExamBody.exam.id, firstImportBody.exam.id);
+    assert.deepEqual(retryExamBody.acknowledgedArtifactIds, [artifactId]);
+    assert.deepEqual(retryExamBody.acknowledgedIds, [validAttempt1.id, validAttempt3.id]);
+    assert.equal(retryExamBody.attemptIdMap[validAttempt1.id], attempt1TargetId);
+    assert.ok(retryExamBody.attemptIdMap[validAttempt3.id]);
+    const storedAttempt1AfterRetry = sqlite.prepare("SELECT state FROM finals_attempts WHERE id = ?").get(attempt1TargetId) as { state: string };
+    assert.equal(storedAttempt1AfterRetry.state, JSON.stringify({ progressed: true }),
+      "retried import must preserve already-progressed attempt state");
+    assert.equal(
+      (sqlite.prepare("SELECT COUNT(*) AS total FROM finals_attempts WHERE custom_exam_id = ?").get(firstImportBody.exam.id) as { total: number }).total,
+      3,
+      "unmerged attempt3 must be inserted without duplicating existing attempts",
+    );
+
+    // 4. Cross-user and cross-course conflicts return 409 and insert zero stray attempts.
+    const conflictAttempt = makeAttempt();
+    sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'other-user' WHERE id = ?").run(firstImportBody.exam.id);
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const crossUserExamRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: artifactToken,
+      attempts: [conflictAttempt],
+    }));
+    assert.equal(crossUserExamRes.status, 409, "cross-user exam conflict must return HTTP 409");
+    assert.equal(batchCalls, 1);
+    assert.equal(singleQueryCalls, 0);
+    assert.equal(
+      (sqlite.prepare("SELECT COUNT(*) AS total FROM finals_attempts WHERE custom_exam_id = ?").get(firstImportBody.exam.id) as { total: number }).total,
+      3,
+      "cross-user 409 conflict must not insert stray attempts",
+    );
+
+    sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'alice', course = 'other-course' WHERE id = ?").run(firstImportBody.exam.id);
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const crossCourseExamRes = await importGuestExamPOST(makePost("/api/guest/import-exam", {
+      artifact: artifactToken,
+      attempts: [conflictAttempt],
+    }));
+    assert.equal(crossCourseExamRes.status, 409, "cross-course exam conflict must return HTTP 409");
+    assert.equal(batchCalls, 1);
+    assert.equal(singleQueryCalls, 0);
+    assert.equal(
+      (sqlite.prepare("SELECT COUNT(*) AS total FROM finals_attempts WHERE custom_exam_id = ?").get(firstImportBody.exam.id) as { total: number }).total,
+      3,
+      "cross-course 409 conflict must not insert stray attempts",
+    );
+
+    // 5. Valid POST /api/guest/import-draft executes a single database.batch call and acknowledges build.id.
+    const draftBuildId = crypto.randomUUID();
+    const draftToken = await signGuestBuild({
+      version: 1,
+      id: draftBuildId,
+      course: "pharmacokinetics",
+      session: "session-1",
+      expiresAt: now + 3_600_000,
+      title: "Guest AI Draft",
+      state: {
+        settings: examSettings,
+        questions: [pkQuestions[0]],
+        stalls: 0,
+        issue: null,
+      },
+    });
+
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const draftImportRes = await importGuestDraftPOST(makePost("/api/guest/import-draft", {
+      course: "pharmacokinetics",
+      continuation: draftToken,
+    }));
+    assert.equal(draftImportRes.status, 201, `expected 201 from import-draft, got ${draftImportRes.status}`);
+    assert.equal(batchCalls, 1, "POST /api/guest/import-draft must execute exactly one database.batch call");
+    assert.equal(singleQueryCalls, 0, "POST /api/guest/import-draft must not execute standalone DB queries");
+    const draftImportBody = await draftImportRes.json() as {
+      acknowledgedIds: string[];
+      exam: { id: string; title: string; course: string; status: string };
+    };
+    assert.deepEqual(draftImportBody.acknowledgedIds, [draftBuildId]);
+    assert.equal(draftImportBody.exam.status, "building");
+
+    // 6. Retrying POST /api/guest/import-draft after mutating title, status, and state returns 201 and acknowledges build.id.
+    sqlite.prepare("UPDATE finals_custom_exams SET title = ?, status = ?, state = ? WHERE id = ?")
+      .run("Progressed Draft", "ready", JSON.stringify({ progressed: true }), draftImportBody.exam.id);
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const draftRetryRes = await importGuestDraftPOST(makePost("/api/guest/import-draft", {
+      course: "pharmacokinetics",
+      continuation: draftToken,
+    }));
+    assert.equal(draftRetryRes.status, 201, "owned draft retry after title/status/state mutation must return 201");
+    assert.equal(batchCalls, 1, "retried POST /api/guest/import-draft must execute a single database.batch call");
+    assert.equal(singleQueryCalls, 0);
+    const draftRetryBody = await draftRetryRes.json() as typeof draftImportBody;
+    assert.deepEqual(draftRetryBody.acknowledgedIds, [draftBuildId]);
+    assert.equal(draftRetryBody.exam.id, draftImportBody.exam.id);
+
+    // 7. Cross-user and cross-course draft conflicts return 409.
+    sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'other-user' WHERE id = ?").run(draftImportBody.exam.id);
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const crossUserDraftRes = await importGuestDraftPOST(makePost("/api/guest/import-draft", {
+      course: "pharmacokinetics",
+      continuation: draftToken,
+    }));
+    assert.equal(crossUserDraftRes.status, 409, "cross-user draft conflict must return HTTP 409");
+    assert.equal(batchCalls, 1);
+    assert.equal(singleQueryCalls, 0);
+
+    sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'alice', course = 'other-course' WHERE id = ?").run(draftImportBody.exam.id);
+    batchCalls = 0;
+    singleQueryCalls = 0;
+    const crossCourseDraftRes = await importGuestDraftPOST(makePost("/api/guest/import-draft", {
+      course: "pharmacokinetics",
+      continuation: draftToken,
+    }));
+    assert.equal(crossCourseDraftRes.status, 409, "cross-course draft conflict must return HTTP 409");
+    assert.equal(batchCalls, 1);
+    assert.equal(singleQueryCalls, 0);
+
+    // 8. Multi-batch GuestMerge flow: 25 attempts split into 20 + 5 with mid-sync exam rename, plus progressed draft retry.
+    const multiArtifactId = crypto.randomUUID();
+    const multiToken = await signGuestExamArtifact({
+      version: 1,
+      kind: "p2-finals-guest-exam",
+      id: multiArtifactId,
+      course: "pharmacokinetics",
+      createdAt: now - 60_000,
+      title: "Multi-Batch Guest Exam",
+      settings: examSettings,
+      questions: pkQuestions,
+    });
+    const twentyFiveAttempts = Array.from({ length: 25 }, (_, i) =>
+      makeAttempt({
+        guestAIId: multiArtifactId,
+        createdAt: now - 30_000 + i * 100,
+        updatedAt: now - 25_000 + i * 100,
+        submittedAt: now - 25_000 + i * 100,
+      }));
+    const localFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const req = new Request(`http://localhost${url}`, init);
+      if (url === "/api/guest/import-exam") return importGuestExamPOST(req);
+      if (url === "/api/guest/import-draft") return importGuestDraftPOST(req);
+      throw new Error(`Unexpected route: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const mergeMessages = {
+      networkError: "Network error",
+      unreadableJson: "Unreadable",
+      fallbackError: "Fallback",
+    };
+    const acknowledgedAttemptIds = new Set<string>();
+    let rejected = false;
+    let artifactAcknowledged = false;
+    let savedMultiExamId = "";
+
+    for (const batch of [twentyFiveAttempts.slice(0, 20), twentyFiveAttempts.slice(20)]) {
+      const res = await postMergeJson<{
+        exam?: { id?: string };
+        acknowledgedIds?: string[];
+        acknowledgedArtifactIds?: string[];
+      }>("/api/guest/import-exam", { artifact: multiToken, title: "Multi-Batch Guest Exam", attempts: batch }, mergeMessages, localFetch);
+      if (res.kind !== "ok") {
+        rejected = true;
+        break;
+      }
+      if (!savedMultiExamId && res.data?.exam?.id) {
+        savedMultiExamId = res.data.exam.id;
+        // Rename the exam mid-sync between batch 1 (20 attempts) and batch 2 (5 attempts).
+        sqlite.prepare("UPDATE finals_custom_exams SET title = 'Renamed Mid-Sync' WHERE id = ?").run(savedMultiExamId);
+      }
+      for (const ackId of res.data?.acknowledgedIds ?? []) acknowledgedAttemptIds.add(ackId);
+      if (res.data?.acknowledgedArtifactIds?.includes(multiArtifactId)) artifactAcknowledged = true;
+    }
+
+    assert.equal(rejected, false, "multi-batch GuestMerge exam retry after mid-sync rename must not set rejected");
+    assert.equal(artifactAcknowledged, true, "multi-batch exam artifact must be acknowledged");
+    assert.equal(acknowledgedAttemptIds.size, 25, "all 25 guest attempts across both batches must be acknowledged");
+
+    // Restore draft ownership to alice and verify GuestMerge draft retry succeeds after progression.
+    sqlite.prepare("UPDATE finals_custom_exams SET user_id = 'alice', course = 'pharmacokinetics', title = 'Progressed Again', status = 'paused' WHERE id = ?")
+      .run(draftImportBody.exam.id);
+    const mergeDraftRes = await postMergeJson<{ acknowledgedIds?: string[] }>(
+      "/api/guest/import-draft",
+      { course: "pharmacokinetics", continuation: draftToken, title: "Guest AI Draft" },
+      mergeMessages,
+      localFetch,
+    );
+    assert.equal(mergeDraftRes.kind, "ok", "GuestMerge draft retry after progression must succeed without permanent 409");
+    assert.deepEqual(mergeDraftRes.data?.acknowledgedIds, [draftBuildId]);
+  } finally {
+    delete globalTarget.__verifyGuestImportDb;
+    delete globalTarget.__verifyGuestImportConfig;
+    delete globalTarget.__verifyGuestImportUser;
+  }
+}
+
+console.log("Guest import idempotency, shared helper, built-in repair, atomic batching, owned retry, and batched drill subrequest-budget checks passed.");

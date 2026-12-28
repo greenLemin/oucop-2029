@@ -5,11 +5,14 @@ import {isValidExamDate} from "@/lib/finals/today-study";
 import type {CourseStudySummary} from "@/lib/finals/types";
 import {courseApi} from "@/lib/finals/links";
 import {
+  extractAttemptIdFromHref,
   GUEST_MERGE_COMPLETE_EVENT,
   isPermanentHttpStatus,
   markLocalGuestDataPresent,
   PermanentMergeError,
+  remapAttemptHref,
   shouldRefreshForGuestMerge,
+  toAttemptIdMap,
   TransientMergeError,
 } from "@/lib/finals/guest-merge";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
@@ -163,10 +166,16 @@ function canonicalStudyItem(item:StudyItem):string{
     : value);
 }
 
+export type StudyImportOptions={
+  attemptIdMap?:ReadonlyMap<string,string>|Readonly<Record<string,string>>;
+  deferAttemptIds?:ReadonlySet<string>;
+};
+
 export type StudyImportResult={
   imported:number;
   rejected:number;
   conflicts:number;
+  deferred:number;
   errors:string[];
   transientErrors:string[];
   courses:string[];
@@ -179,9 +188,43 @@ type CourseSyncResult={
   uploaded:number;
   rejected:number;
   conflicts:number;
+  deferred:number;
   errors:string[];
   transientErrors:string[];
 };
+
+function remapStudyItemHref(item:StudyItem,attemptIdMap:ReadonlyMap<string,string>):StudyItem{
+  if(!attemptIdMap.size||!item.href)return item;
+  const remapped=remapAttemptHref(item.href,attemptIdMap);
+  return remapped===item.href?item:{...item,href:remapped};
+}
+
+export async function remapGuestStudyHrefs(
+  attemptIdMap:ReadonlyMap<string,string>|Readonly<Record<string,string>>,
+):Promise<number>{
+  const idMap=toAttemptIdMap(attemptIdMap);
+  if(!idMap.size)return 0;
+  const db=await openStudyDb();
+  return new Promise<number>((resolve,reject)=>{
+    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    let updated=0;
+    const req=itemsStore.getAll();
+    req.onsuccess=()=>{
+      const rows=(req.result as Entry[]|undefined)??[];
+      for(const entry of rows){
+        if(entry.owner!==guest||!entry.item.href)continue;
+        const nextHref=remapAttemptHref(entry.item.href,idMap);
+        if(nextHref===entry.item.href)continue;
+        itemsStore.put({...entry,item:{...entry.item,href:nextHref}});
+        updated++;
+      }
+    };
+    req.onerror=()=>reject(req.error);
+    tx.oncomplete=()=>{db.close();resolve(updated)};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
+  });
+}
 
 const interruptedMessage="Guest study sync was interrupted. Remaining items are safe in this browser.";
 
@@ -189,6 +232,7 @@ async function sync(
   course:string,
   ready?:(account:string,items:StudyItem[])=>void,
   onGuestItemRemoved?:(count:number)=>void,
+  options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
   const path=courseApi(course)+"/study";
   let after="",owner="";
@@ -202,7 +246,7 @@ async function sync(
     }
     if(r.status===404){
       const guestEntries=await list(guest,course);
-      if(!ready)return {status:"Sync delayed",account:null,imported:0,uploaded:0,rejected:guestEntries.length,conflicts:0,errors:[],transientErrors:[]};
+      if(!ready)return {status:"Sync delayed",account:null,imported:0,uploaded:0,rejected:guestEntries.length,conflicts:0,deferred:0,errors:[],transientErrors:[]};
       throw new PermanentMergeError("Study sync is unavailable for this course.",404);
     }
     if(!r.ok){
@@ -220,7 +264,7 @@ async function sync(
     }
     if(!page.account){
       if(ready)ready(guest,visible(await list(guest,course)));
-      return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,errors:[],transientErrors:[]};
+      return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
     }
     if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
     owner=page.account;
@@ -229,7 +273,9 @@ async function sync(
   }while(after);
 
   const {local,imports}=await listCourseScopes(owner,course);
-  const guestById=new Map(imports.map(entry=>[entry.item.id,entry]));
+  const idMap=toAttemptIdMap(options?.attemptIdMap);
+  const deferAttemptIds=options?.deferAttemptIds;
+  const guestById=new Map<string,Entry>();
 
   const remoteUpserts:Entry[]=[];
   for(const item of remote.values()){
@@ -246,23 +292,30 @@ async function sync(
       pending.set(entry.item.id,{item:entry.item,fromGuest:false});
     }
   }
-  let imported=0,uploaded=0,rejected=0,conflicts=0,hasFailure=false;
+  let imported=0,uploaded=0,rejected=0,conflicts=0,deferred=0,hasFailure=false;
   const errors:string[]=[],transientErrors:string[]=[];
   const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
     ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
     : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
   const duplicateGuestEntries:Entry[]=[];
   for(const entry of imports){
+    const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
+    if(referencedAttemptId&&deferAttemptIds?.has(referencedAttemptId)){
+      deferred++;
+      continue;
+    }
+    guestById.set(entry.item.id,entry);
+    const guestItem=remapStudyItemHref(entry.item,idMap);
     const remoteItem=remote.get(entry.item.id);
     const remoteUpdatedAt=remoteItem?.updatedAt??-1;
     const localPendingItem=pending.get(entry.item.id)?.item;
     const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
-    if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
-      pending.set(entry.item.id,{item:entry.item,fromGuest:true});
+    if(guestItem.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
+      pending.set(entry.item.id,{item:guestItem,fromGuest:true});
     }else{
       const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
       if(winner){
-        if(canonicalStudyItem(winner)===canonicalStudyItem(entry.item)){
+        if(canonicalStudyItem(winner)===canonicalStudyItem(guestItem)){
           duplicateGuestEntries.push(entry);
         }else{
           hasFailure=true;
@@ -343,7 +396,7 @@ async function sync(
         const saved=savedList[i];
         if(saved===1){
           upserts.push({key:key(owner,course,entry.item.id),owner,course,item:entry.item,pending:false});
-          if(entry.guestEntry&&(entry.fromGuest||canonicalStudyItem(entry.item)===canonicalStudyItem(entry.guestEntry.item)))
+          if(entry.guestEntry&&(entry.fromGuest||canonicalStudyItem(entry.item)===canonicalStudyItem(remapStudyItemHref(entry.guestEntry.item,idMap))))
             guestDeletes.push(entry.guestEntry);
           batchUploaded++;
           if(entry.fromGuest)batchImported++;
@@ -406,6 +459,7 @@ async function sync(
     uploaded,
     rejected,
     conflicts,
+    deferred,
     errors:[...new Set(errors)],
     transientErrors:[...new Set(transientErrors)],
   };
@@ -415,18 +469,18 @@ function serialize<T>(course:string,fn:()=>Promise<T>){
   const job=(ongoing.get(course)??Promise.resolve()).catch(()=>{}).then(fn);
   ongoing.set(course,job);return job;
 }
-export function syncStudyCourse(course:string,onGuestItemRemoved?:(count:number)=>void):Promise<CourseSyncResult>{
-  return serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
+export function syncStudyCourse(course:string,onGuestItemRemoved?:(count:number)=>void,options?:StudyImportOptions):Promise<CourseSyncResult>{
+  return serialize(course,()=>sync(course,undefined,onGuestItemRemoved,options));
 }
-export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Promise<StudyImportResult>{
+export async function importStudy(onGuestItemRemoved?:(count:number)=>void,options?:StudyImportOptions):Promise<StudyImportResult>{
   const rows=await store("readonly",s=>s.getAll()) as Entry[];
   const courses=[...new Set(rows.filter(e=>e.owner===guest).map(e=>e.course))];
-  let imported=0,rejected=0,conflicts=0;
+  let imported=0,rejected=0,conflicts=0,deferred=0;
   const errors:string[]=[],transientErrors:string[]=[];
   const importedCourses=new Set<string>();
   await Promise.all(courses.map(async(course)=>{
     try{
-      const result=await serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
+      const result=await serialize(course,()=>sync(course,undefined,onGuestItemRemoved,options));
       if(!result.account&&result.rejected===0){
         errors.push("Sign in again to sync guest study items.");
         return;
@@ -435,6 +489,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
       if(result.imported>0)importedCourses.add(course);
       rejected+=result.rejected;
       conflicts+=result.conflicts;
+      deferred+=result.deferred;
       errors.push(...result.errors);
       transientErrors.push(...result.transientErrors);
     }catch(cause){
@@ -447,6 +502,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
     imported,
     rejected,
     conflicts,
+    deferred,
     errors:[...new Set(errors)],
     transientErrors:[...new Set(transientErrors)],
     courses:[...importedCourses],

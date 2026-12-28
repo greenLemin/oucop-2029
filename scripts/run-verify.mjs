@@ -92,6 +92,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-builder.ts"],
   },
   {
+    name: "verify:calculation-authoring",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-calculation-authoring.ts"],
+  },
+  {
     name: "verify:exam-builder-controls",
     phase: "Phase 1 (offline)",
     bin: "tsx",

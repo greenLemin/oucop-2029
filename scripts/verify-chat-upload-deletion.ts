@@ -284,17 +284,37 @@ const mockStudy = {
       throw err;
     }
     bucketState.events.push("db:batch");
-    return Promise.all(
-      items.map((item) =>
-        "lockKey" in (item as unknown as Record<string, unknown>)
-          ? Promise.resolve({
-              results: [] as T[],
-              meta: { changes: 0 },
-              success: true,
-            })
-          : item.all<T>(),
-      ),
-    );
+    let gatePassed = true;
+    for (const item of items) {
+      const candidate = item as unknown as { gate?: SqliteStatement };
+      if (candidate.gate instanceof SqliteStatement) {
+        const gateResult = await candidate.gate.all();
+        gatePassed = gateResult.results.length > 0;
+        break;
+      }
+    }
+    const out: Array<{ results: T[]; meta: { changes: number }; success: boolean }> = [];
+    for (const item of items) {
+      const candidate = item as unknown as Record<string, unknown>;
+      if ("lockKey" in candidate || "gate" in candidate) {
+        out.push({
+          results: [] as T[],
+          meta: { changes: 0 },
+          success: true,
+        });
+        continue;
+      }
+      if (!gatePassed && !/^\s*select\s/i.test(item.sql)) {
+        out.push({
+          results: [] as T[],
+          meta: { changes: 0 },
+          success: true,
+        });
+        continue;
+      }
+      out.push(await item.all<T>());
+    }
+    return out;
   },
 };
 

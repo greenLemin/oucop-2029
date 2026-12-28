@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "./catalog";
 import { db, FinalsError } from "./db";
+import { guestAttemptId } from "./guest-import-contract";
 import { canonicalJson, stableUuidV5 } from "./guest-import-utils";
 import { tutorModes } from "./types";
 
@@ -56,17 +57,63 @@ export async function importGuestTutorChats(userId: string, value: unknown) {
   }
 
   if (!chats.length) return { acknowledgedIds: [] };
-  const prepared = await Promise.all(chats.map(async (chat) => ({
-    chat,
-    id: await stableChatId(userId, chat.id),
-    messages: JSON.stringify(chat.messages),
-  })));
   const database = db();
-  await database.batch(prepared.map(({ chat, id, messages }) =>
+  const rawExplanationAttemptIds = new Set<string>();
+  for (const chat of chats) {
+    for (const msg of chat.messages) {
+      if (msg.explanation?.attemptId) rawExplanationAttemptIds.add(msg.explanation.attemptId);
+    }
+  }
+  const derivedAttemptMap = new Map<string, string>();
+  if (rawExplanationAttemptIds.size > 0) {
+    const candidates = await Promise.all(
+      [...rawExplanationAttemptIds].map(async (rawId) => ({
+        rawId,
+        derivedId: await guestAttemptId(userId, rawId),
+      })),
+    );
+    const uniqueDerivedIds = [...new Set(candidates.map(({ derivedId }) => derivedId))];
+    const lookupStatements: import("@/db").Statement[] = [];
+    for (let offset = 0; offset < uniqueDerivedIds.length; offset += 50) {
+      const chunk = uniqueDerivedIds.slice(offset, offset + 50);
+      lookupStatements.push(
+        database
+          .prepare(`SELECT id FROM finals_attempts WHERE user_id=? AND id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(userId, ...chunk),
+      );
+    }
+    const existingDerivedIds = new Set<string>();
+    const lookupResults = await database.batch<{ id: string }>(lookupStatements);
+    for (const { results } of lookupResults) {
+      for (const row of results) existingDerivedIds.add(row.id);
+    }
+    for (const { rawId, derivedId } of candidates) {
+      if (derivedId !== rawId && existingDerivedIds.has(derivedId)) {
+        derivedAttemptMap.set(rawId, derivedId);
+      }
+    }
+  }
+
+  const prepared = await Promise.all(chats.map(async (chat) => {
+    const messages = derivedAttemptMap.size > 0
+      ? chat.messages.map((msg) => {
+        const attemptId = msg.explanation?.attemptId;
+        const mapped = attemptId ? derivedAttemptMap.get(attemptId) : undefined;
+        return mapped ? { ...msg, explanation: { ...msg.explanation!, attemptId: mapped } } : msg;
+      })
+      : chat.messages;
+    return {
+      chat,
+      id: await stableChatId(userId, chat.id),
+      messages,
+      serializedMessages: JSON.stringify(messages),
+    };
+  }));
+  await database.batch(prepared.map(({ chat, id, serializedMessages }) =>
     database.prepare(`INSERT INTO finals_chats(id,user_id,course,title,updated_at,messages,run_id,run_until)
       VALUES(?,?,?,?,?,?,NULL,0) ON CONFLICT(id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at,messages=excluded.messages
       WHERE finals_chats.user_id=excluded.user_id AND finals_chats.course=excluded.course AND finals_chats.updated_at<=excluded.updated_at`)
-      .bind(id, userId, chat.course, chat.title, chat.updatedAt, messages)));
+      .bind(id, userId, chat.course, chat.title, chat.updatedAt, serializedMessages)));
 
   const ids = prepared.map(({ id }) => id);
   const storedRows = await database.prepare(`SELECT id,user_id,course,title,updated_at,messages FROM finals_chats
@@ -74,10 +121,10 @@ export async function importGuestTutorChats(userId: string, value: unknown) {
     .bind(...ids).all<ChatRow>();
   const storedById = new Map(storedRows.results.map((row) => [row.id, row]));
   const acknowledgedIds: string[] = [];
-  for (const { chat, id } of prepared) {
+  for (const { chat, id, messages } of prepared) {
     const stored = storedById.get(id);
     if (stored && stored.user_id === userId && stored.course === chat.course && stored.title === chat.title &&
-        stored.updated_at === chat.updatedAt && canonicalJson(JSON.parse(stored.messages)) === canonicalJson(chat.messages))
+        stored.updated_at === chat.updatedAt && canonicalJson(JSON.parse(stored.messages)) === canonicalJson(messages))
       acknowledgedIds.push(chat.id);
   }
   return { acknowledgedIds };

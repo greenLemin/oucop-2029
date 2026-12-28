@@ -6,7 +6,7 @@
 }
 
 .label {
-  font-size: .78rem;
+  font-size: var(--type-label-md);
   font-weight: 600;
   letter-spacing: .02em;
   color: var(--muted);
@@ -17,7 +17,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  font-size: .875rem;
+  font-size: var(--type-body-sm);
 }
 
 .presets button {

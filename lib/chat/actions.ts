@@ -130,7 +130,7 @@ export async function chatAction(request: Request, path: string[], owner: string
     let success=false;
     try{const result=await call();success=true;return result}
     finally{
-      await settleCleanup(releaseProviderCall(id));
+      await settleCleanup(() => releaseProviderCall(id));
       console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
     }
   },()=>dispatchChat(request,path,owner,tutor,tier,limitTutorWrite));

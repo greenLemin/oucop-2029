@@ -42,6 +42,7 @@ export async function load(url, context, nextLoad) {
                 return Promise.resolve({ data: outcome, error: null });
               }
               if (name === "corpus_pages_by_keys") {
+                globalThis.__mockPageReads = (globalThis.__mockPageReads ?? 0) + 1;
                 const keys = new Set((params.page_keys ?? []).map((k) => k.documentId + ":" + k.page));
                 const rows = (globalThis.__mockKeyPages ?? [])
                   .filter((row) => keys.has(row.documentId + ":" + row.page))
@@ -114,6 +115,7 @@ export async function load(url, context, nextLoad) {
                   return { data: globalThis.__mockDocuments ?? [{ id: "practice-v1-key", sha256: "abc", pages: 1 }], error: null };
                 }
                 if (table === "pages") {
+                  globalThis.__mockPageReads = (globalThis.__mockPageReads ?? 0) + 1;
                   return { data: matchingPages()[0] ?? null, error: null };
                 }
                 return { data: null, error: null };
@@ -137,6 +139,7 @@ export async function load(url, context, nextLoad) {
                   }).then(resolve, reject);
                 }
                 if (table === "pages") {
+                  globalThis.__mockPageReads = (globalThis.__mockPageReads ?? 0) + 1;
                   return Promise.resolve({ data: matchingPages(), error: null }).then(resolve, reject);
                 }
                 return Promise.resolve({ data: [], error: null }).then(resolve, reject);

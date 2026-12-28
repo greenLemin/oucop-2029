@@ -40,8 +40,8 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     if (!unavailable && versions.some((examVersion) => !hydrated.exams[examVersion]?.length)) {
       throw new FinalsError("Course questions are temporarily unavailable. Try again soon.", 503);
     }
-    const questions = guestDrillPool(hydrated, unavailable ? [] : versions);
-    return json({ questions: await guestQuestions(course, questions, corrections) });
+    const questions = await guestQuestions(course, guestDrillPool(hydrated, unavailable ? [] : versions), corrections);
+    return json({ revision: await guestBankDigest(questions), questions });
   } catch (error) {
     return errorResponse(error);
   }

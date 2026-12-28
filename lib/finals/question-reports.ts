@@ -9,11 +9,15 @@ import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
 import { loadQuestionCorrections, originalRevision } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
-import { quoteMatchesSource } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
-import { settleCleanup, waitUntil } from "../worker-context";
+import {
+  runWithDetachedSupabaseContext,
+  settleCleanup,
+  waitUntil,
+} from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 const MAX_REPORT_NOTE_LENGTH = 500;
@@ -235,7 +239,7 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category, requ
         !value.rationale || value.rationale.length < 12 || value.existingRationaleSupported === undefined || !value.citations?.length) return null;
     const proofs: Proof[] = [];
     for (const citation of value.citations) {
-      if (citation.quote.length < 24) return null;
+      if (!validNormalizedQuote(citation.quote, 24)) return null;
       const match = evidence.find(({ id }) => id === citation.id);
       if (!match || !quoteMatchesSource(match.text, citation.quote)) return null;
       proofs.push({ source: match.source, quote: citation.quote });
@@ -278,7 +282,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   async function finish(status: Status, detail: string) {
-    return (await settleCleanup(releaseLease(status, detail))) ?? { id: report.id, status, detail };
+    return (await settleCleanup(() => releaseLease(status, detail))) ?? { id: report.id, status, detail };
   }
 
   try {
@@ -401,12 +405,14 @@ async function processReport(report: Report, admission?: { user?: string; client
 }
 
 function scheduleReportReview(report: Report, admission?: { user?: string; clientIp?: string }) {
-  const task = processReport(report, admission).catch((cause) => {
-    console.warn("finals_question_report_background_failed", {
-      course: report.course,
-      type: cause instanceof Error ? cause.name : "unknown",
-    });
-  });
+  const task = runWithDetachedSupabaseContext(() =>
+    processReport(report, admission).catch((cause) => {
+      console.warn("finals_question_report_background_failed", {
+        course: report.course,
+        type: cause instanceof Error ? cause.name : "unknown",
+      });
+    }),
+  );
   waitUntil(task);
 }
 
