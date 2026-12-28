@@ -920,7 +920,8 @@ async function finalizeExpiredGuestAttempts(
             records.set(id, latest);
             continue;
           }
-          const next: GuestRecord = { ...latest, submittedAt: now, updatedAt: now };
+          const stampedAt = Math.max(now, latest.createdAt, latest.updatedAt);
+          const next: GuestRecord = { ...latest, submittedAt: stampedAt, updatedAt: stampedAt };
           attemptStore.put(next);
           syncReadiness(readinessStore, next);
           if (flagStore && overrides && next.flags.length) {
@@ -1256,7 +1257,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         };
         return;
       }
-      const now = Date.now();
+      const now = Math.max(Date.now(), item.createdAt, item.updatedAt);
       const gradingDeferred = correctionsUnavailable && preset(item);
       if (gradingDeferred && item.deadline !== null && item.deadline <= now &&
           !(changes.finalSync && changes.qid && typeof changes.answer === "object" &&
@@ -1513,26 +1514,49 @@ export function reviewItems(
 ): GuestReviewItem[] {
   return computeGuestReviewItems(rows, globalFlags, now, flagOverrides, unsureIds);
 }
-export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
-  if (!records.length) return [];
+export type AcknowledgeBatchResult = {
+  deleted: string[];
+  alreadyRemoved: string[];
+  modified: string[];
+};
+
+export type AcknowledgeArtifactResult = "deleted" | "already_removed" | "modified";
+
+export async function acknowledgeUnchangedGuestAttemptsDetailed(records: GuestExportRecord[]): Promise<AcknowledgeBatchResult> {
+  if (!records.length) return { deleted: [], alreadyRemoved: [], modified: [] };
   return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const alreadyRemoved: string[] = [];
+    const modified: string[] = [];
     const removed = new Set<string>();
     const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
       if (removed.has(expected.id)) continue;
       const current = byId.get(expected.id);
-      if (!current || !isImportableGuestExam(current)) continue;
+      if (!current) {
+        alreadyRemoved.push(expected.id);
+        continue;
+      }
+      if (!isImportableGuestExam(current)) {
+        modified.push(expected.id);
+        continue;
+      }
       const currentExport = toExportRecord(overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course)));
-      if (JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) continue;
+      if (JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) {
+        modified.push(expected.id);
+        continue;
+      }
       attemptStore.delete(expected.id);
       readinessStore.delete(expected.id);
       deleted.push(expected.id);
       removed.add(expected.id);
     }
     pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
-    return deleted;
+    return { deleted, alreadyRemoved, modified };
   });
+}
+export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
+  return (await acknowledgeUnchangedGuestAttemptsDetailed(records)).deleted;
 }
 function toExportRecord(row: GuestRecord & { version: string }): GuestExportRecord {
   return { id: row.id, course: row.course, version: row.version, mode: row.mode,
@@ -1562,26 +1586,37 @@ function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefine
   }
   return { ...common, kind: "catalog", questionIds: row.questions.map(({ id }) => id) };
 }
-export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
-  if (!records.length) return [];
+export async function acknowledgeUnchangedGuestDrillsDetailed(records: GuestDrillExportRecord[]): Promise<AcknowledgeBatchResult> {
+  if (!records.length) return { deleted: [], alreadyRemoved: [], modified: [] };
   return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const alreadyRemoved: string[] = [];
+    const modified: string[] = [];
     const removed = new Set<string>();
     const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
       if (removed.has(expected.id)) continue;
       const current = byId.get(expected.id);
-      if (!current) continue;
+      if (!current) {
+        alreadyRemoved.push(expected.id);
+        continue;
+      }
       const currentExport = toGuestDrillExport(overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course)));
-      if (!currentExport || JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) continue;
+      if (!currentExport || JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) {
+        modified.push(expected.id);
+        continue;
+      }
       attemptStore.delete(expected.id);
       readinessStore.delete(expected.id);
       deleted.push(expected.id);
       removed.add(expected.id);
     }
     pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
-    return deleted;
+    return { deleted, alreadyRemoved, modified };
   });
+}
+export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
+  return (await acknowledgeUnchangedGuestDrillsDetailed(records)).deleted;
 }
 function countUnimportableAttemptsFromRows(attempts: GuestRecord[], ai: GuestAIRecord[]): number {
   const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
@@ -1756,26 +1791,37 @@ export async function listGuestTutorChats(course: string): Promise<GuestTutorCha
   const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName);
   return (rows as GuestTutorChat[]).sort((a, b) => b.updatedAt - a.updatedAt);
 }
-export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<string[]> {
-  if (!records.length) return [];
+export async function acknowledgeGuestTutorChatsDetailed(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<AcknowledgeBatchResult> {
+  if (!records.length) return { deleted: [], alreadyRemoved: [], modified: [] };
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(tutorStoreName, "readwrite");
     const store = tx.objectStore(tutorStoreName);
     const deleted: string[] = [];
+    const alreadyRemoved: string[] = [];
+    const modified: string[] = [];
     for (const expected of records) {
       const request = store.get(expected.id);
       request.onsuccess = () => {
         const current = request.result as GuestTutorChat | undefined;
-        if (current && current.updatedAt === expected.updatedAt && JSON.stringify(stableValue(current.messages)) === JSON.stringify(stableValue(expected.messages))) {
+        if (!current) {
+          alreadyRemoved.push(expected.id);
+          return;
+        }
+        if (current.updatedAt === expected.updatedAt && JSON.stringify(stableValue(current.messages)) === JSON.stringify(stableValue(expected.messages))) {
           store.delete(expected.id); deleted.push(expected.id);
+        } else {
+          modified.push(expected.id);
         }
       };
     }
-    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.oncomplete = () => { db.close(); resolve({ deleted, alreadyRemoved, modified }); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest tutor chats.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest tutor chats.")); };
   });
+}
+export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<string[]> {
+  return (await acknowledgeGuestTutorChatsDetailed(records)).deleted;
 }
 export async function listGuestTutorAttemptContexts(course: string, objectives: Objective[], banks?: Record<string, Question[]>): Promise<GuestTutorAttemptContext[]> {
   const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
@@ -1848,59 +1894,80 @@ function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAI
     return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
   });
 }
-export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
-  if (!records.length) return [];
+export async function acknowledgeUnchangedGuestAIDraftsDetailed(records: GuestAIDraftExport[]): Promise<AcknowledgeBatchResult> {
+  if (!records.length) return { deleted: [], alreadyRemoved: [], modified: [] };
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([aiStoreName, storeName], "readwrite");
     const stored = tx.objectStore(aiStoreName);
     const attempts = tx.objectStore(storeName);
     const deleted: string[] = [];
+    const alreadyRemoved: string[] = [];
+    const modified: string[] = [];
     for (const expected of records) {
+      let recordRead = false;
       let current: GuestAIRecord | undefined;
       let linked: GuestRecord[] | undefined;
       const maybeDelete = () => {
-        if (!current || !linked) return;
+        if (!recordRead || !linked) return;
+        if (!current) {
+          alreadyRemoved.push(expected.id);
+          return;
+        }
         if (current.continuation === expected.continuation && current.updatedAt === expected.updatedAt && linked.length === 0) {
           stored.delete(expected.id);
           deleted.push(expected.id);
+        } else {
+          modified.push(expected.id);
         }
       };
       const recordRequest = stored.get(expected.id);
-      recordRequest.onsuccess = () => { current = recordRequest.result as GuestAIRecord | undefined; maybeDelete(); };
+      recordRequest.onsuccess = () => { current = recordRequest.result as GuestAIRecord | undefined; recordRead = true; maybeDelete(); };
       const attemptRequest = attempts.index("guestAIId").getAll(expected.id);
       attemptRequest.onsuccess = () => { linked = attemptRequest.result as GuestRecord[]; maybeDelete(); };
     }
-    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.oncomplete = () => { db.close(); resolve({ deleted, alreadyRemoved, modified }); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI drafts.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI drafts.")); };
   });
 }
-export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: string): Promise<boolean> {
+export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
+  return (await acknowledgeUnchangedGuestAIDraftsDetailed(records)).deleted;
+}
+export async function acknowledgeGuestAIArtifactDetailed(id: string, expectedArtifact: string): Promise<AcknowledgeArtifactResult> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([aiStoreName, storeName], "readwrite");
     const store = tx.objectStore(aiStoreName);
     const attemptStore = tx.objectStore(storeName);
-    let acknowledged = false;
+    let outcome: AcknowledgeArtifactResult = "modified";
     let artifactRead = false;
     let current: GuestAIRecord | undefined;
     let linkedAttempts: GuestRecord[] | undefined;
     const maybeDelete = () => {
       if (!linkedAttempts || !artifactRead) return;
-      if (current?.artifact === expectedArtifact && linkedAttempts.length === 0) {
+      if (!current) {
+        outcome = "already_removed";
+        return;
+      }
+      if (current.artifact === expectedArtifact && linkedAttempts.length === 0) {
         store.delete(id);
-        acknowledged = true;
+        outcome = "deleted";
+      } else {
+        outcome = "modified";
       }
     };
     const artifactRequest = store.get(id);
     artifactRequest.onsuccess = () => { current = artifactRequest.result as GuestAIRecord | undefined; artifactRead = true; maybeDelete(); };
     const attemptsRequest = attemptStore.index("guestAIId").getAll(id);
     attemptsRequest.onsuccess = () => { linkedAttempts = attemptsRequest.result as GuestRecord[]; maybeDelete(); };
-    tx.oncomplete = () => { db.close(); resolve(acknowledged); };
+    tx.oncomplete = () => { db.close(); resolve(outcome); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
   });
+}
+export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: string): Promise<boolean> {
+  return (await acknowledgeGuestAIArtifactDetailed(id, expectedArtifact)) === "deleted";
 }
 export async function remapGuestTutorChats(attemptIdMap: Record<string, string>): Promise<string[]> {
   const map = new Map(Object.entries(attemptIdMap).filter(([sourceId, targetId]) => sourceId && targetId && sourceId !== targetId));
@@ -1963,31 +2030,46 @@ export async function remapGuestReviewSources(attemptIdMap: Record<string, strin
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest review drill source update was interrupted.")); };
   });
 }
-export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[]): Promise<string[]> {
-  if (!records.length) return [];
+export async function acknowledgeGuestAIImportsDetailed(records: GuestAIImportAttempt[]): Promise<AcknowledgeBatchResult> {
+  if (!records.length) return { deleted: [], alreadyRemoved: [], modified: [] };
   return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const alreadyRemoved: string[] = [];
+    const modified: string[] = [];
     const removed = new Set<string>();
     const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
       if (removed.has(expected.id)) continue;
       const current = byId.get(expected.id);
-      if (!current || current.kind !== "ai" || current.guestAIId !== expected.guestAIId) continue;
+      if (!current) {
+        alreadyRemoved.push(expected.id);
+        continue;
+      }
+      if (current.kind !== "ai" || current.guestAIId !== expected.guestAIId) {
+        modified.push(expected.id);
+        continue;
+      }
       const overlaid = overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course));
       const snapshot: GuestAIImportAttempt = {
         id: overlaid.id, guestAIId: overlaid.guestAIId!, mode: overlaid.mode, createdAt: overlaid.createdAt, updatedAt: overlaid.updatedAt,
         deadline: overlaid.deadline, submittedAt: overlaid.submittedAt, answers: overlaid.answers, flags: overlaid.flags,
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
-      if (JSON.stringify(stableValue(snapshot)) !== JSON.stringify(stableValue(expected))) continue;
+      if (JSON.stringify(stableValue(snapshot)) !== JSON.stringify(stableValue(expected))) {
+        modified.push(expected.id);
+        continue;
+      }
       attemptStore.delete(expected.id);
       readinessStore.delete(expected.id);
       deleted.push(expected.id);
       removed.add(expected.id);
     }
     pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
-    return deleted;
+    return { deleted, alreadyRemoved, modified };
   });
+}
+export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[]): Promise<string[]> {
+  return (await acknowledgeGuestAIImportsDetailed(records)).deleted;
 }
 
 const studyDbName = "finals-study-v1";

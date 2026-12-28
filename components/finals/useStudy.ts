@@ -7,6 +7,8 @@ import {courseApi} from "@/lib/finals/links";
 import {
   extractAttemptIdFromHref,
   GUEST_MERGE_COMPLETE_EVENT,
+  hasPendingGuestAttempts,
+  isGuestMergeActive,
   isPermanentHttpStatus,
   markLocalGuestDataPresent,
   PermanentMergeError,
@@ -169,6 +171,7 @@ function canonicalStudyItem(item:StudyItem):string{
 export type StudyImportOptions={
   attemptIdMap?:ReadonlyMap<string,string>|Readonly<Record<string,string>>;
   deferAttemptIds?:ReadonlySet<string>;
+  deferGuestImports?:boolean|(()=>Promise<boolean>|boolean);
 };
 
 export type StudyImportResult={
@@ -298,30 +301,40 @@ async function sync(
     ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
     : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
   const duplicateGuestEntries:Entry[]=[];
-  for(const entry of imports){
-    const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
-    if(referencedAttemptId&&deferAttemptIds?.has(referencedAttemptId)){
-      deferred++;
-      continue;
-    }
-    guestById.set(entry.item.id,entry);
-    const guestItem=remapStudyItemHref(entry.item,idMap);
-    const remoteItem=remote.get(entry.item.id);
-    const remoteUpdatedAt=remoteItem?.updatedAt??-1;
-    const localPendingItem=pending.get(entry.item.id)?.item;
-    const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
-    if(guestItem.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
-      pending.set(entry.item.id,{item:guestItem,fromGuest:true});
-    }else{
-      const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
-      if(winner){
-        if(canonicalStudyItem(winner)===canonicalStudyItem(guestItem)){
-          duplicateGuestEntries.push(entry);
-        }else{
-          hasFailure=true;
-          rejected++;
-          conflicts++;
-          errors.push(conflictMessage(true,entry));
+  let skipGuestImports=false;
+  if(imports.length>0&&options?.deferGuestImports){
+    skipGuestImports=typeof options.deferGuestImports==="function"
+      ? await options.deferGuestImports()
+      : options.deferGuestImports;
+  }
+  if(skipGuestImports){
+    deferred+=imports.length;
+  }else{
+    for(const entry of imports){
+      const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
+      if(referencedAttemptId&&deferAttemptIds?.has(referencedAttemptId)){
+        deferred++;
+        continue;
+      }
+      guestById.set(entry.item.id,entry);
+      const guestItem=remapStudyItemHref(entry.item,idMap);
+      const remoteItem=remote.get(entry.item.id);
+      const remoteUpdatedAt=remoteItem?.updatedAt??-1;
+      const localPendingItem=pending.get(entry.item.id)?.item;
+      const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
+      if(guestItem.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
+        pending.set(entry.item.id,{item:guestItem,fromGuest:true});
+      }else{
+        const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
+        if(winner){
+          if(canonicalStudyItem(winner)===canonicalStudyItem(guestItem)){
+            duplicateGuestEntries.push(entry);
+          }else{
+            hasFailure=true;
+            rejected++;
+            conflicts++;
+            errors.push(conflictMessage(true,entry));
+          }
         }
       }
     }
@@ -532,6 +545,8 @@ export function useStudy(course:string){
     void serialize(course,()=>sync(course,(account,values)=>{
       owner.current=account;setReady(true);
       if(dirty.current===revision)setItems(values);
+    },undefined,{
+      deferGuestImports:()=>isGuestMergeActive()||hasPendingGuestAttempts(),
     })).then(result=>{
       if(result.uploaded>0)setSyncRevision(count=>count+1);
       if(revision===dirty.current)setStatus(result.status);
