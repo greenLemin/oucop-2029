@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +14,12 @@ import {
   QuizText as LazyQuizText,
 } from "@/components/chat/LazyChatMarkdown";
 import { splitStreamingMarkdownBlocks } from "@/components/chat/markdown-blocks";
+import * as curatedHighlightMod from "@/components/chat/markdown-highlight-plugins";
+import {
+  __setHighlightPluginsLoaderForTests,
+  hasHighlightableCodeBlock,
+  loadHighlightPlugins,
+} from "@/components/chat/markdown-plugins";
 import { QuizText } from "@/components/chat/QuizText";
 import type { Message } from "@/components/chat/types";
 
@@ -22,6 +30,7 @@ type MemoComponentMetadata = {
 };
 
 afterEach(() => {
+  __setHighlightPluginsLoaderForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -199,5 +208,186 @@ describe("Chat component memoization and streaming stability", () => {
 
     expect(container.querySelector("h2")?.textContent).toBe("Pharmacokinetics");
     expect(container.textContent).toContain("Tail start growing with more tokens");
+  });
+});
+
+describe("Curated lowlight highlight plugin invariants and fallback safety", () => {
+  const highlightableLanguageSamples: Array<[string, string, boolean]> = [
+    ["python", "def clearance(ke, vd):\n    return ke * vd", true],
+    ["py", "def half_life(ke):\n    return 0.693 / ke", true],
+    ["r", "pk_model <- function(dose, cl) { dose / cl }", true],
+    ["sql", "SELECT drug_name, half_life_h FROM kinetics WHERE renal = 1;", true],
+    ["json", '{"drug": "vancomycin", "doseMg": 1000}', true],
+    ["bash", 'if [ -n "$DOSE" ]; then echo "$DOSE"; fi', true],
+    ["sh", 'export COURSE="p2-finals"', true],
+    ["shell", 'echo "Loading dose"', true],
+    ["markdown", "# Pharmacokinetics\n\n- **Clearance**: `CL = ke * Vd`", true],
+    ["md", "## Dosing\n\n1. Check renal function", true],
+    ["javascript", "const auc = (dose, cl) => dose / cl;", true],
+    ["js", "function loadingDose(cp, vd) { return cp * vd; }", true],
+    ["plaintext", "Vancomycin 15 mg/kg q12h", false],
+    ["text", "Plain dosing table", false],
+    ["txt", "Notes", false],
+  ];
+
+  it("keeps markdown-highlight-plugins.ts on curated createLowlight with deferred github.css", () => {
+    const highlightPluginSource = readFileSync(
+      path.join(process.cwd(), "components/chat/markdown-highlight-plugins.ts"),
+      "utf8",
+    );
+    expect(highlightPluginSource).not.toMatch(/from\s+["']rehype-highlight["']/);
+    expect(highlightPluginSource).not.toMatch(
+      /\b(?:common|all)\b[\s\S]*?from\s+["']lowlight["']/,
+    );
+    expect(highlightPluginSource).toMatch(
+      /import\s*\{\s*createLowlight\s*\}\s*from\s+["']lowlight["']/,
+    );
+    expect(highlightPluginSource).toMatch(
+      /import\s+["']highlight\.js\/styles\/github\.css["']/,
+    );
+  });
+
+  it("classifies highlightable vs non-highlightable fenced code blocks accurately", () => {
+    const nonHighlightableSamples = [
+      "```\nVancomycin 15 mg/kg IV q12h\n```",
+      "```plaintext\nVancomycin 15 mg/kg IV q12h\n```",
+      "```text\nCL = ke * Vd\n```",
+      "```txt\nAUC = Dose / CL\n```",
+      "```no-highlight\nconst x = 1;\n```",
+      "```nohighlight\nconst x = 1;\n```",
+      "Use ```inline code``` in a sentence.",
+    ];
+
+    for (const sample of nonHighlightableSamples) {
+      expect(
+        hasHighlightableCodeBlock(sample),
+        `Expected non-highlightable block to skip highlight chunk: ${sample}`,
+      ).toBe(false);
+    }
+
+    for (const [lang, snippet, shouldTriggerLoad] of highlightableLanguageSamples) {
+      const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+      expect(
+        hasHighlightableCodeBlock(fenced),
+        `hasHighlightableCodeBlock mismatch for language "${lang}"`,
+      ).toBe(shouldTriggerLoad);
+    }
+  });
+
+  it("skips loading the highlight chunk for unlabeled and plaintext fenced blocks", () => {
+    let highlightLoadCount = 0;
+    __setHighlightPluginsLoaderForTests(async () => {
+      highlightLoadCount += 1;
+      return curatedHighlightMod;
+    });
+
+    for (const plainFenced of [
+      "```\nDrug | Dose\nVancomycin | 15 mg/kg\n```",
+      "```plaintext\nDrug | Dose\nVancomycin | 15 mg/kg\n```",
+    ]) {
+      const { container } = render(
+        <ChatMarkdown text={plainFenced} highlight={true} />,
+      );
+      const codeEl = container.querySelector("pre code");
+      expect(codeEl).not.toBeNull();
+      expect(codeEl?.textContent).toContain("Vancomycin");
+      expect(container.querySelector('[class*="hljs-"]')).toBeNull();
+    }
+
+    expect(highlightLoadCount).toBe(0);
+  });
+
+  it("loads curated highlight plugins once and renders syntax tokens for all 8 languages and aliases", async () => {
+    let highlightLoadCount = 0;
+    __setHighlightPluginsLoaderForTests(async () => {
+      highlightLoadCount += 1;
+      return curatedHighlightMod;
+    });
+
+    await loadHighlightPlugins();
+    expect(highlightLoadCount).toBe(1);
+
+    for (const [lang, snippet, expectHighlight] of highlightableLanguageSamples) {
+      const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+      const { container, unmount } = render(
+        <ChatMarkdown text={fenced} highlight={true} />,
+      );
+
+      if (expectHighlight) {
+        await waitFor(() => {
+          const codeEl = container.querySelector("pre code");
+          expect(
+            codeEl?.classList.contains("hljs"),
+            `Expected hljs class for supported language "${lang}"`,
+          ).toBe(true);
+          expect(
+            container.querySelector('[class^="hljs-"], [class*=" hljs-"]'),
+            `Expected hljs-* syntax token spans for supported language "${lang}"`,
+          ).not.toBeNull();
+        });
+      } else {
+        const codeEl = container.querySelector("pre code");
+        expect(
+          codeEl,
+          `Expected plain <pre><code> for non-highlightable language "${lang}"`,
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[class^="hljs-"], [class*=" hljs-"]'),
+          `Plain-text language "${lang}" must not emit hljs-* token spans`,
+        ).toBeNull();
+      }
+      unmount();
+    }
+
+    expect(highlightLoadCount).toBe(1);
+  });
+
+  it("highlights code blocks alongside plaintext blocks and safely falls back for unregistered languages", async () => {
+    __setHighlightPluginsLoaderForTests(async () => curatedHighlightMod);
+    await loadHighlightPlugins();
+
+    const mixedDoc = [
+      "```python\ndef clearance(ke, vd):\n    return ke * vd\n```",
+      "```plaintext\nVancomycin 15 mg/kg q12h\n```",
+      "```txt\nPlain notes\n```",
+      "```text\nMore notes\n```",
+    ].join("\n\n");
+
+    const { container, unmount } = render(
+      <ChatMarkdown text={mixedDoc} highlight={true} />,
+    );
+    expect(container.querySelector(".hljs-keyword")).not.toBeNull();
+    expect(container.textContent).toContain("Vancomycin 15 mg/kg q12h");
+    expect(container.textContent).toContain("Plain notes");
+    expect(container.textContent).toContain("More notes");
+    unmount();
+
+    const fallbackSamples: Array<[string, string]> = [
+      ["rust", "fn half_life(ke: f64) -> f64 { 0.693 / ke }"],
+      ["kotlin", "fun clearance(ke: Double, vd: Double) = ke * vd"],
+      ["no-highlight", "const untouched = 42;"],
+      ["nohighlight", "const untouched2 = 43;"],
+    ];
+
+    for (const [lang, snippet] of fallbackSamples) {
+      const fenced = `\`\`\`${lang}\n${snippet}\n\`\`\``;
+      const { container: fallbackContainer, unmount: unmountFallback } = render(
+        <ChatMarkdown text={fenced} highlight={true} />,
+      );
+      const codeEl = fallbackContainer.querySelector("pre code");
+      expect(
+        codeEl,
+        `Expected <pre><code> output for unregistered/disabled language "${lang}"`,
+      ).not.toBeNull();
+      expect(
+        fallbackContainer.querySelector('[class^="hljs-"], [class*=" hljs-"]'),
+        `Unregistered/disabled language "${lang}" must not emit hljs-* token spans`,
+      ).toBeNull();
+      expect(
+        codeEl?.textContent,
+        `Code text must be preserved for language "${lang}"`,
+      ).toContain(snippet.split(" ")[0]);
+      unmountFallback();
+    }
   });
 });
