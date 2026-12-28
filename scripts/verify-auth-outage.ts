@@ -3,6 +3,7 @@ import {
   AUTH_OUTAGE_HEADER,
   isAuthOutageError,
   readAuthCookie,
+  resolveAuthErrorStatus,
 } from "../lib/auth-outage";
 
 // 1. Header constant contract
@@ -140,5 +141,43 @@ assert.equal(
   readAuthCookie("oucop_access=  tok123  ; other=1", "oucop_access"),
   "tok123",
 );
+
+// 12. resolveAuthErrorStatus: recovers upstream 5xx status from normalized 408 errors
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_500" }),
+  500,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_503" }),
+  503,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_522" }),
+  522,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_timeout" }),
+  408,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_network_error" }),
+  408,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 429, code: "over_email_send_rate_limit" }),
+  429,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 400, code: "invalid_credentials" }),
+  400,
+);
+// Non-5xx synthetic code strings must not override actual HTTP status
+assert.equal(
+  resolveAuthErrorStatus({ status: 400, code: "upstream_http_200" }),
+  400,
+);
+assert.equal(resolveAuthErrorStatus(null), null);
+assert.equal(resolveAuthErrorStatus({}), null);
+assert.equal(resolveAuthErrorStatus({ status: Number.NaN }), null);
 
 console.log("Auth outage helper verification passed.");
