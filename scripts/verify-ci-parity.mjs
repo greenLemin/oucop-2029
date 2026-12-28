@@ -41,6 +41,7 @@ const NON_OFFLINE_VERIFY_SCRIPTS = {
   "verify-v95-rollback-worker.mjs": "local-worker",
 
   // Live or secret-dependent probes
+  "verify-auth-readiness.mjs": "live-probe",
   "verify-chat-models.ts": "live-probe",
   "verify-classmate-ready.mjs": "live-probe",
   "verify-finals-rag-imported.mjs": "live-probe",
