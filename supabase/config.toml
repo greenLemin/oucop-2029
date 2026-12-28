@@ -2,3 +2,28 @@ project_id = "oucop-2029"
 
 [db.seed]
 enabled = false
+
+# Auth & custom SMTP configuration contract (verified read-only via `npm run verify:auth-readiness`).
+# Production Supabase project (`yeixenfglbqgzbyxfsoe`) must use a custom SMTP provider
+# (e.g., Resend, Postmark, or Amazon SES with verified domain SPF, DKIM, and DMARC records)
+# and an hourly email quota of at least 30 emails/hour (60/hour recommended for cohort launches)
+# while keeping email confirmation mandatory (`mailer_autoconfirm = false`,
+# `mailer_allow_unverified_email_sign_ins = false`).
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+
+[auth.rate_limit]
+email_sent = 60
+
+# Custom SMTP settings are managed on the hosted Supabase project (never commit credentials).
+# Reference contract for `supabase config push` or Dashboard -> Authentication -> SMTP Settings:
+# [auth.email.smtp]
+# enabled = true
+# host = "env(SUPABASE_SMTP_HOST)"
+# port = 587
+# user = "env(SUPABASE_SMTP_USER)"
+# pass = "env(SUPABASE_SMTP_PASS)"
+# admin_email = "env(SUPABASE_SMTP_ADMIN_EMAIL)"
+# sender_name = "OUCOP 2029"
+
