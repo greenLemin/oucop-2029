@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -201,7 +202,7 @@ async function verifyBackfillPublicHealthScores() {
       skippedIds: string[];
       next: string | null;
     };
-    const api = (await import(bundlePath)) as {
+    const api = (await import(pathToFileURL(bundlePath).href)) as {
       backfillPublicHealthScores: (cursor?: string) => Promise<BackfillResult>;
       getAttempt: (scope: { user: string; course: string; data: CourseData }, id: string) => Promise<unknown>;
       adminPOST: (request: Request) => Promise<Response>;

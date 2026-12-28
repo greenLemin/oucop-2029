@@ -174,7 +174,7 @@ assert.deepEqual(selectedSearchPurposes(["exam-key"], true), [...HINT_SELECTED_S
 const migration = readFileSync(
   new URL("../supabase/migrations/202612180006_dual_fts_purpose_filter.sql", import.meta.url),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
 assert.ok(migration.includes("create or replace function public.pharmacy_search_text(input text)"));
 assert.ok(migration.includes("create or replace function public.fts_websearch_query(cfg regconfig, keywords text)"));
 assert.ok(migration.includes("string_agg('\"' || cleaned || '\"', ' OR ' order by ord)"));
@@ -194,7 +194,7 @@ assert.deepEqual(parsePurposes(chunkedPurposes ?? ""), [...CHUNKABLE_PURPOSES], 
 const nfkcMigration = readFileSync(
   new URL("../supabase/migrations/202612180012_nfkc_fts_normalization.sql", import.meta.url),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
 assert.ok(nfkcMigration.includes("create or replace function public.pharmacy_search_text(input text)"));
 assert.ok(nfkcMigration.includes("replace(normalize(input, NFKC), '⁄', '/')"));
 assert.ok(nfkcMigration.includes("public.pharmacy_search_text(coalesce(keywords, ''))"));
@@ -240,7 +240,7 @@ assert.equal(
 const chatFtsMigration = readFileSync(
   new URL("../supabase/migrations/202612180015_chat_fts_indexes.sql", import.meta.url),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
 assert.ok(chatFtsMigration.includes("create extension if not exists btree_gin with schema extensions;"));
 assert.ok(chatFtsMigration.includes("alter table study.chat_messages"));
 assert.ok(chatFtsMigration.includes("to_tsvector('english', public.pharmacy_search_text(text))"));
@@ -305,11 +305,11 @@ const { btree_gin: btreeGin } = await import("@electric-sql/pglite/contrib/btree
 const studySchemaMigration = readFileSync(
   new URL("../supabase/migrations/202612180002_study.sql", import.meta.url),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
 const studyBatchMigration = readFileSync(
   new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
   "utf8",
-);
+).replaceAll("\r\n", "\n");
 const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
 try {
   await pg.exec(`

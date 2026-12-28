@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { env } from "cloudflare:workers";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -299,7 +300,7 @@ assert.equal(
         setup(b) {
           b.onResolve({ filter: /^@\/db$/ }, () => ({ path: "db-mock", namespace: "fixture" }));
           b.onResolve({ filter: /^\.\/db$/ }, (args) => {
-            if (args.importer.includes("/lib/finals/")) return { path: "finals-db-mock", namespace: "fixture" };
+            if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) return { path: "finals-db-mock", namespace: "fixture" };
             return undefined;
           });
           b.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({ path: "admission-mock", namespace: "fixture" }));
@@ -351,7 +352,7 @@ assert.equal(
   await writeFile(modPath, bundled.outputFiles[0].text, "utf8");
 
   try {
-    const corpus = (await import(modPath)) as {
+    const corpus = (await import(pathToFileURL(modPath).href)) as {
       currentCorpusRevisions: (
         scopes: { course: string; manifest: string }[],
         signal?: AbortSignal,
@@ -809,7 +810,7 @@ assert.equal(
             namespace: "fixture",
           }));
           b.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-            if (args.importer.includes("/lib/finals/")) {
+            if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) {
               return { path: "catalog-mock", namespace: "fixture" };
             }
             return undefined;
@@ -819,7 +820,7 @@ assert.equal(
             namespace: "fixture",
           }));
           b.onResolve({ filter: /^\.\/db$/ }, (args) => {
-            if (args.importer.includes("/lib/finals/")) {
+            if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) {
               return { path: "finals-db-mock", namespace: "fixture" };
             }
             return undefined;
@@ -829,7 +830,7 @@ assert.equal(
             namespace: "fixture",
           }));
           b.onResolve({ filter: /^\.\/provider$/ }, (args) => {
-            if (args.importer.endsWith("/lib/chat/retrieval.ts")) {
+            if (args.importer.replaceAll("\\", "/").endsWith("/lib/chat/retrieval.ts")) {
               return { path: "provider-mock", namespace: "fixture" };
             }
             return undefined;
@@ -905,7 +906,7 @@ assert.equal(
 
   const originalFetch = globalThis.fetch;
   try {
-    const retrieval = (await import(modPath)) as {
+    const retrieval = (await import(pathToFileURL(modPath).href)) as {
       attachmentRows: (owner: string, thread: string, signal?: AbortSignal) => Promise<unknown[]>;
       retrieveContext: (input: {
         course?: string;

@@ -4,7 +4,7 @@ import path from "node:path";
 const root = process.cwd();
 
 function readRepoFile(relPath) {
-  return fs.readFileSync(path.join(root, relPath), "utf8");
+  return fs.readFileSync(path.join(root, relPath), "utf8").replaceAll("\r\n", "\n");
 }
 
 function collectCssFiles(dirRel) {

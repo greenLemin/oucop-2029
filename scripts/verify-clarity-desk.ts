@@ -6,7 +6,7 @@ import { cleanSourceLabel, sanitizeDisplaySnippet } from "../components/finals/S
 const root = process.cwd();
 
 function readRepoFile(relPath: string): string {
-  return fs.readFileSync(path.join(root, relPath), "utf8");
+  return fs.readFileSync(path.join(root, relPath), "utf8").replaceAll("\r\n", "\n");
 }
 
 function collectFiles(dirRel: string, extensions: Set<string>): string[] {

@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -192,7 +193,7 @@ const bundled = await build({
           namespace: "fixture",
         }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts") || args.importer.endsWith("/lib/finals/corpus.ts")) {
+          if (/\/lib\/finals\/(?:evidence|corpus)\.ts$/.test(args.importer.replaceAll("\\", "/"))) {
             return { path: "catalog", namespace: "fixture" };
           }
           return undefined;
@@ -210,7 +211,7 @@ const bundled = await build({
           namespace: "fixture",
         }));
         builder.onResolve({ filter: /^\.\/provider$/ }, (args) => {
-          if (args.importer.endsWith("/lib/chat/retrieval.ts")) {
+          if (args.importer.replaceAll("\\", "/").endsWith("/lib/chat/retrieval.ts")) {
             return { path: "provider", namespace: "fixture" };
           }
           return undefined;
@@ -578,7 +579,7 @@ const dir = await mkdtemp(join(tmpdir(), "verify-chat-retrieval-concurrency-"));
 try {
   const modPath = join(dir, "bundle.mjs");
   await writeFile(modPath, bundled.outputFiles[0].text);
-  const mod = await import(modPath);
+  const mod = await import(pathToFileURL(modPath).href);
   const { retrieveContext, manifestDigest, retrieveWorkspaceCourseEvidence, FinalsError } = mod as {
     retrieveContext: (input: Record<string, unknown>) => Promise<{
       evidence: { id: string; label: string; href: string; text: string }[];

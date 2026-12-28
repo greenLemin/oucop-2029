@@ -1,5 +1,6 @@
 // Optional private corpus acceptance test. No original course text is copied into the repository.
 // Usage: node scripts/verify-finals-rag-imported.mjs [--corpus-dir=DIR] [--pk-corpus=FILE] [--pp3-corpus=FILE]
+import { pathToFileURL } from "node:url";
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ const bundled = await build({
 const temp = await mkdtemp(join(tmpdir(), 'finals-rag-'));
 const modulePath = join(temp, 'fixture.mjs');
 await writeFile(modulePath, bundled.outputFiles[0].text);
-const { findCourse, retrieveEvidence, verifyTeachingQuotes, packTutorEvidence, requestsLivePersonalData, tutorQuery } = await import(modulePath);
+const { findCourse, retrieveEvidence, verifyTeachingQuotes, packTutorEvidence, requestsLivePersonalData, tutorQuery } = await import(pathToFileURL(modulePath).href);
 await rm(temp, { recursive: true });
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 // Preserve operators and units, while tolerating common PDF line wraps and typography.

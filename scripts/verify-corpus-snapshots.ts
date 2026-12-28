@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -53,12 +54,12 @@ const bundled = await build({
       name: "corpus-fixture",
       setup(builder) {
         builder.onResolve({ filter: /^\.\/db$/ }, (args) => {
-          if (args.importer.includes("/lib/finals/")) return { path: "finals-db", namespace: "fixture" };
+          if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) return { path: "finals-db", namespace: "fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "database", namespace: "fixture" }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
+          if (args.importer.replaceAll("\\", "/").endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({ path: "admission", namespace: "fixture" }));
@@ -187,7 +188,7 @@ const directory = await mkdtemp(join(tmpdir(), "verify-corpus-"));
 try {
   const modulePath = join(directory, "corpus.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
-  const corpusModule = await import(modulePath);
+  const corpusModule = await import(pathToFileURL(modulePath).href);
   const { manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus } = corpusModule as {
     manifestDigest(data: unknown): Promise<string>;
     retrieveEvidence(

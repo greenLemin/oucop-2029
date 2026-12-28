@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -154,7 +155,7 @@ type BundleApi = {
   getAttempt: (scope: Scope, id: string) => Promise<Attempt>;
 };
 
-const api = (await import(bundlePath)) as BundleApi;
+const api = (await import(pathToFileURL(bundlePath).href)) as BundleApi;
 
 async function measure<T>(fn: () => Promise<T>) {
   rpcLog.length = 0;

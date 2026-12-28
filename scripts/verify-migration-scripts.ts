@@ -620,7 +620,7 @@ function testOcrAndSeed(): void {
   ];
 
   const pyOut = spawnSync(
-    "python3",
+    process.platform === "win32" ? "python" : "python3",
     [
       "-B",
       "-c",
@@ -657,8 +657,12 @@ assert conf_lo < 55.0
 # Timeout enforcement with a sleeping stub binary
 with tempfile.TemporaryDirectory() as tmp:
     tmp_path = pathlib.Path(tmp)
-    slow_bin = tmp_path / "slow-tesseract.sh"
-    slow_bin.write_text("#!/bin/sh\\nsleep 5\\n", encoding="utf-8")
+    if sys.platform == "win32":
+        slow_bin = tmp_path / "slow-tesseract.cmd"
+        slow_bin.write_text('@echo off\\n"' + sys.executable + '" -c "import time; time.sleep(5)"\\n', encoding="utf-8")
+    else:
+        slow_bin = tmp_path / "slow-tesseract.sh"
+        slow_bin.write_text("#!/bin/sh\\nsleep 5\\n", encoding="utf-8")
     slow_bin.chmod(0o755)
     try:
         ocr.run_tesseract(b"img", timeout=0.1, page_label="pk/l1#p2", tesseract_bin=str(slow_bin))
@@ -710,7 +714,7 @@ print(json.dumps(keys))
 // 6. Upload: ValueError under python3 -O, retry logging with attempt+key, --force and --verify-remote
 function testUpload(): void {
   const pyOut = spawnSync(
-    "python3",
+    process.platform === "win32" ? "python" : "python3",
     [
       "-B",
       "-O",

@@ -53,7 +53,7 @@ export function courseData(options: CourseDataPluginOptions = {}): Plugin {
     apply: "build",
     load(id) {
       if (this.environment.name !== "rsc") return;
-      const match = /\/data\/([^/]+)\.json\?course-data$/.exec(id);
+      const match = /\/data\/([^/]+)\.json\?course-data$/.exec(id.replaceAll("\\", "/"));
       if (!match) return;
       const slug = match[1];
       if (slug === "edition-pages") {

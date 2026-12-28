@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -169,19 +170,19 @@ const bundled = await build({
         builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "database", namespace: "catalog-fixture" }));
         builder.onResolve({ filter: /^@\/lib\/finals\/db$/ }, () => ({ path: "finals-db", namespace: "catalog-fixture" }));
         builder.onResolve({ filter: /^\.\/db$/ }, (args) => {
-          if (args.importer.includes("/lib/finals/")) return { path: "finals-db", namespace: "catalog-fixture" };
+          if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) return { path: "finals-db", namespace: "catalog-fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\/files$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/guest-bank.ts")) return { path: "files-stub", namespace: "catalog-fixture" };
+          if (args.importer.replaceAll("\\", "/").endsWith("/lib/finals/guest-bank.ts")) return { path: "files-stub", namespace: "catalog-fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\/corpus$/ }, (args) => {
-          if (args.importer.includes("/lib/finals/")) return { path: "corpus-stub", namespace: "catalog-fixture" };
+          if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) return { path: "corpus-stub", namespace: "catalog-fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\/ou-provider$/ }, (args) => {
-          if (args.importer.includes("/lib/finals/")) return { path: "ou-provider-stub", namespace: "catalog-fixture" };
+          if (args.importer.replaceAll("\\", "/").includes("/lib/finals/")) return { path: "ou-provider-stub", namespace: "catalog-fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\.\/\.\.\/data\/.*\.json$/ }, (args) => {
@@ -405,7 +406,7 @@ type CatalogModule = {
 const directory = await mkdtemp(path.join(tmpdir(), "verify-catalog-"));
 const modulePath = path.join(directory, "catalog.mjs");
 await writeFile(modulePath, bundled.outputFiles[0].text);
-const catalog = await import(modulePath) as unknown as CatalogModule;
+const catalog = await import(pathToFileURL(modulePath).href) as unknown as CatalogModule;
 
 const {
   loadCourseBank,

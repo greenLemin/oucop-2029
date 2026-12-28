@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile as readText } from "node:fs/promises";
+
+const readFile = async (path, encoding) => (await readText(path, encoding)).replaceAll("\r\n", "\n");
 
 const migration0003 = await readFile(
   new URL("../supabase/migrations/202612180003_embeddings.sql", import.meta.url),

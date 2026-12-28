@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -187,7 +188,7 @@ type BundleApi = {
   };
 };
 
-const api = (await import(bundlePath)) as BundleApi;
+const api = (await import(pathToFileURL(bundlePath).href)) as BundleApi;
 
 function makeDrillState(questions: Question[], answeredCount: number): AttemptState {
   const answers: AttemptState["answers"] = {};

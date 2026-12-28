@@ -64,7 +64,7 @@ assert.ok(totalPagesChecked >= 1399, `Expected at least 1,399 bundled pages, che
 
 // 2. Verify shared Python PUA normalization helper when python3 is available.
 const pyCheck = spawnSync(
-  "python3",
+  process.platform === "win32" ? "python" : "python3",
   [
     "-c",
     [
