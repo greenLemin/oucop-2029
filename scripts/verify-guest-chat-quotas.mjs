@@ -3534,6 +3534,198 @@ try {
   );
   console.log("PASS 25: strict same-origin CSRF checks enforced on tutor-chat, guest-ai, and import routes");
 
+  // 26. Course Tutor Chat source viewer (/chat/source), GET /attachments/:id/source, and MIME PDF sniffing
+  {
+    const guestSourceThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.71"),
+      body: JSON.stringify({ title: "guest-source-viewer" }),
+    });
+    assert.equal(guestSourceThreadRes.status, 201);
+    const guestSourceCookie = (guestSourceThreadRes.headers.get("set-cookie") || "").split(";")[0];
+    assert.ok(guestSourceCookie.startsWith("p2_finals_guest="));
+    const guestSourceThreadId = (await guestSourceThreadRes.json()).thread.id;
+
+    const guestTxt = "Bioavailability study notes for guest source viewer";
+    const guestUploadRes = await mf.dispatchFetch(
+      `${base}/threads/${guestSourceThreadId}/attachments?name=guest-notes.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": String(Buffer.byteLength(guestTxt)),
+          Origin: "http://localhost",
+          Cookie: guestSourceCookie,
+          "CF-Connecting-IP": "198.51.100.71",
+        },
+        body: guestTxt,
+      },
+    );
+    assert.equal(guestUploadRes.status, 201);
+    const guestAttId = (await guestUploadRes.json()).attachment.id;
+    const guestChunkRow = sqlite
+      .prepare("SELECT id FROM chat_attachment_chunks WHERE attachment_id = ? LIMIT 1")
+      .get(guestAttId);
+    assert.ok(guestChunkRow?.id, "text upload should create an indexed chunk");
+
+    // Guest GET /attachments/:id/source returns 200 for owning cookie, 404 for cookieless or other account
+    const guestSourceApi = await mf.dispatchFetch(
+      `${base}/threads/${guestSourceThreadId}/attachments/${guestAttId}/source?chunk=${encodeURIComponent(guestChunkRow.id)}`,
+      { headers: { Cookie: guestSourceCookie } },
+    );
+    assert.equal(guestSourceApi.status, 200);
+    assert.equal(guestSourceApi.headers.get("Cache-Control"), "private, no-store");
+    const guestSourceBody = await guestSourceApi.json();
+    assert.equal(guestSourceBody.file.name, "guest-notes.txt");
+    assert.match(guestSourceBody.part.content, /Bioavailability study notes/);
+
+    assert.equal(
+      (await mf.dispatchFetch(
+        `${base}/threads/${guestSourceThreadId}/attachments/${guestAttId}/source?chunk=${encodeURIComponent(guestChunkRow.id)}`,
+      )).status,
+      404,
+      "cookieless request to /source must return 404",
+    );
+    assert.equal(
+      (await mf.dispatchFetch(
+        `${base}/threads/${guestSourceThreadId}/attachments/${guestAttId}/source?chunk=${encodeURIComponent(guestChunkRow.id)}`,
+        { headers: { Cookie: "oucop_access=student-token" } },
+      )).status,
+      404,
+      "signed-in student cannot read guest /source",
+    );
+
+    // Guest SSR /chat/source/<thread>/<id>?course=pharmacokinetics renders client fallback without leaking content
+    const guestViewerPage = await mf.dispatchFetch(
+      `http://localhost/chat/source/${guestSourceThreadId}/${guestAttId}?chunk=${encodeURIComponent(guestChunkRow.id)}&course=pharmacokinetics`,
+    );
+    assert.equal(guestViewerPage.status, 200);
+    const guestViewerHtml = await guestViewerPage.text();
+    assert.match(guestViewerHtml, /Loading source excerpt/);
+    assert.match(guestViewerHtml, /href="\/courses\/pharmacokinetics\?view=tutor"/);
+    assert.doesNotMatch(guestViewerHtml, /Bioavailability study notes/);
+
+    const assertNotFoundPage = async (res, label) => {
+      const html = await res.text();
+      assert.ok(
+        res.status === 404 || /Page unavailable/.test(html),
+        `${label}: expected 404 or Page unavailable boundary, got status ${res.status}`,
+      );
+      assert.doesNotMatch(html, /source-viewer-header|guest-notes\.txt|student-slides\.txt|Hepatic extraction ratio|Bioavailability study notes/, `${label}: must not leak source viewer content`);
+    };
+
+    // Unknown course slug renders 404 / Page unavailable
+    await assertNotFoundPage(
+      await mf.dispatchFetch(
+        `http://localhost/chat/source/${guestSourceThreadId}/${guestAttId}?course=unknown-course`,
+        { headers: { Cookie: "oucop_access=student-token" } },
+      ),
+      "unknown course slug in /chat/source",
+    );
+
+    // Signed-in student Tutor Chat /chat/source renders excerpt, course back link, and tutor download link
+    const studentSourceThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.72", "oucop_access=student-token"),
+      body: JSON.stringify({ title: "student-source-viewer" }),
+    });
+    assert.equal(studentSourceThreadRes.status, 201);
+    const studentSourceThreadId = (await studentSourceThreadRes.json()).thread.id;
+
+    const studentTxt = "Hepatic extraction ratio notes for signed-in student";
+    const studentTxtRes = await mf.dispatchFetch(
+      `${base}/threads/${studentSourceThreadId}/attachments?name=student-slides.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": String(Buffer.byteLength(studentTxt)),
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": "198.51.100.72",
+        },
+        body: studentTxt,
+      },
+    );
+    assert.equal(studentTxtRes.status, 201);
+    const studentAttId = (await studentTxtRes.json()).attachment.id;
+    const studentChunkRow = sqlite
+      .prepare("SELECT id FROM chat_attachment_chunks WHERE attachment_id = ? LIMIT 1")
+      .get(studentAttId);
+    assert.ok(studentChunkRow?.id);
+
+    const studentViewerRes = await mf.dispatchFetch(
+      `http://localhost/chat/source/${studentSourceThreadId}/${studentAttId}?chunk=${encodeURIComponent(studentChunkRow.id)}&course=pharmacokinetics`,
+      { headers: { Cookie: "oucop_access=student-token" } },
+    );
+    assert.equal(studentViewerRes.status, 200);
+    const studentViewerHtml = await studentViewerRes.text();
+    assert.match(studentViewerHtml, /student-slides\.txt/);
+    assert.match(studentViewerHtml, /Hepatic extraction ratio notes/);
+    assert.match(studentViewerHtml, /href="\/courses\/pharmacokinetics\?view=tutor"/);
+    assert.match(
+      studentViewerHtml,
+      new RegExp(
+        `href="/api/finals/pharmacokinetics/tutor-chat/threads/${studentSourceThreadId}/attachments/${studentAttId}\\?download=1"`,
+      ),
+    );
+    await assertNotFoundPage(
+      await mf.dispatchFetch(
+        `http://localhost/chat/source/${studentSourceThreadId}/${studentAttId}?chunk=${encodeURIComponent(studentChunkRow.id)}`,
+        { headers: { Cookie: "oucop_access=student-token" } },
+      ),
+      "omitting course param keeps Private Chat chatAllowed gate",
+    );
+    await assertNotFoundPage(
+      await mf.dispatchFetch(
+        `http://localhost/chat/source/${studentSourceThreadId}/${studentAttId}?chunk=${encodeURIComponent(studentChunkRow.id)}&course=pharmacokinetics`,
+        { headers: { Cookie: "oucop_access=admin-token" } },
+      ),
+      "different user cannot view another student's Tutor Chat source",
+    );
+
+    // Extensionless %PDF- served inline, spoofed application/pdf served as attachment
+    const extlessValidId = crypto.randomUUID();
+    const extlessSpoofId = crypto.randomUUID();
+    const validPdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+    const spoofBytes = Buffer.from("<html><body>not a pdf</body></html>");
+    const r2 = await mf.getR2Bucket("COURSE_PDFS");
+    const validKey = `tutor-chat/extless/${extlessValidId}`;
+    const spoofKey = `tutor-chat/extless/${extlessSpoofId}`;
+    await r2.put(validKey, validPdfBytes);
+    await r2.put(spoofKey, spoofBytes);
+    const studentOwnerId = sqlite
+      .prepare("SELECT owner_id FROM chat_threads WHERE id = ?")
+      .get(studentSourceThreadId).owner_id;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, ?, 'application/pdf', ?, ?, 'ready', ?)",
+      )
+      .run(extlessValidId, studentSourceThreadId, studentOwnerId, "Extensionless_Handout", validPdfBytes.length, validKey, Date.now());
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, ?, 'application/pdf', ?, ?, 'ready', ?)",
+      )
+      .run(extlessSpoofId, studentSourceThreadId, studentOwnerId, "Spoofed_Handout", spoofBytes.length, spoofKey, Date.now());
+
+    const inlinePdfRes = await mf.dispatchFetch(
+      `${base}/threads/${studentSourceThreadId}/attachments/${extlessValidId}`,
+      { headers: { Cookie: "oucop_access=student-token" } },
+    );
+    assert.equal(inlinePdfRes.status, 200);
+    assert.equal(inlinePdfRes.headers.get("Content-Type"), "application/pdf");
+    assert.match(inlinePdfRes.headers.get("Content-Disposition") ?? "", /^inline;/);
+
+    const spoofPdfRes = await mf.dispatchFetch(
+      `${base}/threads/${studentSourceThreadId}/attachments/${extlessSpoofId}`,
+      { headers: { Cookie: "oucop_access=student-token" } },
+    );
+    assert.equal(spoofPdfRes.status, 200);
+    assert.equal(spoofPdfRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.match(spoofPdfRes.headers.get("Content-Disposition") ?? "", /^attachment;/);
+  }
+  console.log("PASS 26: Tutor Chat source viewer (/chat/source), /attachments/:id/source auth, and extensionless PDF MIME sniffing verified end-to-end in Worker");
+
   console.log("ALL GUEST & TUTOR ACCOUNT CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();
