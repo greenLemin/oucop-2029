@@ -4,6 +4,26 @@ export type WaitUntilFn = (promise: Promise<unknown>) => void;
 
 const WAIT_UNTIL_SYMBOL = Symbol.for("oucop.waitUntilStore");
 const SUPABASE_ABORT_SYMBOL = Symbol.for("oucop.supabaseAbortStore");
+const REQUEST_TELEMETRY_SYMBOL = Symbol.for("oucop.requestTelemetryStore");
+const CRON_TELEMETRY_SYMBOL = Symbol.for("oucop.cronTelemetryStore");
+
+export const REQUEST_ID_HEADER = "X-Request-Id";
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_CF_RAY_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+export type RequestTelemetryContext = {
+  requestId: string;
+  cfRay?: string;
+  method: string;
+  route: string;
+  startedAtMs: number;
+};
+
+export type CronTelemetryContext = {
+  runId: string;
+  cron: string;
+  startedAtMs?: number;
+};
 
 export type SupabaseRequestContext = {
   /** Ambient request abort signal (undefined inside detached background scopes). */
@@ -15,6 +35,8 @@ export type SupabaseRequestContext = {
 type WorkerContextGlobal = typeof globalThis & {
   [WAIT_UNTIL_SYMBOL]?: AsyncLocalStorage<WaitUntilFn>;
   [SUPABASE_ABORT_SYMBOL]?: AsyncLocalStorage<SupabaseRequestContext>;
+  [REQUEST_TELEMETRY_SYMBOL]?: AsyncLocalStorage<RequestTelemetryContext>;
+  [CRON_TELEMETRY_SYMBOL]?: AsyncLocalStorage<CronTelemetryContext>;
 };
 
 const waitUntilStore = ((globalThis as WorkerContextGlobal)[WAIT_UNTIL_SYMBOL] ??=
@@ -22,6 +44,55 @@ const waitUntilStore = ((globalThis as WorkerContextGlobal)[WAIT_UNTIL_SYMBOL] ?
 const supabaseAbortStore = ((globalThis as WorkerContextGlobal)[
   SUPABASE_ABORT_SYMBOL
 ] ??= new AsyncLocalStorage<SupabaseRequestContext>());
+const requestTelemetryStore = ((globalThis as WorkerContextGlobal)[
+  REQUEST_TELEMETRY_SYMBOL
+] ??= new AsyncLocalStorage<RequestTelemetryContext>());
+const cronTelemetryStore = ((globalThis as WorkerContextGlobal)[
+  CRON_TELEMETRY_SYMBOL
+] ??= new AsyncLocalStorage<CronTelemetryContext>());
+
+export function resolveRequestId(raw?: string | null): string {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (SAFE_REQUEST_ID_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return crypto.randomUUID();
+}
+
+export function sanitizeCfRay(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_CF_RAY_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function runWithRequestTelemetry<T>(
+  context: RequestTelemetryContext,
+  fn: () => T,
+): T {
+  return requestTelemetryStore.run(context, fn);
+}
+
+export function getRequestTelemetry(): RequestTelemetryContext | undefined {
+  return requestTelemetryStore.getStore();
+}
+
+export function getRequestId(): string | undefined {
+  return requestTelemetryStore.getStore()?.requestId;
+}
+
+export function runWithCronTelemetry<T>(
+  context: CronTelemetryContext,
+  fn: () => T,
+): T {
+  return cronTelemetryStore.run(context, fn);
+}
+
+export function getCronTelemetry(): CronTelemetryContext | undefined {
+  return cronTelemetryStore.getStore();
+}
 
 export const CLEANUP_TIMEOUT_MS = 2_000;
 export const CLEANUP_DEADLINE_MS = 5_000;

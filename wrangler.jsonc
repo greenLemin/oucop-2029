@@ -10,5 +10,9 @@
   "r2_buckets": [{ "binding": "COURSE_PDFS", "bucket_name": "course-pdfs" }],
   "triggers": {
     "crons": ["0 * * * *", "15 3 * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
   }
 }

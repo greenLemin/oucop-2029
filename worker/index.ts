@@ -10,8 +10,21 @@ import {
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import {
+  createStorageGcLogger,
+  getErrorName,
+  logError,
+  logInfo,
+  logWarn,
+} from "../lib/observability/logger";
+import {
+  getRequestId,
+  REQUEST_ID_HEADER,
+  resolveRequestId,
+  runWithCronTelemetry,
   runWithExecutionContext,
   runWithRequestSignal,
+  runWithRequestTelemetry,
+  sanitizeCfRay,
 } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
@@ -33,7 +46,16 @@ const APP_CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-function withSecurityHeaders(response: Response): Response {
+function isObservedRequestPath(pathname: string): boolean {
+  return (
+    pathname === "/signin" ||
+    pathname === "/signout" ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/")
+  );
+}
+
+function withSecurityHeaders(response: Response, requestId?: string): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   if (!headers.has("Content-Security-Policy")) {
@@ -47,6 +69,10 @@ function withSecurityHeaders(response: Response): Response {
   }
   if (!headers.has("Referrer-Policy")) {
     headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  const activeRequestId = requestId ?? getRequestId();
+  if (activeRequestId) {
+    headers.set(REQUEST_ID_HEADER, activeRequestId);
   }
   return new Response(response.body, {
     status: response.status,
@@ -85,8 +111,23 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithRequestSignal(request.signal, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
+    const requestId = resolveRequestId(request.headers.get(REQUEST_ID_HEADER));
+    const cfRay = sanitizeCfRay(request.headers.get("cf-ray"));
+    const method = request.method.toUpperCase();
+    const route = url.pathname;
+    const startedAtMs = Date.now();
+    const shouldLogCompletion = isObservedRequestPath(route);
+
+    return runWithRequestTelemetry(
+      { requestId, cfRay, method, route, startedAtMs },
+      () =>
+        runWithCatalogRequestScope(() =>
+          runWithExecutionContext(ctx, () =>
+            runWithRequestSignal(request.signal, () =>
+              runWithSubrequestBudget(async () => {
+                try {
+                  const rawResponse = await (async () => {
     const cookie = request.headers.get("cookie") || "";
     const refresh = readAuthCookie(cookie, "oucop_refresh");
     const auth = () => {
@@ -138,8 +179,12 @@ const worker = {
                 const { error } = await client.admin.signOut(access, "local");
                 revoked = !error;
               } catch (error) {
-                console.error("worker_signout_exception", {
-                  name: error instanceof Error ? error.name : "Unknown",
+                logError("worker_signout_exception", {
+                  route,
+                  method,
+                  status: 303,
+                  stage: "access_signout",
+                  errorName: getErrorName(error),
                 });
                 // Access-token sign-out threw; fall back to refreshSession below.
               }
@@ -156,22 +201,34 @@ const worker = {
                       "local",
                     );
                   } catch (error) {
-                    console.error("worker_signout_exception", {
-                      name: error instanceof Error ? error.name : "Unknown",
+                    logError("worker_signout_exception", {
+                      route,
+                      method,
+                      status: 303,
+                      stage: "refreshed_access_signout",
+                      errorName: getErrorName(error),
                     });
                     // Best-effort revocation of refreshed token.
                   }
                 }
               } catch (error) {
-                console.error("worker_signout_exception", {
-                  name: error instanceof Error ? error.name : "Unknown",
+                logError("worker_signout_exception", {
+                  route,
+                  method,
+                  status: 303,
+                  stage: "refresh_fallback",
+                  errorName: getErrorName(error),
                 });
                 // Best-effort revocation; always clear local cookies below.
               }
             }
           } catch (error) {
-            console.error("worker_signout_exception", {
-              name: error instanceof Error ? error.name : "Unknown",
+            logError("worker_signout_exception", {
+              route,
+              method,
+              status: 303,
+              stage: "revocation",
+              errorName: getErrorName(error),
             });
             // Best-effort revocation; always clear local cookies below.
           }
@@ -199,7 +256,7 @@ const worker = {
         };
         const client = auth();
         let data: { session: Session | null } = { session: null };
-        let error: { status?: number } | null = null;
+        let error: { status?: number; code?: string } | null = null;
         try {
           const authResult =
             form.get("action") === "create"
@@ -211,23 +268,37 @@ const worker = {
           data = authResult.data;
           error = authResult.error;
         } catch (authError) {
-          console.error("worker_signin_exception", {
-            name: authError instanceof Error ? authError.name : "Unknown",
+          logError("worker_signin_exception", {
+            route,
+            method,
+            status: 503,
+            errorName: getErrorName(authError),
           });
           return loginForm(
             "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
             503,
           );
         }
-        if (error)
+        if (error) {
+          const outage = isAuthOutageError(error);
+          const status = outage ? 503 : 400;
+          const log = outage ? logError : logWarn;
+          log("worker_signin_error", {
+            route,
+            method,
+            status,
+            code: error.code ?? error.status ?? "unknown",
+            outage,
+          });
           return loginForm(
             error.status === 429
               ? "Too many attempts. Try again later."
-              : isAuthOutageError(error)
+              : outage
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            isAuthOutageError(error) ? 503 : 400,
+            status,
           );
+        }
         if (!data.session)
           return loginForm(
             "Check your email to confirm your account, then sign in.",
@@ -247,7 +318,13 @@ const worker = {
         const result = await auth().refreshSession({ refresh_token: refresh });
         if (result.error) {
           const outage = isAuthOutageError(result.error);
-          console.error("worker_refresh_error", {
+          logError("worker_refresh_error", {
+            route,
+            method,
+            status:
+              typeof result.error.status === "number"
+                ? result.error.status
+                : 503,
             code: result.error.code ?? result.error.status ?? "unknown",
             outage,
           });
@@ -268,8 +345,11 @@ const worker = {
           }
         }
       } catch (error) {
-        console.error("worker_refresh_exception", {
-          name: error instanceof Error ? error.name : "Unknown",
+        logError("worker_refresh_exception", {
+          route,
+          method,
+          status: 503,
+          errorName: getErrorName(error),
         });
         const headers = new Headers(request.headers);
         headers.set(AUTH_OUTAGE_HEADER, "1");
@@ -281,15 +361,45 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })())))));
+                  })();
+                  const finalResponse = withSecurityHeaders(
+                    rawResponse,
+                    requestId,
+                  );
+                  if (shouldLogCompletion) {
+                    logInfo("worker_request_completed", {
+                      status: finalResponse.status,
+                      durationMs: Math.max(0, Date.now() - startedAtMs),
+                    });
+                  }
+                  return finalResponse;
+                } catch (error) {
+                  if (shouldLogCompletion) {
+                    logError("worker_request_failed", {
+                      status: 500,
+                      durationMs: Math.max(0, Date.now() - startedAtMs),
+                      errorName: getErrorName(error),
+                    });
+                  }
+                  throw error;
+                }
+              }),
+            ),
+          ),
+        ),
+    );
   },
   async scheduled(
     controller: ScheduledController,
     env: Cloudflare.Env,
     ctx: ExecutionContext,
   ) {
-    const task = runStorageGc(
-      {
+    const runId = crypto.randomUUID();
+    const task = runWithCronTelemetry(
+      { runId, cron: controller.cron, startedAtMs: Date.now() },
+      () =>
+        runStorageGc(
+          {
         db: study,
         bucket: env.COURSE_PDFS,
         sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
@@ -350,7 +460,9 @@ const worker = {
       {
         cron: controller.cron,
         dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+        logger: createStorageGcLogger(),
       },
+        ),
     );
     ctx.waitUntil(task);
     await task;
