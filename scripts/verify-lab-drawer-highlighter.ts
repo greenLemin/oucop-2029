@@ -217,6 +217,74 @@ assert.ok(
   examSource.includes("aria-controls={labDrawerOpen ? labDrawerId : undefined}"),
   "Lab values trigger must guard aria-controls on labDrawerOpen",
 );
+
+const stripDeadlineGuard = (block: string) =>
+  block.replace(/\{deadline\s*&&\s*\([\s\S]*?\)\}/g, "");
+
+const renderToolbarControlsMatch = examSource.match(
+  /const renderToolbarControls = \(([\s\S]*?)\n  \);/,
+);
+assert.ok(
+  renderToolbarControlsMatch,
+  "Exam.tsx must share active exam toolbar controls via renderToolbarControls",
+);
+const renderToolbarControlsBody = renderToolbarControlsMatch[1];
+assert.ok(
+  stripDeadlineGuard(renderToolbarControlsBody).includes("{labValuesTrigger}"),
+  "Shared active exam toolbar controls must unconditionally render {labValuesTrigger}",
+);
+const clockIndex = renderToolbarControlsBody.indexOf("<ExamClock");
+const labTriggerIndex = renderToolbarControlsBody.indexOf("{labValuesTrigger}");
+assert.ok(
+  clockIndex !== -1 && labTriggerIndex > clockIndex,
+  "Shared active exam toolbar controls must render {labValuesTrigger} after ExamClock",
+);
+
+const unifiedPortalBlocks = examSource
+  .split("{!submitted && hasUnifiedHeader && createPortal(")
+  .slice(1);
+const unifiedStatusPortal = unifiedPortalBlocks.find((block) => {
+  const end = block.indexOf("statusSlot!,");
+  if (end === -1) return false;
+  const beforeEnd = block.slice(0, end);
+  return !beforeEnd.includes("metaSlot!,") && !beforeEnd.includes("progressSlot!,");
+});
+assert.ok(
+  unifiedStatusPortal,
+  "Exam.tsx must render the unified focus header statusSlot portal",
+);
+const unifiedStatusPortalBody = unifiedStatusPortal.slice(
+  0,
+  unifiedStatusPortal.indexOf("statusSlot!,"),
+);
+assert.ok(
+  unifiedStatusPortalBody.includes('renderToolbarControls("header"'),
+  "Unified focus header statusSlot portal must render the shared active toolbar controls",
+);
+
+const fallbackStatusBarMatch = examSource.match(
+  /<section className="exam-status-bar"[\s\S]*?<\/section>/,
+);
+assert.ok(
+  fallbackStatusBarMatch,
+  "Exam.tsx must render the fallback .exam-status-bar header",
+);
+assert.ok(
+  fallbackStatusBarMatch[0].includes('renderToolbarControls("status-bar"'),
+  "Fallback .exam-status-bar header must render the shared active toolbar controls",
+);
+
+const submittedHeaderMatch = examSource.match(
+  /\) : submitted \? \(([\s\S]*?)\) : null\}/,
+);
+assert.ok(
+  submittedHeaderMatch,
+  "Exam.tsx must render the submitted results header",
+);
+assert.ok(
+  submittedHeaderMatch[1].includes("{labValuesTrigger}"),
+  "Submitted results header must render {labValuesTrigger}",
+);
 assert.ok(examSource.includes("Clear highlights"), "Exam.tsx must render Clear highlights button");
 assert.ok(examSource.includes("data-stem-segment="), "QuestionStem must tag highlightable segments");
 assert.ok(examSource.includes('<caption className="sr-only">Question data</caption>'), "QuestionStem must preserve table caption");
