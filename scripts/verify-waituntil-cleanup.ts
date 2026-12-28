@@ -817,7 +817,8 @@ export default {
           });
         }
 
-        // Slow stream that emits periodic tokens until aborted by the Worker.
+        // Slow stream that emits periodic tokens after client disconnect to verify
+        // background completion and lock cleanup under ctx.waitUntil.
         let interval: ReturnType<typeof setInterval> | undefined;
         let ticks = 0;
         const stream = new ReadableStream<Uint8Array>({
@@ -833,7 +834,7 @@ export default {
             interval = setInterval(() => {
               ticks++;
               try {
-                if (ticks >= 100) {
+                if (ticks >= 6) {
                   clearInterval(interval);
                   controller.enqueue(
                     encoder.encode(
@@ -848,7 +849,7 @@ export default {
               } catch {
                 if (interval !== undefined) clearInterval(interval);
               }
-            }, 80);
+            }, 50);
           },
           cancel() {
             if (interval !== undefined) clearInterval(interval);
@@ -973,8 +974,16 @@ export default {
     const guestCleanupMs = Date.now() - abortStart;
     assert.equal(
       store.runs.get(guestRunId1)?.status,
-      "cancelled",
-      "aborted guest run must be saved as cancelled",
+      "complete",
+      "disconnected guest run must finish in background and be saved as complete",
+    );
+    const guestAssistant = [...store.messages.values()].find(
+      (message) => message.thread_id === guestThread.id && message.role === "assistant",
+    );
+    assert.equal(guestAssistant?.status, "complete");
+    assert.ok(
+      guestAssistant?.text.includes("token-5"),
+      "disconnected guest run must persist tokens generated after disconnect",
     );
 
     // Immediate next anonymous guest request must succeed with HTTP 200 (not 429 or 409).
@@ -1048,7 +1057,19 @@ export default {
       "signed-in post-abort lock cleanup",
     );
     const signedCleanupMs = Date.now() - signedAbortStart;
-    assert.equal(store.runs.get(signedRunId1)?.status, "cancelled");
+    assert.equal(
+      store.runs.get(signedRunId1)?.status,
+      "complete",
+      "disconnected signed-in run must finish in background and be saved as complete",
+    );
+    const signedAssistant = [...store.messages.values()].find(
+      (message) => message.thread_id === privateThread.id && message.role === "assistant",
+    );
+    assert.equal(signedAssistant?.status, "complete");
+    assert.ok(
+      signedAssistant?.text.includes("token-5"),
+      "disconnected signed-in run must persist tokens generated after disconnect",
+    );
 
     // Immediate follow-up in the same thread must succeed with HTTP 200 (not 409).
     providerMode = "fast";
