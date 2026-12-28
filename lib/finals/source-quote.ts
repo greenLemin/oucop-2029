@@ -59,26 +59,136 @@ export function canonicalQuote(text: string) {
 
 export type QuoteMatchOptions = { caseInsensitive?: boolean };
 
-export function quoteMatchesSource(sourceText: string, quote: string, options?: QuoteMatchOptions) {
+type FoldedSource = {
+  folded: string;
+  normalized: string;
+  ranges: [number, number][] | null;
+};
+
+function foldWithSourceMap(normalized: string, caseInsensitive: boolean): FoldedSource {
+  const canonical = foldCanonicalPunctuation(normalized);
+  if (!caseInsensitive) {
+    return { folded: canonical, normalized, ranges: null };
+  }
+  const lower = canonical.toLowerCase();
+  if (lower.length === canonical.length) {
+    return { folded: lower, normalized, ranges: null };
+  }
+  const ranges: [number, number][] = [];
+  let folded = "";
+  let pos = 0;
+  for (const ch of canonical) {
+    const start = pos;
+    const end = pos + ch.length;
+    pos = end;
+    const foldedCh = ch.toLowerCase();
+    folded += foldedCh;
+    for (let k = 0; k < foldedCh.length; k += 1) {
+      ranges.push([start, end]);
+    }
+  }
+  return { folded, normalized, ranges };
+}
+
+function sliceFromNormalized(source: FoldedSource, foldedStart: number, foldedEnd: number): string {
+  if (foldedStart >= foldedEnd) return "";
+  if (!source.ranges) return source.normalized.slice(foldedStart, foldedEnd);
+  return source.normalized.slice(source.ranges[foldedStart][0], source.ranges[foldedEnd - 1][1]);
+}
+
+function markCompactedSoftWraps(normalized: string): string {
+  const canonical = foldCanonicalPunctuation(normalized);
+  compactedSoftWrapGlobal.lastIndex = 0;
+  let out = "";
+  let last = 0;
+  for (const match of canonical.matchAll(compactedSoftWrapGlobal)) {
+    const idx = match.index;
+    if (idx === undefined) continue;
+    out += normalized.slice(last, idx) + WRAP_SENTINEL;
+    last = idx + match[0].length;
+  }
+  return last === 0 ? normalized : out + normalized.slice(last);
+}
+
+function reconstructWrappedMatch(
+  source: FoldedSource,
+  matchStart: number,
+  foldedSlice: string,
+  cleanTarget: string,
+): string {
+  const targetChars = [...cleanTarget];
+  let out = "";
+  let j = 0;
+  let chunkStart = 0;
+  for (let i = 0; i < targetChars.length; i += 1) {
+    const ch = targetChars[i];
+    const prev = i > 0 ? targetChars[i - 1] : "";
+    const next = i + 1 < targetChars.length ? targetChars[i + 1] : "";
+    if (prev && letterPattern.test(prev) && letterPattern.test(ch) && foldedSlice[j] === WRAP_SENTINEL) {
+      out += sliceFromNormalized(source, matchStart + chunkStart, matchStart + j);
+      j += 1;
+      chunkStart = j;
+    }
+    if (ch === "-" && prev && !/\s/u.test(prev)) {
+      const isHyphenCompound = Boolean(next && !/\s/u.test(next));
+      const afterSpace = i + 2 < targetChars.length ? targetChars[i + 2] : "";
+      const isSpacedCompound = next === " " && Boolean(afterSpace && !/\s/u.test(afterSpace));
+      if (isHyphenCompound || isSpacedCompound) {
+        if (foldedSlice[j] === WRAP_SENTINEL) {
+          out += sliceFromNormalized(source, matchStart + chunkStart, matchStart + j) + "-";
+          j += 1;
+          chunkStart = j;
+        } else if (foldedSlice.startsWith("- ", j)) {
+          j += 2;
+        } else {
+          j += 1;
+        }
+        if (isSpacedCompound) i += 1;
+        continue;
+      }
+    }
+    j += ch.length;
+  }
+  out += sliceFromNormalized(source, matchStart + chunkStart, matchStart + j);
+  return out;
+}
+
+export function extractMatchedSourceQuote(
+  sourceText: string,
+  quote: string,
+  options?: QuoteMatchOptions,
+): string | null {
+  const caseInsensitive = Boolean(options?.caseInsensitive);
   const fold = (value: string) => {
     const canonical = canonicalQuote(value);
-    return options?.caseInsensitive ? canonical.toLowerCase() : canonical;
+    return caseInsensitive ? canonical.toLowerCase() : canonical;
   };
   const target = fold(quote);
-  if (!target) return false;
-  const base = fold(sourceText);
-  if (base.includes(target)) return true;
-  if (!base.includes("-")) return false;
+  if (!target) return null;
+
+  const baseSource = foldWithSourceMap(normalizedQuote(sourceText), caseInsensitive);
+  const directIdx = baseSource.folded.indexOf(target);
+  if (directIdx !== -1) {
+    return sliceFromNormalized(baseSource, directIdx, directIdx + target.length);
+  }
+  if (!baseSource.folded.includes("-")) return null;
 
   const cleanSource = sourceText.replace(WRAP_SENTINEL_GLOBAL, "");
   const cleanTarget = target.replace(WRAP_SENTINEL_GLOBAL, "");
-  if (!cleanTarget) return false;
+  if (!cleanTarget) return null;
 
-  const markedSource = cleanSource.includes("\n")
-    ? fold(cleanSource.replace(lineWrapBoundaryGlobal, WRAP_SENTINEL))
-    : fold(cleanSource).replace(compactedSoftWrapGlobal, WRAP_SENTINEL);
+  const normalizedMarked = cleanSource.includes("\n")
+    ? normalizedQuote(cleanSource.replace(lineWrapBoundaryGlobal, WRAP_SENTINEL))
+    : markCompactedSoftWraps(normalizedQuote(cleanSource));
+  const markedSource = foldWithSourceMap(normalizedMarked, caseInsensitive);
 
-  return buildPerBoundaryWrapRegex(cleanTarget).test(markedSource);
+  const match = buildPerBoundaryWrapRegex(cleanTarget).exec(markedSource.folded);
+  if (!match) return null;
+  return reconstructWrappedMatch(markedSource, match.index, match[0], cleanTarget);
+}
+
+export function quoteMatchesSource(sourceText: string, quote: string, options?: QuoteMatchOptions) {
+  return extractMatchedSourceQuote(sourceText, quote, options) !== null;
 }
 
 function stripAllowedFourDigitTokens(text: string) {
