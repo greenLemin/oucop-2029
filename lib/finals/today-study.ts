@@ -115,6 +115,27 @@ type CourseEntry = {
   minutes: number | null;
 };
 
+type CourseActionKind = "review" | "cards" | "plan";
+
+function courseActionKind(entry: Pick<CourseEntry, "dueReviews" | "dueCards">): CourseActionKind {
+  if (entry.dueReviews > 0) return "review";
+  if (entry.dueCards > 0) return "cards";
+  return "plan";
+}
+
+function courseActionHref(courseId: string, kind: CourseActionKind): string {
+  const base = courseLink(courseId);
+  if (kind === "review") return `${base}?view=review`;
+  if (kind === "cards") return `${base}?view=review&section=desk`;
+  return `${base}?view=review&section=plan`;
+}
+
+function courseActionLabel(shortTitle: string, kind: CourseActionKind): string {
+  if (kind === "review") return `Start ${shortTitle} review`;
+  if (kind === "cards") return `Review ${shortTitle} cards`;
+  return `Open ${shortTitle} study plan`;
+}
+
 export function buildTodayStudySummary(
   courses: readonly TodayStudyCourse[],
   readiness: Readonly<Record<string, CourseReadiness>>,
@@ -180,28 +201,33 @@ export function buildTodayStudySummary(
       primary.examDays === 0
         ? `${primary.course.title} exam is today`
         : `${primary.course.title} exam in ${primary.examDays} ${primary.examDays === 1 ? "day" : "days"}`;
-    const parts = formatDueSummaryParts(totalDueReviews, totalDueCards, primary.minutes);
+    const otherDue = totalDue - primary.totalDue;
+    const parts = formatDueSummaryParts(primary.dueReviews, primary.dueCards, primary.minutes);
+    if (otherDue > 0) {
+      parts.push(`${otherDue} due in other courses`);
+    }
     const subtitle =
       parts.length > 0
         ? parts.join(" · ")
         : "No due items yet · open your study plan";
-    const hasPrimaryDue = primary.totalDue > 0;
-    const primaryHref =
-      courseLink(primary.course.id) + (hasPrimaryDue ? "?view=review" : "?view=review&section=plan");
-    const primaryLabel = hasPrimaryDue
-      ? `Start ${primaryShort} review`
-      : `Open ${primaryShort} study plan`;
+    const primaryKind = courseActionKind(primary);
+    const primaryHref = courseActionHref(primary.course.id, primaryKind);
+    const primaryLabel = courseActionLabel(primaryShort, primaryKind);
     const shortcuts: TodayStudyShortcut[] = upcoming.slice(1, 4).map((entry) => {
       const shortTitle = shortCourseTitle(entry.course);
       const dayBadge = entry.examDays === 0 ? "Today" : `${entry.examDays}d`;
+      const labelParts = [shortTitle, dayBadge];
+      if (entry.totalDue > 0) {
+        labelParts.push(`${entry.totalDue} due`);
+      }
       return {
         id: entry.course.id,
         title: entry.course.title,
         shortTitle,
         examDays: entry.examDays!,
         due: entry.totalDue,
-        href: courseLink(entry.course.id) + (entry.totalDue > 0 ? "?view=review" : "?view=review&section=plan"),
-        label: `${shortTitle} · ${dayBadge}`,
+        href: courseActionHref(entry.course.id, courseActionKind(entry)),
+        label: labelParts.join(" · "),
       };
     });
     return {
@@ -230,7 +256,7 @@ export function buildTodayStudySummary(
       totalDueCards,
       totalDue,
       primaryCourseId: primary.course.id,
-      primaryHref: courseLink(primary.course.id) + "?view=review&section=plan",
+      primaryHref: courseActionHref(primary.course.id, "plan"),
       primaryLabel: `Update ${primaryShort} exam date`,
       shortcuts: [],
       examDaysByCourse,
@@ -240,6 +266,7 @@ export function buildTodayStudySummary(
   if (withDue.length > 0) {
     const primary = withDue[0]!;
     const primaryShort = shortCourseTitle(primary.course);
+    const primaryKind = courseActionKind(primary);
     const parts = formatDueSummaryParts(totalDueReviews, totalDueCards, primary.minutes);
     const hasPastExam = pastExams.length > 0;
     if (hasPastExam) {
@@ -253,8 +280,8 @@ export function buildTodayStudySummary(
       totalDueCards,
       totalDue,
       primaryCourseId: primary.course.id,
-      primaryHref: courseLink(primary.course.id) + "?view=review",
-      primaryLabel: `Start ${primaryShort} review`,
+      primaryHref: courseActionHref(primary.course.id, primaryKind),
+      primaryLabel: courseActionLabel(primaryShort, primaryKind),
       shortcuts: [],
       examDaysByCourse,
     };
@@ -269,8 +296,8 @@ export function buildTodayStudySummary(
     totalDueCards: 0,
     totalDue: 0,
     primaryCourseId: firstCourse?.id ?? null,
-    primaryHref: firstCourse ? courseLink(firstCourse.id) + "?view=review&section=plan" : null,
-    primaryLabel: firstCourse ? "Open study plan" : null,
+    primaryHref: firstCourse ? courseActionHref(firstCourse.id, "plan") : null,
+    primaryLabel: firstCourse ? courseActionLabel(shortCourseTitle(firstCourse), "plan") : null,
     shortcuts: [],
     examDaysByCourse,
   };

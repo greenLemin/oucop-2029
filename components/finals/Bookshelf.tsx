@@ -265,6 +265,7 @@ export function Bookshelf({
     () => buildTodayStudySummary(courses, activeReadiness, activeStudy, todayIso),
     [courses, activeReadiness, activeStudy, todayIso],
   );
+  const hasActiveAttempt = Boolean(current && course && attempt);
   const showTodayStudy = signedIn || guestStudyLoaded;
   const ViewIcon = list ? BookOpen : List;
   const action = list ? "Show book covers" : "Show course list and counts";
@@ -296,7 +297,7 @@ export function Bookshelf({
     {showTodayStudy && (
       <section className="today-study" aria-labelledby="today-study-title">
         <div className="today-study-copy">
-          <p className="today-study-label">Today&apos;s Study</p>
+          <p className="today-study-label">Today&apos;s study</p>
           <div className="today-study-headline-row">
             <h2 id="today-study-title" className="today-study-title">{todayStudy.headline}</h2>
             <p className="today-study-meta">{todayStudy.subtitle}</p>
@@ -312,7 +313,10 @@ export function Bookshelf({
           </div>
         )}
         {todayStudy.primaryHref && todayStudy.primaryLabel && (
-          <a className="button primary today-study-action" href={todayStudy.primaryHref}>
+          <a
+            className={hasActiveAttempt ? "button secondary today-study-action" : "button primary today-study-action"}
+            href={todayStudy.primaryHref}
+          >
             {todayStudy.primaryLabel}
           </a>
         )}
