@@ -485,8 +485,9 @@ function seenCalcLabel(question: SeenQuestion): string | undefined {
   return undefined;
 }
 
-export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext,
+export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext | undefined,
   seen: SeenQuestion[], signal: AbortSignal, budget: BuilderBudget): Promise<{ pending: Question[]; fallback: Question[] }> {
+  void context;
   const problems = questions.map((q) => {
     const parts = q.stem.split("\n\n");
     const givens = parts.at(-1) ?? "";
@@ -504,7 +505,7 @@ export async function authorCalculations(scope: Scope, state: BuildState, questi
   try {
     const result = await ask(scope, {
       task: "Author one original fictional classroom calculation vignette per problem in order. Vary the setting and phrasing across items, even when the targets match. Follow every rule in stemGuidance and preserve all clinical assumptions from baselinePrompt. Ask explicitly for the target and unit using the stated method. Do not supply numeric values, solutions, or additional clinical facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
-      problems, evidence: lectureInput(context.evidence), notes: context.notes,
+      problems,
     }, state.providerFailure?.attempts ?? 0, 2200, signal, "course-proposal", budget,
     { name: "calculation_stems", definition: { type: "object", required: ["stems"], additionalProperties: false,
       properties: { stems: { type: "array", items: { type: "string" }, minItems: 0, maxItems: problems.length } } } },
@@ -1336,9 +1337,7 @@ export async function runBuildStep(
           Math.min(state.providerFailure ? 1 : 5, settings.calculations - calculated, target?.remaining ?? settings.calculations), seen);
         activeStage = "course-proposal";
         const objective = allowed.find(o => problems[0].objectiveIds.includes(o.id)) ?? allowed[0];
-        const context = await readLectures(scope, state, allowed, objective, signal, budget);
-        if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
-        const authored = await authorCalculations(scope, state, problems, context, seen, signal, budget);
+        const authored = await authorCalculations(scope, state, problems, { evidence: [] }, seen, signal, budget);
         added = authored.fallback;
         if (authored.pending.length) {
           state.pending = {
