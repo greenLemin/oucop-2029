@@ -13,12 +13,15 @@ type OuStubConfig = {
   delayMs: number;
   expectedChoice: string;
   resolveChoice?: (stem: string) => string | undefined;
+  verdictForCall?: (callNumber: number) => "supported" | "needs_owner";
   existingRationaleSupported: boolean;
   calls: number;
   inFlight: number;
+  maxInFlight: number;
   maxLatencyMs: number;
   verifyQuotesResult: boolean;
   capturedRequests: Array<{ system: string; content: Record<string, unknown> }>;
+  callSpans: Array<{ startedAt: number; finishedAt: number; timeoutMs: number }>;
 };
 
 const ouStub: OuStubConfig = {
@@ -27,9 +30,11 @@ const ouStub: OuStubConfig = {
   existingRationaleSupported: true,
   calls: 0,
   inFlight: 0,
+  maxInFlight: 0,
   maxLatencyMs: 0,
   verifyQuotesResult: true,
   capturedRequests: [],
+  callSpans: [],
 };
 
 let failNextLeaseClaim = false;
@@ -121,10 +126,12 @@ registerHooks({
             export function parseOuJson(text) {
               return JSON.parse(text);
             }
-            export async function completeWithOu(request) {
+            export async function completeWithOu(request, _key, timeoutMs) {
               const stub = globalThis.__ouStub;
               stub.calls += 1;
+              const callNumber = stub.calls;
               stub.inFlight += 1;
+              stub.maxInFlight = Math.max(stub.maxInFlight, stub.inFlight);
               const start = performance.now();
               try {
                 if (stub.delayMs > 0) {
@@ -134,6 +141,19 @@ registerHooks({
                 stub.capturedRequests.push({ system: request.system ?? "", content: pack });
                 if (!pack.coursePassages) {
                   return { text: JSON.stringify({ finding: "possible_issue" }), finishReason: "stop" };
+                }
+                const verdict = stub.verdictForCall ? stub.verdictForCall(callNumber) : "supported";
+                if (verdict === "needs_owner") {
+                  return {
+                    text: JSON.stringify({
+                      verdict: "needs_owner",
+                      choice: "",
+                      rationale: "",
+                      existingRationaleSupported: false,
+                      citations: [],
+                    }),
+                    finishReason: "stop",
+                  };
                 }
                 const passage = pack.coursePassages[0];
                 const quote = passage.text.slice(0, 96);
@@ -147,8 +167,10 @@ registerHooks({
                 };
                 return { text: JSON.stringify(payload), finishReason: "stop" };
               } finally {
+                const finishedAt = performance.now();
+                stub.callSpans.push({ startedAt: start, finishedAt, timeoutMs: Number(timeoutMs ?? 0) });
                 stub.inFlight -= 1;
-                stub.maxLatencyMs = Math.max(stub.maxLatencyMs, performance.now() - start);
+                stub.maxLatencyMs = Math.max(stub.maxLatencyMs, finishedAt - start);
               }
             }
           `),
@@ -366,7 +388,13 @@ process.on("unhandledRejection", onUnhandledRejection);
 
 const courseRoute = await import("../app/api/finals/[course]/route");
 const adminRoute = await import("../app/api/finals-admin/route");
-const { probeQuestionReport } = await import("../lib/finals/question-reports");
+const {
+  REPORT_LEASE_MS,
+  REVIEW_EVIDENCE_TIMEOUT_MS,
+  REVIEW_JUDGE_FALLBACK_TIMEOUT_MS,
+  REVIEW_JUDGE_TIMEOUT_MS,
+  probeQuestionReport,
+} = await import("../lib/finals/question-reports");
 
 const allMcq = Object.values(pp3Raw.exams)
   .flat()
@@ -432,6 +460,8 @@ async function runBenchmark() {
   ouStub.expectedChoice = privateQuestion.answer === "A" ? "B" : "A";
   ouStub.existingRationaleSupported = false;
   ouStub.calls = 0;
+  ouStub.maxInFlight = 0;
+  ouStub.callSpans = [];
 
   const startReport = performance.now();
   const reportRes = await runWithWaitUntil(
@@ -483,11 +513,63 @@ async function runBenchmark() {
   // Wait for background waitUntil promise to settle and verify DB row updated to corrected.
   await Promise.all(waitUntilTasks);
   assert.equal(ouStub.calls, 2, "background processReport must run both LLM judges");
+  assert.equal(ouStub.maxInFlight, 1, "dual-judge review must never hold two admission slots concurrently");
+  assert.equal(ouStub.callSpans.length, 2, "dual-judge review must record two sequential judge spans");
+  assert.ok(
+    ouStub.callSpans[1].startedAt >= ouStub.callSpans[0].finishedAt,
+    "judge(1) must start only after judge(0) finishes",
+  );
+  assert.deepEqual(
+    ouStub.callSpans.map((span) => span.timeoutMs),
+    [REVIEW_JUDGE_TIMEOUT_MS, REVIEW_JUDGE_TIMEOUT_MS],
+    "each sequential judge must receive REVIEW_JUDGE_TIMEOUT_MS",
+  );
+  assert.ok(
+    REVIEW_JUDGE_TIMEOUT_MS * 2 <= REVIEW_EVIDENCE_TIMEOUT_MS &&
+      REVIEW_EVIDENCE_TIMEOUT_MS < REPORT_LEASE_MS &&
+      REVIEW_JUDGE_FALLBACK_TIMEOUT_MS < REVIEW_JUDGE_TIMEOUT_MS,
+    "two sequential judge timeouts must fit within REVIEW_EVIDENCE_TIMEOUT_MS and the 45s REPORT_LEASE_MS",
+  );
   const settledReport = sqlite
     .prepare("SELECT status, detail, lease FROM finals_question_reports WHERE id=?")
     .get(reportBody.id) as { status: string; detail: string | null; lease: string | null };
   assert.equal(settledReport.status, "corrected", "private report settles to corrected via waitUntil");
   assert.equal(settledReport.lease, null, "lease is released after background review");
+
+  // Test early exit when judge(0) rejects automatic correction: judge(1) must be skipped.
+  {
+    const earlyExitQuestion = { ...sharedQ1, id: `custom-early-exit-${crypto.randomUUID()}` };
+    const earlyExitAttempt = seedAttempt("early-exit-user", earlyExitQuestion);
+    ouStub.calls = 0;
+    ouStub.maxInFlight = 0;
+    ouStub.callSpans = [];
+    ouStub.verdictForCall = (callNumber) => (callNumber === 1 ? "needs_owner" : "supported");
+    const earlyExitTasks: Promise<unknown>[] = [];
+    const earlyExitRes = await runWithWaitUntil(
+      (p) => earlyExitTasks.push(p),
+      () =>
+        courseRoute.POST(
+          makeCoursePost("early-exit-user", {
+            action: "report-question",
+            attemptId: earlyExitAttempt,
+            qid: earlyExitQuestion.id,
+            category: "answer_key",
+          }),
+          { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+        ),
+    );
+    assert.equal(earlyExitRes.status, 200);
+    const earlyExitBody = (await earlyExitRes.json()) as { id: string; status: string };
+    await Promise.all(earlyExitTasks);
+    ouStub.verdictForCall = undefined;
+    assert.equal(ouStub.calls, 1, "reviewEvidence must exit early and skip judge(1) when judge(0) returns null");
+    assert.equal(ouStub.maxInFlight, 1);
+    const earlyExitRow = sqlite
+      .prepare("SELECT status, detail FROM finals_question_reports WHERE id=?")
+      .get(earlyExitBody.id) as { status: string; detail: string | null };
+    assert.equal(earlyExitRow.status, "needs_owner");
+    assert.equal(earlyExitRow.detail, "The course evidence did not support an automatic correction.");
+  }
 
   // Test retry-question-report on a needs_owner row.
   const sharedAttempt = seedAttempt("learner-1", sharedQ2);
@@ -1012,19 +1094,47 @@ async function runBenchmark() {
     assert.equal((await fetchAdminReports("limit=abc")).status, 400);
   }
 
-  // Test probeQuestionReport remains synchronous.
+  // Test probeQuestionReport remains synchronous, runs judges sequentially, and fits within the review timeout budget.
   const allQuestions = [...(pp3Raw.drills ?? []), ...Object.values(pp3Raw.exams).flat()];
   ouStub.resolveChoice = (stem) => allQuestions.find((q) => q.stem === stem)?.answer;
   ouStub.existingRationaleSupported = false;
+  ouStub.calls = 0;
+  ouStub.maxInFlight = 0;
+  ouStub.callSpans = [];
   const probeStart = performance.now();
   const probeResult = await probeQuestionReport("owner");
   const probeElapsedMs = performance.now() - probeStart;
-  ouStub.resolveChoice = undefined;
   assert.deepEqual(probeResult, { verified: true });
+  assert.equal(ouStub.calls, 2, "probeQuestionReport must run both judges sequentially");
+  assert.equal(ouStub.maxInFlight, 1, "probeQuestionReport must never hold two admission slots concurrently");
+  assert.equal(ouStub.callSpans.length, 2);
   assert.ok(
-    probeElapsedMs >= BENCHMARK_DELAY_MS - 25,
-    `probeQuestionReport must remain synchronous (elapsed=${probeElapsedMs.toFixed(1)}ms, delay=${BENCHMARK_DELAY_MS}ms)`,
+    ouStub.callSpans[1].startedAt >= ouStub.callSpans[0].finishedAt,
+    "probeQuestionReport must await judge(0) before starting judge(1)",
   );
+  assert.ok(
+    probeElapsedMs >= BENCHMARK_DELAY_MS * 2 - 40,
+    `probeQuestionReport must run both judges sequentially (elapsed=${probeElapsedMs.toFixed(1)}ms, delay=${BENCHMARK_DELAY_MS}ms)`,
+  );
+  assert.ok(
+    probeElapsedMs < REVIEW_EVIDENCE_TIMEOUT_MS,
+    `probeQuestionReport must complete within REVIEW_EVIDENCE_TIMEOUT_MS (elapsed=${probeElapsedMs.toFixed(1)}ms, budget=${REVIEW_EVIDENCE_TIMEOUT_MS}ms)`,
+  );
+
+  // Test probeQuestionReport skips judge(1) when judge(0) rejects.
+  ouStub.calls = 0;
+  ouStub.maxInFlight = 0;
+  ouStub.verdictForCall = (callNumber) => (callNumber === 1 ? "needs_owner" : "supported");
+  await assert.rejects(
+    () => probeQuestionReport("owner"),
+    (cause: unknown) => {
+      assert.equal((cause as { status?: number })?.status, 503);
+      return true;
+    },
+  );
+  ouStub.verdictForCall = undefined;
+  ouStub.resolveChoice = undefined;
+  assert.equal(ouStub.calls, 1, "probeQuestionReport must skip judge(1) when judge(0) returns null");
 
   console.log(
     `Verified async question reports via waitUntil (delay=${BENCHMARK_DELAY_MS}ms): report-question POST=${reportElapsedMs.toFixed(1)}ms, retry-question-report POST=${retryElapsedMs.toFixed(1)}ms, probe=${probeElapsedMs.toFixed(1)}ms.`,
