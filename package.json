@@ -44,6 +44,7 @@
     "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:corpus-text-quality": "npx tsx scripts/verify-corpus-text-quality.ts",
+    "verify:finals-page-revision": "npx tsx scripts/verify-finals-page-revision.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
     "verify:audit": "npm audit --audit-level=high",

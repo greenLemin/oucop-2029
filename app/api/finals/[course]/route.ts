@@ -1,10 +1,9 @@
 import { z } from "zod";
-import { database } from "@/db";
 import { findCourse, findDocument, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { drillPoolSummary, getAttempt, listAttempts, objectiveCoverage, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
-import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
+import { fetchActiveCorpusPageText, generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
 import { dropChat, getChat, listChats } from "@/lib/finals/tutor";
 import { questionReportStatus, reportCategories, reportQuestion } from "@/lib/finals/question-reports";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
@@ -83,15 +82,12 @@ export function GET(request: Request, context: Context) {
       }
       let text = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum)?.text;
       if (!text?.trim()) {
-        const { data: row, error } = await database()
-          .from("pages")
-          .select("body")
-          .eq("course", course)
-          .eq("document_id", doc.id)
-          .eq("page", pageNum)
-          .maybeSingle();
-        if (error) throw new FinalsError("That page is temporarily unavailable.", 503);
-        text = row?.body ?? "";
+        text = await fetchActiveCorpusPageText(
+          { course, data: catalog.data },
+          doc.id,
+          pageNum,
+          request.signal,
+        );
       }
       return new Response(
         JSON.stringify({

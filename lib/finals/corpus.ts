@@ -392,9 +392,34 @@ export async function currentCorpusRevisions(
   return result;
 }
 
-async function currentCorpusRevision(course: string, manifest: string, signal?: AbortSignal) {
+export async function currentCorpusRevision(course: string, manifest: string, signal?: AbortSignal) {
   const revisions = await currentCorpusRevisions([{ course, manifest }], signal);
   return revisions.get(course);
+}
+
+export async function fetchActiveCorpusPageText(
+  scope: Pick<CorpusScope, "course" | "data">,
+  documentId: string,
+  page: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+  const manifest = await manifestDigest(scope.data);
+  const revision = await currentCorpusRevision(scope.course, manifest, signal);
+  if (!revision) {
+    throw new FinalsError("That page is temporarily unavailable.", 503);
+  }
+  let query = database()
+    .from("pages")
+    .select("body")
+    .eq("course", scope.course)
+    .eq("document_id", documentId)
+    .eq("page", page);
+  if (signal) query = query.abortSignal(signal);
+  const { data: row, error } = await query.maybeSingle();
+  signal?.throwIfAborted();
+  if (error) throw new FinalsError("That page is temporarily unavailable.", 503);
+  return row?.body ?? "";
 }
 
 export async function generationCorpusReady(scope: CorpusScope) {
