@@ -2143,6 +2143,8 @@ export function ChatDesk({
             retryableError: isStudyRetryableError(deskStatus),
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
               deskRef.current.save(item),
+            saveMany: (batch: Parameters<typeof deskRef.current.saveMany>[0]) =>
+              deskRef.current.saveMany(batch),
             remove: (id: string) => deskRef.current.remove(id),
             retry: () => deskRef.current.retry(),
             href:

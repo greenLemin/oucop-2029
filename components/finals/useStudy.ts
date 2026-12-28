@@ -526,6 +526,7 @@ export function useStudy(course:string){
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItem>());
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
+  const saveManyRef=useRef<(batch:StudyItem[])=>boolean>(()=>false);
   const refresh=useCallback(()=>{
     if(!course)return;
     const revision=dirty.current;
@@ -572,13 +573,46 @@ export function useStudy(course:string){
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
-  useEffect(()=>{saveRef.current=save;});
+  function saveMany(batch:StudyItem[]):boolean{
+    if(!batch.length)return true;
+    if(!owner.current){
+      for(const item of batch)queued.current.set(item.id,item);
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    const revision=++dirty.current,account=owner.current,now=Date.now();
+    const deduped=new Map<string,StudyItem>();
+    for(const item of batch){
+      queued.current.delete(item.id);
+      const prevUpdatedAt=deduped.get(item.id)?.updatedAt??itemsById.get(item.id)?.updatedAt??0;
+      deduped.set(item.id,{...item,updatedAt:Math.max(now,prevUpdatedAt+1)});
+    }
+    const nextItems=[...deduped.values()];
+    setItems(prev=>[...nextItems,...prev.filter(i=>!deduped.has(i.id))].filter(i=>!i.deleted));
+    setStatus("Saving…");
+    if(account===guest)markLocalGuestDataPresent();
+    const entries:Entry[]=nextItems.map(item=>({
+      key:key(account,course,item.id),
+      owner:account,
+      course,
+      item,
+      pending:true,
+    }));
+    void serialize(course,()=>putMany(entries)).then(()=>{
+      if(dirty.current!==revision)return;
+      setStatus("Saved on this device");
+      if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+    }).catch(()=>setStatus("Could not save. Check device storage."));
+    return true;
+  }
+  useEffect(()=>{saveRef.current=save;saveManyRef.current=saveMany;});
   useEffect(()=>{
     if(!ready)return;
     const pending=[...queued.current.values()];
     if(!pending.length)return;
     queued.current.clear();
-    for(const item of pending)saveRef.current(item);
+    if(pending.length===1)saveRef.current(pending[0]!);
+    else saveManyRef.current(pending);
   },[ready]);
   function remove(id:string):boolean{
     if(!owner.current){
@@ -589,5 +623,5 @@ export function useStudy(course:string){
     if(!item)return false;
     return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
   }
-  return {items,itemsById,save,remove,status,ready,retryableError,retry,syncRevision};
+  return {items,itemsById,save,saveMany,remove,status,ready,retryableError,retry,syncRevision};
 }
