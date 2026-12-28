@@ -41,7 +41,7 @@ registerHooks({
             revision: "fixture-rev",
             pages: [{
               id: "S1",
-              text: "Phenytoin albumin adjustment uses coefficient 0.2 for normal renal function. Noncompartmental analysis uses linear trapezoid and IV bioavailability of 1.",
+              text: "Phenytoin albumin adjustment uses coefficient 0.275 for normal renal function (albumin <= 3.2 g/dL). Noncompartmental analysis uses linear trapezoid and IV bioavailability of 1.",
               source: { documentId: "l3-slides", page: 8, label: "L3 Slides · p. 8" },
             }],
           };
@@ -58,6 +58,7 @@ const {
   calculationQuestion,
   calculationSignature,
   calculationTemplateMetadata,
+  evaluateCalculation,
   reconstructCalculationQuestion,
 } = await import("../lib/finals/calculation-templates");
 const {
@@ -112,6 +113,22 @@ for (const template of templates) {
 
   const course = courseById.get(template.courseId);
   assert.ok(course, `course ${template.courseId} found for ${template.id}`);
+  assert.ok(template.sourceRefs.length > 0, `sourceRefs non-empty for ${template.id}`);
+  for (const ref of template.sourceRefs) {
+    const document = course.data.documents.find((candidate) => candidate.id === ref.documentId);
+    assert.ok(document, `${template.id}: cited document ${ref.documentId} must exist in ${template.courseId}`);
+    assert.ok(
+      Number.isInteger(ref.page) && ref.page >= 1 && ref.page <= document.pages,
+      `${template.id}: cited page ${ref.page} must be within 1..${document.pages} of ${ref.documentId}`,
+    );
+    const pageEntry = course.data.pages.find(
+      (candidate) => candidate.documentId === ref.documentId && candidate.page === ref.page,
+    );
+    assert.ok(
+      pageEntry && pageEntry.text.trim().length > 0,
+      `${template.id}: cited page ${ref.documentId}:${ref.page} must resolve to course page text`,
+    );
+  }
   const question = calculationQuestion(
     template,
     template.objectiveIds,
@@ -192,6 +209,56 @@ for (const template of templates) {
 //    answer leaks, conflicting numeric values, length violations, and duplicates.
 {
   const phenytoinTemplate = templates.find((t) => t.id === "phenytoin-adjusted-concentration")!;
+  const phenytoinLoadingTemplate = templates.find((t) => t.id === "phenytoin-loading-amount")!;
+  const phenytoinMaintenanceTemplate = templates.find((t) => t.id === "phenytoin-maintenance-amount")!;
+
+  // Verify phenytoin slide citations align with l5-slides equation pages in pharmacokinetics.json
+  assert.deepEqual(phenytoinTemplate.sourceRefs, [{ documentId: "l5-slides", page: 22 }]);
+  assert.deepEqual(phenytoinLoadingTemplate.sourceRefs, [{ documentId: "l5-slides", page: 29 }]);
+  assert.deepEqual(phenytoinMaintenanceTemplate.sourceRefs, [
+    { documentId: "l4-slides", page: 29 },
+    { documentId: "l5-slides", page: 30 },
+  ]);
+  const l5Slide22 = pkCourse.data.pages.find((p) => p.documentId === "l5-slides" && p.page === 22);
+  const l5Slide29 = pkCourse.data.pages.find((p) => p.documentId === "l5-slides" && p.page === 29);
+  const l5Slide30 = pkCourse.data.pages.find((p) => p.documentId === "l5-slides" && p.page === 30);
+  assert.match(l5Slide22?.text ?? "", /0\.275/, "l5-slides page 22 must define the 0.275 coefficient");
+  assert.match(l5Slide22?.text ?? "", /3\.2/, "l5-slides page 22 must specify albumin <= 3.2 g/dL");
+  assert.match(l5Slide29?.text ?? "", /Loading Dose/i, "l5-slides page 29 must hold the loading dose equation");
+  assert.match(l5Slide30?.text ?? "", /Maintenance Dose/i, "l5-slides page 30 must hold the maintenance dose equation");
+
+  // Verify phenytoin-adjusted-concentration enforces 0.275 and albumin <= 3.2
+  const albuminInput = phenytoinTemplate.inputs.find((input) => input.id === "albumin");
+  assert.ok(albuminInput, "phenytoin-adjusted-concentration must preserve albumin input key");
+  assert.ok(albuminInput.max <= 3.2, `albumin upper bound must be <= 3.2, got ${albuminInput.max}`);
+  assert.equal(albuminInput.max, 3.2, "albumin upper bound must be 3.2 g/dL");
+  assert.deepEqual(
+    calculationTemplateMetadata("phenytoin-adjusted-concentration")?.allowedConstants,
+    [0.275],
+    "phenytoin-adjusted-concentration must allow 0.275 constant",
+  );
+  assert.equal(
+    evaluateCalculation("phenytoin-adjusted-concentration", { observedConc: 8, albumin: 2.5 }, 2),
+    "10.16",
+    "evaluateCalculation must compute 8 / (0.275 * 2.5 + 0.1) = 10.16",
+  );
+  assert.throws(
+    () =>
+      reconstructCalculationQuestion(
+        "pharmacokinetics",
+        {
+          id: "custom-11111111-1111-4111-8111-111111111112",
+          templateId: phenytoinTemplate.id,
+          inputs: { observedConc: 8, albumin: 3.3 },
+          objectiveIds: ["L5-LO2"],
+        },
+        pkCourse.data,
+        1,
+      ),
+    /outside the template's allowed values/,
+    "albumin > 3.2 g/dL must be rejected",
+  );
+
   const phenytoinQuestion = reconstructCalculationQuestion(
     "pharmacokinetics",
     {
@@ -203,28 +270,34 @@ for (const template of templates) {
     pkCourse.data,
     1,
   );
-  assert.equal(phenytoinQuestion.fields?.[0]?.expected, "13.33");
+  assert.equal(phenytoinQuestion.fields?.[0]?.expected, "10.16");
 
-  // Exact 133-character contradictory (renal failure + 0.1 coeff) and answer-leaking (13.33) vignette
+  // Exact 133-character contradictory (renal failure + 0.1 coeff) and answer-leaking (10.16) vignette
   const auditVignette133 =
-    "A patient with end-stage renal disease uses the 0.1 phenytoin albumin coefficient, yielding an adjusted concentration of 13.33 mg/L!!";
+    "A patient with end-stage renal disease uses the 0.1 phenytoin albumin coefficient, yielding an adjusted concentration of 10.16 mg/L!!";
   assert.equal(auditVignette133.length, 133, "audit vignette fixture is 133 characters");
   const auditCheck = validateCalculationStemCandidate(auditVignette133, phenytoinQuestion, []);
   assert.equal(auditCheck.ok, false, "deterministic guard must reject the 133-char audit vignette");
   assert.equal(auditCheck.reason, "answer_leak");
 
-  // Contradictory coefficient (0.1) without answer leak is also rejected as conflicting_number
+  // Contradictory coefficients (0.1 and legacy 0.2) without answer leak are rejected as conflicting_number
   const wrongCoeffVignette =
     "A patient with end-stage renal disease uses the 0.1 albumin adjustment coefficient to determine the adjusted total concentration.";
   const wrongCoeffCheck = validateCalculationStemCandidate(wrongCoeffVignette, phenytoinQuestion, []);
   assert.equal(wrongCoeffCheck.ok, false, "deterministic guard must reject conflicting 0.1 coefficient");
   assert.equal(wrongCoeffCheck.reason, "conflicting_number");
 
-  // Valid phenytoin vignette with allowed 0.2 coefficient passes deterministic pre-check
-  const validPhenytoinVignette =
+  const legacyCoeffVignette =
     "In a classroom patient with normal renal function, apply the 0.2 albumin adjustment coefficient to calculate the adjusted total phenytoin concentration.";
+  const legacyCoeffCheck = validateCalculationStemCandidate(legacyCoeffVignette, phenytoinQuestion, []);
+  assert.equal(legacyCoeffCheck.ok, false, "deterministic guard must reject legacy 0.2 coefficient");
+  assert.equal(legacyCoeffCheck.reason, "conflicting_number");
+
+  // Valid phenytoin vignette with allowed 0.275 coefficient passes deterministic pre-check
+  const validPhenytoinVignette =
+    "In a classroom patient with normal renal function, apply the 0.275 albumin adjustment coefficient to calculate the adjusted total phenytoin concentration.";
   const validPhenytoinCheck = validateCalculationStemCandidate(validPhenytoinVignette, phenytoinQuestion, []);
-  assert.equal(validPhenytoinCheck.ok, true, "valid phenytoin vignette with 0.2 passes pre-check");
+  assert.equal(validPhenytoinCheck.ok, true, "valid phenytoin vignette with 0.275 passes pre-check");
 
   // Equivalent numeric format answer leak (e.g., 480 for expected "480.0")
   const vancoQuestion = reconstructCalculationQuestion(

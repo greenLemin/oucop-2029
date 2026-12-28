@@ -423,7 +423,7 @@
     "sourceRefs": [
       {
         "documentId": "l5-slides",
-        "page": 26
+        "page": 22
       }
     ],
     "inputs": [
@@ -438,13 +438,13 @@
         "id": "albumin",
         "unit": "g/dL",
         "min": 2,
-        "max": 3.4,
+        "max": 3.2,
         "step": 0.1
       }
     ],
     "answerUnit": "mg/L",
     "decimals": 2,
-    "stemGuidance": "Name the required 0.2 coefficient because the slide lists more than one adjustment equation. State normal renal function and ask for adjusted total concentration."
+    "stemGuidance": "Name the required 0.275 coefficient because the slide lists more than one adjustment equation. State normal renal function and ask for adjusted total concentration."
   },
   {
     "id": "phenytoin-loading-amount",
@@ -456,11 +456,7 @@
     "sourceRefs": [
       {
         "documentId": "l5-slides",
-        "page": 33
-      },
-      {
-        "documentId": "l5-slides",
-        "page": 35
+        "page": 29
       }
     ],
     "inputs": [
@@ -520,7 +516,7 @@
       },
       {
         "documentId": "l5-slides",
-        "page": 35
+        "page": 30
       }
     ],
     "inputs": [
