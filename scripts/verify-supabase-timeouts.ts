@@ -1378,4 +1378,289 @@ assert.equal(
   }
 }
 
+// 15. AuthClient.refreshSession with supabaseAuthFetch fails fast in 1 attempt on HTTP 5xx and network rejections
+{
+  const originalFetch = globalThis.fetch;
+  const createTestAuthClient = () =>
+    new AuthClient({
+      url: "https://example.supabase.co/auth/v1",
+      headers: { apikey: "test-key", Authorization: "Bearer test-key" },
+      fetch: supabaseAuthFetch,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      hasCustomAuthorizationHeader: true,
+    });
+
+  try {
+    for (const status of [500, 502, 503, 504, 522]) {
+      const auth = createTestAuthClient();
+      let fetchAttempts = 0;
+      let bodyCancelled = false;
+      globalThis.fetch = (() => {
+        fetchAttempts += 1;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("<html>upstream error</html>"));
+          },
+          cancel() {
+            bodyCancelled = true;
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status,
+            headers: { "Content-Type": "text/html" },
+          }),
+        );
+      }) as typeof fetch;
+
+      const started = performance.now();
+      await runWithSubrequestBudget(async () => {
+        const result = await auth.refreshSession({ refresh_token: `refresh-token-${status}` });
+        const elapsed = performance.now() - started;
+        assert.equal(fetchAttempts, 1, `HTTP ${status}: expected 1 fetch attempt, got ${fetchAttempts}`);
+        assert.equal(subrequestCount(), 1, `HTTP ${status}: expected 1 tracked subrequest, got ${subrequestCount()}`);
+        assert.ok(elapsed < 1_000, `HTTP ${status}: expected fail-fast <1000ms, took ${elapsed}ms`);
+        assert.equal(bodyCancelled, true, `HTTP ${status}: upstream 5xx response body must be cancelled`);
+        assert.ok(result.error, `HTTP ${status}: expected auth error`);
+        assert.equal(result.error.name, "AuthApiError", `HTTP ${status}: expected non-retryable AuthApiError`);
+        assert.equal(result.error.status, 408, `HTTP ${status}: expected synthetic status 408`);
+        assert.equal(
+          result.error.code,
+          `upstream_http_${status}`,
+          `HTTP ${status}: expected structured error_code upstream_http_${status}`,
+        );
+        assert.equal(isAuthOutageError(result.error), true, `HTTP ${status}: must be classified as auth outage`);
+      });
+    }
+
+    // Non-abort network rejection (e.g. TypeError: fetch failed)
+    {
+      const auth = createTestAuthClient();
+      let fetchAttempts = 0;
+      globalThis.fetch = (() => {
+        fetchAttempts += 1;
+        return Promise.reject(new TypeError("fetch failed"));
+      }) as typeof fetch;
+
+      const started = performance.now();
+      await runWithSubrequestBudget(async () => {
+        const result = await auth.refreshSession({ refresh_token: "refresh-token-network-error" });
+        const elapsed = performance.now() - started;
+        assert.equal(fetchAttempts, 1, `network rejection: expected 1 fetch attempt, got ${fetchAttempts}`);
+        assert.equal(subrequestCount(), 1, `network rejection: expected 1 tracked subrequest, got ${subrequestCount()}`);
+        assert.ok(elapsed < 1_000, `network rejection: expected fail-fast <1000ms, took ${elapsed}ms`);
+        assert.ok(result.error, "network rejection: expected auth error");
+        assert.equal(result.error.name, "AuthApiError", "network rejection: expected non-retryable AuthApiError");
+        assert.equal(result.error.status, 408, "network rejection: expected synthetic status 408");
+        assert.equal(
+          result.error.code,
+          "upstream_network_error",
+          "network rejection: expected structured error_code upstream_network_error",
+        );
+        assert.equal(isAuthOutageError(result.error), true, "network rejection: must be classified as auth outage");
+      });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 16. Non-5xx HTTP responses (400, 401, 429) pass through supabaseAuthFetch unchanged
+{
+  const originalFetch = globalThis.fetch;
+  try {
+    const auth = new AuthClient({
+      url: "https://example.supabase.co/auth/v1",
+      headers: { apikey: "test-key", Authorization: "Bearer test-key" },
+      fetch: supabaseAuthFetch,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      hasCustomAuthorizationHeader: true,
+    });
+
+    for (const [status, errorCode, message] of [
+      [400, "invalid_credentials", "Invalid login credentials"],
+      [401, "bad_jwt", "Invalid JWT"],
+      [429, "over_request_rate_limit", "Rate limit exceeded"],
+    ] as const) {
+      let fetchAttempts = 0;
+      globalThis.fetch = (() => {
+        fetchAttempts += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify({ message, error_code: errorCode }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }) as typeof fetch;
+
+      const raw = await supabaseAuthFetch("https://example.supabase.co/auth/v1/token");
+      assert.equal(raw.status, status, `supabaseAuthFetch must preserve HTTP ${status}`);
+      assert.deepEqual(await raw.json(), { message, error_code: errorCode });
+      assert.equal(fetchAttempts, 1);
+
+      fetchAttempts = 0;
+      const result = await auth.signInWithPassword({
+        email: "student@example.edu",
+        password: "wrong-password",
+      });
+      assert.equal(fetchAttempts, 1);
+      assert.ok(result.error, `HTTP ${status}: expected auth error from AuthClient`);
+      assert.equal(result.error.status, status, `AuthClient must preserve HTTP ${status}`);
+      assert.equal(result.error.code, errorCode, `AuthClient must preserve error_code ${errorCode}`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 17. Worker middleware sets x-oucop-auth-outage after a single refresh attempt on 503, 522, and network rejection
+{
+  const originalFetch = globalThis.fetch;
+  const globalWorker = globalThis as typeof globalThis & {
+    __timeoutWorkerSeenOutageHeader?: string | null;
+  };
+
+  const bundled = await build({
+    stdin: {
+      contents: `export { default } from './worker/index.ts';`,
+      resolveDir: process.cwd(),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    external: ["cloudflare:workers"],
+    plugins: [
+      {
+        name: "timeout-worker-fixture",
+        setup(b) {
+          b.onResolve({ filter: /^vinext\/server\/fetch-handler$/ }, () => ({
+            path: "vinext-fetch-handler-mock",
+            namespace: "fixture",
+          }));
+          b.onLoad({ filter: /^vinext-fetch-handler-mock$/, namespace: "fixture" }, () => ({
+            contents: `
+              export default {
+                async fetch(request) {
+                  globalThis.__timeoutWorkerSeenOutageHeader = request.headers.get("x-oucop-auth-outage");
+                  return new Response("ok", { status: 200 });
+                },
+              };
+            `,
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+
+  const workerTmpDir = await mkdtemp(join(tmpdir(), "oucop-worker-auth-test-"));
+  const workerBundlePath = join(workerTmpDir, "worker.mjs");
+  try {
+    await writeFile(workerBundlePath, bundled.outputFiles[0].text, "utf8");
+    const workerModule = (await import(workerBundlePath)) as {
+      default: {
+        fetch(request: Request, env: Record<string, unknown>, ctx: unknown): Promise<Response>;
+      };
+    };
+
+    const workerEnv = {
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+    };
+    const workerCtx = { waitUntil() {}, passThroughOnException() {} };
+
+    const outageScenarios: Array<{
+      label: string;
+      handler: () => Promise<Response>;
+      expectedHeader: string | null;
+    }> = [
+      {
+        label: "HTTP 503",
+        handler: () =>
+          Promise.resolve(
+            new Response(JSON.stringify({ msg: "service unavailable" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            }),
+          ),
+        expectedHeader: "1",
+      },
+      {
+        label: "HTTP 522",
+        handler: () =>
+          Promise.resolve(
+            new Response("origin connection timed out", {
+              status: 522,
+              headers: { "Content-Type": "text/plain" },
+            }),
+          ),
+        expectedHeader: "1",
+      },
+      {
+        label: "network rejection",
+        handler: () => Promise.reject(new TypeError("fetch failed")),
+        expectedHeader: "1",
+      },
+      {
+        label: "HTTP 400 invalid refresh token",
+        handler: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({ error_code: "refresh_token_not_found", message: "Invalid Refresh Token" }),
+              {
+                status: 400,
+                headers: { "Content-Type": "application/json" },
+              },
+            ),
+          ),
+        expectedHeader: null,
+      },
+    ];
+
+    for (const scenario of outageScenarios) {
+      let refreshAttempts = 0;
+      globalWorker.__timeoutWorkerSeenOutageHeader = undefined;
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        assert.ok(
+          url.includes("/auth/v1/token?grant_type=refresh_token"),
+          `${scenario.label}: unexpected fetch URL ${url}`,
+        );
+        refreshAttempts += 1;
+        return scenario.handler();
+      }) as typeof fetch;
+
+      const started = performance.now();
+      const response = await workerModule.default.fetch(
+        new Request("https://oucop-2029.app/study", {
+          headers: { Cookie: "oucop_refresh=expired-refresh-token" },
+        }),
+        workerEnv,
+        workerCtx,
+      );
+      const elapsed = performance.now() - started;
+
+      assert.equal(response.status, 200, `${scenario.label}: worker must complete request`);
+      assert.equal(refreshAttempts, 1, `${scenario.label}: expected exactly 1 refresh attempt, got ${refreshAttempts}`);
+      assert.ok(elapsed < 1_000, `${scenario.label}: expected fail-fast <1000ms, took ${elapsed}ms`);
+      assert.equal(
+        globalWorker.__timeoutWorkerSeenOutageHeader,
+        scenario.expectedHeader,
+        `${scenario.label}: expected x-oucop-auth-outage=${String(scenario.expectedHeader)}`,
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalWorker.__timeoutWorkerSeenOutageHeader;
+    await rm(workerTmpDir, { recursive: true, force: true });
+  }
+}
+
 console.log("Supabase fetch timeout and corpus/study/retrieval abort signal verification passed.");
