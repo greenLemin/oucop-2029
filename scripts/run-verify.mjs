@@ -74,6 +74,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-final-exam-sync.ts"],
   },
   {
+    name: "verify:course-figures",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-course-figures.ts"],
+  },
+  {
     name: "verify:exam-queue",
     phase: "Phase 1 (offline)",
     bin: "tsx",
