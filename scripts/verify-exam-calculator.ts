@@ -200,8 +200,43 @@ try {
   for (const label of ["MC", "MR", "M+", "M-", "CE", "ln", "log", "1/x", "π"]) {
     assert.ok(openHtml.includes(label), `Expected calculator key "${label}" in rendered markup`);
   }
+  assert.ok(
+    openHtml.includes('data-exam-calculator-backdrop="true"'),
+    "Open ExamCalculator must render mobile modal backdrop element",
+  );
+
+  const dockedHtml = renderToStaticMarkup(
+    React.createElement(ExamCalculator, {
+      open: true,
+      onClose: () => {},
+      dockRightOffset: "calc(min(26rem, 38vw) + 0.75rem + 12px)",
+    }),
+  );
+  assert.ok(
+    dockedHtml.includes("--calc-dock-right:calc(min(26rem, 38vw) + 0.75rem + 12px)"),
+    "Undragged ExamCalculator must forward dockRightOffset to --calc-dock-right",
+  );
 } finally {
   styleStubHook.deregister();
 }
+
+// 9. Mobile sheet height/radius/backdrop and desktop docking CSS/Exam wiring checks
+const calcCss = read("components/finals/ExamCalculator.module.css");
+assert.ok(
+  calcCss.includes("max-height: min(90dvh, 42rem);"),
+  "Mobile ExamCalculator sheet must raise max-height above scientific keypad height",
+);
+assert.ok(
+  calcCss.includes("border-radius: var(--radius-xl) var(--radius-xl) 0 0;"),
+  "Mobile ExamCalculator sheet must use var(--radius-xl) (18px) top corners",
+);
+assert.ok(
+  calcCss.includes("background: var(--backdrop);"),
+  "Mobile ExamCalculator backdrop must use var(--backdrop)",
+);
+assert.ok(
+  examSrc.includes("dockRightOffset={"),
+  "Exam.tsx must coordinate ExamCalculator desktop dockRightOffset with active drawers",
+);
 
 console.log("All exam calculator engine, CSP, shortcut-blocking, and SSR checks passed.");

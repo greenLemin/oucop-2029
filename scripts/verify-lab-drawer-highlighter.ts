@@ -290,4 +290,29 @@ assert.ok(examSource.includes("data-stem-segment="), "QuestionStem must tag high
 assert.ok(examSource.includes('<caption className="sr-only">Question data</caption>'), "QuestionStem must preserve table caption");
 assert.ok(examSource.includes('scope="col"') && examSource.includes('scope="row"'), "QuestionStem must preserve table header scopes");
 
+// 7. LabValuesDrawer CSS contract checks (Clarity Desk Layer 3 + no horizontal clipping).
+const labDrawerCss = read("components/finals/LabValuesDrawer.module.css");
+assert.ok(
+  labDrawerCss.includes("width: min(26rem, 38vw);"),
+  "LabValuesDrawer desktopSheet must use widened min(26rem, 38vw) width",
+);
+assert.ok(
+  labDrawerCss.includes("border: 1px solid var(--control-line);"),
+  "LabValuesDrawer Layer 3 surface must use 1px solid var(--control-line)",
+);
+assert.ok(
+  labDrawerCss.includes("table-layout: fixed;"),
+  "LabValuesDrawer table must use table-layout: fixed to prevent horizontal overflow",
+);
+assert.match(
+  labDrawerCss,
+  /\.chip\s*\{[^}]*border-radius:\s*var\(--radius-md\);/,
+  "LabValuesDrawer category filter chips must use var(--radius-md) (10px) radius",
+);
+assert.doesNotMatch(
+  labDrawerCss,
+  /\.rangeCell\s*\{[^}]*white-space:\s*nowrap;/,
+  "LabValuesDrawer .rangeCell must allow wrapping for long sex-stratified ranges",
+);
+
 console.log("verify:lab-drawer-highlighter passed");
