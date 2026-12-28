@@ -265,15 +265,15 @@ assert.equal(
   });
   assert.equal(biotechCaps.hasCatalogDrills, true);
   assert.equal(biotechCaps.hasDrills, true);
-  assert.equal(biotechCaps.drillableObjectiveIds.length, 21, "biotech exposes 21 drillable objectives");
+  assert.equal(biotechCaps.drillableObjectiveIds.length, 26, "biotech exposes all 26 active drillable objectives");
 
-  const uncoveredBiotechIds = ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"];
-  for (const id of uncoveredBiotechIds) {
-    assert.ok(!biotechCaps.drillableObjectiveIds.includes(id), `capabilities exclude uncovered objective ${id}`);
+  const newlyCoveredBiotechIds = ["L28-LO4", "L28-LO5", "L28-LO6", "L28-LO7", "L31-LO4"];
+  for (const id of newlyCoveredBiotechIds) {
+    assert.ok(biotechCaps.drillableObjectiveIds.includes(id), `capabilities include covered objective ${id}`);
     assert.equal(
       resolveDrillFocus(id, biotechObjectives, biotechCaps.drillableObjectiveIds),
-      "mixed",
-      `?objective=${id} falls back to mixed`,
+      id,
+      `?objective=${id} is preserved once covered`,
     );
   }
   assert.equal(
@@ -287,8 +287,26 @@ assert.equal(
     "invalid objective query param falls back to mixed",
   );
 
-  // QuickDrillsPanel excludes uncovered biotech objectives from focused banners and omits topics with zero drillable objectives.
+  // QuickDrillsPanel renders focused banners for covered biotech objectives and ignores uncovered objectives.
   const biotechUncoveredHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: biotechObjectives,
+      drillableObjectiveIds: biotechCaps.drillableObjectiveIds.filter((id) => id !== "L28-LO4"),
+      calculationTopics: [],
+      initialObjectiveId: "L28-LO4",
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(
+    !biotechUncoveredHtml.includes("Focused objective:"),
+    "QuickDrillsPanel ignores uncovered initialObjectiveId",
+  );
+  const biotechCoveredHtml = renderToStaticMarkup(
     createElement(QuickDrillsPanel, {
       hasCatalogDrills: true,
       objectives: biotechObjectives,
@@ -303,26 +321,8 @@ assert.equal(
     }),
   );
   assert.ok(
-    !biotechUncoveredHtml.includes("Focused objective:"),
-    "QuickDrillsPanel ignores uncovered initialObjectiveId L28-LO4",
-  );
-  const biotechCoveredHtml = renderToStaticMarkup(
-    createElement(QuickDrillsPanel, {
-      hasCatalogDrills: true,
-      objectives: biotechObjectives,
-      drillableObjectiveIds: biotechCaps.drillableObjectiveIds,
-      calculationTopics: [],
-      initialObjectiveId: "L28-LO1",
-      calculationFocus: "mixed",
-      onCalculationFocusChange: () => {},
-      busy: false,
-      onStartQuickDrill: () => {},
-      onStartCalculationDrill: () => {},
-    }),
-  );
-  assert.ok(
-    biotechCoveredHtml.includes("Focused objective:") && biotechCoveredHtml.includes("L28-LO1"),
-    "QuickDrillsPanel renders focused banner for drillable objective L28-LO1",
+    biotechCoveredHtml.includes("Focused objective:") && biotechCoveredHtml.includes("L28-LO4"),
+    "QuickDrillsPanel renders focused banner for drillable objective L28-LO4",
   );
 
   const syntheticObjectives: Objective[] = [
