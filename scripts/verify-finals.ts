@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QuickDrillsPanel } from "../components/finals/QuickDrillsPanel";
 import type { DrillPoolItem } from "../lib/finals/drill-pool";
-import { allQuestions, drillPoolItems, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
+import { allQuestions, deduplicateDrillQuestions, drillPoolItems, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { findEvidence } from "../lib/finals/evidence";
 
 registerHooks({
@@ -89,6 +90,73 @@ const [unseen, missed, correct, alias] = fixtureQuestions;
 const pool = { ...data, finalScope: undefined, drills: [], exams: { V1: [unseen, missed, correct, { ...alias, stem: correct.stem }] } };
 const progress = new Map([[missed.id, true], [correct.id, false]]);
 assert.deepEqual(drillQuestions(pool, "mixed", 10, progress).map(({ id }) => id), [unseen.id, missed.id, correct.id]);
+
+// Duplicate stem merging keeps missed over correct with rank 1 regardless of order,
+// and keeps answered (correct) over unanswered alias with rank 2 regardless of order.
+{
+  const dupMissed = { ...alias, id: "q-missed-dup", stem: correct.stem };
+  const dupCorrect = { ...correct, id: "q-correct-dup" };
+  const dupProgress = new Map([
+    [dupMissed.id, { answered: true, missed: true, flagged: false }],
+    [dupCorrect.id, { answered: true, missed: false, flagged: true }],
+  ]);
+  for (const ordered of [
+    [dupMissed, dupCorrect],
+    [dupCorrect, dupMissed],
+  ]) {
+    const merged = deduplicateDrillQuestions(ordered, dupProgress);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].question.id, dupMissed.id, "missed duplicate wins over correct duplicate");
+    assert.deepEqual(merged[0].state, { answered: true, missed: true, flagged: true });
+    assert.equal(merged[0].rank, 1, "merged missed+correct duplicate has missed rank 1");
+  }
+
+  const unansweredAlias = { ...alias, id: "q-unanswered-alias", stem: correct.stem };
+  for (const ordered of [
+    [dupCorrect, unansweredAlias],
+    [unansweredAlias, dupCorrect],
+  ]) {
+    const merged = deduplicateDrillQuestions(ordered, dupProgress);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].question.id, dupCorrect.id, "answered duplicate wins over unanswered alias");
+    assert.equal(merged[0].rank, 2, "merged answered+unanswered duplicate keeps rank 2");
+  }
+
+  const singleObjId = unseen.objectiveIds[0];
+  const singleObjPool = {
+    ...data,
+    finalScope: undefined,
+    drills: [],
+    exams: {
+      V1: [
+        { ...correct, id: "s-correct", objectiveIds: [singleObjId] },
+        { ...missed, id: "s-missed", objectiveIds: [singleObjId] },
+        { ...unseen, id: "s-unseen", objectiveIds: [singleObjId] },
+      ],
+    },
+  };
+  const singleObjProgress = new Map([
+    ["s-missed", { answered: true, missed: true, flagged: false }],
+    ["s-correct", { answered: true, missed: false, flagged: false }],
+  ]);
+  assert.deepEqual(
+    drillQuestions(singleObjPool, singleObjId, 10, singleObjProgress, { pool: "all" }).map(({ id }) => id),
+    ["s-unseen", "s-missed", "s-correct"],
+    "single-objective drill with progress ranks unanswered, missed, then correct",
+  );
+
+  const attemptsSrc = readFileSync(new URL("../lib/finals/attempts.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    attemptsSrc,
+    /\bconst\s+needsProgress\b/,
+    "attempts.ts must not skip drillProgress for single-topic or single-objective quick drills",
+  );
+  assert.match(
+    attemptsSrc,
+    /const\s+progress\s*=\s*await\s+drillProgress\(scope,\s*courseDataPromise\);/,
+    "attempts.ts unconditionally loads drillProgress for quick drills",
+  );
+}
 
 // Qbank pool filtering (unused, incorrect, flagged), multi-topic selection, and count presets
 const richProgress = new Map([
