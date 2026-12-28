@@ -801,8 +801,8 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     useStudySource,
-    /if\s*\(\s*result\.uploaded\s*>\s*0\s*\)\s*setSyncRevision\(/,
-    "useStudy increments syncRevision only when at least one item uploaded",
+    /if\s*\(\s*hasUploadedConfidence\(result\.uploadedIds\)\s*\)\s*setSyncRevision\(/,
+    "useStudy increments syncRevision only when at least one confidence item uploaded",
   );
   assert.match(
     useStudySource,
