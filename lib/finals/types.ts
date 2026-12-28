@@ -146,6 +146,13 @@ export type AttemptSummary = {
 
 export type VersionActivity = Pick<AttemptSummary, "id" | "version" | "submittedAt">;
 
+export type QuestionCorrectionNotice = {
+  correctionId: string;
+  answer: Choice;
+  rationale: string;
+  sources: Source[];
+};
+
 export type Attempt = AttemptSummary & {
   gradingDeferred?: boolean;
   serverTime: number;
@@ -155,6 +162,7 @@ export type Attempt = AttemptSummary & {
   flags: string[];
   cursor: number;
   feedback: Record<string, QuestionReview>;
+  correctionNotices?: Record<string, QuestionCorrectionNotice>;
   objectives: (Objective & { correct: number; total: number })[];
 };
 export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; unsure?: boolean; unsurePendingSync?: boolean; objectiveIds: string[]; attemptId: string };

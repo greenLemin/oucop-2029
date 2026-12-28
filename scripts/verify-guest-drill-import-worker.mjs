@@ -378,17 +378,20 @@ try {
   assert.equal(syncedCorrReviewState.attempt_id, retryCorrTarget);
   assert.equal(syncedCorrReviewState.missed, 0, 'review state must reflect the active question correction');
 
-  const reconciledRes = await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + retryCorrTarget,
+  const frozenRes = await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + retryCorrTarget,
     { headers: headers(corrUser) });
-  assert.equal(reconciledRes.status, 200);
-  const reconciledAttempt = await reconciledRes.json();
-  assert.equal(reconciledAttempt.score, 1, 'attempt read must reconcile score with active correction');
-  const reconciledRow = await database.prepare(`SELECT score,revision,state FROM finals_attempts WHERE id=?`).bind(retryCorrTarget).first();
-  assert.equal(reconciledRow.score, 1);
-  assert.equal(reconciledRow.revision, 1);
-  assert.equal(JSON.parse(reconciledRow.state).gradingRevisions[retryCorrQuestion.id], retryCorrectionId);
+  assert.equal(frozenRes.status, 200);
+  const frozenAttempt = await frozenRes.json();
+  assert.equal(frozenAttempt.score, 0, 'submitted attempt read must preserve frozen score after post-submission correction');
+  assert.equal(frozenAttempt.correctionNotices?.[retryCorrQuestion.id]?.correctionId, retryCorrectionId,
+    'submitted attempt read must surface newer correction as a read-only notice');
+  assert.equal(frozenAttempt.correctionNotices?.[retryCorrQuestion.id]?.answer, retryCorrAnswer);
+  const frozenRow = await database.prepare(`SELECT score,revision,state FROM finals_attempts WHERE id=?`).bind(retryCorrTarget).first();
+  assert.equal(frozenRow.score, 0);
+  assert.equal(frozenRow.revision, 0);
+  assert.equal(JSON.parse(frozenRow.state).gradingRevisions, undefined);
 
-  // Retrying again after reconcileScore incremented revision and wrote gradingRevisions must still succeed.
+  // Retrying again after reading the submitted attempt must still succeed.
   const retryAfterReconcileRes = await request({ version: 1, records: [retryCorrReview] }, corrUser);
   assert.equal(retryAfterReconcileRes.status, 200, await retryAfterReconcileRes.clone().text());
   assert.deepEqual((await retryAfterReconcileRes.json()).acknowledgedIds, [retryCorrReview.id]);

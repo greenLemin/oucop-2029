@@ -966,7 +966,12 @@ try {
   assert.ok(listRun.subrequests < api.SUBREQUEST_TARGET, `listAttempts must stay below SUBREQUEST_TARGET (${api.SUBREQUEST_TARGET})`);
   assert.equal(listRun.result.attempts.length, 24);
   for (const attempt of listRun.result.attempts) {
-    assert.equal(attempt.score, 1, `Attempt ${attempt.id} should be reconciled/finalized to score 1`);
+    const expectedScore = attempt.id === expiredListAttemptId ? 1 : 0;
+    assert.equal(
+      attempt.score,
+      expectedScore,
+      `Attempt ${attempt.id} should ${attempt.id === expiredListAttemptId ? "finalize with active correction to score 1" : "preserve frozen submitted score 0"}`,
+    );
     assert.ok(attempt.submittedAt !== null, `Attempt ${attempt.id} should be submitted`);
   }
 

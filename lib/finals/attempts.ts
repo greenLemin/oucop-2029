@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
+import { activeCourses, archivedQuestionPlaceholder, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
 import { finalObjectives } from "./final-scope";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
@@ -8,7 +8,7 @@ import { db, FinalsError, isFinalsError } from "./db";
 import { buildState, readySet, readySets } from "./custom-store";
 import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
-import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
+import { applyQuestionCorrections, buildCorrectionNotices, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
 import { clampReviewBatchSize } from "./review-batch";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listAllReviewStateStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement, reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
@@ -16,7 +16,7 @@ import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, QuestionCorrectionNotice, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -58,7 +58,7 @@ async function summary(row: AttemptRow, course: string, data: CourseData, parsed
       const answer = state.answers[id];
       const fields = state.requiredFields?.[id];
       return fields?.length ? typeof answer === "object" && fields.every((field) => answer[field]?.trim()) : typeof answer === "string";
-    }).length : (await loadResolveQuestions(course, data, state.questionIds, row.version)).filter((q) => answerComplete(q, state.answers[q.id])).length,
+    }).length : (await loadResolveQuestions(course, data, state.questionIds, row.version, { fallbackArchived: row.submitted_at !== null })).filter((q) => answerComplete(q, state.answers[q.id])).length,
   };
 }
 
@@ -74,14 +74,25 @@ async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptSt
     const cached = ctx?.customExams?.get(row.custom_exam_id);
     if (cached) return cached;
     const questions = (await readySets(scope, [row.custom_exam_id])).get(row.custom_exam_id);
-    if (!questions) throw new FinalsError("Exam questions are unavailable.", 404);
+    if (!questions) {
+      if (row.submitted_at !== null) {
+        return state.questionIds.map((id, index) => archivedQuestionPlaceholder(id, index + 1));
+      }
+      throw new FinalsError("Exam questions are unavailable.", 404);
+    }
     if (ctx) {
       ctx.customExams ??= new Map();
       ctx.customExams.set(row.custom_exam_id, questions);
     }
     return questions;
   }
-  return loadResolveQuestions(scope.course, ctx?.hydratedData ?? scope.data, state.questionIds, row.version);
+  return loadResolveQuestions(
+    scope.course,
+    ctx?.hydratedData ?? scope.data,
+    state.questionIds,
+    row.version,
+    { fallbackArchived: row.submitted_at !== null },
+  );
 }
 
 async function questionsFor(scope: Scope, row: AttemptRow, state: AttemptState, ctx?: QuestionContext) {
@@ -94,23 +105,20 @@ function prepareReconcileUpdate(
   state: AttemptState,
   grading: Awaited<ReturnType<typeof questionsFor>>,
 ) {
-  if (row.submitted_at === null) return null;
+  if (row.submitted_at === null || row.score !== null) return null;
   const { questions, revisions } = grading;
   if (state.questionIds.length > 0 && questions.length === 0) return null;
-  if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) {
-    return null;
-  }
   const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   return db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
-    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
+    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL AND score IS NULL RETURNING *`)
     .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision);
 }
 
 export async function reconcileScore(
   scope: Scope, row: AttemptRow, grading?: Awaited<ReturnType<typeof questionsFor>>,
 ): Promise<AttemptRow> {
-  if (row.submitted_at === null) return row;
+  if (row.submitted_at === null || row.score !== null) return row;
   const state = parse(row);
   const resolved = grading ?? await questionsFor(scope, row, state);
   const statement = prepareReconcileUpdate(scope, row, state, resolved);
@@ -127,15 +135,17 @@ function reviewFlagsStatement(scope: Scope, questionIds: string[]) {
 
 async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promise<Attempt> {
   const state = parse(row);
-  let grading: Awaited<ReturnType<typeof questionsFor>>;
+  let questions: Question[];
+  let correctionNotices: Record<string, QuestionCorrectionNotice> = Object.create(null);
   let reviewFlagRows: { question_id: string; flagged: number }[] = [];
   if (row.submitted_at !== null) {
     if (ctx?.corrections) {
-      const [resolvedGrading, records] = await Promise.all([
-        questionsFor(scope, row, state, ctx),
+      const [originals, records] = await Promise.all([
+        originalQuestions(scope, row, state, ctx),
         reviewFlagsStatement(scope, state.questionIds).all<{ question_id: string; flagged: number }>(),
       ]);
-      grading = resolvedGrading;
+      questions = originals;
+      correctionNotices = buildCorrectionNotices(originals, state, ctx.corrections);
       reviewFlagRows = records.results;
     } else {
       const [originals, [correctionsRes, flagsRes]] = await Promise.all([
@@ -146,14 +156,13 @@ async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promi
         ]),
       ]);
       const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
-      grading = await applyQuestionCorrections(scope, originals, corrections);
+      questions = originals;
+      correctionNotices = buildCorrectionNotices(originals, state, corrections);
       reviewFlagRows = flagsRes.results as unknown as { question_id: string; flagged: number }[];
     }
   } else {
-    grading = await questionsFor(scope, row, state, ctx);
+    ({ questions } = await questionsFor(scope, row, state, ctx));
   }
-  const { questions } = grading;
-  row = await reconcileScore(scope, row, grading);
   const data = ctx?.hydratedData ?? scope.data;
   const reviews = questions.filter(({ id }) => row.submitted_at !== null || state.checked.includes(id)).map((question) => ({
     ...reviewQuestion(question, state), rationaleSource: practiceKeySource(data, question.id, question.sources),
@@ -166,6 +175,7 @@ async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promi
   return {
     ...(await summary(row, scope.course, data)), serverTime: Date.now(), revision: row.revision, questions: questions.map(publicQuestion), answers: state.answers,
     flags: [...flags], cursor: state.cursor, feedback: Object.fromEntries(reviews.map((review) => [review.id, review])),
+    ...(Object.keys(correctionNotices).length ? { correctionNotices } : {}),
     objectives: row.submitted_at === null ? [] : objectiveScores(data.objectives, reviews),
   };
 }
@@ -329,6 +339,7 @@ async function buildFinalizationStatements(
   const state = parse(row);
   const { questions, revisions } = await questionsFor(scope, row, state, ctx);
   const score = questions.filter((q) => gradeAnswer(q, state.answers[q.id])).length;
+  state.snapshot = questions;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   return [
     db().prepare(`UPDATE finals_attempts SET submitted_at=?,score=?,updated_at=?,state=?,review_synced=2,revision=revision+1
@@ -415,75 +426,15 @@ export async function listAttempts(scope: Scope, offset = 0) {
     questionCorrectionsStatement(scope),
   ]);
   const expiredRows = expiredRes.results as unknown as AttemptRow[];
-  const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
   let records = recordsRes.results as unknown as AttemptRow[];
   if (expiredRows.length) {
+    const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
     await finalizeExpiredRows(scope, expiredRows, { corrections });
     records = (await listAttemptsStatement(scope, offset).all<AttemptRow>()).results;
   }
   const page = records.slice(0, 30);
-  const rows: Array<{ row: AttemptRow; state?: AttemptState }> = [];
-  const affectedEntries: Array<{ index: number; id: string }> = [];
-  for (let index = 0; index < page.length; index++) {
-    const row = page[index];
-    if (row.submitted_at === null) {
-      rows.push({ row });
-      continue;
-    }
-    const state = parse(row);
-    rows.push({ row, state });
-    const affected = state.questionIds.some((id) => corrections.has(id) ||
-      (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (affected || row.score === null) {
-      affectedEntries.push({ index, id: row.id });
-    }
-  }
-  if (affectedEntries.length) {
-    const fullRows = await fetchAttemptsByIds(scope, affectedEntries.map(({ id }) => id));
-    const parsedAffected: Array<{ index: number; row: AttemptRow; state: AttemptState }> = [];
-    const customIds: string[] = [];
-    for (const { index, id } of affectedEntries) {
-      const fullRow = fullRows.get(id);
-      if (!fullRow) continue;
-      const fullState = parse(fullRow);
-      parsedAffected.push({ index, row: fullRow, state: fullState });
-      if (!fullState.snapshot && fullRow.custom_exam_id) customIds.push(fullRow.custom_exam_id);
-    }
-    const customExams = customIds.length ? await readySets(scope, customIds) : undefined;
-    const ctx: QuestionContext = { corrections, customExams };
-    const pendingUpdates: Array<{ index: number; row: AttemptRow; state: AttemptState; statement: import("@/db").Statement }> = [];
-    for (const { index, row, state } of parsedAffected) {
-      const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), corrections);
-      const statement = prepareReconcileUpdate(scope, row, state, grading);
-      if (statement) {
-        pendingUpdates.push({ index, row, state, statement });
-      } else {
-        rows[index] = { row, state };
-      }
-    }
-    if (pendingUpdates.length) {
-      const updateResults = await db().batch<AttemptRow>(pendingUpdates.map(({ statement }) => statement));
-      const conflicted: Array<{ index: number; id: string }> = [];
-      for (let i = 0; i < pendingUpdates.length; i++) {
-        const updated = updateResults[i]?.results[0];
-        if (updated) {
-          rows[pendingUpdates[i].index] = { row: updated, state: pendingUpdates[i].state };
-        } else {
-          conflicted.push({ index: pendingUpdates[i].index, id: pendingUpdates[i].row.id });
-        }
-      }
-      if (conflicted.length) {
-        const refetched = await fetchAttemptsByIds(scope, conflicted.map(({ id }) => id));
-        for (const { index, id } of conflicted) {
-          const latest = refetched.get(id);
-          if (!latest) throw new FinalsError("This attempt could not be found.", 404);
-          rows[index] = { row: latest };
-        }
-      }
-    }
-  }
   return {
-    attempts: await Promise.all(rows.map(({ row, state }) => summary(row, scope.course, scope.data, state))),
+    attempts: await Promise.all(page.map((row) => summary(row, scope.course, scope.data))),
     more: records.length > 30,
   };
 }
@@ -576,15 +527,11 @@ export async function latestCoursePractice(scope: Scope) {
   const latestSubmitted = snapshot.latestSubmitted;
   if (latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
     latestSubmitted.submitted_at >= latestSubmitted.deadline) {
-    const [expiredRowRes, correctionsRes] = await db().batch([
-      findAttemptStatement(scope, latestSubmitted.id),
-      questionCorrectionsStatement(scope),
-    ]);
-    const expiredRow = (expiredRowRes.results[0] as unknown as AttemptRow | undefined) ?? null;
+    const expiredRow = await db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE id=? AND user_id=? AND course=?`)
+      .bind(latestSubmitted.id, scope.user, scope.course)
+      .first<AttemptRow>();
     if (expiredRow) {
-      const corrections = correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]);
-      const grading = await questionsFor(scope, expiredRow, parse(expiredRow), { corrections });
-      expired = await summary(await reconcileScore(scope, expiredRow, grading), scope.course, scope.data);
+      expired = await summary(expiredRow, scope.course, scope.data);
     }
   }
   return { open, expired, versions: snapshot.versions };
@@ -1010,19 +957,18 @@ class ReviewLoader {
       needsBank ? this.ensureCourseData() : Promise.resolve(this.hydratedData),
     ]);
     for (const { row, state } of parsed) {
-      let original: Question[];
+      let questions: Question[];
       if (state.snapshot) {
-        original = state.snapshot;
+        questions = state.snapshot;
       } else if (row.custom_exam_id) {
         const saved = this.customExams.get(row.custom_exam_id);
         if (!saved && options.strictCustom) throw new FinalsError("Exam questions are unavailable.", 404);
-        original = saved ?? [];
+        questions = saved ?? state.questionIds.map((id, index) => archivedQuestionPlaceholder(id, index + 1));
       } else {
-        original = courseData
-          ? resolveQuestions(courseData, state.questionIds)
-          : await loadResolveQuestions(this.scope.course, this.scope.data, state.questionIds, row.version);
+        questions = courseData
+          ? resolveQuestions(courseData, state.questionIds, { fallbackArchived: true })
+          : await loadResolveQuestions(this.scope.course, this.scope.data, state.questionIds, row.version, { fallbackArchived: true });
       }
-      const { questions } = await applyQuestionCorrections(this.scope, original, this.corrections);
       const questionsById = new Map<string, Question>();
       for (const question of questions) {
         if (!questionsById.has(question.id)) questionsById.set(question.id, question);
@@ -1031,7 +977,7 @@ class ReviewLoader {
     }
   }
 
-  async reviewDetails(entries: ReviewStateRow[]) {
+  async reviewDetails(entries: ReviewStateRow[], options: { applyActiveCorrections?: boolean } = {}) {
     const ids = [...new Set(entries.map(({ attempt_id }) => attempt_id))];
     if (!ids.length) return [];
     const fromRaw: AttemptLike[] = [];
@@ -1059,10 +1005,17 @@ class ReviewLoader {
       fromRaw.push(...fetched);
     }
     if (fromRaw.length) await this.hydrateAttempts(fromRaw);
-    return entries.flatMap((entry) => {
+    const resolved = entries.flatMap((entry) => {
       const attempt = this.attempts.get(entry.attempt_id);
       const question = attempt?.questionsById.get(entry.question_id);
-      return question && attempt ? [{ entry, question, response: attempt.state.answers[question.id], missed: !gradeAnswer(question, attempt.state.answers[question.id]) }] : [];
+      return question && attempt ? [{ entry, attempt, question }] : [];
+    });
+    const effectiveQuestions = options.applyActiveCorrections && resolved.length
+      ? (await applyQuestionCorrections(this.scope, resolved.map(({ question }) => question), this.corrections)).questions
+      : resolved.map(({ question }) => question);
+    return resolved.map(({ entry, attempt }, index) => {
+      const question = effectiveQuestions[index]!;
+      return { entry, question, response: attempt.state.answers[question.id], missed: !gradeAnswer(question, attempt.state.answers[question.id]) };
     });
   }
 }
@@ -1243,15 +1196,19 @@ async function importReviewHistory(
   };
   const outcome = await syncReviewHistory(scope, async (row, generation) => {
     const active = await activeLoader(generation);
-    const loaded = active.attempts.get(row.id);
-    if (loaded) return loaded.questions;
-    try {
-      await active.hydrateAttempts([row], { strictCustom: true });
-    } catch (error) {
-      if (isUnresolvedQuestionError(error)) return [];
-      throw error;
+    let loaded = active.attempts.get(row.id);
+    if (!loaded) {
+      try {
+        await active.hydrateAttempts([row], { strictCustom: true });
+      } catch (error) {
+        if (isUnresolvedQuestionError(error)) return [];
+        throw error;
+      }
+      loaded = active.attempts.get(row.id);
     }
-    return active.attempts.get(row.id)?.questions ?? [];
+    if (!loaded?.questions.length) return [];
+    // Evaluate spaced-repetition review eligibility using active corrections without mutating historical attempts.
+    return (await applyQuestionCorrections(scope, loaded.questions, active.corrections)).questions;
   }, preloaded);
   return {
     more: outcome.more,
@@ -1273,7 +1230,8 @@ async function refreshCorrectedReviewEntries(
   candidates: ReviewStateRow[],
 ) {
   if (!candidates.length) return;
-  const changed = (await loader.reviewDetails(candidates)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
+  const changed = (await loader.reviewDetails(candidates, { applyActiveCorrections: true }))
+    .filter(({ entry, missed }) => Number(missed) !== entry.missed);
   const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     if (remainingSubrequests(syncResponseReserve) < 1) break;
@@ -1571,26 +1529,27 @@ export async function startAttempt(scope: Scope, input: Start) {
     }
   }
   if (!questions.length) throw new FinalsError("There are no questions for this selection.", 404);
-  const needsDrillSnapshotCheck = !version && !customExamId && !isRetry && !isDue && !input.calculationFocus;
-  const addedDrillIds = needsDrillSnapshotCheck
-    ? await loadDrillQuestionIds(scope.course, questionCtx?.hydratedData ?? scope.data)
-    : undefined;
-  const snapshot = isRetry || isDue || Boolean(input.calculationFocus) || Boolean(addedDrillIds && questions.some(({ id }) => addedDrillIds.has(id))) ||
-    (isReview && (scope.customOnly || questions.some(({ id }) => id.startsWith("custom-"))));
-  const state: AttemptState = { questionIds: questions.map(({ id }) => id), answers: {}, flags: [], checked: [], cursor: 0,
+  const state: AttemptState = {
+    questionIds: questions.map(({ id }) => id),
+    answers: {},
+    flags: [],
+    checked: [],
+    cursor: 0,
     requiredFields: Object.fromEntries(questions.map(({ id, fields }) => [id, fields?.map((field) => field.id) ?? []])),
-    ...(snapshot ? { snapshot: questions } : {}),
+    snapshot: questions,
   };
   const now = Date.now();
-  const [, created] = await db().batch([
-    db().prepare(`
-      INSERT INTO finals_attempts (id,user_id,course,version,title,mode,created_at,updated_at,deadline,state,custom_exam_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
-    `).bind(input.id, scope.user, scope.course, version ?? null, title, mode, now, now,
-      minutes ? now + minutes * 60_000 : null, JSON.stringify(state), customExamId ?? null),
-    findAttemptStatement(scope, input.id),
-  ]);
-  let row = (created.results[0] as unknown as AttemptRow | undefined) ?? null;
+  const serializedState = JSON.stringify(state);
+  const inserted = await db().prepare(`
+    INSERT INTO finals_attempts (id,user_id,course,version,title,mode,created_at,updated_at,deadline,state,custom_exam_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+    RETURNING id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision
+  `).bind(input.id, scope.user, scope.course, version ?? null, title, mode, now, now,
+    minutes ? now + minutes * 60_000 : null, serializedState, customExamId ?? null)
+    .first<Omit<AttemptRow, "state">>();
+  let row: AttemptRow | null = inserted
+    ? { ...inserted, state: serializedState }
+    : await find(scope, input.id);
   if (!row) throw new FinalsError("This attempt could not be found.", 404);
   if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) {
     row = await finalize(scope, row, questionCtx);

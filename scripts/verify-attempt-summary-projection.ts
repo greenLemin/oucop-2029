@@ -475,14 +475,14 @@ try {
     `[bench] listAttempts JSON.parse calls (30 submitted rows): ${baselineListAttempts.parses} -> ${patchedListAttempts.parses}`,
   );
 
-  // 7. Edge case: expired latestCoursePractice fetches full AttemptRow, reconciles score, and preserves snapshot/flags/checked.
+  // 7. Edge case: expired latestCoursePractice reads submitted attempt summary without mutating DB snapshot/flags/checked.
   const expiredState = makeDrillState(sampleQuestions, 10);
   const expiredDeadline = now - 5_000;
   const expiredSubmittedAt = now - 1_000;
   await pg.query(
     `INSERT INTO study.finals_attempts
       (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
-     VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, $7, $8, NULL, 1, $9, NULL)`,
+     VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, $7, $8, 10, 1, $9, NULL)`,
     [
       "drill-expired-latest",
       userId,
@@ -498,51 +498,53 @@ try {
   const expiredCheck = await measure(() => api.latestCoursePractice(scope));
   assert.ok(expiredCheck.result.expired, "expired latestSubmitted must populate expired summary");
   assert.equal(expiredCheck.result.expired.id, "drill-expired-latest");
-  assert.equal(expiredCheck.result.expired.score, 10, "expired attempt with null score must be reconciled via snapshot");
+  assert.equal(expiredCheck.result.expired.score, 10, "expired attempt returns frozen score");
   assert.equal(expiredCheck.result.expired.total, 10);
   assert.equal(expiredCheck.result.expired.answered, 10);
 
-  // Verify DB state was NOT stripped during reconcileScore.
-  const expiredDbRow = await pg.query<{ state: string }>(
-    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+  // Verify DB state was NOT stripped or mutated during latestCoursePractice.
+  const expiredDbRow = await pg.query<{ state: string; revision: number }>(
+    `SELECT state, revision FROM study.finals_attempts WHERE id = $1`,
     ["drill-expired-latest"],
   );
   const expiredDbState = rawJsonParse(expiredDbRow.rows[0].state) as AttemptState;
-  assert.equal(expiredDbState.snapshot?.length, 10, "reconcileScore must preserve snapshot in DB");
-  assert.equal(expiredDbState.flags.length, 3, "reconcileScore must preserve flags in DB");
-  assert.equal(expiredDbState.checked.length, 5, "reconcileScore must preserve checked in DB");
+  assert.equal(expiredDbRow.rows[0].revision, 1, "latestCoursePractice must not mutate submitted row revision");
+  assert.equal(expiredDbState.snapshot?.length, 10, "latestCoursePractice must preserve snapshot in DB");
+  assert.equal(expiredDbState.flags.length, 3, "latestCoursePractice must preserve flags in DB");
+  assert.equal(expiredDbState.checked.length, 5, "latestCoursePractice must preserve checked in DB");
 
-  // 8. Edge case: listAttempts reconciles a submitted row with score=null via find() without clobbering snapshot/flags/checked.
-  const nullScoreState = makeDrillState(sampleQuestions, 7);
+  // 8. Edge case: listAttempts reads submitted rows without mutating score/snapshot/flags/checked in DB.
+  const frozenDrillState = makeDrillState(sampleQuestions, 7);
   await pg.query(
     `INSERT INTO study.finals_attempts
       (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
-     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, NULL, 1, $8, NULL)`,
+     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, 7, 1, $8, NULL)`,
     [
       "drill-null-score",
       userId,
       course,
-      "Needs score repair",
+      "Frozen drill score",
       now - 500,
       now + 10_000,
       now + 10_000,
-      JSON.stringify(nullScoreState),
+      JSON.stringify(frozenDrillState),
     ],
   );
   const repairedPage = await api.listAttempts(scope, 0);
   const repairedSummary = repairedPage.attempts.find((a) => a.id === "drill-null-score");
-  assert.ok(repairedSummary, "repaired attempt must appear in listAttempts");
-  assert.equal(repairedSummary.score, 7, "null-score drill must reconcile score from full snapshot");
+  assert.ok(repairedSummary, "frozen attempt must appear in listAttempts");
+  assert.equal(repairedSummary.score, 7, "submitted drill returns frozen score");
   assert.equal(repairedSummary.answered, 7);
 
-  const repairedDbRow = await pg.query<{ state: string }>(
-    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+  const repairedDbRow = await pg.query<{ state: string; revision: number }>(
+    `SELECT state, revision FROM study.finals_attempts WHERE id = $1`,
     ["drill-null-score"],
   );
   const repairedDbState = rawJsonParse(repairedDbRow.rows[0].state) as AttemptState;
-  assert.equal(repairedDbState.snapshot?.length, 10, "listAttempts repair must preserve snapshot in DB");
-  assert.equal(repairedDbState.flags.length, 3, "listAttempts repair must preserve flags in DB");
-  assert.equal(repairedDbState.checked.length, 5, "listAttempts repair must preserve checked in DB");
+  assert.equal(repairedDbRow.rows[0].revision, 1, "listAttempts must not mutate submitted row revision");
+  assert.equal(repairedDbState.snapshot?.length, 10, "listAttempts must preserve snapshot in DB");
+  assert.equal(repairedDbState.flags.length, 3, "listAttempts must preserve flags in DB");
+  assert.equal(repairedDbState.checked.length, 5, "listAttempts must preserve checked in DB");
 
   // 9. Edge case: legacy attempt without requiredFields uses loadResolveQuestions fallback.
   const firstVersion = Object.keys(fullCourseData.exams)[0];

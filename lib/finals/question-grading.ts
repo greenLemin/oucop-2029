@@ -1,5 +1,5 @@
 import { db } from "./db";
-import type { Choice, Question, Source } from "./types";
+import type { AttemptState, Choice, Question, QuestionCorrectionNotice, Source } from "./types";
 
 export const publicHealthRepair = {
   course: "public-health-policy",
@@ -51,4 +51,31 @@ export async function applyQuestionCorrections(scope: Scope, questions: Question
     return { ...question, answer: publicHealthRepair.answer };
   });
   return { questions: effective, revisions };
+}
+
+export function buildCorrectionNotices(
+  questions: Question[],
+  state: Pick<AttemptState, "gradingRevisions">,
+  active?: Corrections,
+): Record<string, QuestionCorrectionNotice> {
+  const notices: Record<string, QuestionCorrectionNotice> = Object.create(null);
+  if (!active?.size) return notices;
+  for (const question of questions) {
+    if (question.fields?.length) continue;
+    const correction = active.get(question.id);
+    if (!correction) continue;
+    if (state.gradingRevisions?.[question.id] === correction.id) continue;
+    try {
+      const parsed = JSON.parse(correction.revision) as CorrectionValue;
+      notices[question.id] = {
+        correctionId: correction.id,
+        answer: parsed.answer,
+        rationale: parsed.rationale,
+        sources: parsed.sources,
+      };
+    } catch {
+      // Ignore malformed correction payloads when building read-only notices.
+    }
+  }
+  return notices;
 }

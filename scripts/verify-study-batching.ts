@@ -538,13 +538,12 @@ try {
     const listEdge = await measure(() => api.listAttempts(expScope));
     const byId = new Map(listEdge.result.attempts.map((a) => [a.id, a]));
     assert.notEqual(byId.get(expAttemptId)?.submittedAt, null, "expired attempt finalized in listAttempts");
-    assert.equal(byId.get(corrAttemptA)?.score, 1, "corrAttemptA reconciled to score 1");
-    assert.equal(byId.get(corrAttemptB)?.score, 1, "corrAttemptB reconciled to score 1");
+    assert.equal(byId.get(corrAttemptA)?.score, 0, "corrAttemptA keeps frozen score 0 after post-submission correction");
+    assert.equal(byId.get(corrAttemptB)?.score, 0, "corrAttemptB keeps frozen score 0 after post-submission correction");
     const updateBatches = listEdge.studyBatches.filter((b) =>
       b.queries.some((q) => q.includes("UPDATE finals_attempts SET score=")),
     );
-    assert.equal(updateBatches.length, 1, "multiple reconcileScore updates in listAttempts must be batched into 1 RPC");
-    assert.equal(updateBatches[0].queries.length, 2, "both corrected attempts updated in the same batch");
+    assert.equal(updateBatches.length, 0, "listAttempts must not rewrite submitted scores on read");
 
     // Edge case 5: getAttempt 404 error preserved
     await assert.rejects(

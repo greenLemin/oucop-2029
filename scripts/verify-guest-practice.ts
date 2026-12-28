@@ -89,12 +89,30 @@ const archived = (course.data.drills ?? []).filter(({ archived: value }) => valu
 assert.equal(archived.length, 33, "PK archived question snapshots exist");
 const legacy = reconcileGuestPreset({
   id: "legacy-attempt", course: course.id, version: "V1", kind: "premade", mode: "exam",
-  createdAt: 1, updatedAt: 1, deadline: null, submittedAt: 1, answers: {}, flags: [], checked: [], cursor: 0,
+  createdAt: 1, updatedAt: 1, deadline: null, submittedAt: null, answers: {}, flags: [], checked: [], cursor: 0,
   questions: archived,
 }, course.data.exams);
 assert.equal(legacy?.kind, "drill");
 assert.equal(legacy?.version, null);
 assert.equal(legacy?.questions.length, 33);
+
+const submittedLegacyInput = {
+  id: "submitted-legacy-attempt", course: course.id, version: "V1", kind: "premade" as const, mode: "exam" as const,
+  createdAt: 1, updatedAt: 1, deadline: null, submittedAt: 1, submittedScore: 12, answers: {}, flags: [], checked: [], cursor: 0,
+  questions: archived,
+};
+const submittedLegacy = reconcileGuestPreset(submittedLegacyInput, course.data.exams);
+assert.equal(submittedLegacy, submittedLegacyInput, "submitted guest preset skips reconcileGuestPreset");
+const submittedDrillInput = {
+  id: "submitted-drill-attempt", course: course.id, version: null, kind: "drill" as const, drillType: "catalog" as const, mode: "study" as const,
+  createdAt: 1, updatedAt: 1, deadline: null, submittedAt: 1, submittedScore: 1, answers: {}, flags: [], checked: [], cursor: 0,
+  questions: [archived[0]!],
+};
+assert.equal(
+  reconcileGuestDrill(submittedDrillInput, [{ ...archived[0]!, stem: "MODIFIED" }]),
+  submittedDrillInput,
+  "submitted guest drill skips reconcileGuestDrill",
+);
 
 for (const summary of courses) {
   const entry = findCourse(summary.id);
@@ -1536,29 +1554,41 @@ function pause() {
   }
 }
 
-// 3. persistBank reconciliation refreshes the readiness projection.
+// 3. Submitted guest attempts preserve frozen questions, submittedScore, and readiness projection after a bank update.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
     const bankQuestion = all.find((item) => Boolean(item.answer))!;
-    const newAnswer = bankQuestion.answer === "A" ? "B" : "A";
+    const newAnswer = bankQuestion.answer === "A" ? ("B" as const) : ("A" as const);
     const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam");
     await updateGuestAttempt(course.id, attempt.id, { qid: bankQuestion.id, answer: bankQuestion.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
     assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 0, latestPercent: 100 } });
-    await guestDashboard(course.id, course.data.objectives, {
+    let bankLoadCalls = 0;
+    const banks = {
       revisions: { V1: "bank-revision-new" },
-      load: async () => ({
-        version: "V1",
-        revision: "bank-revision-new",
-        questions: [{ ...bankQuestion, answer: newAnswer }],
-      }),
-    });
+      load: async () => {
+        bankLoadCalls += 1;
+        return {
+          version: "V1",
+          revision: "bank-revision-new",
+          questions: [{ ...bankQuestion, answer: newAnswer }],
+        };
+      },
+    };
+    const dashboard = await guestDashboard(course.id, course.data.objectives, banks);
+    assert.equal(bankLoadCalls, 0, "submitted guest attempt must skip bank reconciliation during guestDashboard");
+    assert.equal(dashboard.attempts.find(({ id }) => id === attempt.id)?.score, 1, "dashboard preserves frozen submittedScore");
+    const viewed = await getGuestAttempt(course.id, attempt.id, course.data.objectives, banks);
+    assert.equal(viewed?.score, 1, "getGuestAttempt preserves frozen submittedScore");
+    const verified = await verifyGuestAttempt(course.id, attempt.id, course.data.objectives, banks);
+    assert.equal(verified?.score, 1, "verifyGuestAttempt preserves frozen submittedScore");
+    assert.equal(bankLoadCalls, 0, "verifyGuestAttempt must skip bank reconciliation for submitted guest attempts");
     const readinessStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
     const projection = readinessStore.data.get(attempt.id) as unknown as GuestReadinessProjection;
-    assert.equal(projection.questions[0]!.correct, false, "persistBank refreshes projection correctness");
-    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 1, latestPercent: 0 } },
-      "readiness reflects reconciled answer bank after persistBank");
+    assert.equal(projection.questions[0]!.correct, true, "submitted readiness projection remains frozen after bank update");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 0, latestPercent: 100 } },
+      "readiness stays aligned with frozen submitted score after bank update");
   } finally {
     restoreIndexedDB();
   }
@@ -1925,12 +1955,12 @@ function pause() {
     };
     const opened = await getGuestAttempt(course.id, attempt.id, course.data.objectives, offlineBanks);
     assert.ok(opened, "getGuestAttempt returns locally saved submitted attempt when revisions is null");
-    assert.equal(opened.gradingDeferred, true, "unverified submitted attempt sets gradingDeferred: true");
-    assert.equal(opened.score, 1, "unverified submitted attempt preserves saved score");
-    assert.equal(opened.feedback[bankQuestion.id]?.correct, true, "unverified submitted attempt renders saved feedback");
+    assert.equal(opened.gradingDeferred, undefined, "submitted attempt is already frozen and does not defer grading");
+    assert.equal(opened.score, 1, "submitted attempt preserves frozen submittedScore");
+    assert.equal(opened.feedback[bankQuestion.id]?.correct, true, "submitted attempt renders saved feedback");
     assert.equal(loadCalls, 0, "offline getGuestAttempt does not issue network load when revisions is null");
     assert.deepEqual(attemptsStore.data.get(attempt.id), beforeSnapshot,
-      "opening an unverified submitted attempt never mutates the saved IndexedDB snapshot");
+      "opening a submitted attempt never mutates the saved IndexedDB snapshot");
 
     const flagged = await updateGuestAttempt(
       course.id,
@@ -1956,10 +1986,12 @@ function pause() {
       },
     };
     const verified = await verifyGuestAttempt(course.id, attempt.id, course.data.objectives, recoveredBanks);
-    assert.equal(verifiedLoads, 1, "verifyGuestAttempt loads only the attempt's version");
-    assert.equal(verified?.gradingDeferred, undefined, "verifyGuestAttempt clears gradingDeferred on success");
-    assert.equal(verified?.score, 0, "verifyGuestAttempt applies reconciled answer key");
-    assert.equal(verified?.feedback[bankQuestion.id]?.correct, false);
+    assert.equal(verifiedLoads, 0, "verifyGuestAttempt skips bank loads for already-submitted attempts");
+    assert.equal(verified?.gradingDeferred, undefined, "verifyGuestAttempt does not defer grading for submitted attempts");
+    assert.equal(verified?.score, 1, "verifyGuestAttempt preserves frozen submittedScore");
+    assert.equal(verified?.feedback[bankQuestion.id]?.correct, true);
+    assert.deepEqual(attemptsStore.data.get(attempt.id), beforeSnapshot,
+      "verifyGuestAttempt never mutates a submitted IndexedDB snapshot");
   } finally {
     restoreIndexedDB();
   }
@@ -2576,7 +2608,7 @@ function pause() {
     };
     const stalePreset: GuestRecord = {
       id: "eq-stale", course: eqCourse, version: "V-STALE", kind: "premade", title: "Stale Exam", mode: "exam",
-      createdAt: eqNow - 30_000, updatedAt: eqNow - 25_000, deadline: null, submittedAt: eqNow - 25_000,
+      createdAt: eqNow - 30_000, updatedAt: eqNow - 25_000, deadline: eqNow - 25_000, submittedAt: null,
       answers: { [eqMc1.id]: "A" }, flags: [], checked: [], cursor: 0,
       questions: [eqMc1], bankRevision: "rev-missing",
     };
@@ -3196,10 +3228,10 @@ function pause() {
       answers: { [qStudyChecked.id]: wrongChoice }, flags: [], checked: [qStudyChecked.id], cursor: 0,
       questions: [qStudyChecked],
     };
-    // Stale premade attempt whose bank cannot be verified against current revisions: must remain excluded from coverage.
+    // Stale open expired premade attempt whose bank cannot be verified against current revisions: must remain excluded from coverage.
     const stalePremade: GuestRecord = {
       id: "cov-stale-premade", course: course.id, version: "V1", kind: "premade", title: "Stale V1", mode: "exam",
-      createdAt: t2, updatedAt: t2, deadline: null, submittedAt: t2,
+      createdAt: t2 - 20_000, updatedAt: t2 - 10_000, deadline: t2 - 10_000, submittedAt: null,
       answers: { [qStale.id]: correctChoice }, flags: [], checked: [], cursor: 0,
       questions: [qStale], bankRevision: "stale-rev",
     };
@@ -3596,7 +3628,7 @@ function pause() {
       createdAt: 1000,
       updatedAt: 2000,
       deadline: null,
-      submittedAt: 2000,
+      submittedAt: null,
       answers: { [calcQ.id]: { [calcQ.fields![0]!.id]: calcQ.fields![0]!.expected }, [stalePhpQ11.id]: "C", [aiQ.id]: "A" },
       flags: [],
       checked: [],
@@ -3632,9 +3664,9 @@ function pause() {
     };
     assert.equal(reconcileGuestDrill(pureCalc, [repairedPhpQ11]), pureCalc, "pure calculation drill is excluded from reconciliation");
 
-    // End-to-end IndexedDB test: guestDashboard, getGuestAttempt, verifyGuestAttempt, guestCourseReadiness, steady-state 0 fetches.
-    const catalogDrill: GuestRecord = {
-      id: "stale-catalog-drill",
+    // End-to-end IndexedDB test: submitted drills stay frozen while open drills reconcile, steady-state 0 fetches.
+    const submittedCatalogDrill: GuestRecord = {
+      id: "frozen-catalog-drill",
       course: php.id,
       version: null,
       kind: "drill",
@@ -3645,6 +3677,7 @@ function pause() {
       updatedAt: 3000,
       deadline: null,
       submittedAt: 3000,
+      submittedScore: 0,
       answers: { [stalePhpQ11.id]: "C" },
       flags: [],
       checked: [],
@@ -3652,22 +3685,30 @@ function pause() {
       questions: [{ ...stalePhpQ11, number: 1 }],
       bankRevision: "old-drill-rev",
     };
+    const openCatalogDrill: GuestRecord = {
+      ...submittedCatalogDrill,
+      id: "open-catalog-drill",
+      updatedAt: 2800,
+      submittedAt: null,
+      submittedScore: undefined,
+      checked: [stalePhpQ11.id],
+    };
     const reviewDrillForGet: GuestRecord = {
       ...mixedDraft,
       id: "stale-review-for-get",
       updatedAt: 2500,
-      submittedAt: 2500,
+      submittedAt: null,
+      checked: [calcQ.id, stalePhpQ11.id, aiQ.id],
     };
     const drillForVerify: GuestRecord = {
-      ...catalogDrill,
+      ...openCatalogDrill,
       id: "stale-drill-for-verify",
       updatedAt: 2100,
-      submittedAt: 2100,
     };
 
     const seedBanks = { revisions: null, load: async () => { throw new Error("unused"); } };
     await guestDashboard(php.id, php.data.objectives, seedBanks);
-    await putRaw(fake, "attempts", [catalogDrill, reviewDrillForGet, drillForVerify, pureCalc] as unknown as Record<string, unknown>[]);
+    await putRaw(fake, "attempts", [submittedCatalogDrill, openCatalogDrill, reviewDrillForGet, drillForVerify, pureCalc] as unknown as Record<string, unknown>[]);
 
     let drillLoads = 0;
     const liveBanks = {
@@ -3679,37 +3720,38 @@ function pause() {
       },
     };
 
-    // 1) verifyGuestAttempt reconciles stale drill directly.
+    // 0) Submitted catalog drill skips reconciliation and renders its frozen submittedScore.
+    const frozenVerified = await verifyGuestAttempt(php.id, submittedCatalogDrill.id, php.data.objectives, liveBanks);
+    assert.ok(frozenVerified, "verifyGuestAttempt returns frozen submitted drill");
+    assert.equal(frozenVerified.score, 0, "submitted drill preserves frozen submittedScore (0/1)");
+    assert.equal(frozenVerified.feedback["php-v1-q11"]?.answer, "B", "submitted drill keeps original answer key");
+    assert.equal(drillLoads, 0, "submitted drill does not trigger loadDrills");
+
+    // 1) verifyGuestAttempt reconciles open stale drill directly.
     const verified = await verifyGuestAttempt(php.id, drillForVerify.id, php.data.objectives, liveBanks);
-    assert.ok(verified, "verifyGuestAttempt returns reconciled drill");
-    assert.equal(verified.score, 1, "verifyGuestAttempt grades repaired php-v1-q11 answer C as correct (1/1)");
+    assert.ok(verified, "verifyGuestAttempt returns reconciled open drill");
     assert.equal(verified.feedback["php-v1-q11"]?.correct, true);
     assert.equal(verified.feedback["php-v1-q11"]?.answer, "C");
-    assert.equal(drillLoads, 1, "verifyGuestAttempt loaded drill pool once");
+    assert.equal(drillLoads, 1, "verifyGuestAttempt loaded drill pool once for open drill");
 
     // 2) verifyGuestAttempt skips pure calculation drill without calling loadDrills.
     const verifiedCalc = await verifyGuestAttempt(php.id, pureCalc.id, php.data.objectives, liveBanks);
     assert.ok(verifiedCalc, "verifyGuestAttempt returns pure calculation drill unchanged");
     assert.equal(drillLoads, 1, "pure calculation drill does not trigger loadDrills");
 
-    // 3) getGuestAttempt reconciles stale mixed review drill and preserves calc + AI + question numbering.
+    // 3) getGuestAttempt reconciles open stale mixed review drill and preserves calc + AI + question numbering.
     const loadedReview = await getGuestAttempt(php.id, reviewDrillForGet.id, php.data.objectives, liveBanks);
-    assert.ok(loadedReview, "getGuestAttempt returns reconciled mixed review drill");
-    assert.equal(loadedReview.score, 3, "reconciled mixed review drill grades all 3 items (calc + repaired php-v1-q11 + AI) as correct");
+    assert.ok(loadedReview, "getGuestAttempt returns reconciled open mixed review drill");
     assert.equal(loadedReview.questions[1]!.number, 2, "reconciled review drill preserves question number");
     assert.equal(loadedReview.feedback["php-v1-q11"]?.correct, true);
-    assert.equal(drillLoads, 2, "getGuestAttempt loaded drill pool once for stale review drill");
+    assert.equal(drillLoads, 2, "getGuestAttempt loaded drill pool once for open stale review drill");
 
-    // 4) guestDashboard reconciles remaining stale catalog drill and updates readiness projection immediately.
+    // 4) guestDashboard reconciles remaining open stale catalog drill while keeping submitted drill frozen.
     const dash = await guestDashboard(php.id, php.data.objectives, liveBanks);
     assert.equal(dash.staleCount, 0, "reconciled drills have 0 staleCount");
-    const catSummary = dash.attempts.find((a) => a.id === catalogDrill.id);
-    assert.equal(catSummary?.score, 1, "guestDashboard grades reconciled catalog drill php-v1-q11 as 1/1");
-    assert.equal(drillLoads, 3, "guestDashboard only loaded drill pool for the remaining stale catalog drill");
-
-    // Readiness projection was synced by persistBank so latestPercent reflects repaired 100% score immediately.
-    const readiness = await guestCourseReadiness([php.id]);
-    assert.equal(readiness[php.id]?.latestPercent, 100, "syncReadiness updated local readiness projection to 100% immediately");
+    const catSummary = dash.attempts.find((a) => a.id === submittedCatalogDrill.id);
+    assert.equal(catSummary?.score, 0, "guestDashboard preserves frozen score 0 for submitted catalog drill");
+    assert.equal(drillLoads, 3, "guestDashboard only loaded drill pool for the remaining open stale catalog drill");
 
     // 5) Steady-state guestDashboard load makes ZERO loadDrills calls when bankRevision matches.
     const steadyDash = await guestDashboard(php.id, php.data.objectives, liveBanks);
@@ -3962,7 +4004,7 @@ function pause() {
       createdAt: now - 80_000,
       updatedAt: now - 40_000,
       deadline: null,
-      submittedAt: now - 40_000,
+      submittedAt: null,
       answers: {},
       flags: [],
       checked: [],
