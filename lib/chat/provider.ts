@@ -13,6 +13,7 @@ import {
   isRetryableTransportError,
   jitteredBackoffMs,
   readUtf8Lines,
+  readUtf8Text,
   waitForRetry,
 } from "../ai-transport";
 export type MediaKind = "image" | "video";
@@ -347,18 +348,22 @@ export function createJsonBody(payload: unknown): {
   return { body: stream, duplex: "half" };
 }
 
+function responseFormat(response: Response): "HTML" | "JSON" | undefined {
+  const contentType = response.headers.get("content-type") ?? "";
+  return contentType.includes("text/html")
+    ? "HTML"
+    : contentType.includes("json")
+      ? "JSON"
+      : undefined;
+}
+
 async function failedResponse(
   code: string,
   response: Response,
   requestId?: string,
   retries?: number,
 ) {
-  const contentType = response.headers.get("content-type") ?? "";
-  const format = contentType.includes("text/html")
-    ? "HTML"
-    : contentType.includes("json")
-      ? "JSON"
-      : undefined;
+  const format = responseFormat(response);
   await response.body?.cancel().catch(() => {});
   return new ProviderError(code, response.status, format, requestId, retries);
 }
@@ -696,26 +701,26 @@ async function embedContentRaw(
     );
     retries = finalRetries;
     report({ retries });
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    try {
-      for (;;) {
-        const result = await reader.read();
-        if (result.done) break;
-        text += decoder.decode(result.value, { stream: true });
-        if (text.length > 1_500_000)
-          throw new ProviderError("embedding_response_limit", undefined, undefined, requestId, retries);
-      }
-      text += decoder.decode();
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-    const body = JSON.parse(text) as {
+    const text = await readUtf8Text(response.body, {
+      signal,
+      maxBytes: 1_500_000,
+      onMaxBytes: () => new ProviderError("embedding_response_limit"),
+    });
+    let body: {
       data?: { index: number; embedding: number[] }[];
       usage?: { prompt_tokens?: number; total_tokens?: number };
     };
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      throw new ProviderError(
+        "invalid_embedding",
+        response.status,
+        responseFormat(response),
+        requestId,
+        retries,
+      );
+    }
     const promptTokens = body?.usage?.prompt_tokens ?? body?.usage?.total_tokens;
     if (typeof promptTokens === "number" && promptTokens >= 0) {
       report({ inputTokens: promptTokens });

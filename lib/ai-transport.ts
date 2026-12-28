@@ -143,3 +143,46 @@ export async function* readUtf8Lines(
     reader.releaseLock();
   }
 }
+
+export type ReadUtf8TextOptions = {
+  signal?: AbortSignal;
+  maxBytes?: number;
+  onMaxBytes?: () => Error;
+};
+
+export async function readUtf8Text(
+  body: ReadableStream<Uint8Array>,
+  options: ReadUtf8TextOptions = {},
+): Promise<string> {
+  const { signal, maxBytes, onMaxBytes } = options;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const stop = () => {
+    void reader.cancel(signal?.reason).catch(() => undefined);
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  let text = "";
+  let remainingBytes = maxBytes;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        text += decoder.decode();
+        return text;
+      }
+      if (remainingBytes !== undefined) {
+        if (value.byteLength > remainingBytes) {
+          throw onMaxBytes?.() ?? new Error("stream_byte_limit");
+        }
+        remainingBytes -= value.byteLength;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
