@@ -5,6 +5,7 @@ import { database } from "@/db";
 import { z } from "zod";
 import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
+import { readUtf8Text } from "../ai-transport";
 import { trackedFetch } from "../subrequest-budget";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { ftsQuery } from "../fts-query";
@@ -33,7 +34,8 @@ type RetrievalOptions = {
   materialsGroup?: string;
   documentIds?: string[];
 };
-const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
+export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
+const model = config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
@@ -59,7 +61,6 @@ type WorkspaceEvidenceResult = { source: Source; text: string; score: number };
 const SEMANTIC_SIMILARITY_BASELINE = 0.22;
 const SEMANTIC_MEANING_SCALE = 12;
 const MIN_SEMANTIC_MEANING = 2;
-let queryEmbeddingCooldownUntil = 0;
 
 function snapshotKey(course: string, revision: string) {
   return `finals/${course}/corpus-${revision}.json`;
@@ -168,8 +169,16 @@ function parseRequestedPage(query: string) {
   return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
-  return embedding?.alias === model && embedding.values.length >= requestedDimensions
+export function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
+  if (!embedding) return undefined;
+  if (embedding.alias !== model) {
+    console.warn("finals_workspace_embedding_alias_mismatch", {
+      chatAlias: embedding.alias,
+      corpusModel: model,
+    });
+    return undefined;
+  }
+  return embedding.values.length >= requestedDimensions
     ? Array.from(embedding.values.slice(0, requestedDimensions))
     : undefined;
 }
@@ -591,7 +600,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
-class EmbeddingError extends Error {
+export class EmbeddingError extends Error {
   constructor(
     readonly status?: number,
     readonly contentType: string | null = null,
@@ -750,48 +759,53 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
 
 async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000, identity?:AdmissionInput): Promise<EmbeddingResult> {
   const user=identity??{user:"index-service",pool:"diagnostic"};
-  if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
+  if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false")throw new EmbeddingError();
   const lease=await admitProviderCall(user);
   try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
-async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
+export async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
   if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim()) throw new EmbeddingError();
-  const query = timeoutMs <= 10_000;
-  if (query && queryEmbeddingCooldownUntil > Date.now()) throw new EmbeddingError();
   const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await trackedFetch(embeddingEndpoint, {
-      method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      method: "POST", signal: requestSignal,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
       body: JSON.stringify({ model, input }),
     });
   } catch {
     signal?.throwIfAborted();
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError();
   }
   const contentType = safeContentType(response);
   if (!response.ok) {
     const diagnostic = await providerDiagnostic(response);
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError(response.status, diagnostic.contentType, diagnostic.providerCode, diagnostic.messageCategory);
   }
-  const payload = await response.json() as { data?: { index: number; embedding: number[] }[] };
+  let payload: { data?: { index: number; embedding: number[] }[] };
+  try {
+    if (!response.body) throw new Error("empty_embedding_body");
+    const text = await readUtf8Text(response.body, {
+      signal: requestSignal,
+      maxBytes: 1_500_000,
+    });
+    payload = JSON.parse(text) as { data?: { index: number; embedding: number[] }[] };
+  } catch {
+    signal?.throwIfAborted();
+    throw new EmbeddingError(response.status, contentType);
+  }
   signal?.throwIfAborted();
-  const sorted = payload.data?.sort((a, b) => a.index - b.index);
+  const sorted = payload?.data?.sort((a, b) => a.index - b.index);
   if (!sorted || sorted.length !== input.length || sorted.some(({ index, embedding }, i) => index !== i ||
       !Array.isArray(embedding) || embedding.length < 128 || !embedding.slice(0, requestedDimensions).every(Number.isFinite))) {
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError(undefined, contentType);
   }
-  if (query) queryEmbeddingCooldownUntil = 0;
   const vectors = sorted.map(({ embedding }) => {
     const vector = new Float32Array(embedding.slice(0, requestedDimensions));
     const norm = Math.hypot(...vector);
     if (!norm) {
-      if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
       throw new EmbeddingError();
     }
     return vector.map((number) => number / norm);
