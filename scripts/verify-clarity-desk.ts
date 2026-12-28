@@ -116,10 +116,11 @@ assert.ok(pagesChecked > 0, "Expected course pages across data/*.json");
 const codeFiles = [
   ...collectFiles("app", new Set([".ts", ".tsx", ".css", ".svg"])),
   ...collectFiles("components", new Set([".ts", ".tsx", ".css"])),
+  ...collectFiles("worker", new Set([".ts", ".tsx", ".css"])),
 ];
 
-const legacyFontRx = /georgia|times new roman/i;
-const legacyHexRx = /#(?:7d2138|f7e9ed|f2a7ba|f4f6f4|eef2f0|1d2424|141918|93a49e|f4a2b8|9bd6b1|91d2ca|f0c77d)\b/i;
+const legacyFontRx = /georgia|times new roman|system-ui/i;
+const legacyHexRx = /#(?:782c37|7d2138|f7e9ed|f2a7ba|f4f6f4|eef2f0|1d2424|141918|93a49e|f4a2b8|9bd6b1|91d2ca|f0c77d)\b/i;
 const globalTransitionResetRx =
   /\*\s*\{[^}]*transition-duration\s*:\s*(?:\.?0?1ms|0ms)\s*!important/i;
 const dialogOpenTagRx = /<dialog\b[\s\S]*?>/g;

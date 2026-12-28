@@ -3,6 +3,15 @@ import { AuthClient, type Session } from "@supabase/auth-js";
 import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import {
+  buildSignInRedirectPath,
+  clearSignInEmailCookie,
+  formatSignInEmailCookie,
+  SIGNIN_EMAIL_COOKIE,
+  type SignInErrorCode,
+  type SignInMode,
+  type SignInStatusCode,
+} from "../lib/signin";
+import {
   AUTH_OUTAGE_HEADER,
   isAuthOutageError,
   readAuthCookie,
@@ -93,21 +102,30 @@ function sessionCookies(headers: Headers, session?: Session) {
     );
 }
 
-function loginForm(message = "", status = 200) {
-  return new Response(
-    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · OUCOP 2029</title><style>body{font:16px system-ui;color:#202935;background:#f6f5f2}main{max-width:360px;margin:10vh auto;padding:2rem;background:white;border-radius:16px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8rem;margin:.5rem 0 1rem;border:1px solid #ccc;border-radius:8px}button{background:#782c37;color:white;cursor:pointer}button+button{background:white;color:#782c37}a{color:#782c37;display:inline-flex;align-items:center;min-height:2.75rem}</style>
-<main><small>OUCOP 2029</small><h1>Sign in</h1><p>${message}</p><form method="post"><label>Email<input required name="email" type="email" autocomplete="email"></label><label>Password<input required name="password" type="password" minlength="8" autocomplete="current-password"></label><button name="action" value="login">Sign in</button><button name="action" value="create">Create account</button></form><a href="/">Continue as guest</a></main></html>`,
-    {
-      status,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-        "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-      },
-    },
-  );
+function signInRedirect(options: {
+  returnTo: string;
+  mode?: SignInMode;
+  error?: SignInErrorCode | null;
+  status?: SignInStatusCode | null;
+  email?: string;
+  clearEmail?: boolean;
+}) {
+  const headers = new Headers({
+    Location: buildSignInRedirectPath({
+      returnTo: options.returnTo,
+      mode: options.mode,
+      error: options.error,
+      status: options.status,
+    }),
+    "Cache-Control": "no-store",
+  });
+  if (options.clearEmail) {
+    headers.append("Set-Cookie", clearSignInEmailCookie());
+  } else if (options.email) {
+    const emailCookie = formatSignInEmailCookie(options.email);
+    if (emailCookie) headers.append("Set-Cookie", emailCookie);
+  }
+  return new Response(null, { status: 303, headers });
 }
 
 const worker = {
@@ -236,27 +254,225 @@ const worker = {
         }
         sessionCookies(headers);
       } else {
-        if (request.method === "GET") return loginForm();
-        if (
-          request.method !== "POST" ||
-          request.headers.get("origin") !== url.origin
-        )
-          return new Response(null, { status: 403 });
+        const method = request.method.toUpperCase();
+        if (method === "GET" || method === "HEAD") {
+          const response = await handler.fetch(request, env, ctx);
+          const pageHeaders = new Headers(response.headers);
+          pageHeaders.set("Cache-Control", "no-store");
+          if (readAuthCookie(cookie, SIGNIN_EMAIL_COOKIE)) {
+            pageHeaders.append("Set-Cookie", clearSignInEmailCookie());
+          }
+          return new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: pageHeaders,
+          });
+        }
+        if (method !== "POST" || request.headers.get("origin") !== url.origin) {
+          return new Response(null, {
+            status: 403,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         if (
           parseMediaType(request.headers.get("content-type")) !==
           "application/x-www-form-urlencoded"
-        )
-          return new Response(null, { status: 415 });
+        ) {
+          return new Response(null, {
+            status: 415,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         const body = await readBoundedText(request, MAX_SIGNIN_BODY_BYTES);
-        if (!body.ok) return new Response(null, { status: body.status });
-        if (!body.text) return new Response(null, { status: 400 });
+        if (!body.ok) {
+          return new Response(null, {
+            status: body.status,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
+        if (!body.text) {
+          return new Response(null, {
+            status: 400,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         const form = new URLSearchParams(body.text);
-        const credentials = {
-          email: (form.get("email") ?? "").trim(),
-          password: form.get("password") ?? "",
-        };
-        const action = form.get("action") === "create" ? "create" : "login";
+        const returnTo = safeRelativeReturnPath(
+          url.searchParams.get("return_to") || form.get("return_to") || "/",
+        );
+        headers.set("Location", returnTo);
+        const action = form.get("action") ?? "login";
+        const email = (form.get("email") ?? "").trim();
+        const password = form.get("password") ?? "";
         const client = auth();
+
+        if (action === "reset") {
+          if (!email) {
+            return signInRedirect({
+              returnTo,
+              mode: "reset",
+              error: "missing_email",
+            });
+          }
+          try {
+            const { error } = await client.resetPasswordForEmail(email, {
+              redirectTo: `${url.origin}/signin?mode=recovery`,
+            });
+            if (error) {
+              if (error.status === 429) {
+                return signInRedirect({
+                  returnTo,
+                  mode: "reset",
+                  error: "rate_limited",
+                  email,
+                });
+              }
+              if (isAuthOutageError(error)) {
+                return signInRedirect({
+                  returnTo,
+                  mode: "reset",
+                  error: "unavailable",
+                  email,
+                });
+              }
+            }
+          } catch (authError) {
+            logError("worker_password_reset_exception", {
+              route,
+              method,
+              status: 303,
+              errorName: getErrorName(authError),
+            });
+            return signInRedirect({
+              returnTo,
+              mode: "reset",
+              error: "unavailable",
+              email,
+            });
+          }
+          return signInRedirect({
+            returnTo,
+            mode: "reset",
+            status: "reset_sent",
+            email,
+          });
+        }
+
+        if (action === "update_password") {
+          const confirmPassword = form.get("confirm_password");
+          if (password.length < 8) {
+            return signInRedirect({
+              returnTo,
+              mode: "recovery",
+              error: "password_too_short",
+            });
+          }
+          if (confirmPassword !== null && password !== confirmPassword) {
+            return signInRedirect({
+              returnTo,
+              mode: "recovery",
+              error: "password_mismatch",
+            });
+          }
+          let recoveryAccessToken = (
+            form.get("recovery_access_token") ?? ""
+          ).trim();
+          const tokenHash = (form.get("token_hash") ?? "").trim();
+          if (tokenHash) {
+            try {
+              const verified = await client.verifyOtp({
+                token_hash: tokenHash,
+                type: "recovery",
+              });
+              if (verified.error || !verified.data.session?.access_token) {
+                return signInRedirect({
+                  returnTo,
+                  mode: "reset",
+                  error:
+                    verified.error && isAuthOutageError(verified.error)
+                      ? "unavailable"
+                      : "invalid_recovery",
+                });
+              }
+              recoveryAccessToken = verified.data.session.access_token;
+            } catch (authError) {
+              logError("worker_recovery_verify_exception", {
+                route,
+                method,
+                status: 303,
+                errorName: getErrorName(authError),
+              });
+              return signInRedirect({
+                returnTo,
+                mode: "reset",
+                error: "unavailable",
+              });
+            }
+          } else if (!recoveryAccessToken) {
+            recoveryAccessToken = readAuthCookie(cookie, "oucop_access") ?? "";
+          }
+          if (!recoveryAccessToken) {
+            return signInRedirect({
+              returnTo,
+              mode: "reset",
+              error: "invalid_recovery",
+            });
+          }
+          try {
+            const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
+            const updateResponse = await supabaseFetch.auth(
+              `${baseUrl}/auth/v1/user`,
+              {
+                method: "PUT",
+                headers: {
+                  apikey: env.SUPABASE_PUBLISHABLE_KEY,
+                  Authorization: `Bearer ${recoveryAccessToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ password }),
+              },
+            );
+            if (!updateResponse.ok) {
+              const errorCode: SignInErrorCode =
+                updateResponse.status === 429
+                  ? "rate_limited"
+                  : updateResponse.status === 408 ||
+                      updateResponse.status >= 500
+                    ? "unavailable"
+                    : updateResponse.status === 401 ||
+                        updateResponse.status === 403
+                      ? "invalid_recovery"
+                      : "update_failed";
+              return signInRedirect({
+                returnTo,
+                mode:
+                  errorCode === "invalid_recovery" ? "reset" : "recovery",
+                error: errorCode,
+              });
+            }
+          } catch (authError) {
+            logError("worker_password_update_exception", {
+              route,
+              method,
+              status: 303,
+              errorName: getErrorName(authError),
+            });
+            return signInRedirect({
+              returnTo,
+              mode: "recovery",
+              error: "unavailable",
+            });
+          }
+          return signInRedirect({
+            returnTo,
+            mode: "signin",
+            status: "password_updated",
+            clearEmail: true,
+          });
+        }
+
+        const mode: SignInMode = action === "create" ? "create" : "signin";
+        const credentials = { email, password };
         let data: { session: Session | null } = { session: null };
         let error: { status?: number; code?: string } | null = null;
         try {
@@ -264,7 +480,7 @@ const worker = {
             action === "create"
               ? await client.signUp({
                   ...credentials,
-                  options: { emailRedirectTo: url.origin + "/signin" },
+                  options: { emailRedirectTo: `${url.origin}/signin` },
                 })
               : await client.signInWithPassword(credentials);
           data = authResult.data;
@@ -277,39 +493,48 @@ const worker = {
             status: 503,
             errorName: getErrorName(authError),
           });
-          return loginForm(
-            "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
-            503,
-          );
+          return signInRedirect({
+            returnTo,
+            mode,
+            error: "unavailable",
+            email,
+          });
         }
         if (error) {
           const rateLimited = error.status === 429;
           const outage = !rateLimited && isAuthOutageError(error);
-          const responseStatus = rateLimited ? 429 : outage ? 503 : 400;
+          const errorCode: SignInErrorCode = rateLimited
+            ? "rate_limited"
+            : outage
+              ? "unavailable"
+              : "invalid_credentials";
           const log = outage ? logError : logWarn;
           log("worker_signin_error", {
             action,
             route,
             method,
             status: typeof error.status === "number" ? error.status : null,
-            responseStatus,
+            responseStatus: 303,
             code: error.code ?? error.status ?? "unknown",
             rateLimited,
             outage,
           });
-          return loginForm(
-            rateLimited
-              ? "Too many attempts. Try again later."
-              : outage
-                ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
-                : "Check your email and password, then try again.",
-            responseStatus,
-          );
+          return signInRedirect({
+            returnTo,
+            mode,
+            error: errorCode,
+            email,
+          });
         }
-        if (!data.session)
-          return loginForm(
-            "Check your email to confirm your account, then sign in.",
-          );
+        if (!data.session) {
+          return signInRedirect({
+            returnTo,
+            mode,
+            status: "confirm_email",
+            email,
+          });
+        }
+        headers.append("Set-Cookie", clearSignInEmailCookie());
         sessionCookies(headers, data.session);
       }
       return new Response(null, { status: 303, headers });
