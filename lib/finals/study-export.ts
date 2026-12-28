@@ -42,13 +42,100 @@ function activeExportableCards(items: readonly StudyItem[]): StudyItem[] {
   return items.filter((item) => item.kind === "card" && !item.deleted && !item.suspended);
 }
 
+const CITATION_TOKEN_RX = /\[(?:\s*S\d+\s*(?:[,\s]+\s*S\d+\s*)*)\]/gi;
+const LATEX_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
+  [/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, "$1"],
+  [/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, "$1 / $2"],
+  [/\\times\b/g, "×"],
+  [/\\cdot\b/g, "·"],
+  [/\\pm\b/g, "±"],
+  [/\\leq?\b/g, "≤"],
+  [/\\geq?\b/g, "≥"],
+  [/\\neq?\b/g, "≠"],
+  [/\\approx\b/g, "≈"],
+  [/\\(?:rightarrow|to)\b/g, "→"],
+  [/\\leftarrow\b/g, "←"],
+  [/\\infty\b/g, "∞"],
+  [/\\alpha\b/g, "α"],
+  [/\\beta\b/g, "β"],
+  [/\\gamma\b/g, "γ"],
+  [/\\delta\b/g, "δ"],
+  [/\\Delta\b/g, "Δ"],
+  [/\\lambda\b/g, "λ"],
+  [/\\mu\b/g, "μ"],
+  [/\\sigma\b/g, "σ"],
+  [/\\tau\b/g, "τ"],
+];
+
+function cleanLatexMath(expr: string): string {
+  let out = expr.trim();
+  for (let pass = 0; pass < 2; pass++) {
+    for (const [pattern, replacement] of LATEX_REPLACEMENTS) {
+      out = out.replace(pattern, replacement);
+    }
+  }
+  out = out
+    .replace(/\\left|\\right/g, "")
+    .replace(/([_^])\{([^{}]+)\}/g, "$1$2")
+    .replace(/\\([%$&#_{}])/g, "$1")
+    .replace(/ {2,}/g, " ")
+    .trim();
+  return out;
+}
+
+export function normalizeCardExportText(value: string): string {
+  if (!value) return "";
+  let out = value.replace(/\r\n?/g, "\n");
+  // Remove fenced code delimiters while keeping code content.
+  out = out.replace(/^[ \t]*```[^\n]*\n?/gm, "");
+  // Strip markdown links whose label is only a citation token, then unwrap remaining links.
+  out = out.replace(
+    /\[(?:\s*S\d+\s*(?:[,\s]+\s*S\d+\s*)*)\]\([^)\n]+\)/gi,
+    "",
+  );
+  out = out.replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
+  // Strip inline citation markers like [S1] or [S1, S2].
+  out = out.replace(CITATION_TOKEN_RX, "");
+  // Unwrap display and inline LaTeX math into readable text.
+  out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr: string) => cleanLatexMath(expr));
+  out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => cleanLatexMath(expr));
+  out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_m, expr: string) => cleanLatexMath(expr));
+  out = out.replace(
+    /(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g,
+    (_m, expr: string) => cleanLatexMath(expr),
+  );
+  // Strip inline code backticks.
+  out = out.replace(/`([^`\n]+)`/g, "$1");
+  // Strip block-level heading, blockquote, and unordered list prefixes.
+  out = out.replace(/^[ ]{0,3}#{1,6}[ ]+/gm, "");
+  out = out.replace(/^[ ]{0,3}>[ ]?/gm, "");
+  out = out.replace(/^[ ]{0,3}[-*+][ ]+/gm, "");
+  // Strip emphasis and strikethrough markers without touching math underscores like k_e or V_d.
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  out = out.replace(/(?<![\w])__([^_\n]+)__(?![\w])/g, "$1");
+  out = out.replace(/~~([^~\n]+)~~/g, "$1");
+  out = out.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "$1");
+  out = out.replace(/(?<![\w])_([^_\n]+)_(?![\w])/g, "$1");
+  // Unescape common Markdown backslash escapes.
+  out = out.replace(/\\([*_`[\]()#+\-.!>~])/g, "$1");
+  // Clean spacing left behind by stripped citations while preserving tabs and newlines.
+  out = out
+    .replace(/ +([,.;:?!])/g, "$1")
+    .replace(/ {2,}/g, " ")
+    .replace(/[ ]+\n/g, "\n")
+    .replace(/\n[ ]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return out;
+}
+
 export function formatCardsCsv(items: readonly StudyItem[]): string {
   const cards = activeExportableCards(items);
   const rows: string[][] = [["Front", "Back", "Sources", "Objectives"]];
   for (const card of cards) {
     rows.push([
-      card.title.trim(),
-      card.body.trim(),
+      normalizeCardExportText(card.title),
+      normalizeCardExportText(card.body),
       sourceLabels(card).join("; "),
       objectiveTags(card).join("; "),
     ]);
@@ -61,8 +148,8 @@ export function formatCardsAnkiTsv(items: readonly StudyItem[]): string {
   const rows: string[][] = [["Front", "Back", "Sources", "Objectives"]];
   for (const card of cards) {
     rows.push([
-      card.title.trim(),
-      card.body.trim(),
+      normalizeCardExportText(card.title),
+      normalizeCardExportText(card.body),
       sourceLabels(card).join("; "),
       objectiveTags(card).join(" "),
     ]);

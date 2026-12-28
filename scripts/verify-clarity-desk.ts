@@ -399,6 +399,32 @@ const materialsSrc = readRepoFile("components/finals/Materials.tsx");
 assert.match(materialsSrc, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, "components/finals/Materials.tsx must import sanitizeDisplaySnippet");
 assert.match(materialsSrc, /\bsanitizeDisplaySnippet\(/, "components/finals/Materials.tsx must call sanitizeDisplaySnippet");
 
+// StudyDesk renders saved items with lazy ChatMarkdown, preloads before print, and styles Markdown/citations for screen & print
+const studyDeskSrc = readRepoFile("components/finals/StudyDesk.tsx");
+assert.match(
+  studyDeskSrc,
+  /import\s*\{[^}]*\bChatMarkdown\b[^}]*\bpreloadChatMarkdown\b[^}]*\}\s*from\s*['"]\.\.\/chat\/LazyChatMarkdown['"]/,
+  "StudyDesk.tsx must import ChatMarkdown and preloadChatMarkdown from LazyChatMarkdown",
+);
+assert.match(
+  studyDeskSrc,
+  /const\s+printGuide\s*=\s*async\s*\([^)]*\)\s*=>\s*\{[\s\S]*?await\s+preloadChatMarkdown\(\)/,
+  "StudyDesk.tsx printGuide must await preloadChatMarkdown() before window.print()",
+);
+assert.ok(
+  studyDeskCss.includes(":global(.chat-markdown)") &&
+    studyDeskCss.includes(":global(.chat-inline-cite)") &&
+    studyDeskCss.includes(":global(.chat-code > button)") &&
+    studyDeskCss.includes(":global(button.chat-inline-cite)"),
+  "StudyDesk.module.css must style .chat-markdown, .chat-inline-cite, and print rules for citations and code Copy buttons",
+);
+const studyRouteSrc = readRepoFile("app/api/finals/[course]/study/route.ts");
+assert.match(
+  studyRouteSrc,
+  /id:\s*z\.string\(\)\.max\(24\)\.optional\(\)/,
+  "POST /api/finals/[course]/study must allow optional source.id up to 24 chars",
+);
+
 // 4. Clarity Desk type scale tokens & Lora 500 weight invariants across all stylesheets
 const allCssFiles = [
   ...collectFiles("app", new Set([".css"])),

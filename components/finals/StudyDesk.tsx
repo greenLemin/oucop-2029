@@ -42,6 +42,7 @@ import { attemptLink } from './client';
 import { useCitationDrawer } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
+import { ChatMarkdown, preloadChatMarkdown } from '../chat/LazyChatMarkdown';
 import { useReviewBatchSize } from './useReviewBatchSize';
 import type { useStudy } from './useStudy';
 import {
@@ -57,6 +58,20 @@ const NOTE_DEBOUNCE_MS = 400;
 function formatNoteDate(ms: number) {
   if (!ms || !Number.isFinite(ms)) return '';
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function itemCitations(
+  item: StudyItem,
+): { id: string; label: string; href: string }[] | undefined {
+  const safe = sanitizeStudySources(item.sources);
+  if (!safe?.length) return undefined;
+  const withIds = safe
+    .filter(
+      (source): source is { id: string; label: string; href: string } =>
+        Boolean(source.id),
+    )
+    .map(({ id, label, href }) => ({ id, label, href }));
+  return withIds.length ? withIds : undefined;
 }
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -909,8 +924,9 @@ export default function StudyDesk({
           ? 'flashcard'
           : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
-  const printGuide = (id: string) => {
+  const printGuide = async (id: string) => {
     setPrintId(id);
+    await preloadChatMarkdown();
     window.setTimeout(() => {
       window.print();
       setPrintId(null);
@@ -996,10 +1012,18 @@ export default function StudyDesk({
     }
     return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
   };
-  const sources = (item: StudyItem) =>
-    sanitizeStudySources(item.sources)?.map((source, index) =>
-      renderSourceLink(source.href, source.label, index),
-    );
+  const sources = (item: StudyItem) => {
+    const safe = sanitizeStudySources(item.sources);
+    if (!safe?.length) return undefined;
+    const seenHrefs = new Set<string>();
+    return safe
+      .filter((source) => {
+        if (seenHrefs.has(source.href)) return false;
+        seenHrefs.add(source.href);
+        return true;
+      })
+      .map((source, index) => renderSourceLink(source.href, source.label, index));
+  };
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
 
@@ -1231,11 +1255,17 @@ export default function StudyDesk({
               {activeCard && (
                 <div className={styles.cardStage}>
                   <article className={styles.activeCard}>
-                    <p className={styles.cardPrompt}>{activeCard.title}</p>
+                    <p className={styles.cardPrompt}>
+                      <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
+                    </p>
                     {isRevealed && (
                       <div id={answerId}>
                         <div className={styles.cardDivider} />
-                        <p className={styles.cardAnswer}>{activeCard.body}</p>
+                        <ChatMarkdown
+                          text={activeCard.body}
+                          citations={itemCitations(activeCard)}
+                          className={`${styles.cardAnswer} chat-markdown`}
+                        />
                         {activeCardSources && activeCardSources.length > 0 && (
                           <div className={styles.links}>{activeCardSources}</div>
                         )}
@@ -1380,7 +1410,9 @@ export default function StudyDesk({
                       <div key={card.id} className={styles.queueRow}>
                         <div className={styles.queueRowHeader}>
                           <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>{card.title}</span>
+                            <span className={styles.queueRowTitle}>
+                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
+                            </span>
                             <span className={styles.queueRowMeta}>
                               {new Date(card.dueAt!).toLocaleDateString()}
                             </span>
@@ -1444,7 +1476,9 @@ export default function StudyDesk({
                       <div key={card.id} className={styles.queueRow}>
                         <div className={styles.queueRowHeader}>
                           <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>{card.title}</span>
+                            <span className={styles.queueRowTitle}>
+                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
+                            </span>
                             {cardSources && cardSources.length > 0 && (
                               <span className={styles.links}>{cardSources}</span>
                             )}
@@ -1511,35 +1545,44 @@ export default function StudyDesk({
           </summary>
           <div className={styles.disclosureBody}>
             {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
-            {saved.map(i => (
-              <div
-                className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`}
-                key={i.id}
-              >
-                <strong>{i.title}</strong>
-                <p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
-                {i.body && <p className={styles.pre}>{i.body}</p>}
-                <div className={styles.links}>{sources(i)}</div>
-                <div className={styles.actions}>
-                  {i.href && <a href={i.href}>Open</a>}
-                  {i.kind === 'guide' && (
-                    <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>
+            {saved.map(i => {
+              const savedCitations = itemCitations(i);
+              return (
+                <div
+                  className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`}
+                  key={i.id}
+                >
+                  <strong>{i.title}</strong>
+                  <p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+                  {i.body && (
+                    <ChatMarkdown
+                      text={i.body}
+                      citations={savedCitations}
+                      className={`${styles.guideBody} chat-markdown`}
+                    />
                   )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeleteTarget({
-                        kind: i.kind === 'guide' ? 'guide' : 'quiz',
-                        id: i.id,
-                        title: i.title,
-                      })
-                    }
-                  >
-                    Delete
-                  </button>
+                  <div className={styles.links}>{sources(i)}</div>
+                  <div className={styles.actions}>
+                    {i.href && <a href={i.href}>Open</a>}
+                    {i.kind === 'guide' && (
+                      <button type="button" onClick={() => void printGuide(i.id)}>Print guide</button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeleteTarget({
+                          kind: i.kind === 'guide' ? 'guide' : 'quiz',
+                          id: i.id,
+                          title: i.title,
+                        })
+                      }
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
 

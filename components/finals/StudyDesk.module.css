@@ -558,7 +558,6 @@
   font-size: var(--type-body-md);
   line-height: 1.55;
   color: var(--ink);
-  white-space: pre-wrap;
 }
 
 .revealRow {
@@ -1050,6 +1049,362 @@
   white-space: pre-wrap;
 }
 
+.guideBody {
+  margin: 0.5rem 0 0.75rem;
+}
+
+/* Rendered ChatMarkdown prose, tables, code blocks, and inline citations inside StudyDesk */
+.desk :global(.chat-markdown) {
+  font-size: var(--type-body-md);
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.desk .guideBody:global(.chat-markdown) {
+  font-size: var(--type-body-lg);
+  line-height: 1.65;
+}
+
+.desk :global(.chat-markdown) > :first-child {
+  margin-top: 0;
+}
+
+.desk :global(.chat-markdown) > :last-child {
+  margin-bottom: 0;
+}
+
+.desk :global(.chat-markdown) p {
+  margin: 0.7rem 0;
+  line-height: inherit;
+}
+
+.desk :global(.chat-markdown) h1,
+.desk :global(.chat-markdown) h2,
+.desk :global(.chat-markdown) h3,
+.desk :global(.chat-markdown) h4 {
+  font-family: var(--font-display), var(--font-sans), sans-serif;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin: 1.1rem 0 0.5rem;
+}
+
+.desk :global(.chat-markdown) h2 {
+  font-size: var(--type-headline-md);
+}
+
+.desk :global(.chat-markdown) h3 {
+  font-size: var(--type-headline-sm);
+}
+
+.desk :global(.chat-markdown) ul,
+.desk :global(.chat-markdown) ol {
+  margin: 0.65rem 0;
+  padding-left: 1.5rem;
+}
+
+.desk :global(.chat-markdown) li + li {
+  margin-top: 0.25rem;
+}
+
+.desk :global(.chat-markdown) blockquote {
+  margin: 0.75rem 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.desk :global(.chat-markdown) code:not(pre code),
+.desk .cardPrompt code,
+.desk .subDisclosure code {
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--paper-raised);
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: var(--type-body-sm);
+}
+
+.desk :global(.chat-code) {
+  position: relative;
+  margin: 0.85rem 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.desk :global(.chat-code) > button {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.5rem;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-wcag, 1.5rem);
+  min-height: var(--target-wcag, 1.5rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+}
+
+.desk :global(.chat-code) > button::after {
+  content: "";
+  position: absolute;
+  top: -0.45rem;
+  right: -0.5rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: max(calc(100% + 0.5rem), var(--target-min, 2.75rem));
+  height: max(calc(100% + 0.45rem), var(--target-min, 2.75rem));
+}
+
+.desk :global(.chat-code) > button:hover {
+  color: var(--ink);
+}
+
+.desk :global(.chat-code) > pre {
+  margin: 0;
+  padding: 2.25rem 1rem 1rem;
+  overflow-x: auto;
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: var(--type-body-sm);
+  line-height: 1.5;
+  background: transparent;
+}
+
+.desk :global(.chat-code .hljs) {
+  background: transparent;
+  color: var(--ink);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-comment),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-quote) {
+    color: var(--muted);
+  }
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-keyword),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-selector-tag),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-type) {
+    color: var(--code-keyword);
+  }
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-string),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-attr),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-regexp) {
+    color: var(--good);
+  }
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-title),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-section),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-name) {
+    color: var(--info);
+  }
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-number),
+  :global(:root:not([data-theme="light"])) .desk :global(.chat-code .hljs-literal) {
+    color: var(--caution);
+  }
+}
+
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-comment),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-quote) {
+  color: var(--muted);
+}
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-keyword),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-selector-tag),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-type) {
+  color: var(--code-keyword);
+}
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-string),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-attr),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-regexp) {
+  color: var(--good);
+}
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-title),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-section),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-name) {
+  color: var(--info);
+}
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-number),
+:global(:root[data-theme="dark"]) .desk :global(.chat-code .hljs-literal) {
+  color: var(--caution);
+}
+
+.desk :global(.chat-markdown-table) {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.85rem 0;
+}
+
+.desk :global(.chat-markdown) table {
+  width: max-content;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: var(--type-body-sm);
+}
+
+.desk :global(.chat-markdown) th,
+.desk :global(.chat-markdown) td {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+.desk :global(.chat-markdown) th {
+  background: var(--surface-subtle);
+  font-weight: 600;
+}
+
+.desk :global(.chat-cite-anchor) {
+  position: relative;
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+.desk :global(.chat-inline-cite) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: auto;
+  min-height: auto;
+  padding: 0.25rem 0.5rem;
+  margin-inline: 0.14rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: left;
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color var(--motion-state-change);
+}
+
+.desk :global(.chat-inline-cite:hover) {
+  background: var(--accent-fill-hover);
+  text-decoration: none;
+}
+
+.desk :global(.chat-inline-cite:focus-visible) {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.desk :global(.chat-cite-popover) {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(19.5rem, calc(100vw - 1.5rem));
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  text-align: left;
+  font-size: var(--type-label-md);
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .desk :global(.chat-cite-popover) {
+    animation: studyCitePopoverIn var(--motion-surface-enter);
+  }
+}
+
+@keyframes studyCitePopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.desk :global(.chat-cite-popover-head) {
+  display: block;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.desk :global(.chat-cite-popover-excerpt) {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--accent-line);
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-style: italic;
+  line-height: 1.5;
+}
+
+.desk :global(.chat-cite-popover-foot) {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.25rem;
+}
+
+.desk :global(.chat-cite-popover-link) {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: auto;
+  min-height: auto;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--motion-state-change), color var(--motion-state-change);
+}
+
+.desk :global(.chat-cite-popover-link:hover) {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.desk :global(.chat-cite-popover-link:focus-visible) {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+@media (pointer: coarse) {
+  .desk :global(.chat-inline-cite)::after {
+    content: "";
+    position: absolute;
+    inset: -11px -8px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .exportBar {
   display: flex;
   flex-wrap: wrap;
@@ -1325,10 +1680,39 @@
   .printing .printSelected * { visibility:visible; }
   .printing .printSelected { position:absolute; inset:0; border:0; background:var(--surface); }
   .printing .printSelected button { display:none; }
-  .printing .printSelected :global(button.citation-pill) {
+  .printing .printSelected :global(.chat-code > button),
+  .printing .printSelected :global(.chat-cite-popover) {
+    display:none;
+  }
+  .printing .printSelected :global(button.citation-pill),
+  .printing .printSelected :global(button.chat-inline-cite) {
     display:inline-flex;
     border:1px solid var(--line-strong);
     background:transparent;
     color:var(--ink);
+  }
+  .printing .printSelected :global(button.chat-inline-cite) {
+    padding:0 0.25rem;
+  }
+  .printing .printSelected :global(.chat-code > pre) {
+    padding:0.75rem 1rem;
+    white-space:pre-wrap;
+    overflow:visible;
+  }
+  .printing .printSelected :global(.chat-markdown-table) {
+    overflow:visible;
+  }
+  .printing .printSelected :global(.chat-markdown) table {
+    width:100%;
+  }
+  .printing .printSelected :global(.chat-markdown) h1,
+  .printing .printSelected :global(.chat-markdown) h2,
+  .printing .printSelected :global(.chat-markdown) h3,
+  .printing .printSelected :global(.chat-markdown) h4 {
+    break-after:avoid;
+  }
+  .printing .printSelected :global(.chat-code),
+  .printing .printSelected :global(.chat-markdown-table) {
+    break-inside:avoid;
   }
 }

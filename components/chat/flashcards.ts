@@ -119,7 +119,7 @@ export function citationIdsInText(text: string) {
 export function cardCitationSources(
   card: { title: string; body: string },
   citations?: Message["citations"],
-): { label: string; href: string }[] | undefined {
+): { id: string; label: string; href: string }[] | undefined {
   if (!citations) return undefined;
   const ids = new Set([
     ...citationIdsInText(card.title),
@@ -127,5 +127,5 @@ export function cardCitationSources(
   ]);
   return citations
     .filter((citation) => ids.has(citation.id.toUpperCase()))
-    .map(({ label, href }) => ({ label, href }));
+    .map(({ id, label, href }) => ({ id, label, href }));
 }

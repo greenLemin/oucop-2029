@@ -1,6 +1,8 @@
+export type StudySource = { id?: string; label: string; href: string };
+
 export type StudyItem = {
   id:string; kind:"card"|"guide"|"quiz"|"note"|"plan"; title:string; body:string;
-  href?:string; sources?:{label:string;href:string}[]; objectiveIds?:string[];
+  href?:string; sources?:StudySource[]; objectiveIds?:string[];
   dueAt?:number; streak?:number; ease?:number; intervalDays?:number; lapses?:number; lastReviewedAt?:number;
   suspended?:boolean; category?:string; confidence?:number;
   completed?:string[]; examDate?:string; minutes?:number; updatedAt:number; deleted?:boolean;
