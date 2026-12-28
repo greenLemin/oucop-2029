@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  ArrowDown,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -25,8 +26,12 @@ import {
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
+import { filterReferencedCitationsIncremental, stripCitationMarkers } from "@/lib/chat/citations";
+import { citationConcerns } from "@/lib/chat/citation-check";
+import { EARLIER_REPLY, PASSAGE_FROM } from "@/lib/chat/follow-up-prompts";
+import type { StudyMode } from "@/lib/chat/study";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
+import { studySuggestion } from "./study-suggestions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import {
@@ -56,9 +61,13 @@ const useIsomorphicLayoutEffect =
 
 type Props = {
   library?: Library;
-  onFollow: (p: string) => void;
+  onFollow: (p: string, mode?: StudyMode) => void;
   tutor?: { title: string; signedIn: boolean };
   contextLabel?: string;
+  selectedCount?: number;
+  reviewQuestion?: boolean;
+  threadId?: string;
+  studyItems?: Library["items"];
   messages: Message[];
   branches: BranchRef[];
   checkpoints: Checkpoint[];
@@ -66,14 +75,13 @@ type Props = {
   busy: boolean;
   streamingMessageId?: string | null;
   loadingThread?: boolean;
-  liveReasoning: string;
   liveSummary: string;
   answers: Record<string, number>;
   onAnswerChange: (questionId: string, choiceIndex: number) => void;
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
   onLoadOlder: () => void | Promise<void>;
-  onStarterClick: (prompt: string) => void;
+  onStarterClick: (prompt: string, mode?: StudyMode) => void;
   onEdit: (message: Message) => void;
   onRegenerate: (messageId: string) => void;
   onQuizFrom: (messageId: string) => void;
@@ -211,14 +219,14 @@ type TurnProps = {
   message: Message;
   msgCheckpoints?: Checkpoint[];
   isStreamingThis: boolean;
+  isLatest: boolean;
   busy: boolean;
-  liveReasoning: string;
   liveSummary: string;
   siblingMap: ReturnType<typeof buildSiblingMap>;
   branches: BranchRef[];
   library?: Library;
   quizAnswers?: Record<string, number>;
-  onFollow: (prompt: string) => void;
+  onFollow: (prompt: string, mode?: StudyMode) => void;
   onAnswerChange: (questionId: string, choiceIndex: number) => void;
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
@@ -237,8 +245,8 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   message: m,
   msgCheckpoints,
   isStreamingThis,
+  isLatest,
   busy,
-  liveReasoning,
   liveSummary,
   siblingMap,
   branches,
@@ -256,17 +264,14 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   onOpenCitation,
 }: TurnProps) {
   const [grading, setGrading] = useState(false);
-  const thinkingText = isStreamingThis
-    ? liveReasoning || liveSummary || m.reasoning || ""
-    : m.reasoning || m.reasoningSummary || "";
-  const showThinking =
-    m.role === "assistant" &&
-    (Boolean(thinkingText) || (isStreamingThis && !m.text));
+  const thinkingText = (isStreamingThis && liveSummary) || m.reasoningSummary;
   const displayedCitations = useMemo(() => {
     if (!m.citations?.length) return [];
     if (!isStreamingThis) return m.citations;
     return filterReferencedCitationsIncremental(m.id, m.text, m.citations);
   }, [m.id, m.citations, m.text, isStreamingThis]);
+  const concerns = useMemo(() => m.status === "complete" && displayedCitations.length
+    ? citationConcerns(m.text, displayedCitations) : [], [m.text, m.status, displayedCitations]);
 
   if (m.role === "user") {
     return (
@@ -328,8 +333,11 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
       ))}
 
       <div className="chat-assistant-body">
-        {showThinking && (
-          <details className="chat-thinking" open={isStreamingThis && !m.text}>
+        {isStreamingThis && !m.text && !thinkingText && (
+          <p className="chat-thinking-label is-live" aria-hidden="true">Working on a reply…</p>
+        )}
+        {thinkingText && (
+          <details className="chat-thinking">
             <summary>
               <span
                 className={
@@ -337,11 +345,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                   (isStreamingThis && !m.text ? " is-live" : "")
                 }
               >
-                {isStreamingThis && !m.text
-                  ? "Thinking…"
-                  : m.thinkingSeconds && m.thinkingSeconds > 0
-                    ? `Thought for ${m.thinkingSeconds}s`
-                    : "Thought process"}
+                Model summary
               </span>
               <ChevronDown
                 size={14}
@@ -353,7 +357,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               <ScrollRegion
                 className="chat-thinking-trace"
                 role="group"
-                aria-label="Thought process"
+                aria-label="Model summary"
               >
                 {thinkingText}
               </ScrollRegion>
@@ -372,10 +376,11 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         )}
 
         {m.status === "complete" && m.text && (!m.quiz || m.quiz.attempt) && (
-          <SaveResponse library={library} m={m} follow={onFollow} />
+          <SaveResponse library={library} m={m} follow={onFollow} latest={isLatest} busy={busy} />
         )}
         {displayedCitations.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
+            {concerns.map(note => <p className="chat-source-caution" key={note}>{note}</p>)}
             <div className="chat-citation-pills">
               {displayedCitations.map((c) => {
                 const parsedPdf = parseCoursePdfHref(c.href);
@@ -472,6 +477,16 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           </a>
                         )}
                         <p>{c.excerpt}</p>
+                        {!isStreamingThis && c.excerpt !== "Native attachment supplied in this request." && (
+                          <div className="chat-passage-actions" role="group" aria-label={`Ask about ${label}`}>
+                            {PASSAGE_ACTIONS.map(([name, request, mode]) => (
+                              <button key={name} type="button" className="chat-action-btn" disabled={busy}
+                                onClick={() => onFollow(`${request}${PASSAGE_FROM}${label}:\n“${passageExcerpt(c.excerpt ?? "")}”`, mode)}>
+                                {name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </blockquote>
                     );
                   })}
@@ -560,7 +575,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           ? "Correct."
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
-                      {result.rationale}
+                      <QuizText text={stripCitationMarkers(result.rationale)} />
                       {result.source && (() => {
                         const parsedPdf = parseCoursePdfHref(result.source.href);
                         const label = formatCitationLabel(
@@ -614,6 +629,9 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               );
             })}
             <div className="chat-quiz-footer">
+              {!m.quiz.attempt && <span className="chat-quiz-progress">
+                {m.quiz.questions.filter(q => answers[q.id] !== undefined).length} of {m.quiz.questions.length} answered
+              </span>}
               {!m.quiz.attempt ? (
                 <button
                   type="button"
@@ -673,6 +691,14 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               onSwitch={onSwitchBranch}
             />
             {m.text && <CopyButton text={m.text} />}
+            {m.text && (m.status === "cancelled" || m.status === "interrupted") && !m.quiz && (
+              <button className="chat-action-btn" type="button" disabled={busy}
+                onClick={() => onFollow(m.status === "cancelled" && isLatest
+                  ? "Continue from where you stopped."
+                  : `Continue this interrupted explanation from where it stopped.${EARLIER_REPLY}${stripCitationMarkers(m.text.slice(-360)).trim()}`, "ask")}>
+                Continue
+              </button>
+            )}
             <button
               type="button"
               className="chat-action-btn"
@@ -700,26 +726,89 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   );
 });
 
-const STARTERS = [
-  "Explain a difficult concept",
-  "Walk me through a practice problem",
-  "Quiz me on a topic",
+const PASSAGE_ACTIONS: [string, string, StudyMode][] = [
+  ["Explain", "Explain what this passage means in simpler terms.", "ask"],
+  ["Why it matters", "Why is this passage important?", "ask"],
+  ["Example", "Show me an example of the idea in this passage.", "ask"],
+  ["Quiz me", "Quiz me on this passage.", "quiz"],
+  ["Flashcard", "Turn the key idea in this passage into flashcards.", "cards"],
 ];
+
+function passageExcerpt(text: string) {
+  const clean = text.trim();
+  if (clean.length <= 600) return clean;
+  const cut = clean.slice(0, 600);
+  return cut.slice(0, Math.max(cut.lastIndexOf(" "), 400)) + "…";
+}
+
+type Starter = [string, string, StudyMode];
+function starters({ reviewQuestion, contextLabel, selectedCount, tutor }: Props): Starter[] {
+  if (reviewQuestion) return [
+    ["Find my mistake", "Compare my choice with the correct one. Which clue changes the decision?", "ask"],
+    ["Give me a hint", "Give me just one clue without revealing the correct answer.", "hint"],
+    ["Try a similar question", "Give me one new practice case testing the same distinction. Wait for my answer.", "case"],
+  ];
+  if (contextLabel || selectedCount) return [
+    (selectedCount ?? 0) > 1
+      ? ["Compare sources", "Compare the key differences across my selected materials. Cite each side and flag gaps.", "compare"]
+      : ["Explain the key idea", "Explain the most important idea in this material using a concrete example.", "teach"],
+    ["Build a study guide", "Organize this material by concept, common mistakes and self-checks.", "guide"],
+    ["Practice recall", "Quiz me on this material, focusing on decisions rather than memorized wording.", "quiz"],
+  ];
+  return [
+    ["Explain a concept", "Help me understand ", "teach"],
+    ["Work through a calculation", "Help me check my setup for ", "calculation"],
+    tutor ? ["Start a practice case", "Give me a short practice case about ", "case"]
+      : ["Compare two medications", "Compare these medications by mechanism, effects and the clue that distinguishes them: ", "compare"],
+  ];
+}
+
+const positionKey = (threadId: string) => "chat-position:" + threadId;
+
+function readPosition(threadId: string, lastId: string) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(positionKey(threadId)) ?? "null");
+    return saved?.lastId === lastId && Number.isFinite(saved.top) ? (saved.top as number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePosition(threadId: string, lastId: string, top: number | undefined) {
+  try {
+    if (top === undefined) sessionStorage.removeItem(positionKey(threadId));
+    else sessionStorage.setItem(positionKey(threadId), JSON.stringify({ lastId, top }));
+  } catch {
+    // Reading position is optional when storage is unavailable.
+  }
+}
 
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const lastScroll = useRef(0);
+  const restoredThread = useRef<string | undefined>(undefined);
+  const pendingRestore = useRef<number | undefined>(undefined);
+  const positionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(positionTimer.current), []);
   const prependAnchorRef = useRef<PrependScrollAnchor | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOverflowBelow, setHasOverflowBelow] = useState(false);
   const lastId = props.messages.at(-1)?.id;
+  const [openedAt] = useState(() => Date.now());
+  const studyItems = props.studyItems;
+  const suggestion = useMemo(
+    () => !lastId && studyItems?.length ? studySuggestion(studyItems, openedAt) : undefined,
+    [lastId, studyItems, openedAt],
+  );
+  const showSuggestion = Boolean(suggestion && !props.busy && !props.contextLabel && !props.selectedCount && !props.reviewQuestion);
 
   const updateScrollCue = useCallback(() => {
     const el = pane.current;
     if (!el) return;
-    const overflowBelow = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
+    const overflowBelow = el.scrollHeight - el.scrollTop - el.clientHeight > 12;
     setHasOverflowBelow((prev) => (prev === overflowBelow ? prev : overflowBelow));
   }, []);
 
@@ -731,7 +820,17 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     window.addEventListener("resize", updateScrollCue);
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(updateScrollCue);
+      observer = new ResizeObserver(() => {
+        if (pendingRestore.current !== undefined) {
+          el.scrollTop = pendingRestore.current;
+          lastScroll.current = el.scrollTop;
+          if (Math.abs(el.scrollTop - pendingRestore.current) < 2) pendingRestore.current = undefined;
+        } else if (following.current && !prependAnchorRef.current && lastId) {
+          el.scrollTop = el.scrollHeight;
+          lastScroll.current = el.scrollTop;
+        }
+        updateScrollCue();
+      });
       observer.observe(el);
       if (col) observer.observe(col);
     }
@@ -745,6 +844,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     props.loadingThread,
     props.contextLabel,
     props.older,
+    lastId,
     updateScrollCue,
   ]);
   useEffect(() => {
@@ -770,13 +870,36 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
       prependAnchorRef.current = null;
     }
   }, [props.messages, lastId, loadingOlder]);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     following.current = true;
-  }, [lastId]);
-  useEffect(() => {
+    restoredThread.current = undefined;
+    pendingRestore.current = undefined;
+  }, [props.threadId]);
+  // Starting a new reply brings the student back to it.
+  useIsomorphicLayoutEffect(() => {
+    if (props.streamingMessageId) {
+      following.current = true;
+      pendingRestore.current = undefined;
+    }
+  }, [props.streamingMessageId]);
+  useIsomorphicLayoutEffect(() => {
     const el = pane.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [lastId, props.messages, props.liveReasoning, props.liveSummary]);
+    if (el && lastId && props.threadId && !props.loadingThread && restoredThread.current !== props.threadId) {
+      restoredThread.current = props.threadId;
+      const saved = props.streamingMessageId ? undefined : readPosition(props.threadId, lastId);
+      if (saved !== undefined) {
+        following.current = false;
+        el.scrollTop = saved;
+        lastScroll.current = el.scrollTop;
+        if (Math.abs(el.scrollTop - saved) >= 2) pendingRestore.current = saved;
+        return;
+      }
+    }
+    if (el && following.current && lastId && !prependAnchorRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastScroll.current = el.scrollTop;
+    }
+  }, [lastId, props.threadId, props.streamingMessageId, props.messages, props.loadingThread]);
 
   const handlersRef = useRef(props);
   const openCitationRef = useRef(openCitation);
@@ -792,7 +915,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   );
 
   const handleFollow = useCallback(
-    (prompt: string) => handlersRef.current.onFollow(prompt),
+    (prompt: string, mode?: StudyMode) => handlersRef.current.onFollow(prompt, mode),
     [],
   );
   const handleAnswerChange = useCallback(
@@ -866,13 +989,26 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
         ref={pane}
         onScroll={(event) => {
           const el = event.currentTarget;
-          following.current =
-            el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+          if (pendingRestore.current !== undefined) {
+            if (Math.abs(el.scrollTop - lastScroll.current) < 2) return;
+            pendingRestore.current = undefined;
+          }
+          const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+          following.current = gap <= 12 || (el.scrollTop > lastScroll.current && gap < 64);
+          lastScroll.current = el.scrollTop;
           updateScrollCue();
+          const threadId = props.threadId;
+          if (threadId && lastId && restoredThread.current === threadId && !props.streamingMessageId) {
+            clearTimeout(positionTimer.current);
+            const top = following.current ? undefined : el.scrollTop;
+            positionTimer.current = setTimeout(() => writePosition(threadId, lastId, top), 200);
+          }
         }}
       >
         <StatusAnnouncer srOnly message={props.library?.status} />
-        <div className="chat-column" ref={columnRef}>
+        <div className="chat-column" ref={columnRef} onClickCapture={event => {
+          if (event.target instanceof Element && event.target.closest("summary")) following.current = false;
+        }}>
         {props.loadingThread ? (
           <div
             className="chat-thread-loading"
@@ -932,34 +1068,36 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
 
         {props.messages.length === 0 && (
           <div className="chat-welcome">
-            <h2>{props.contextLabel || "What are you working through?"}</h2>
+            <h2>{props.contextLabel || (props.tutor ? props.tutor.title : "What are you studying?")}</h2>
             <p>
-              {props.contextLabel
-                ? "Your study context is attached. Ask about any step or send the suggested question."
+              {props.reviewQuestion
+                ? "Your question, response and feedback are attached."
+                : props.selectedCount
+                  ? `${props.selectedCount} ${props.selectedCount === 1 ? "source" : "sources"} selected. Ask about a passage or choose a study activity.`
+                : props.contextLabel ? "Your study context is attached. Ask about any step."
                 : props.tutor
-                  ? "Ask a question, attach notes, or start a quiz. Tutor searches " +
-                    props.tutor.title +
-                    " materials."
-                  : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}
+                  ? "Ask about a lecture, select sources or attach your own notes."
+                  : "Search across courses or choose specific sources. Your chat is private."}
             </p>
             <div className="chat-prompts">
-              {(props.contextLabel
-                ? [
-                    "Walk me through it step by step",
-                    "Give me a hint",
-                    "Quiz me on this",
-                  ]
-                : STARTERS
-              ).map((prompt) => (
+              {showSuggestion && suggestion && (
+                <button type="button" disabled={props.busy}
+                  onClick={() => props.onStarterClick(suggestion.prompt, suggestion.mode)}>
+                  {suggestion.label}
+                </button>
+              )}
+              {starters(props).map(([label, prompt, mode]) => (
                 <button
                   key={prompt}
                   type="button"
-                  onClick={() => props.onStarterClick(prompt)}
+                  disabled={props.busy}
+                  onClick={() => props.onStarterClick(prompt, mode)}
                 >
-                  {prompt}
+                  {label}
                 </button>
               ))}
             </div>
+            {showSuggestion && suggestion && <p className="chat-guest-note">{suggestion.reason}</p>}
             {props.tutor && !props.tutor.signedIn && (
               <p className="chat-guest-note">
                 Guest chats and uploads are saved on the site for this browser
@@ -991,8 +1129,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
               message={m}
               msgCheckpoints={checkpointsByMessage.get(m.id)}
               isStreamingThis={isStreamingThis}
+              isLatest={m.id === lastId}
               busy={props.busy}
-              liveReasoning={isStreamingThis ? props.liveReasoning : ""}
               liveSummary={isStreamingThis ? props.liveSummary : ""}
               siblingMap={siblingMap}
               branches={props.branches}
@@ -1019,6 +1157,20 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
         )}
         </div>
       </ScrollRegion>
+      {hasOverflowBelow && lastId && (
+        <button type="button" className="chat-latest" onClick={() => {
+          const el = pane.current;
+          if (!el) return;
+          following.current = true;
+          pendingRestore.current = undefined;
+          el.scrollTop = el.scrollHeight;
+          lastScroll.current = el.scrollTop;
+          el.focus({ preventScroll: true });
+          updateScrollCue();
+        }}>
+          <ArrowDown size={16} aria-hidden="true" /> Latest
+        </button>
+      )}
       <div
         className="chat-scroll-fade"
         aria-hidden="true"

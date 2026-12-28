@@ -1,11 +1,22 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import type { AttachmentItem, Model, Skill } from "./types";
+import styles from "./ChatComposer.module.css";
+import {
+  COMPOSER_MAX_HEIGHT_PX,
+  dataTransferHasFiles,
+  filesFromDataTransfer,
+  pastedFiles,
+  shouldComposerSendOnEnter,
+} from "./composer-interaction";
+import { ChatErrorBanner } from "./ChatErrorBanner";
+
+export { ChatErrorBanner } from "./ChatErrorBanner";
 
 type Props = {
   owner?: boolean;
@@ -59,56 +70,15 @@ function fileIcon(name: string) {
   return <FileText size={13} aria-hidden="true" />;
 }
 
-export function ChatErrorBanner(props: {
-  error: string;
-  signInHref?: string;
-  retryAvailable?: boolean;
-  busy?: boolean;
-  onRetryError?: () => void;
-  onDismissError: () => void;
-}) {
-  if (!props.error) return null;
-  return (
-    <div role="alert" className="chat-error-banner">
-      <span className="chat-error-text">{props.error}</span>
-      <div className="chat-error-actions">
-        {props.signInHref ? (
-          <a
-            className="chat-error-retry chat-error-signin"
-            href={props.signInHref}
-            target="_top"
-          >
-            Sign in
-          </a>
-        ) : (
-          props.onRetryError &&
-          props.retryAvailable !== false && (
-            <button
-              type="button"
-              className="chat-error-retry"
-              disabled={props.busy}
-              onClick={props.onRetryError}
-            >
-              Retry
-            </button>
-          )
-        )}
-        <button
-          type="button"
-          className="chat-error-dismiss"
-          onClick={props.onDismissError}
-        >
-          Dismiss
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
+  const composingRef = useRef(false);
   const skillListboxId = useId();
+  const attachmentHintId = useId();
+  const dragStatusId = useId();
   const [dragging, setDragging] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const [dismissedSkillText, setDismissedSkillText] = useState<string | null>(
@@ -136,17 +106,43 @@ export function ChatComposer(props: Props) {
     ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
     : undefined;
 
-  useEffect(() => {
+  const fitTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const fit = () => {
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 200) + "px";
+    el.style.height = "auto";
+    el.style.height =
+      Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + "px";
+  }, []);
+
+  useEffect(() => {
+    fitTextareaHeight();
+    window.addEventListener("resize", fitTextareaHeight);
+    return () => window.removeEventListener("resize", fitTextareaHeight);
+  }, [props.text, fitTextareaHeight]);
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    const vv = window.visualViewport;
+    if (!shell || !vv) return;
+    const syncKeyboardInset = () => {
+      const inset = vv.scale > 1.01 ? 0 : Math.max(
+        0,
+        window.innerHeight - vv.height - vv.offsetTop,
+      );
+      shell.style.setProperty(
+        "--composer-keyboard-inset",
+        inset > 48 ? `${inset}px` : "0px",
+      );
     };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [props.text]);
+    syncKeyboardInset();
+    vv.addEventListener("resize", syncKeyboardInset);
+    vv.addEventListener("scroll", syncKeyboardInset);
+    return () => {
+      vv.removeEventListener("resize", syncKeyboardInset);
+      vv.removeEventListener("scroll", syncKeyboardInset);
+      shell.style.removeProperty("--composer-keyboard-inset");
+    };
+  }, []);
 
   useEffect(() => {
     if (props.focusSignal > 0) textareaRef.current?.focus();
@@ -184,8 +180,30 @@ export function ChatComposer(props: Props) {
   const ringTone =
     clampedPct >= 80 ? "is-high" : clampedPct >= 50 ? "is-mid" : "is-low";
 
+  const attachmentCount =
+    props.files.length +
+    selectedSavedFiles.length +
+    activeSkills.length +
+    (props.sourceIds.length > 0 || props.evidenceOnly ? 1 : 0) +
+    (props.editing ? 1 : 0);
+  const textareaDescribedBy = [
+    attachmentCount > 0 ? attachmentHintId : null,
+    dragging ? dragStatusId : null,
+  ]
+    .filter(Boolean)
+    .join(" ") || undefined;
+
+  const handleComposerPaste = (
+    e: React.ClipboardEvent<HTMLTextAreaElement>,
+  ) => {
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    props.onAddFiles(files);
+  };
+
   return (
-    <div className="chat-compose-shell">
+    <div ref={shellRef} className={`chat-compose-shell ${styles.root}`}>
       <ChatErrorBanner
         error={props.error}
         signInHref={props.signInHref}
@@ -203,19 +221,44 @@ export function ChatComposer(props: Props) {
       )}
 
       <div
-        className={"chat-composer" + (dragging ? " is-dragging" : "")}
-        onDragOver={(e) => {
+        className={
+          `chat-composer ${styles.composer}` + (dragging ? " is-dragging" : "")
+        }
+        onDragEnter={(e) => {
+          if (!dataTransferHasFiles(e.dataTransfer)) return;
           e.preventDefault();
+          dragDepthRef.current += 1;
           setDragging(true);
         }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
+        onDragOver={(e) => {
+          if (!dataTransferHasFiles(e.dataTransfer)) return;
           e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!dataTransferHasFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragging(false);
+        }}
+        onDrop={(e) => {
+          if (!dataTransferHasFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current = 0;
           setDragging(false);
-          const dropped = Array.from(e.dataTransfer.files);
+          const dropped = filesFromDataTransfer(e.dataTransfer);
           if (dropped.length) props.onAddFiles(dropped);
         }}
       >
+        {dragging && (
+          <div className={styles.dragHint} aria-hidden="true">
+            Drop files to attach
+          </div>
+        )}
+        <p id={dragStatusId} className={styles.srOnly} role="status">
+          {dragging ? "Release to attach files to your message." : ""}
+        </p>
         {showSkillSuggestions && (
           <div
             id={skillListboxId}
@@ -245,9 +288,18 @@ export function ChatComposer(props: Props) {
         )}
 
         {hasPills && (
-          <div className="chat-active-pills">
+          <div
+            className="chat-active-pills"
+            role="list"
+            aria-label="Message attachments and context"
+          >
+            <span id={attachmentHintId} className={styles.srOnly}>
+              {attachmentCount === 1
+                ? "1 attachment or context item on this message."
+                : `${attachmentCount} attachments or context items on this message.`}
+            </span>
             {props.editing && (
-              <span className="chat-pill is-editing">
+              <span className="chat-pill is-editing" role="listitem">
                 <span>Editing message</span>
                 <button
                   type="button"
@@ -259,7 +311,7 @@ export function ChatComposer(props: Props) {
               </span>
             )}
             {activeSkills.map((s) => (
-              <span className="chat-pill is-skill" key={s.id}>
+              <span className="chat-pill is-skill" key={s.id} role="listitem">
                 <span>@{s.slug}</span>
                 <button
                   type="button"
@@ -271,7 +323,7 @@ export function ChatComposer(props: Props) {
               </span>
             ))}
             {(props.sourceIds.length > 0 || props.evidenceOnly) && (
-              <span className="chat-pill is-source">
+              <span className="chat-pill is-source" role="listitem">
                 <button
                   type="button"
                   className="chat-pill-label-btn"
@@ -291,9 +343,14 @@ export function ChatComposer(props: Props) {
               </span>
             )}
             {selectedSavedFiles.map((a) => (
-              <span className="chat-pill is-file" key={a.id}>
+              <span className="chat-pill is-file" key={a.id} role="listitem">
                 {fileIcon(a.name)}
                 <span className="chat-pill-name">{a.name}</span>
+                {a.status !== "ready" && !/^(?:image|video|audio)\//.test(a.mimeType) && (
+                  <span className={styles.fileState}>
+                    {a.status === "failed" || a.status === "error" ? "Not readable" : a.status === "uploaded" ? "Not read yet" : props.busy ? "Processing" : "Partly read"}
+                  </span>
+                )}
                 <button
                   type="button"
                   aria-label={"Detach " + a.name}
@@ -304,7 +361,11 @@ export function ChatComposer(props: Props) {
               </span>
             ))}
             {props.files.map((f, i) => (
-              <span className="chat-pill is-file" key={f.name + "-" + i}>
+              <span
+                className="chat-pill is-file"
+                key={f.name + "-" + i}
+                role="listitem"
+              >
                 {fileIcon(f.name)}
                 <span className="chat-pill-name">{f.name}</span>
                 <button
@@ -335,6 +396,12 @@ export function ChatComposer(props: Props) {
             setDismissedSkillText(null);
             props.onTextChange(e.target.value);
           }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
           onKeyDown={(e) => {
             if (showSkillSuggestions) {
               if (e.key === "Escape") {
@@ -354,7 +421,15 @@ export function ChatComposer(props: Props) {
                 );
                 return;
               }
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (
+                shouldComposerSendOnEnter(
+                  e.key,
+                  e.shiftKey,
+                  composingRef.current,
+                  e.nativeEvent.isComposing,
+                  e.keyCode,
+                )
+              ) {
                 e.preventDefault();
                 applySkill(
                   matchingSkills[activeSkillIndex] ?? matchingSkills[0],
@@ -362,18 +437,24 @@ export function ChatComposer(props: Props) {
                 return;
               }
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (
+              shouldComposerSendOnEnter(
+                e.key,
+                e.shiftKey,
+                composingRef.current,
+                e.nativeEvent.isComposing,
+                e.keyCode,
+              )
+            ) {
               e.preventDefault();
               if (!props.busy && props.canSend) props.onSend();
             }
           }}
-          onPaste={(e) => {
-            if (e.clipboardData.files.length) {
-              props.onAddFiles(Array.from(e.clipboardData.files));
-            }
-          }}
+          onPaste={handleComposerPaste}
           placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
           aria-label="Message"
+          aria-describedby={textareaDescribedBy}
+          enterKeyHint="send"
         />
 
         <input
@@ -405,7 +486,7 @@ export function ChatComposer(props: Props) {
           </div>
 
           <div className="chat-composer-right">
-            <div className="chat-ring-wrap">
+            {(clampedPct >= 10 || props.hasCompacted) && <div className="chat-ring-wrap">
               <button
                 ref={ringTriggerRef}
                 type="button"
@@ -457,7 +538,7 @@ export function ChatComposer(props: Props) {
                     : "Earlier messages are summarized automatically when needed."}
                 </p>
               </div>
-            </div>
+            </div>}
 
             <ModelThinkingPicker
               owner={props.owner}

@@ -565,6 +565,52 @@
   opacity: 1;
 }
 
+.chat-latest {
+  position: absolute;
+  inset: auto 1rem 0.75rem auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  min-height: var(--target-min, 2.75rem);
+  font-size: var(--type-body-sm);
+  font-weight: 600;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--accent-ink);
+}
+
+.chat-source-caution {
+  padding-inline-start: 0.75rem;
+  margin: 0 0 0.5rem;
+  border-inline-start: 2px solid var(--caution);
+  font-size: var(--type-body-sm);
+  color: var(--ink);
+  line-height: 1.55;
+}
+
+.chat-passage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+}
+
+.chat-quiz-progress {
+  color: var(--muted);
+  font-size: var(--type-body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-history-heading {
+  margin: 1rem 0.5rem 0.25rem;
+  font-size: var(--type-label-md);
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .chat-column {
   width: 100%;
   max-width: 46rem;
@@ -649,7 +695,8 @@
 
 .chat-welcome h2 {
   font-family: var(--font-title), Palatino, serif;
-  font-size: var(--type-display);
+  font-size: var(--type-headline-lg);
+  overflow-wrap: anywhere;
   font-weight: 500;
   line-height: 1.12;
   letter-spacing: -0.02em;
@@ -1842,8 +1889,13 @@
 }
 
 .chat-composer textarea:focus-visible {
+  outline: none;
+}
+
+.chat-composer:has(textarea:focus-visible) {
+  border-color: var(--focus);
   outline: var(--focus-ring-width) solid var(--focus);
-  outline-offset: var(--focus-ring-offset);
+  outline-offset: 0;
 }
 
 .chat-composer textarea::placeholder {
@@ -2978,10 +3030,10 @@
 }
 
 .chat-course-link {
-  display: inline-flex;
-  align-items: center;
+  display: block;
   min-width: var(--target-min, 2.75rem);
   min-height: var(--target-min, 2.75rem);
+  line-height: var(--target-min, 2.75rem);
   max-width: min(46vw, 32rem);
   overflow: hidden;
   white-space: nowrap;
@@ -3084,6 +3136,8 @@
   font-weight: 500;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  max-height: 5lh;
+  overflow-y: auto;
 }
 
 .chat-follow-confirm-actions {

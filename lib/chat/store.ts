@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { threadTitle } from "./follow-up-prompts";
 import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
@@ -1018,7 +1019,7 @@ export async function beginRun(
   const hasHistory = historyRows.length > 0;
   const title =
     thread.title === "New chat" && !hasHistory && !input.regenerateId
-      ? text.slice(0, 75) || "Attachment chat"
+      ? threadTitle(text) || "Attachment chat"
       : thread.title;
   const writeStatements = [];
   if (policy) writeStatements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
@@ -1702,7 +1703,7 @@ export async function getMessage(thread: string, id: string) {
       .bind(thread, id),
     db()
       .prepare(
-        "SELECT content,summary FROM chat_message_reasoning WHERE message_id=?",
+        "SELECT summary FROM chat_message_reasoning WHERE message_id=?",
       )
       .bind(id),
     db()
@@ -1716,7 +1717,7 @@ export async function getMessage(thread: string, id: string) {
   if (!row) throw new FinalsError("Message not found.", 404);
   return messageView(
     row,
-    details[1].results[0] as { content: string; summary: string } | undefined,
+    details[1].results[0] as { summary: string } | undefined,
     details[2].results[0] as
       { payload: string; attempt: string | null } | undefined,
   );
@@ -1724,7 +1725,7 @@ export async function getMessage(thread: string, id: string) {
 
 function messageView(
   row: MessageRow,
-  reasoning?: { content: string; summary: string },
+  reasoning?: { summary: string },
   quizRow?: { payload: string; attempt: string | null },
 ) {
   const quiz = quizRow && parse<Quiz | null>(quizRow.payload, null);
@@ -1735,7 +1736,6 @@ function messageView(
     text: row.text,
     status: row.status,
     studyContext: row.role === "user" ? parse<RunInput | null>(row.payload, null)?.studyContext : undefined,
-    reasoning: reasoning?.content || reasoning?.summary || undefined,
     reasoningSummary: reasoning?.summary || undefined,
     citations: parse<Citation[]>(row.citations, []),
     usage: parse<Usage | undefined>(row.usage, undefined),
@@ -1896,7 +1896,7 @@ export async function threadDetail(owner: string, id: string, before?: string) {
     ? await db().batch([
         db()
           .prepare(
-            `SELECT message_id,content,summary FROM chat_message_reasoning WHERE message_id IN (${parameters})`,
+            `SELECT message_id,summary FROM chat_message_reasoning WHERE message_id IN (${parameters})`,
           )
           .bind(...ids),
         db()
@@ -1911,7 +1911,6 @@ export async function threadDetail(owner: string, id: string, before?: string) {
     (
       (queries[0]?.results as {
         message_id: string;
-        content: string;
         summary: string;
       }[]) ?? []
     ).map((row) => [row.message_id, row]),

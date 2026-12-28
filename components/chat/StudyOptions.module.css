@@ -264,6 +264,19 @@
   border-color: var(--control-line);
 }
 
+.actions .follow {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding-inline: 0.5rem;
+}
+
+.actions .follow:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: transparent;
+  color: var(--ink);
+}
+
 .actions button:disabled {
   opacity: 0.6;
   cursor: default;

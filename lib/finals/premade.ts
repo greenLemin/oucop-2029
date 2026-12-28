@@ -30,6 +30,19 @@ export function practiceVersionIn(text: string) {
   return version ? "V" + version : undefined;
 }
 
+/** Stricter booklet lookup for chat. A mock reference never falls back to a practice key. */
+export function chatExamVersion(text: string) {
+  const mock = /\bmock\b/i.test(text);
+  const practice = /\bpractice\s+(?:final\s+)?(?:exam|test|booklet|v\d)/i.test(text);
+  if (mock && practice) return undefined;
+  if (mock) {
+    const number = /\bmock(?:\s+final)?(?:\s+(?:exam|test|booklet))?\s*[(:,#-]?\s*(?:v(?:ersion)?\.?\s*[-#]?\s*)?([1-5])\b/i.exec(text)?.[1] ??
+      /\bv(?:ersion)?\.?\s*[-#]?\s*([1-5])\s+(?:of\s+)?(?:the\s+)?mock\b/i.exec(text)?.[1];
+    return number ? mockVersions[Number(number) - 1] : undefined;
+  }
+  return practiceVersionIn(text);
+}
+
 export const PREMADE_TIMER_PRESETS = [45, 60, 75, 90, 120] as const;
 
 export function premadeTimerOptions(suggestedMinutes?: number): { value: number; label: string }[] {

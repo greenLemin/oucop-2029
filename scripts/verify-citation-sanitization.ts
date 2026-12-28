@@ -115,6 +115,10 @@ type MockScenario = {
     callbacks: { delta: (text: string) => Promise<void> },
     signal: AbortSignal,
   ) => Promise<{ finish: string }>;
+  missingSources?: string[];
+  capturedQuery?: string;
+  capturedTutorPrompt?: string;
+  capturedHint?: boolean;
   capturedRetrieveHistory?: HistoryTurn[];
   capturedFitHistory?: HistoryTurn[];
   capturedSystem?: string;
@@ -256,9 +260,13 @@ registerHooks({
           export async function retrieveContext(input) {
             const s = globalThis.__GET_CITATION_SCENARIO__();
             s.capturedRetrieveHistory = input.history;
+            s.capturedQuery = input.query;
+            s.capturedTutorPrompt = input.tutorPrompt;
+            s.capturedHint = input.hint;
             return {
               evidence: s.evidence,
               history: s.contextHistory,
+              missingSources: s.missingSources ?? [],
               mediaParts: [],
               mediaBytes: 0,
               semantic: null,
@@ -580,6 +588,74 @@ const baseOptions = {
     ["S1"],
     "Tutor cards mode retains S1 citation",
   );
+}
+
+// Scenario E: tutor turn handling through the active startRun path.
+{
+  const tutor = { course: "pharmacokinetics", title: "Pharmacokinetics", user: "u-1", guest: false };
+  const lecture = { id: "S1", label: "Lecture 1 · p. 3", href: "/api/finals/pharmacokinetics/file/l1-slides#page=3", text: "Clearance equals dose over AUC." };
+  const turn = async (prompt: string, extra: Partial<MockScenario> = {}, options: Record<string, unknown> = {}) => {
+    let calls = 0;
+    activeScenario = {
+      history: [{ id: "u9", role: "user", text: prompt, status: "complete" }],
+      evidence: [lecture],
+      contextHistory: [],
+      stream: async (_messages, callbacks) => {
+        calls++;
+        await callbacks.delta("Clearance is dose over AUC [S1].");
+        return { finish: "stop" };
+      },
+      saved: [],
+      ...extra,
+    };
+    const input = { ...baseOptions, prompt, ...options };
+    const res = await startRun(new Request("https://example.test/runs", { method: "POST" }), "owner-1", "t1", input, tutor);
+    await drainResponse(res);
+    return { calls, scenario: activeScenario, saved: activeScenario.saved.at(-1) };
+  };
+
+  const ambiguous = await turn("What is the answer key for question 4?");
+  assert.equal(ambiguous.calls, 0);
+  assert.match(ambiguous.saved!.text, /Which exam and version/);
+
+  const absent = await turn("What is the answer to question 4 on practice exam V2?");
+  assert.equal(absent.calls, 0);
+  assert.match(absent.saved!.text, /matching answer key/);
+
+  const present = await turn("What is the answer to question 4 on practice exam V2?", {
+    evidence: [{ ...lecture, href: "/api/finals/pharmacokinetics/file/practice-v2-key#page=2" }],
+  });
+  assert.equal(present.calls, 1);
+
+  const handoff = "Here is the specific material I am asking about:\nQuestion 3: Which unit?\nStudent response: B\nCorrect answer: A — L/h\nRationale: hidden reason\nObjectives: Clearance\n\nMy request about this exact material:\nDon't tell me the answer";
+  const hinted = await turn("Don't tell me the answer", { history: [{ id: "u9", role: "user", text: handoff, status: "complete" }] });
+  assert.equal(hinted.scenario.capturedHint, true);
+
+  const afterHint = await turn("Show me the answer", {
+    history: [
+      { id: "u1", role: "user", text: "Give me a hint for question 3 on mock exam version 2", status: "complete" },
+      { id: "a1", role: "assistant", text: "Think about units.", status: "complete" },
+      { id: "u9", role: "user", text: "Show me the answer", status: "complete" },
+    ],
+    evidence: [{ ...lecture, href: "/api/finals/pharmacokinetics/file/mock-v2-key#page=2" }],
+  });
+  assert.equal(afterHint.scenario.capturedHint, false);
+  assert.equal(afterHint.scenario.capturedTutorPrompt, "Mock exam V2 question 3 answer key");
+  assert.equal(afterHint.calls, 1);
+  assert.doesNotMatch(JSON.stringify(hinted.scenario.capturedMessages), /hidden reason/);
+
+  const partial = await turn("Compare these lectures", { missingSources: ["Lecture 2"] },
+    { sourceIds: ["pharmacokinetics:l1-slides", "pharmacokinetics:l2-slides"] });
+  assert.equal(partial.calls, 1);
+  assert.match(partial.saved!.text, /No passage was available from Lecture 2/);
+  assert.match(partial.scenario.capturedSystem!, /Lecture 2/);
+
+  const follow = await turn("Why?", { history: [
+    { id: "u1", role: "user", text: "Explain clearance", status: "complete" },
+    { id: "a1", role: "assistant", text: "Because [S1]", status: "complete" },
+    { id: "u9", role: "user", text: "Why?", status: "complete" },
+  ] });
+  assert.match(follow.scenario.capturedQuery!, /Explain clearance/);
 }
 
 // 3. Client Stop & purity guardrails

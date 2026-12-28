@@ -1,9 +1,9 @@
 "use client";
 import {isStudyRetryableError, useStudy} from "../finals/useStudy";
-import {initialPreferences, type Preferences} from "@/lib/chat/study";
+import {initialPreferences, type Preferences, type StudyMode} from "@/lib/chat/study";
 import { finalizeCitationText } from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "@/lib/chat/auth";
@@ -86,6 +86,8 @@ import {
 import { createThreadSkillSync } from "./thread-skills";
 import { decideOlderMessagesPage } from "./scroll-anchor";
 import "./chat.css";
+
+const CalculationPractice = lazy(() => import("./CalculationPractice").then(({ CalculationPractice }) => ({default: CalculationPractice})));
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -241,8 +243,12 @@ export function ChatDesk({
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
   const [sessionExpired, setSessionExpired] = useState(false);
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
-  const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
+  const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus || tutor?.objective || tutor?.documents?.length));
   const handoff = useRef(true);
+  const suggestedPrompt = useRef("");
+  const pendingMode = useRef<StudyMode | undefined>(undefined);
+  // A shortcut's mode lasts for one turn, then the student's own mode returns.
+  const shortcutMode = useRef<{ applied: StudyMode; restore: StudyMode } | null>(null);
   const threadsAwaitingTutorSyncRef = useRef(0);
   const skillsAwaitingTutorSyncRef = useRef(0);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -276,6 +282,12 @@ export function ChatDesk({
   const [status, setStatus] = useState("");
   const desk=useStudy(tutor?.id??"");
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
+  const applyShortcutMode = (mode: StudyMode | undefined) => {
+    if (!mode) return;
+    const restore = shortcutMode.current?.restore ?? preferences.mode;
+    shortcutMode.current = mode === restore || mode === "calculation" ? null : { applied: mode, restore };
+    setPreferences(prev => ({ ...prev, mode }));
+  };
   const [ocr,setOcr]=useState(false);
   const study = preferences.mode === "hint";
   const quiz = preferences.mode === "quiz";
@@ -299,7 +311,6 @@ export function ChatDesk({
   const [selectedAttachments, setSelectedAttachments] = useState<string[]>([]);
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [older, setOlder] = useState(false);
-  const [liveReasoning, setLiveReasoning] = useState("");
   const [liveSummary, setLiveSummary] = useState("");
   const [liveUsage, setLiveUsage] = useState<MessageUsage | null>(null);
 
@@ -344,7 +355,6 @@ export function ChatDesk({
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
   const deltaBufferRef = useRef("");
-  const reasoningBufferRef = useRef("");
   const summaryBufferRef = useRef("");
   const streamFrameRef = useRef<number | null>(null);
   const activeAssistantIdRef = useRef("");
@@ -359,12 +369,10 @@ export function ChatDesk({
       streamFrameRef.current = null;
     }
     const delta = deltaBufferRef.current;
-    const reasoning = reasoningBufferRef.current;
     const summary = summaryBufferRef.current;
     deltaBufferRef.current = "";
-    reasoningBufferRef.current = "";
     summaryBufferRef.current = "";
-    if (delta || reasoning || summary) {
+    if (delta || summary) {
       const targetId = activeAssistantIdRef.current;
       if (targetId) {
         setMessages((m) => {
@@ -375,9 +383,6 @@ export function ChatDesk({
               ? {
                   ...x,
                   ...(delta ? { text: x.text + delta } : {}),
-                  ...(reasoning
-                    ? { reasoning: (x.reasoning ?? "") + reasoning }
-                    : {}),
                   ...(summary
                     ? {
                         reasoningSummary:
@@ -391,7 +396,6 @@ export function ChatDesk({
       }
     }
     if (summary) setLiveSummary((x) => x + summary);
-    if (reasoning) setLiveReasoning((x) => x + reasoning);
   };
 
   const scheduleStreamFlush = () => {
@@ -576,6 +580,7 @@ export function ChatDesk({
     draftBaselineRef.current = forKey;
     draftDirtyRef.current = false;
     setPendingFollowPrompt(null);
+    shortcutMode.current = null;
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -788,6 +793,7 @@ export function ChatDesk({
       if (!active || !handoff.current) return;
       if (context) {
         setStudyContext({ label: context.label.slice(0, 180), context: context.context });
+        suggestedPrompt.current = context.prompt;
         setText((draft) => draft || context.prompt);
       } else if (tutor.focus === "plan") {
         setText((draft) => draft || "Help me build a study plan for " + tutor.title + ".");
@@ -805,7 +811,6 @@ export function ChatDesk({
     applyDraft(undefined, undefined, key);
     setAnswers({});
     setLiveUsage(null);
-    setLiveReasoning("");
     setLiveSummary("");
     clearThreadErrors();
   }
@@ -1002,7 +1007,6 @@ export function ChatDesk({
       setBranches(d.branches || []);
       setCheckpoints(d.checkpoints || []);
       setOlder(Boolean(d.older));
-      setLiveReasoning("");
       setLiveSummary("");
       setLiveUsage(null);
       setAttachments(nextAttachments);
@@ -1314,7 +1318,6 @@ export function ChatDesk({
     setAnswers({});
     setOlder(false);
     setLiveUsage(null);
-    setLiveReasoning("");
     setLiveSummary("");
     thinkingStartRef.current = null;
     clearThreadErrors();
@@ -1399,7 +1402,6 @@ export function ChatDesk({
       if (!threadId) throw Error("Could not create chat");
       ensureActive();
       clearError(true);
-      setLiveReasoning("");
       setLiveSummary("");
       setLiveUsage(null);
       thinkingStartRef.current = null;
@@ -1548,7 +1550,6 @@ export function ChatDesk({
       let buffer = "";
       activeAssistantIdRef.current = "";
       deltaBufferRef.current = "";
-      reasoningBufferRef.current = "";
       summaryBufferRef.current = "";
       if (streamFrameRef.current !== null) {
         cancelAnimationFrame(streamFrameRef.current);
@@ -1586,6 +1587,11 @@ export function ChatDesk({
               prev.filter((id) => !snapshotAttachments.has(id)),
             );
             if (pending.direct) {
+              const shortcut = shortcutMode.current;
+              if (shortcut) {
+                shortcutMode.current = null;
+                setPreferences(prev => prev.mode === shortcut.applied ? { ...prev, mode: shortcut.restore } : prev);
+              }
               if (pending.startedNew) clearDraftFor("new");
               const snapshotFiles = new Set(
                 pending.uploads.map((upload) => upload.file),
@@ -1698,12 +1704,11 @@ export function ChatDesk({
               : d.text;
             setStatus(label);
           }
-          if (event === "reasoning") {
+          if (event === "reasoning" && d.summary === true) {
             if (!thinkingStartRef.current) {
               thinkingStartRef.current = nowMs();
             }
-            if (d.summary) summaryBufferRef.current += d.text;
-            else reasoningBufferRef.current += d.text;
+            summaryBufferRef.current += d.text;
             scheduleStreamFlush();
           }
           if (event === "citations") {
@@ -1757,7 +1762,6 @@ export function ChatDesk({
             if (shouldPollQuizEligibility(completed)) {
               void pollQuizEligibility(threadId, completed.id);
             }
-            setLiveReasoning("");
             setLiveSummary("");
             setLiveUsage(null);
             if (localReconcile()) {
@@ -1913,7 +1917,6 @@ export function ChatDesk({
         streamFrameRef.current = null;
       }
       deltaBufferRef.current = "";
-      reasoningBufferRef.current = "";
       summaryBufferRef.current = "";
       activeAssistantIdRef.current = "";
       busyRef.current = false;
@@ -1997,7 +2000,6 @@ export function ChatDesk({
         }),
       );
     }
-    setLiveReasoning("");
     setLiveSummary("");
     setLiveUsage(null);
     abortRef.current?.abort();
@@ -2154,12 +2156,12 @@ export function ChatDesk({
   );
 
   const messageListActionsRef = useRef<{
-    onFollow: (prompt: string) => void;
+    onFollow: (prompt: string, mode?: StudyMode) => void;
     onAnswerChange: (questionId: string, choice: number) => void;
     onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
     onDrillQuiz: (quizId: string) => void;
     onLoadOlder: () => Promise<void>;
-    onStarterClick: (prompt: string) => void;
+    onStarterClick: (prompt: string, mode?: StudyMode) => void;
     onEdit: (m: Message) => void;
     onRegenerate: (messageId: string) => void;
     onQuizFrom: (messageId: string) => void;
@@ -2180,13 +2182,16 @@ export function ChatDesk({
   });
   useIsomorphicLayoutEffect(() => {
     messageListActionsRef.current = {
-      onFollow: (prompt) => {
-        if (resolveFollowUpAction(text, prompt) === "confirm") {
+      onFollow: (prompt, mode) => {
+        if (resolveFollowUpAction(text, prompt) === "confirm" && text !== suggestedPrompt.current) {
+          pendingMode.current = mode;
           setPendingFollowPrompt(prompt);
           return;
         }
+        applyShortcutMode(mode);
         setPendingFollowPrompt(null);
         markDraftEdited();
+        suggestedPrompt.current = prompt;
         setText(prompt);
         setFocusSignal((n) => n + 1);
       },
@@ -2252,12 +2257,7 @@ export function ChatDesk({
           reportCaughtError(e, undefined, "load-older");
         }
       },
-      onStarterClick: (prompt) => {
-        setPendingFollowPrompt(null);
-        markDraftEdited();
-        setText(prompt);
-        setFocusSignal((n) => n + 1);
-      },
+      onStarterClick: (prompt, mode) => messageListActionsRef.current.onFollow(prompt, mode),
       onEdit: (m) => {
         setPendingFollowPrompt(null);
         markDraftEdited();
@@ -2295,7 +2295,7 @@ export function ChatDesk({
   });
 
   const handleFollow = useCallback(
-    (prompt: string) => messageListActionsRef.current.onFollow(prompt),
+    (prompt: string, mode?: StudyMode) => messageListActionsRef.current.onFollow(prompt, mode),
     [],
   );
   const handleAnswerChange = useCallback(
@@ -2317,7 +2317,7 @@ export function ChatDesk({
     [],
   );
   const handleStarterClick = useCallback(
-    (prompt: string) => messageListActionsRef.current.onStarterClick(prompt),
+    (prompt: string, mode?: StudyMode) => messageListActionsRef.current.onStarterClick(prompt, mode),
     [],
   );
   const handleEdit = useCallback(
@@ -2511,6 +2511,10 @@ export function ChatDesk({
           onFollow={handleFollow}
           tutor={tutor}
           contextLabel={studyContext?.label}
+          threadId={currentId}
+          studyItems={tutor && deskReady ? deskItems : undefined}
+          selectedCount={new Set([...sourceIds, ...selectedAttachments]).size + files.length}
+          reviewQuestion={Boolean(tutor?.question && studyContext)}
           messages={messages}
           branches={branches}
           checkpoints={checkpoints}
@@ -2518,7 +2522,6 @@ export function ChatDesk({
           busy={busy}
           streamingMessageId={streamingAssistantId}
           loadingThread={Boolean(loadingThreadId)}
-          liveReasoning={liveReasoning}
           liveSummary={liveSummary}
           answers={answers}
           onAnswerChange={handleAnswerChange}
@@ -2578,7 +2581,7 @@ export function ChatDesk({
         {pendingFollowPrompt && text.trim() && (
           <div className="chat-follow-confirm" role="status">
             <span className="chat-follow-confirm-text">
-              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+              Replace your unsent draft with &ldquo;{pendingFollowPrompt.length > 120 ? pendingFollowPrompt.slice(0, 120) + "…" : pendingFollowPrompt}&rdquo;?
             </span>
             <div className="chat-follow-confirm-actions">
               <button
@@ -2586,6 +2589,9 @@ export function ChatDesk({
                 className="chat-btn-primary"
                 onClick={() => {
                   const nextPrompt = pendingFollowPrompt;
+                  const mode = pendingMode.current;
+                  applyShortcutMode(mode);
+                  suggestedPrompt.current = nextPrompt;
                   setPendingFollowPrompt(null);
                   markDraftEdited();
                   setText(nextPrompt);
@@ -2610,6 +2616,7 @@ export function ChatDesk({
         <StudyOptions
           value={preferences}
           set={(value) => {
+            if (value.mode !== preferences.mode) shortcutMode.current = null;
             setPreferences(value);
             markDraftEdited();
           }}
@@ -2617,12 +2624,23 @@ export function ChatDesk({
           ocr={ocr}
           setOcr={setOcr}
         />
+        {preferences.mode === "calculation" && (
+          <Suspense fallback={<span role="status">Loading calculation tools…</span>}>
+            <CalculationPractice key={tutor?.id ?? "private"} busy={busy} onAsk={handleFollow} />
+          </Suspense>
+        )}
         <ChatComposer
           owner={owner}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
-            if (!value.trim()) setPendingFollowPrompt(null);
+            suggestedPrompt.current = "";
+            if (!value.trim() && shortcutMode.current) {
+              const { applied, restore } = shortcutMode.current;
+              shortcutMode.current = null;
+              setPreferences(prev => prev.mode === applied ? { ...prev, mode: restore } : prev);
+            }
+            setPendingFollowPrompt(null);
             setText(value);
             markDraftEdited();
           }}
@@ -2776,7 +2794,6 @@ export function ChatDesk({
               setAnswers({});
               setOlder(false);
               setLiveUsage(null);
-              setLiveReasoning("");
               setLiveSummary("");
               thinkingStartRef.current = null;
             }

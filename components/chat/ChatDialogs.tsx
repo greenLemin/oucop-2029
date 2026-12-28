@@ -14,7 +14,7 @@ import {
   NativeModalDialog,
   useAsyncDialogAction,
 } from "@/components/ui/native-modal-dialog";
-import { ChatErrorBanner } from "./ChatComposer";
+import { ChatErrorBanner } from "./ChatErrorBanner";
 import {
   skillSlug,
   type AttachmentItem,

@@ -68,6 +68,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-citation-sanitization.ts"],
   },
   {
+    name: "verify:tutor-learning",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-tutor-learning.ts"],
+  },
+  {
     name: "verify:final-sync",
     phase: "Phase 1 (offline)",
     bin: "tsx",

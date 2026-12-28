@@ -1,10 +1,11 @@
+import { threadTitle } from "@/lib/chat/follow-up-prompts";
 import type { AttachmentItem, BranchRef, Message, Thread } from "./types";
 
 /** Mirrors server auto-title calculation in beginRun for a direct send. */
 export function directSendTitle(prompt: string, quiz: boolean): string {
   const trimmed = prompt.trim();
   const text = trimmed || (quiz ? "Quiz me on the current topic." : "");
-  return text.slice(0, 75) || "Attachment chat";
+  return threadTitle(text) || "Attachment chat";
 }
 
 /** Server status events that mean the thread's checkpoint/path state changed. */

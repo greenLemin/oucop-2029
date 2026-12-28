@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,6 +7,9 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gin } from "@electric-sql/pglite/contrib/btree_gin";
+import { verifyPharmacyTerms } from "./pharmacy-term-cases";
+
+verifyPharmacyTerms();
 
 const pg = new PGlite({ extensions: { btree_gin } });
 
@@ -354,11 +358,11 @@ const bundled = await build({
       name: "pg-narrow-fixture",
       setup(builder) {
         builder.onResolve({ filter: /^\.\/db$/ }, (args) =>
-          args.importer.includes("/lib/finals/") ? { path: "finals-db", namespace: "fixture" } : undefined,
+          args.importer.replace(/\\/g, "/").includes("/lib/finals/") ? { path: "finals-db", namespace: "fixture" } : undefined,
         );
         builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "database", namespace: "fixture" }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) =>
-          args.importer.includes("/lib/finals/") ? { path: "catalog", namespace: "fixture" } : undefined,
+          args.importer.replace(/\\/g, "/").includes("/lib/finals/") ? { path: "catalog", namespace: "fixture" } : undefined,
         );
         builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({ path: "admission", namespace: "fixture" }));
         builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
@@ -402,7 +406,7 @@ const tempDir = await mkdtemp(join(tmpdir(), "verify-narrow-pg-"));
 try {
   const modPath = join(tempDir, "corpus.mjs");
   await writeFile(modPath, bundled.outputFiles[0].text);
-  const corpus = await import(modPath);
+  const corpus = await import(pathToFileURL(modPath).href);
 
   const sha = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
@@ -706,6 +710,23 @@ try {
     pk.revision,
   );
   assert.ok(hintWorkspace.every((e: { source: { documentId: string } }) => e.source.documentId !== "practice-v1-key"));
+
+  const workspace = async (query: string, selected: string[] | undefined, prompt: string, hintOnly: boolean) =>
+    (await corpus.retrieveWorkspaceCourseEvidence(
+      pk.scope, query, selected && new Set(selected), undefined, new AbortController().signal, prompt, pk.revision, hintOnly,
+    )).map((e: { source: { documentId: string } }) => e.source.documentId);
+  const keyPrompt = "Practice exam V1 question 1 answer key";
+  const afterHint = await workspace("Show me the answer\nGive me a hint for question 1 on practice exam V1", undefined, keyPrompt, false);
+  assert.ok(afterHint.includes("practice-v1-key"), "an earlier hint request must not hide a later key request");
+  const hintedKey = await workspace(keyPrompt, undefined, keyPrompt, true);
+  assert.ok(!hintedKey.includes("practice-v1-key"), "hint-only turns exclude the key");
+  const bookletAndLecture = await workspace("Matzke daily dose", ["practice-v1", "lec-1-renal"], keyPrompt, false);
+  assert.ok(bookletAndLecture.includes("practice-v1") && bookletAndLecture.includes("lec-1-renal"));
+  assert.ok(!bookletAndLecture.includes("practice-v1-key"), "an unselected key stays out");
+  const lectureScoped = await workspace("Lecture 1 Matzke", undefined, "Lecture 1 Matzke", false);
+  assert.ok(lectureScoped.length > 0 && lectureScoped.every((id: string) => id === "lec-1-renal"));
+  const unknownLecture = await workspace("Lecture 40 Matzke", undefined, "Lecture 40 Matzke", false);
+  assert.ok(unknownLecture.includes("lec-1-renal"), "an unmatched lecture number falls back to ordinary search");
 
   // 8. retrieveWorkspaceMultiCourseEvidence: 6 courses in 1 RPC, narrow candidate set, zero R2 reads.
   resetMetrics();
@@ -1828,6 +1849,34 @@ try {
     scopedSingleDoc.length,
     "scoped single-document call must dedupe ranked and requested rows after 0028",
   );
+
+  const pharmacyFiller = "Routine lecture notes cover scheduling and attendance. ".repeat(30);
+  const pharmacy = await seedCourse(
+    "pharmacy-terms",
+    [{
+      id: "pharmacy-doc",
+      title: "Pharmacy Terminology",
+      group: "renal",
+      kind: "slide",
+      pages: [
+        { page: 1, purpose: "teaching", text: "Levothyroxine replacement overview for thyroid hormone deficiency." },
+        { page: 2, purpose: "teaching", text: pharmacyFiller + "Levothyroxine is dosed at 50 μg daily and reaches steady-state slowly. " + pharmacyFiller },
+      ],
+    }],
+    { teaching: { "pharmacy-doc": true }, excludedObjectiveIds: [], topics: ["renal"] },
+  );
+  const pharmacyHits = await corpus.retrieveWorkspaceCourseEvidence(
+    pharmacy.scope,
+    "levothyroxine mcg steady state",
+    undefined,
+    undefined,
+    new AbortController().signal,
+    undefined,
+    pharmacy.revision,
+  );
+  assert.equal(pharmacyHits[0]?.source.page, 2, "workspace ranking should credit pharmacy term variants");
+  assert.ok(pharmacyHits[0].text.includes("50 μg") && pharmacyHits[0].text.includes("steady-state"),
+    "workspace excerpt should include the pharmacy term variants");
 
   console.log(
     `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,

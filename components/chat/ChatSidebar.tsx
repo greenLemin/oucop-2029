@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { Fragment, useRef } from "react";
 import type { RefObject } from "react";
 import {
   Activity,
@@ -22,6 +22,18 @@ import { useModalFocusTrap } from "@/hooks/use-modal-focus-trap";
 import type { Model, ResourceStatus, Thread } from "./types";
 
 const MOBILE_DRAWER_INERT_SELECTORS = [".skip-link"] as const;
+
+function threadGroup(thread: Thread) {
+  if (thread.pinned) return "Pinned";
+  const updated = new Date(Number(thread.updatedAt) || thread.updatedAt);
+  if (!Number.isFinite(updated.getTime())) return "Earlier";
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if (updated >= today) return "Today";
+  today.setDate(today.getDate() - 7);
+  if (updated >= today) return "Previous 7 days";
+  return updated.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
 
 type Props = {
   children?: React.ReactNode;
@@ -235,16 +247,19 @@ export function ChatSidebar({
                   )}
                 </div>
               )}
-              {threads.map((t) => {
+              {threads.map((t, index) => {
                 const isLoading = t.id === loadingThreadId;
+                const group = threadGroup(t);
                 return (
+                <Fragment key={t.id}>
+                {(!index || group !== threadGroup(threads[index - 1])) &&
+                  <h3 className="chat-history-heading">{group}</h3>}
                 <div
                   className={
                     "chat-thread-row" +
                     (t.id === currentId ? " is-active" : "") +
                     (isLoading ? " is-loading" : "")
                   }
-                  key={t.id}
                 >
                   <button
                     type="button"
@@ -293,6 +308,7 @@ export function ChatSidebar({
                     </button>
                   </div>
                 </div>
+                </Fragment>
                 );
               })}
             </>

@@ -2,7 +2,9 @@
 
 import { useId, useState } from "react";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { modes, type Preferences } from "@/lib/chat/study";
+import { modes, type Preferences, type StudyMode } from "@/lib/chat/study";
+import { stripCitationMarkers } from "@/lib/chat/citations";
+import { EARLIER_REPLY } from "@/lib/chat/follow-up-prompts";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
 import { ChatMarkdown } from "./LazyChatMarkdown";
@@ -111,12 +113,13 @@ function FlashcardItem({
   );
 }
 
-export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+export function SaveResponse({m,library,follow,latest=false,busy=false}:{m:Message;library?:Library;follow:(prompt:string, mode?:StudyMode)=>void;latest?:boolean;busy?:boolean}){
   const segments=parseFlashcardSegments(m.text);
   const cards=segments.flatMap(segment=>segment.kind==="cards"?segment.cards:[]);
   const firstCardSegmentIndex=segments.findIndex(segment=>segment.kind==="cards");
   const id="answer-"+m.id;
   const [saveError, setSaveError] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
   const storageLoading = Boolean(library && !library.ready && !library.retryableError);
   const storageUnavailable = Boolean(library && !library.ready && library.retryableError);
@@ -130,6 +133,11 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
   const allCardsSaved = Boolean(
     library && cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())),
   );
+  const askAbout = (request: string, mode: StudyMode = "ask") => {
+    if (latest) return follow(request, mode);
+    const topic = stripCitationMarkers(m.text.slice(0, 360)).replace(/\s+/g, " ").trim();
+    follow(`${request}${EARLIER_REPLY}${topic}${m.text.length > 360 ? "…" : ""}`, mode);
+  };
   return <section className={styles.saved}>
     {cards.length > 0 && segments.map((segment, segmentIndex) =>
       segment.kind === "markdown" ? (
@@ -169,10 +177,18 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
       setSaveError(failed ? "Could not save cards to Study desk. Try again." : "");
     }} disabled={!library.ready || allCardsSaved}>{storageLoading ? "Loading study desk…" : "Save cards to Review"}</button>:<button type="button" disabled={!library.ready || body.length>65000} onClick={()=>{
       if (!library.ready) return;
-      const ok = library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()});
+      const ok = library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||stripCitationMarkers(m.text).replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()});
       setSaveError(ok ? "" : `Could not save ${m.quiz ? "quiz" : "guide"} to Study desk. Try again.`);
     }}>{storageLoading ? "Loading study desk…" : `Save ${m.quiz?"quiz":"guide"}`}</button>)}
-    {!m.quiz&&<><button type="button" onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button type="button" onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
+    {!m.quiz && !latest && (
+      <button type="button" className={styles.follow} aria-expanded={expanded} onClick={()=>setExpanded(open=>!open)}>Follow up</button>
+    )}
+    {!m.quiz&&(latest||expanded)&&<>
+      <button type="button" className={styles.follow} disabled={busy} onClick={()=>askAbout("Can you explain that more simply?")}>Simplify</button>
+      <button type="button" className={styles.follow} disabled={busy} onClick={()=>askAbout("Show a worked example using the same concept.")}>Show example</button>
+      <button type="button" className={styles.follow} disabled={busy} onClick={()=>askAbout("Check my understanding with one new question.")}>Check understanding</button>
+      {!cards.length && <button type="button" className={styles.follow} disabled={busy} onClick={()=>askAbout("Make flashcards from that.", "cards")}>Make flashcards</button>}
+    </>}
     </div>
     {showSaveError && library && (
       <div className={styles.saveErrorRow} role="alert">

@@ -132,7 +132,7 @@ const expected = (packageJson.scripts?.["verify:ai-exam"] ?? "")
 
 const ciCommands = [];
 const runLine = /^\s*(?:-\s*)?run:\s*(.+)$/;
-for (const line of workflow.split("\n")) {
+for (const line of workflow.split(/\r?\n/)) {
   const match = runLine.exec(line);
   if (!match) continue;
   const command = match[1].trim().replace(/^(['"])(.*)\1$/, "$2");

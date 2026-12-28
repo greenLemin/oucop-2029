@@ -1,12 +1,13 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
 import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
+import { packRanked } from "../chat/evidence-pack";
 
 import { z } from "zod";
 import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
 import { trackedFetch } from "../subrequest-budget";
-import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages, workspaceFtsTerms } from "./evidence";
 import { ftsQuery } from "../fts-query";
 import {
   DEFAULT_SEARCH_PURPOSES,
@@ -15,7 +16,7 @@ import {
   selectedSearchPurposes,
 } from "./search-purposes";
 import { availableFiles } from "./files";
-import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
+import { chatExamVersion, examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { DEFAULT_MIN_QUOTE_LENGTH, quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import type { Evidence } from "./evidence";
@@ -881,16 +882,17 @@ function normalizePracticeReference(reference: PracticeReference | undefined) {
 
 const keyIntent = /\b(?:answer|key|solution|correct|rationale|explain|grade)\b/i;
 
-function inferredPracticeReference(query: string) {
-  const version = practiceVersionIn(query);
+function inferredPracticeReference(query: string, versionIn = practiceVersionIn) {
+  const version = versionIn(query);
   const question = /(?:\b(?:question|q)|#)\s*(\d{1,3})\b/i.exec(query)?.[1];
   return version ? normalizePracticeReference({ version, question, wantsKey: keyIntent.test(query) }) : undefined;
 }
 
 async function practiceQuestion(
   scope: CorpusScope, version: string, question: string,
-  { includeKey, wantsKey, maxExcerptChars, physicalOnly, examQuestions, signal }: {
+  { includeKey, wantsKey, maxExcerptChars, physicalOnly, examQuestions, signal, selected }: {
     includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean; examQuestions?: Question[]; signal?: AbortSignal;
+    selected?: ReadonlySet<string>;
   },
 ) {
   const number = Number(question);
@@ -908,7 +910,8 @@ async function practiceQuestion(
   const key = examDocumentId(version, true);
   const item = (examQuestions ?? scope.data.exams[version])?.find((entry) => entry.number === number);
   const documentIds = includeKey ? wantsKey ? [key, book] : [book, key] : [book];
-  const existingDocumentIds = documentIds.filter((id) => scope.data.documents.some((entry) => entry.id === id));
+  const existingDocumentIds = documentIds.filter((id) => (!selected || selected.has(id)) &&
+    scope.data.documents.some((entry) => entry.id === id));
   if (!existingDocumentIds.length) return evidence;
   const allPages = await fetchDocumentPages(scope.course, existingDocumentIds, ["key", "practice"], signal);
   signal?.throwIfAborted();
@@ -945,6 +948,32 @@ async function practiceQuestion(
       section.slice(0, id.endsWith("-key") ? 940 : 720));
   }
   return evidence;
+}
+
+/** Lecture numbers a student explicitly names, including lists and ranges. */
+export function requestedLectures(query: string) {
+  if (/\b(?:rest of|other|earlier|later|all|previous|next|whole|entire)\s+(?:the\s+)?(?:lectures?|course|material)\b/i.test(query)) return [];
+  const numbers = new Set<number>();
+  for (const match of query.matchAll(/\blec(?:tures?)?\.?\s*(\d{1,3}(?:\s*(?:,|and|&|or|-|–|to|through)\s*\d{1,3})*)\b/gi)) {
+    const list = match[1];
+    const parts = [...list.matchAll(/\d{1,3}/g)].map((part) => Number(part[0]));
+    for (const range of list.matchAll(/(\d{1,3})\s*(?:-|–|to|through)\s*(\d{1,3})/gi)) {
+      const [from, to] = [Number(range[1]), Number(range[2])];
+      if (to > from && to - from <= 10) for (let n = from; n <= to; n++) numbers.add(n);
+    }
+    for (const n of parts) numbers.add(n);
+  }
+  return [...numbers];
+}
+
+/** Lecture numbers covered by a document, including combined "Lecture 22-23" titles. */
+export function documentLectures(doc: { id: string; title: string }) {
+  const numbers = new Set([...namedLectures(doc.title + " " + doc.id), ...requestedLectures(doc.title)]);
+  for (const range of (doc.title + " " + doc.id).matchAll(/(?:^|[^\p{L}\p{N}-])(?:lec(?:tures?)?\.?\s*|l)(\d{1,3})\s*[-–&]\s*l?(\d{1,3})\b/giu)) {
+    const [from, to] = [Number(range[1]), Number(range[2])];
+    if (to > from && to - from <= 10) for (let n = from; n <= to; n++) numbers.add(n);
+  }
+  return [...numbers];
 }
 
 export function namedLectures(query: string) {
@@ -1238,13 +1267,15 @@ export async function retrieveEvidence(
   return result(hasSemantic ? "hybrid" : "lexical", evidence.map((entry, i) => ({ id: "S" + (i + 1), ...entry })));
 }
 
-function rankWorkspaceCandidates(
+export function rankWorkspaceCandidates(
   scope: CorpusScope,
   candidateRows: PageRow[],
   terms: string[],
   selected: ReadonlySet<string> | undefined,
   requestedPage: number,
   hint: boolean,
+  lectureIds?: ReadonlySet<string>,
+  lectureGroups?: ReadonlyMap<string, number>,
 ): WorkspaceEvidenceResult[] {
   const totalCorpusPages = scope.data.documents.reduce((sum, doc) => sum + doc.pages, 0);
   const candidates = buildCandidates(candidateRows, totalCorpusPages);
@@ -1256,11 +1287,12 @@ function rankWorkspaceCandidates(
   const titles = new Map(scope.data.documents.map((d) => [d.id, new Set(tokens(d.title))]));
   const teaching = candidates.pages.flatMap((page) => {
     const document = documents.get(page.documentId);
-    if (!document || page.purpose === "noncontent" || !page.text.trim() ||
+    if (!document || (lectureIds && !lectureIds.has(page.documentId)) ||
+        page.page < 1 || page.page > document.pages || page.purpose === "noncontent" || !page.text.trim() ||
         (hint && (page.purpose === "key" || document.kind.endsWith("-key"))) ||
         (selected ? !selected.has(page.documentId) :
           !finalTeachingPage(scope.data, page.documentId, page.page) || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(document.kind))) return [];
-    if (selected?.size === 1 && requestedPage && page.page !== requestedPage) return [];
+    if ((selected?.size === 1 || lectureIds?.size === 1) && requestedPage && page.page !== requestedPage) return [];
     const title = titles.get(document.id)!;
     let score = 0, hits = 0;
     for (const { term, weight } of termEntries) {
@@ -1271,15 +1303,19 @@ function rankWorkspaceCandidates(
     score += hits * hits / Math.max(terms.length, 1);
     if (requestedPage === page.page && (selected || score > 0)) score += 12;
     score += page.score * 140;
-    if (!score && !selected) return [];
+    if (!score && !selected && !lectureIds) return [];
     return [{ page, document, score }];
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
-  const counts = new Map<string, number>();
-  return teaching.filter(({ document }) => {
-    const count = counts.get(document.id) ?? 0;
-    counts.set(document.id, count + 1);
-    return count < (selected ? 8 : 4);
-  }).slice(0, selected ? 16 : 10).map(({ page, document, score }) => ({
+  const groups = lectureGroups && new Set(lectureGroups.values());
+  const diverse = groups && groups.size > 1 ? new Set([...groups].map(String)) : undefined;
+  const scoped = selected ?? (lectureIds ? lectureIds : undefined);
+  const limit = scoped ? 16 : 10;
+  const perSource = scoped ? 8 : 4;
+  const packed = diverse && !selected
+    ? packRanked(packRanked(teaching, item => item.document.id, undefined, teaching.length, perSource),
+      item => String(lectureGroups!.get(item.document.id)), diverse, limit, limit)
+    : packRanked(teaching, item => item.document.id, selected, limit, perSource);
+  return packed.map(({ page, document, score }) => ({
     score,
     text: excerpt(page.text, terms, 1250),
     source: { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page },
@@ -1293,15 +1329,30 @@ export async function retrieveWorkspaceCourseEvidence(
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
   tutorPrompt?: string,
   knownRevision?: string | null,
+  hintOnly?: boolean,
 ) {
   signal.throwIfAborted();
   if (knownRevision === null) throw new FinalsError("Course index unavailable.", 503);
   const requestedPage = parseRequestedPage(query);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
-  const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
+  const inferred = tutorPrompt ? inferredPracticeReference(tutorPrompt, chatExamVersion) : undefined;
+  const reference = inferred && (!selected || selected.has(examDocumentId(inferred.version, true)) ||
+    selected.has(examDocumentId(inferred.version))) ? inferred : undefined;
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
+  const hint = hintOnly ?? /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
+  // Narrow the existing teaching scope; never turn an inferred lecture into
+  // a manual selection (which would also enable exam and key documents).
+  const numbers = !selected && !reference && tutorPrompt ? requestedLectures(tutorPrompt) : [];
+  const matched = numbers.length ? scope.data.documents.flatMap(doc => {
+    if (["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) || doc.kind.endsWith("-key") ||
+      !documentAllowedInFinalScope(scope.data, doc.id)) return [];
+    const n = documentLectures(doc).find(value => numbers.includes(value));
+    return n === undefined ? [] : [[doc.id, n] as const];
+  }) : [];
+  // Unrecognized lecture numbers fall back to ordinary course search.
+  const lectureGroups = matched.length ? new Map(matched) : undefined;
+  const lectureIds = lectureGroups ? new Set(lectureGroups.keys()) : undefined;
   const selectedDocs = selected ? [...selected] : undefined;
   const allowedPurposes = selectedDocs
     ? selectedSearchPurposes(selectedDocs.map((id) => documents.get(id)?.kind), hint)
@@ -1313,6 +1364,7 @@ export async function retrieveWorkspaceCourseEvidence(
       })
     : scope.data.documents
         .filter((doc) =>
+          (!lectureIds || lectureIds.has(doc.id)) &&
           !["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) &&
           !(hint && doc.kind.endsWith("-key")) &&
           documentAllowedInFinalScope(scope.data, doc.id),
@@ -1333,21 +1385,23 @@ export async function retrieveWorkspaceCourseEvidence(
     ]);
     signal.throwIfAborted();
     if (!revision) throw new FinalsError("Course index unavailable.", 503);
-    const exact = await practiceQuestion(scope, reference.version, reference.question, {
-      includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-      wantsKey: reference.wantsKey, physicalOnly: true, examQuestions, signal,
-    });
-    if (!eligibleDocIds.length) {
+    const exact = (await practiceQuestion(scope, reference.version, reference.question, {
+      includeKey: reference.wantsKey && !hint && (!selected || selected.has(examDocumentId(reference.version, true))),
+      wantsKey: reference.wantsKey, physicalOnly: true, examQuestions, signal, selected,
+    })).filter(item => !selected || selected.has(item.source.documentId));
+    const booklet = new Set([examDocumentId(reference.version), examDocumentId(reference.version, true)]);
+    const searchDocs = selected ? eligibleDocIds.filter(id => !booklet.has(id)) : eligibleDocIds;
+    if (!searchDocs.length) {
       return exact.map(({ source, text }) => ({ source, text, score: 100 }));
     }
     const searchQuery = exact.length ? [query, ...exact.map(({ text }) => text)].join(" ") : query;
     const terms = askTerms(searchQuery).slice(0, 24);
-    const keywords = ftsQuery(ftsTerms(searchQuery).slice(0, 16));
+    const keywords = ftsQuery(workspaceFtsTerms(searchQuery));
     const candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords,
       vector: workspaceQueryVector(embedding),
-      docIds: eligibleDocIds,
+      docIds: searchDocs,
       limit: 60,
       allowedPurposes,
       requestedPage: requestedPage > 0 ? requestedPage : undefined,
@@ -1356,7 +1410,7 @@ export async function retrieveWorkspaceCourseEvidence(
       signal,
     });
     signal.throwIfAborted();
-    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected ? new Set(searchDocs) : undefined, requestedPage, hint);
     return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
   }
 
@@ -1368,22 +1422,23 @@ export async function retrieveWorkspaceCourseEvidence(
   }
 
   const terms = askTerms(query).slice(0, 24);
-  const candidatesPromise: Promise<PageRow[]> = selected?.size === 1 && requestedPage > 0
+  const single = selected ?? lectureIds;
+  const candidatesPromise: Promise<PageRow[]> = single?.size === 1 && requestedPage > 0
     ? (() => {
-        const [singleDocId] = selected;
+        const [singleDocId] = single;
         return eligibleDocIds.includes(singleDocId)
           ? fetchExactPage(scope.course, singleDocId, requestedPage, signal).then((row) => (row ? [row] : []))
           : Promise.resolve([]);
       })()
     : searchCandidatePages({
         course: scope.course,
-        keywords: ftsQuery(ftsTerms(query).slice(0, 16)),
+        keywords: ftsQuery(workspaceFtsTerms(query)),
         vector: workspaceQueryVector(embedding),
         docIds: eligibleDocIds,
         limit: 60,
         allowedPurposes,
         requestedPage: requestedPage > 0 ? requestedPage : undefined,
-        includeScopedFallback: Boolean(selectedDocs?.length),
+        includeScopedFallback: Boolean(selectedDocs?.length || lectureIds),
         respectFinalScope: !selectedDocs,
         signal,
       });
@@ -1391,7 +1446,7 @@ export async function retrieveWorkspaceCourseEvidence(
   const [revision, candidateRows] = await Promise.all([revisionPromise, candidatesPromise]);
   signal.throwIfAborted();
   if (!revision) throw new FinalsError("Course index unavailable.", 503);
-  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, lectureIds, lectureGroups);
   return passages;
 }
 
@@ -1403,14 +1458,15 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   embedding: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
   tutorPrompt?: string,
+  hintOnly?: boolean,
 ): Promise<Map<string, WorkspaceEvidenceResult[]>> {
   signal.throwIfAborted();
   const result = new Map<string, WorkspaceEvidenceResult[]>();
   if (!scopes.length) return result;
   const requestedPage = parseRequestedPage(query);
   const terms = askTerms(query).slice(0, 24);
-  const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
-  const keywords = ftsQuery(ftsTerms(query).slice(0, 16));
+  const hint = hintOnly ?? /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
+  const keywords = ftsQuery(workspaceFtsTerms(query));
   const docIdsByCourse = new Map(scopes.map((scope) => [
     scope.course,
     scope.data.documents.filter((doc) =>

@@ -8,7 +8,13 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
-import { ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ChatErrorBanner } from "../components/chat/ChatErrorBanner";
+import {
+  filesFromDataTransfer,
+  imageFilesFromDataTransfer,
+  pastedFiles,
+  shouldComposerSendOnEnter,
+} from "../components/chat/composer-interaction";
 import {
   __setChatMarkdownLoaderForTests,
   __setQuizTextLoaderForTests,
@@ -122,7 +128,7 @@ import {
 
 const root = process.cwd();
 const read = (relPath: string) =>
-  fs.readFileSync(path.join(root, relPath), "utf8");
+  fs.readFileSync(path.join(root, relPath), "utf8").replaceAll("\r\n", "\n");
 
 // 1. Direct-send post-stream reconciliation keeps server finalized fields.
 const streamed: Message[] = [
@@ -769,7 +775,9 @@ assert.match(
 );
 
 assert.match(desk, /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
-assert.match(desk, /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
+assert.match(desk, /event === "reasoning" && d.summary === true[\s\S]+?summaryBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
+assert.doesNotMatch(desk, /reasoningBufferRef|setLiveReasoning/, "never buffer private provider traces");
+assert.doesNotMatch(messageList, /\bm\.reasoning\b|liveReasoning/, "never display historical raw traces");
 assert.match(desk, /setStatus\(\(s\) => \(s \? "" : s\)\);/);
 const citationsIndex = desk.indexOf('if (event === "citations")');
 assert.ok(citationsIndex > 0);
@@ -815,6 +823,89 @@ assert.match(
   composer,
   /Earlier messages were automatically summarized so you can keep going\./,
   "hasCompacted updates the memory popover copy",
+);
+assert.match(
+  composer,
+  /import styles from "\.\/ChatComposer\.module\.css"/,
+  "ChatComposer scopes layout/a11y CSS in a module",
+);
+assert.match(composer, /from "\.\/composer-interaction"/);
+assert.match(composer, /shouldComposerSendOnEnter/);
+assert.match(composer, /dragDepthRef/);
+assert.match(composer, /onCompositionStart/);
+assert.match(composer, /visualViewport/);
+assert.match(composer, /enterKeyHint="send"/);
+assert.match(composer, /role="list"/, "attachment pills expose a list semantics");
+assert.doesNotMatch(
+  composer,
+  /onPaste=\{\(e\) => \{[\s\S]*?clipboardData\.files/,
+  "paste handler must not attach all clipboard files blindly",
+);
+
+assert.equal(
+  shouldComposerSendOnEnter("Enter", false, false, false),
+  true,
+  "plain Enter sends",
+);
+assert.equal(
+  shouldComposerSendOnEnter("Enter", true, false, false),
+  false,
+  "Shift+Enter inserts newline",
+);
+assert.equal(
+  shouldComposerSendOnEnter("Enter", false, true, false),
+  false,
+  "composition ref blocks send",
+);
+assert.equal(
+  shouldComposerSendOnEnter("Enter", false, false, true),
+  false,
+  "native isComposing blocks send",
+);
+assert.equal(
+  shouldComposerSendOnEnter("Enter", false, false, false, 229),
+  false,
+  "IME processing keyCode 229 blocks send",
+);
+{
+  const clip = (file: File, text: string) =>
+    ({ files: [file], items: [], getData: () => text }) as unknown as DataTransfer;
+  const image = new File([new Uint8Array([1])], "shot.png", { type: "image/png" });
+  const pdf = new File([new Uint8Array([1])], "notes.pdf", { type: "application/pdf" });
+  assert.deepEqual(pastedFiles(clip(image, "")), [image], "screenshot paste attaches");
+  assert.deepEqual(pastedFiles(clip(pdf, "notes.pdf")), [pdf], "copied document paste attaches");
+  assert.deepEqual(pastedFiles(clip(image, "Clearance\t4 L/h")), [], "spreadsheet text stays text");
+}
+assert.deepEqual(
+  imageFilesFromDataTransfer({
+    items: [
+      {
+        kind: "file",
+        type: "image/png",
+        getAsFile: () => new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      },
+      {
+        kind: "string",
+        type: "text/plain",
+        getAsFile: () => null,
+      },
+    ],
+    files: [],
+    types: ["Files"],
+  } as unknown as DataTransfer).map((file) => file.name),
+  ["a.png"],
+  "clipboard paste collects image items only",
+);
+
+assert.deepEqual(
+  filesFromDataTransfer({
+    files: [
+      new File([new Uint8Array([1])], "doc.pdf", { type: "application/pdf" }),
+      new File([], "empty.txt", { type: "text/plain" }),
+    ],
+  } as unknown as DataTransfer).map((file) => file.name),
+  ["doc.pdf"],
+  "drag/drop ignores zero-byte files",
 );
 assert.match(messageList, /msgCheckpoints\?\.map/);
 assert.match(
@@ -1089,8 +1180,8 @@ assert.match(desk, /parseChatResponse\(r\)/);
 assert.match(desk, /chatErrorFromResponse\(r,/);
 assert.match(desk, /markSessionExpired/);
 assert.match(desk, /signInHref=\{errorState\?\.authExpired \? signInHref : undefined\}/);
-assert.match(composer, /props\.signInHref \?/);
-assert.match(composer, /chat-error-signin/);
+assert.match(composer, /signInHref=\{props\.signInHref\}/);
+assert.match(read("components/chat/ChatErrorBanner.tsx"), /chat-error-signin/);
 
 // 7b. Tutor study sync banner, guarded follow-ups, and unified citations.
 assert.deepEqual(classifyStudySyncStatus(""), {
@@ -1195,12 +1286,12 @@ assert.match(
 );
 assert.doesNotMatch(
   desk,
-  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt, mode\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
   "onFollow preserves the student's current study preferences",
 );
 assert.match(
   desk,
-  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt, mode\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
   "onFollow guards unsent drafts and focuses the composer",
 );
 assert.match(

@@ -426,6 +426,9 @@ await assert.rejects(
   isFinalsStatus(422),
 );
 
+const { runChatQuizCases } = await import("./chat-quiz-cases");
+await runChatQuizCases();
+
 // Choice deduplication rejects punctuation/whitespace-only duplicates while preserving semantic symbols & display strings
 assert.equal(normalizeQuizChoiceKey("  Over   1 hour. "), "over 1 hour");
 assert.equal(normalizeQuizChoiceKey("50%"), "50%");

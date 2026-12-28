@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,7 +77,7 @@ const bundled = await build({
           namespace: "fixture",
         }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts"))
+          if (args.importer.replaceAll("\\", "/").endsWith("/lib/finals/evidence.ts"))
             return { path: "catalog", namespace: "fixture" };
           return undefined;
         });
@@ -122,7 +123,7 @@ function resetTelemetry() {
 try {
   const modulePath = join(tempDir, "bundle.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
-  const mod = (await import(modulePath)) as {
+  const mod = (await import(pathToFileURL(modulePath).href)) as {
     chatAction(
       request: Request,
       path: string[],
@@ -408,7 +409,8 @@ try {
     assert.equal(messages.length, 75, "all 75 messages returned in single pass");
     assert.equal(messages[0].id, ids[0], "oldest message first (chronological)");
     assert.equal(messages[74].id, ids[74], "newest message last (chronological)");
-    assert.equal(messages[74].reasoning, "Detailed chain of thought");
+    assert.equal(messages[74].reasoning, undefined, "legacy raw traces stay private");
+    assert.ok(!JSON.stringify(res.body).includes("Detailed chain of thought"));
     assert.equal(messages[74].reasoningSummary, "Concise summary");
     assert.equal(messages[74].quiz?.title, "Pharmacology Check");
     assert.equal(messages[74].quiz?.attempt?.score, 1);

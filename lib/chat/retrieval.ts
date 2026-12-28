@@ -1,4 +1,5 @@
 import { courses, findCourse } from "@/lib/finals/catalog";
+import { packRanked } from "./evidence-pack";
 import {
   currentCorpusRevisions,
   manifestDigest,
@@ -8,7 +9,7 @@ import {
 import {
   askTerms,
   excerpt,
-  ftsTerms,
+  workspaceFtsTerms,
   hasFallbackQueryContent,
 } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
@@ -140,7 +141,7 @@ function chunksAtStatement(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id
       WHERE c.search @@ (websearch_to_tsquery('english',?) || websearch_to_tsquery('simple',?)) AND a.thread_id=? AND a.user_id=? AND c.attachment_id IN (${param})
-      ORDER BY c.id LIMIT 36`,
+      ORDER BY row_number() OVER (PARTITION BY c.attachment_id ORDER BY c.ordinal, c.id), c.attachment_id LIMIT 36`,
         )
         .bind(match, match, thread, owner, ...ids)
     : db()
@@ -581,6 +582,7 @@ export async function indexHistory(input: {
 export async function retrieveContext(input: {
   course?: string;
   tutorPrompt?: string;
+  hint?: boolean;
   owner: string;
   thread: string;
   query: string;
@@ -602,7 +604,7 @@ export async function retrieveContext(input: {
   const terms = askTerms(query);
   const hasSearchableQuery =
     terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
-  const fts = fullTextQuery(ftsTerms(query).join(" "));
+  const fts = fullTextQuery(workspaceFtsTerms(query, Infinity).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
   const attachmentsPromise = input.preloadedAttachments
@@ -746,6 +748,7 @@ export async function retrieveContext(input: {
           semantic,
           signal,
           input.tutorPrompt,
+          input.hint,
         );
         return readyCourses.map(({ id }) => ({
           status: "fulfilled" as const,
@@ -776,6 +779,7 @@ export async function retrieveContext(input: {
           signal,
           input.tutorPrompt,
           revisions ? (revisions.get(id) ?? null) : null,
+          input.hint,
         );
         return matches.map((match) => ({
           score: match.score,
@@ -1040,17 +1044,12 @@ export async function retrieveContext(input: {
     : chosen.size;
   const maxPerSource =
     scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
-  const diverse = new Map<string, number>();
-  const evidence = candidates
-    .map((candidate, index) => ({ candidate, index }))
-    .sort((a, b) => b.candidate.score - a.candidate.score || a.index - b.index)
-    .map(({ candidate }) => candidate)
-    .filter(({ sourceId }) => {
-      const n = diverse.get(sourceId) ?? 0;
-      diverse.set(sourceId, n + 1);
-      return n < maxPerSource;
-    })
-    .slice(0, 14)
+  const requested = new Set([...chosen, ...selected]);
+  const packed = packRanked(
+    candidates.sort((a, b) => b.score - a.score),
+    (candidate) => candidate.sourceId, requested, 14, maxPerSource,
+  );
+  const evidence = packed
     .map(({ label, href, text }, i) => ({
       id: "S" + (i + 1),
       label,
@@ -1067,6 +1066,13 @@ export async function retrieveContext(input: {
     : [];
   return {
     evidence,
+    missingSources: [...requested].filter(id => !packed.some(item => item.sourceId === id)).map(id => {
+      const file = files.find(item => item.id === id);
+      if (file) return file.name;
+      const course = activeCourses.find(({ id: courseId }) => id.startsWith(courseId + ":"));
+      const doc = course?.scope.data.documents.find(item => item.id === id.slice(course.id.length + 1));
+      return doc?.title ?? "a selected source";
+    }),
     mediaParts,
     mediaBytes,
     history,

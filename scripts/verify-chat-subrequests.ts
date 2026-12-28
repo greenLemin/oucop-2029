@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -416,7 +417,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     if (!message || message.threadId !== String(args[0])) return ok([]);
     return ok([messageColumnsRow(message)]);
   }
-  if (sql.startsWith("SELECT content,summary FROM chat_message_reasoning")) return ok([]);
+  if (sql.startsWith("SELECT summary FROM chat_message_reasoning")) return ok([]);
   if (sql.startsWith("SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes")) return ok([]);
   if (sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")) return ok([]);
   if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c") && sql.includes("c.search @@")) return ok([]);
@@ -754,7 +755,7 @@ const bundled = await build({
         builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "workers-env", namespace: "fixture" }));
         builder.onResolve({ filter: /^@\/lib\/finals\/catalog$/ }, () => ({ path: "catalog", namespace: "fixture" }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
+          if (args.importer.replaceAll("\\", "/").endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^@\/app\/account$/ }, () => ({ path: "account", namespace: "fixture" }));
@@ -793,7 +794,7 @@ let capturedHeartbeatDelays: number[] = [];
 try {
   const modulePath = join(directory, "chat.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
-  const chat = await import(modulePath);
+  const chat = await import(pathToFileURL(modulePath).href);
   const {
     startRun,
     beginRun,
