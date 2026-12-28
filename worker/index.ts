@@ -40,6 +40,13 @@ import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
+const MIN_SIGNUP_PASSWORD_LENGTH = 8;
+
+function getTrustedClientIp(request: Request): string | null {
+  const raw = request.headers.get("cf-connecting-ip")?.trim() ?? "";
+  if (!raw || raw.length > 128 || /[\r\n,]/.test(raw)) return null;
+  return raw;
+}
 
 const APP_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -149,15 +156,20 @@ const worker = {
                   const rawResponse = await (async () => {
     const cookie = request.headers.get("cookie") || "";
     const refresh = readAuthCookie(cookie, "oucop_refresh");
+    const clientIp = getTrustedClientIp(request);
     const auth = () => {
       const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
       const key = env.SUPABASE_PUBLISHABLE_KEY;
+      const authHeaders: Record<string, string> = {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+      };
+      if (clientIp) {
+        authHeaders["X-Forwarded-For"] = clientIp;
+      }
       return new AuthClient({
         url: `${baseUrl}/auth/v1`,
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
-        },
+        headers: authHeaders,
         fetch: supabaseFetch.auth,
         persistSession: false,
         autoRefreshToken: false,
@@ -420,15 +432,19 @@ const worker = {
           }
           try {
             const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
+            const updateHeaders: Record<string, string> = {
+              apikey: env.SUPABASE_PUBLISHABLE_KEY,
+              Authorization: `Bearer ${recoveryAccessToken}`,
+              "Content-Type": "application/json",
+            };
+            if (clientIp) {
+              updateHeaders["X-Forwarded-For"] = clientIp;
+            }
             const updateResponse = await supabaseFetch.auth(
               `${baseUrl}/auth/v1/user`,
               {
                 method: "PUT",
-                headers: {
-                  apikey: env.SUPABASE_PUBLISHABLE_KEY,
-                  Authorization: `Bearer ${recoveryAccessToken}`,
-                  "Content-Type": "application/json",
-                },
+                headers: updateHeaders,
                 body: JSON.stringify({ password }),
               },
             );
@@ -472,6 +488,14 @@ const worker = {
         }
 
         const mode: SignInMode = action === "create" ? "create" : "signin";
+        if (action === "create" && password.length < MIN_SIGNUP_PASSWORD_LENGTH) {
+          return signInRedirect({
+            returnTo,
+            mode: "create",
+            error: "password_too_short",
+            email,
+          });
+        }
         const credentials = { email, password };
         let data: { session: Session | null } = { session: null };
         let error: { status?: number; code?: string } | null = null;
