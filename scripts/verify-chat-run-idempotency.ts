@@ -238,7 +238,8 @@ registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: "export async function getAccount() { return null; }",
+        source:
+          "export async function getAccount() { return null; } export async function getAccountStatus() { return { user: null, authUnavailable: false }; }",
       };
     }
     if (url === "verify:ai-admission") {

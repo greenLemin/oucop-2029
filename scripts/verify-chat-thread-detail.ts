@@ -101,7 +101,7 @@ const bundled = await build({
           loader: "js",
         }));
         builder.onLoad({ filter: /^account$/, namespace: "fixture" }, () => ({
-          contents: `export const getAccount = async () => null;`,
+          contents: `export const getAccount = async () => null; export const getAccountStatus = async () => ({ user: null, authUnavailable: false });`,
           loader: "js",
         }));
       },
