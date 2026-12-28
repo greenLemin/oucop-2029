@@ -59,7 +59,6 @@ type WorkspaceEvidenceResult = { source: Source; text: string; score: number };
 const SEMANTIC_SIMILARITY_BASELINE = 0.22;
 const SEMANTIC_MEANING_SCALE = 12;
 const MIN_SEMANTIC_MEANING = 2;
-let queryEmbeddingCooldownUntil = 0;
 
 function snapshotKey(course: string, revision: string) {
   return `finals/${course}/corpus-${revision}.json`;
@@ -750,15 +749,13 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
 
 async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000, identity?:AdmissionInput): Promise<EmbeddingResult> {
   const user=identity??{user:"index-service",pool:"diagnostic"};
-  if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
+  if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false")throw new EmbeddingError();
   const lease=await admitProviderCall(user);
   try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
   if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim()) throw new EmbeddingError();
-  const query = timeoutMs <= 10_000;
-  if (query && queryEmbeddingCooldownUntil > Date.now()) throw new EmbeddingError();
   const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
@@ -769,13 +766,11 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
     });
   } catch {
     signal?.throwIfAborted();
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError();
   }
   const contentType = safeContentType(response);
   if (!response.ok) {
     const diagnostic = await providerDiagnostic(response);
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError(response.status, diagnostic.contentType, diagnostic.providerCode, diagnostic.messageCategory);
   }
   const payload = await response.json() as { data?: { index: number; embedding: number[] }[] };
@@ -783,15 +778,12 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
   const sorted = payload.data?.sort((a, b) => a.index - b.index);
   if (!sorted || sorted.length !== input.length || sorted.some(({ index, embedding }, i) => index !== i ||
       !Array.isArray(embedding) || embedding.length < 128 || !embedding.slice(0, requestedDimensions).every(Number.isFinite))) {
-    if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
     throw new EmbeddingError(undefined, contentType);
   }
-  if (query) queryEmbeddingCooldownUntil = 0;
   const vectors = sorted.map(({ embedding }) => {
     const vector = new Float32Array(embedding.slice(0, requestedDimensions));
     const norm = Math.hypot(...vector);
     if (!norm) {
-      if (query) queryEmbeddingCooldownUntil = Date.now() + 60_000;
       throw new EmbeddingError();
     }
     return vector.map((number) => number / norm);
