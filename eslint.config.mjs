@@ -11,6 +11,8 @@ const eslintConfig = defineConfig([
     ".wrangler/**",
     "outputs/**",
     "public/guided-ocr/**",
+    "playwright-report/**",
+    "test-results/**",
     "work/**",
   ]),
   {
