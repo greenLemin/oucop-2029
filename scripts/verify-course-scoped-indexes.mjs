@@ -25,6 +25,10 @@ const migration0014 = await readFile(
   new URL("../supabase/migrations/202612180014_search_rpcs_plpgsql_dispatch.sql", import.meta.url),
   "utf8",
 );
+const migration0031 = await readFile(
+  new URL("../supabase/migrations/202612180031_incremental_replace_corpus.sql", import.meta.url),
+  "utf8",
+);
 
 const EXPECTED_COURSES = [
   ["pharmaceutical-biotechnology", "chunks_embedding_pharmaceutical_biotechnology"],
@@ -764,9 +768,154 @@ try {
   }
   await pg.exec("set enable_seqscan = on");
 
+  // 4. Apply 0031 incremental replace_corpus in a transaction + idempotency re-run
+  // and verify single-page edits preserve unchanged chunk IDs and embeddings.
+  assert.ok(
+    !/^\s*(begin|commit)\s*;/im.test(migration0031),
+    "migration 0031 must not open/commit its own transaction",
+  );
+  assert.ok(
+    migration0031.includes("and p.purpose in ('teaching', 'reference', 'formula', 'practice', 'key')"),
+    "migration 0031 replace_corpus must preserve chunkable purposes",
+  );
+  assert.ok(
+    migration0031.includes("substr(p.body, 1 + i * 1640, 1800)"),
+    "migration 0031 replace_corpus must preserve 1800-char / 1640-stride chunking window",
+  );
+  assert.ok(
+    migration0031.includes("revoke all on function public.replace_corpus(text, text, text, jsonb) from public, anon, authenticated;"),
+    "migration 0031 replace_corpus must revoke access from public, anon, authenticated",
+  );
+  assert.ok(
+    migration0031.includes("grant execute on function public.replace_corpus(text, text, text, jsonb) to service_role;"),
+    "migration 0031 replace_corpus must grant execute to service_role",
+  );
+
+  await pg.exec("begin");
+  try {
+    await pg.exec(adaptForPglite(migration0031));
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(adaptForPglite(migration0031));
+
+  const pkBefore = await pg.query(`
+    select id, document_id, page, ordinal, purpose, embedding
+    from public.chunks
+    where course = 'pharmacokinetics'
+    order by document_id, page, ordinal
+  `);
+  const beforeByKey = new Map(
+    pkBefore.rows.map((r) => [`${r.document_id}:${r.page}:${r.ordinal}`, { id: Number(r.id), embedding: r.embedding }]),
+  );
+  assert.equal(pkBefore.rows.length, 5, "pharmacokinetics should have 5 embedded chunks before incremental edit");
+  assert.ok(pkBefore.rows.every((r) => r.embedding !== null), "all pharmacokinetics chunks should start embedded");
+
+  const pkItemsV1 = [
+    { documentId: "pk-lec-1", page: 1, purpose: "teaching", text: "Vancomycin elimination half-life t½ depends on renal clearance and glomerular filtration." },
+    { documentId: "pk-lec-1", page: 2, purpose: "formula", text: "Elimination rate constant ke = 0.693 / t1/2 and volume of distribution Vd." },
+    { documentId: "pk-lec-1", page: 3, purpose: "reference", text: "Vancomycin steady state trough monitoring and clearance dosing table." },
+    { documentId: "pk-lec-1", page: 4, purpose: "noncontent", text: "Vancomycin cover slide copyright." },
+    { documentId: "pk-exam-1", page: 1, purpose: "practice", text: "Practice question: calculate vancomycin t1/2 for a patient with reduced clearance." },
+    { documentId: "pk-exam-1", page: 2, purpose: "key", text: "Answer key: vancomycin t1/2 increases when renal clearance declines." },
+  ];
+
+  // Identical re-import preserves 100% of chunk IDs and embeddings.
+  await pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
+    "pharmacokinetics",
+    "m-pk",
+    "rev-same",
+    JSON.stringify(pkItemsV1),
+  ]);
+  const pkAfterSame = await pg.query(`
+    select id, document_id, page, ordinal, embedding
+    from public.chunks
+    where course = 'pharmacokinetics'
+    order by document_id, page, ordinal
+  `);
+  assert.equal(pkAfterSame.rows.length, 5);
+  for (const row of pkAfterSame.rows) {
+    const prev = beforeByKey.get(`${row.document_id}:${row.page}:${row.ordinal}`);
+    assert.ok(prev);
+    assert.equal(Number(row.id), prev.id, "identical re-import must preserve chunk id");
+    assert.deepEqual(row.embedding, prev.embedding, "identical re-import must preserve embedding");
+  }
+
+  // Single-page edit preserves embeddings on all 4 unchanged chunkable pages
+  // and leaves only the edited page (pk-lec-1:2) unembedded.
+  const pkItemsEdited = pkItemsV1.map((item) =>
+    item.documentId === "pk-lec-1" && item.page === 2
+      ? { ...item, text: "Updated OCR: elimination rate constant ke = 0.693 / t1/2 and Vd." }
+      : item,
+  );
+  await pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
+    "pharmacokinetics",
+    "m-pk",
+    "rev-edited",
+    JSON.stringify(pkItemsEdited),
+  ]);
+  const pkAfterEdit = await pg.query(`
+    select id, document_id, page, ordinal, purpose, body, embedding
+    from public.chunks
+    where course = 'pharmacokinetics'
+    order by document_id, page, ordinal
+  `);
+  assert.equal(pkAfterEdit.rows.length, 5);
+  for (const row of pkAfterEdit.rows) {
+    const key = `${row.document_id}:${row.page}:${row.ordinal}`;
+    const prev = beforeByKey.get(key);
+    assert.ok(prev);
+    if (row.document_id === "pk-lec-1" && row.page === 2) {
+      assert.notEqual(Number(row.id), prev.id, "edited page must receive a fresh chunk id");
+      assert.equal(row.embedding, null, "edited page chunk must be unembedded");
+      assert.match(row.body, /Updated OCR/);
+    } else {
+      assert.equal(Number(row.id), prev.id, `unchanged page ${key} must preserve chunk id`);
+      assert.deepEqual(row.embedding, prev.embedding, `unchanged page ${key} must preserve embedding`);
+    }
+  }
+
+  // Changing a page's purpose to noncontent drops its chunks without disturbing other pages.
+  const pkItemsNoncontent = pkItemsEdited.map((item) =>
+    item.documentId === "pk-exam-1" && item.page === 2
+      ? { ...item, purpose: "noncontent" }
+      : item,
+  );
+  await pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
+    "pharmacokinetics",
+    "m-pk",
+    "rev-noncontent",
+    JSON.stringify(pkItemsNoncontent),
+  ]);
+  const pkAfterNoncontent = await pg.query(`
+    select id, document_id, page, ordinal, embedding
+    from public.chunks
+    where course = 'pharmacokinetics'
+    order by document_id, page, ordinal
+  `);
+  assert.equal(pkAfterNoncontent.rows.length, 4, "changing page purpose to noncontent must remove its chunk");
+  assert.ok(!pkAfterNoncontent.rows.some((r) => r.document_id === "pk-exam-1" && r.page === 2));
+
+  // Missing-page failure rolls back atomically.
+  await assert.rejects(
+    pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
+      "pharmacokinetics",
+      "m-pk",
+      "rev-broken",
+      JSON.stringify(pkItemsNoncontent.slice(1)),
+    ]),
+    /Missing page/,
+  );
+  const pkRevisionAfterFail = await pg.query("select revision from public.courses where id = 'pharmacokinetics'");
+  assert.equal(pkRevisionAfterFail.rows[0].revision, "rev-noncontent", "failed replace_corpus must roll back revision atomically");
+  const pkChunksAfterFail = await pg.query("select count(*) as n from public.chunks where course = 'pharmacokinetics'");
+  assert.equal(Number(pkChunksAfterFail.rows[0].n), 4, "failed replace_corpus must roll back chunk deletions atomically");
+
   console.log(
-    `Verified migrations 0011 & 0014 static contracts, ${benchmarkQueries.length} hybrid_search + ${searchCoursePagesCases.length} search_course_pages equivalence cases, ` +
-    "invalid course_id rejection, duplicate pages_search removal, partial index & composite GIN EXPLAIN plans, MAIN storage, and replace_corpus/save_embeddings against PGlite.",
+    `Verified migrations 0011, 0014 & 0031 static contracts, ${benchmarkQueries.length} hybrid_search + ${searchCoursePagesCases.length} search_course_pages equivalence cases, ` +
+    "invalid course_id rejection, duplicate pages_search removal, partial index & composite GIN EXPLAIN plans, MAIN storage, and incremental replace_corpus/save_embeddings against PGlite.",
   );
 } finally {
   await pg.close();

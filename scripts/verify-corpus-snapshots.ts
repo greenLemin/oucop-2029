@@ -40,7 +40,7 @@ globalFixture.__corpusFixture = {
 
 const bundled = await build({
   stdin: {
-    contents: `export { fetchDocumentPages, lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
+    contents: `export { fetchDocumentPages, lecturePages, manifestDigest, retrieveEvidence, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';\nexport { COURSE_PROBE_QUESTIONS, courseProbeQuestion } from './lib/finals/probe';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -551,6 +551,99 @@ try {
     assert.equal(succeeded.deletes.length, 0);
   }
 
+  // 3b. NUL-byte sanitization and validation error mapping (HTTP 400 vs 503).
+  {
+    const course = "nul-sanitize-course";
+    const data = makeData(["Clean page one", "Clean page two"]);
+    const manifest = await manifestDigest(data);
+    const cleanCorpus = makeCorpus(course, data);
+    const expected = validSnapshot(course, data, manifest);
+    const dirtyCorpus = {
+      ...cleanCorpus,
+      pages: cleanCorpus.pages.map((page, index) =>
+        index === 0 ? { ...page, text: "Clean\0 page\u0000 one" } : page,
+      ),
+    };
+    const putPayloads: string[] = [];
+    let rpcItems: { text: string }[] = [];
+    globalFixture.__corpusFixture.bucket = {
+      get: async () => null,
+      head: async () => null,
+      put: async (_key: string, value: unknown) => {
+        putPayloads.push(new TextDecoder().decode(value as Uint8Array));
+      },
+      delete: async () => {},
+    };
+    globalFixture.__corpusFixture.rpc = async (name, args) => {
+      if (name === "replace_corpus") {
+        rpcItems = args.items as { text: string }[];
+      }
+      return { data: null, error: null };
+    };
+    const dirtyRequest = () => new Request("https://example.test/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(dirtyCorpus),
+    });
+    const result = await importCorpus({ course, data }, dirtyRequest());
+    assert.equal(result.revision, expected.revision, "sanitized corpus revision must match clean snapshot revision");
+    assert.equal(rpcItems[0]?.text, "Clean page one", "replace_corpus must receive NUL-stripped page text");
+    assert.ok(!putPayloads[0]?.includes("\0"), "R2 snapshot payload must not contain NUL bytes");
+
+    for (const pgError of [
+      { code: "22P05", message: "unsupported Unicode escape sequence" },
+      { code: "23503", message: "insert or update on table pages violates foreign key constraint" },
+      { code: "P0001", message: "Catalog mismatch" },
+      { code: "P0001", message: "Missing page" },
+    ]) {
+      globalFixture.__corpusFixture.rpc = async () => ({ data: null, error: pgError });
+      await assert.rejects(
+        () => importCorpus({ course, data }, dirtyRequest()),
+        (error: unknown) =>
+          Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 400),
+        `replace_corpus validation error (${pgError.code}) must map to HTTP 400`,
+      );
+    }
+  }
+
+  // 3c. Course-scoped model probe prompts cover every catalog course without ointment fallback.
+  {
+    const { COURSE_PROBE_QUESTIONS, courseProbeQuestion } = corpusModule as {
+      COURSE_PROBE_QUESTIONS: Record<string, string>;
+      courseProbeQuestion(course: { id: string; title: string; data: unknown }): string;
+    };
+    const catalogIds = [
+      "pharmacy-practice-iii",
+      "pharmacokinetics",
+      "pharmaceutical-biotechnology",
+      "pharmaceutical-care-i-health-module",
+      "public-health-policy",
+      "principles-of-drug-action-ii",
+    ];
+    for (const id of catalogIds) {
+      assert.ok(COURSE_PROBE_QUESTIONS[id], `missing probe question for catalog course ${id}`);
+      const question = courseProbeQuestion({ id, title: id, data: makeData(["Page 1"]) });
+      assert.equal(question, COURSE_PROBE_QUESTIONS[id]);
+      if (id !== "pharmacy-practice-iii") {
+        assert.ok(
+          !/ointment/i.test(question),
+          `course ${id} must not fall back to the Pharmacy Practice III ointment probe`,
+        );
+      }
+    }
+    const fallbackData = {
+      ...makeData(["Page 1"]),
+      objectives: [{ id: "L1-LO1", title: "Explain renal clearance mechanisms", topic: "Renal" }],
+    };
+    const fallbackPrompt = courseProbeQuestion({
+      id: "future-elective",
+      title: "Future Elective",
+      data: fallbackData,
+    });
+    assert.match(fallbackPrompt, /Explain renal clearance mechanisms/);
+    assert.ok(!/ointment/i.test(fallbackPrompt));
+  }
+
   // 4. Batched revision query returns only courses whose manifests match.
   {
     const data = makeData(["query"]);
@@ -591,6 +684,12 @@ try {
   );
   assert.match(seedSource, /\bmanifest,/, "seed snapshot payload includes manifest metadata");
   assert.match(seedSource, /const revision = hash\(corpus\)/, "seed revision hashes canonical snapshot content");
+  const courseSetupSource = await (await import("node:fs/promises")).readFile(
+    new URL("../components/finals/CourseSetup.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(courseSetupSource, /view=verify-files/, "CourseSetup must wire GET /api/finals-admin?view=verify-files");
+  assert.match(courseSetupSource, /Verify PDF hashes/, "CourseSetup must render Verify PDF hashes button");
 
   console.log("Corpus snapshot, freshness, rollback, and dual-FTS/purpose checks passed.");
 } finally {

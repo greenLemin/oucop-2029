@@ -16,6 +16,7 @@ import {
 } from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
 import { availableFiles, importPdf, verifyStoredPdf } from "@/lib/finals/files";
+import { courseProbeQuestion } from "@/lib/finals/probe";
 import { checkRuntimeSchemaParity } from "@/lib/schema-parity";
 
 export const dynamic = "force-dynamic";
@@ -130,7 +131,7 @@ export async function POST(request: Request) {
       if (course.customOnly) throw new FinalsError("Use the custom exam builder to check this course.", 404);
       const profile = search.get("profile");
       if (profile !== null && profile !== "primary" && profile !== "alternate") throw new FinalsError("Choose a configured model profile.");
-      const question = course.id === "pharmacokinetics" ? "How does the course define AUC in noncompartmental analysis?" : "What makes an ointment an occlusive vehicle in the course material?";
+      const question = courseProbeQuestion(course);
       const evidence = (await retrieveEvidence({ course: course.id, data: course.data, customOnly: course.customOnly }, question, undefined, { purpose: "teaching", signal: request.signal })).slice(0, 3);
       const reply = await generateTutorReply({ user: user.userId, courseTitle: course.title, mode: "ask", question, evidence, history: [], context: "",
         signal: request.signal, pool: "diagnostic", diagnosticProfile: profile ?? undefined,
