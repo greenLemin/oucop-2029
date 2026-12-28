@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { courses, findCourse } from "../lib/finals/catalog";
+import courseStatus from "../lib/finals/course-status.json";
 import {
   activeFinalsSnapshotKey,
   aiCallsCutoffDay,
   ALL_R2_GC_PREFIXES,
   buildActiveFinalsPdfAllowlist,
+  CATALOG_LOADER_SUBREQUESTS,
   CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_RUN_LEASE_MS,
   CHAT_UPLOAD_LEASE_MS,
   CORPUS_SNAPSHOT_RETENTION_GRACE_MS,
+  COURSE_REVISION_LOADER_SUBREQUESTS,
   FINALS_R2_PREFIX,
   GUEST_CHAT_TTL_MS,
   GUEST_STEPS_R2_PREFIX,
@@ -1412,6 +1415,8 @@ async function main() {
   assert.match(workerSource, /rpc\("sweep_expired_ai_admissions"/, "worker/index.ts wires sweep_expired_ai_admissions RPC");
   assert.match(workerSource, /select\("id,manifest,revision"\)/, "worker GC catalog loader reads courses.revision");
   assert.match(workerSource, /revisions:\s*Object\.fromEntries/, "worker GC catalog loader returns snapshot revisions");
+  assert.match(workerSource, /loadCourseRevisions:\s*async/, "worker GC wires lightweight loadCourseRevisions loader");
+  assert.match(workerSource, /options\?\.revisionCourseIds/, "worker GC combines revisionCourseIds into single courses query");
 
   // 2a. Verify recordCall in lib/finals/tutor-ai.ts performs no inline DELETE
   const tutorAiSource = readFileSync(new URL("../lib/finals/tutor-ai.ts", import.meta.url), "utf8");
@@ -1446,8 +1451,13 @@ async function main() {
   assert.equal(isDryRunEnabled(undefined), false);
 
   // 4. Verify active catalog PDF allowlist covers all courses (including public-health-policy)
-  const { allowlist, emptyCourses } = buildActiveFinalsPdfAllowlist();
+  const { allowlist, emptyCourses, coursesMissingRevision, bundledManifestDocuments } = buildActiveFinalsPdfAllowlist();
   assert.equal(emptyCourses.size, 0, "all courses in Node catalog have documents");
+  assert.equal(coursesMissingRevision.size, courses.length, "all bundled courses without static revision are tracked");
+  for (const course of courses) {
+    assert.ok(coursesMissingRevision.has(course.id), `coursesMissingRevision tracks ${course.id}`);
+    assert.ok((bundledManifestDocuments.get(course.id)?.length ?? 0) > 0, `bundledManifestDocuments tracks ${course.id}`);
+  }
   assert.ok(allowlist.size >= 200, `expected >= 200 active catalog PDFs, got ${allowlist.size}`);
   for (const course of courses) {
     const hasCoursePdf = [...allowlist].some((key) => key.startsWith(`finals/${course.id}/`));
@@ -3847,6 +3857,453 @@ async function main() {
     const retained = db.chatUploadSessions.find((s) => s.attachment_id === "att-tight-1");
     assert.ok(retained, "upload session preserved with retained attachment");
     assert.equal(retained.state, "open");
+  }
+
+  // 26. Default bundled catalog with loadCourseRevisions verifies all 5 active courses and age-gates retired snapshots
+  {
+    const gcNow = 1_801_500_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const boundaryUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS);
+    const recentUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS + 60_000);
+    const invalidUploaded = new Date(Number.NaN);
+
+    const inactiveSet = new Set<string>(courseStatus.inactiveCourseIds);
+    const activeCourseIds = courseStatus.courseIds.filter((id) => !inactiveSet.has(id));
+    assert.equal(activeCourseIds.length, 5, "course-status.json defines 5 active courses");
+
+    const manifests: Record<string, string> = {};
+    const revisions: Record<string, string> = {};
+    const activeSnapshots = new Map<string, string>();
+    const retiredOldSnapshots = new Map<string, string>();
+    const retiredRecentSnapshots = new Map<string, string>();
+    const retiredBoundarySnapshots = new Map<string, string>();
+    const retiredNoTsSnapshots = new Map<string, string>();
+    const retiredInvalidTsSnapshots = new Map<string, string>();
+
+    for (let i = 0; i < courses.length; i += 1) {
+      const courseId = courses[i].id;
+      const entry = findCourse(courseId);
+      assert.ok(entry?.data?.documents?.length, `bundled course ${courseId} has documents`);
+      manifests[courseId] = await catalogManifest(
+        entry.data.documents.map((doc) => ({ id: doc.id, sha256: doc.sha256, pages: doc.pages })),
+      );
+      const revHex = String(i + 1).repeat(64);
+      revisions[courseId] = revHex;
+      activeSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, revHex));
+      retiredOldSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `a${String(i).repeat(63)}`));
+      retiredRecentSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `b${String(i).repeat(63)}`));
+      retiredBoundarySnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `c${String(i).repeat(63)}`));
+      retiredNoTsSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `d${String(i).repeat(63)}`));
+      retiredInvalidTsSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `e${String(i).repeat(63)}`));
+    }
+
+    const seedBucket = () => {
+      const bucket = new FakeR2Bucket([]);
+      for (const courseId of activeCourseIds) {
+        bucket.put(activeSnapshots.get(courseId)!, undefined, oldUploaded);
+        bucket.put(retiredOldSnapshots.get(courseId)!, undefined, oldUploaded);
+        bucket.put(retiredRecentSnapshots.get(courseId)!, undefined, recentUploaded);
+        bucket.put(retiredBoundarySnapshots.get(courseId)!, undefined, boundaryUploaded);
+        bucket.put(retiredNoTsSnapshots.get(courseId)!);
+        bucket.put(retiredInvalidTsSnapshots.get(courseId)!, undefined, invalidUploaded);
+      }
+      return bucket;
+    };
+
+    // Dry-run mode counts all 5 expired retired snapshots without mutating R2.
+    {
+      const bucket = seedBucket();
+      const initialSize = bucket.objects.size;
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+      let requestedCourses: string[] | undefined;
+      const dryResult = await reconcileFinalsR2(
+        bucket,
+        true,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          now: gcNow,
+          loadCourseRevisions: async (courseIds) => {
+            requestedCourses = courseIds;
+            return { manifests, revisions };
+          },
+        },
+        budget,
+      );
+      assert.ok(requestedCourses, "loadCourseRevisions called for default bundled catalog");
+      for (const courseId of activeCourseIds) {
+        assert.ok(requestedCourses.includes(courseId), `loadCourseRevisions requested ${courseId}`);
+      }
+      assert.equal(dryResult.deleted, activeCourseIds.length, "dry-run counts all 5 expired retired snapshots");
+      assert.equal(bucket.objects.size, initialSize, "dry-run does not mutate R2");
+      assert.equal(
+        budget.spent,
+        COURSE_REVISION_LOADER_SUBREQUESTS + 1,
+        "dry-run spends 1 revision query + 1 R2 list subrequest",
+      );
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+    }
+
+    // Live mode deletes retired >24h snapshots for all 5 active courses and preserves active/recent/boundary/unverified timestamps.
+    {
+      const bucket = seedBucket();
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+      const liveResult = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          now: gcNow,
+          // Also verify array-of-records return shape.
+          loadCourseRevisions: async (courseIds) =>
+            courseIds.map((id) => ({ id, manifest: manifests[id], revision: revisions[id] })),
+        },
+        budget,
+      );
+      assert.equal(liveResult.deleted, activeCourseIds.length, "live mode deletes 5 expired retired snapshots");
+      assert.equal(
+        budget.spent,
+        COURSE_REVISION_LOADER_SUBREQUESTS + 2,
+        "live mode spends 1 revision query + 1 R2 list + 1 R2 batch delete",
+      );
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+      for (const courseId of activeCourseIds) {
+        assert.ok(bucket.objects.has(activeSnapshots.get(courseId)!), `${courseId}: active snapshot preserved`);
+        assert.ok(!bucket.objects.has(retiredOldSnapshots.get(courseId)!), `${courseId}: retired >24h snapshot deleted`);
+        assert.ok(bucket.objects.has(retiredRecentSnapshots.get(courseId)!), `${courseId}: within-24h snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredBoundarySnapshots.get(courseId)!), `${courseId}: exact 24h boundary snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredNoTsSnapshots.get(courseId)!), `${courseId}: missing timestamp snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredInvalidTsSnapshots.get(courseId)!), `${courseId}: invalid timestamp snapshot preserved`);
+      }
+    }
+  }
+
+  // 27. Production Worker shape (bundled courses without static revision + stripped emptyCourse) combines revision lookup into one courses query
+  {
+    const gcNow = 1_801_600_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 12 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 18 };
+    const bundledRev = "1".repeat(64);
+    const bundledOldRev = "2".repeat(64);
+    const strippedRev = "3".repeat(64);
+    const strippedOldRev = "4".repeat(64);
+
+    const prodCatalog = {
+      courses: [{ id: "bundled-active" }, { id: "public-health-policy" }],
+      findCourse: (id: string) => {
+        if (id === "bundled-active") {
+          // Production bundled shape: non-empty documents and NO static revision field.
+          return { data: { documents: [docA] } };
+        }
+        return { data: { documents: [] } };
+      },
+    };
+    const bundledManifest = await catalogManifest([docA]);
+    const strippedRows = [
+      {
+        course: "public-health-policy",
+        id: docB.id,
+        sha256: docB.sha256,
+        pages: docB.pages,
+        r2_key: `finals/public-health-policy/${docB.id}/${docB.sha256}.pdf`,
+      },
+    ];
+    const strippedManifest = await catalogManifest([docB]);
+
+    const bundledActivePdf = `finals/bundled-active/${docA.id}/${docA.sha256}.pdf`;
+    const bundledStalePdf = `finals/bundled-active/old/${docB.sha256}.pdf`;
+    const bundledActiveSnap = activeFinalsSnapshotKey("bundled-active", bundledRev);
+    const bundledOldSnap = activeFinalsSnapshotKey("bundled-active", bundledOldRev);
+    const strippedActivePdf = strippedRows[0].r2_key;
+    const strippedActiveSnap = activeFinalsSnapshotKey("public-health-policy", strippedRev);
+    const strippedOldSnap = activeFinalsSnapshotKey("public-health-policy", strippedOldRev);
+
+    const bucket = new FakeR2Bucket([]);
+    for (const key of [
+      bundledActivePdf,
+      bundledStalePdf,
+      bundledActiveSnap,
+      bundledOldSnap,
+      strippedActivePdf,
+      strippedActiveSnap,
+      strippedOldSnap,
+    ]) {
+      bucket.put(key, undefined, oldUploaded);
+    }
+
+    let documentQueryCourses: string[] | undefined;
+    let courseQueryCourses: string[] | undefined;
+    let revisionLoaderCalls = 0;
+    const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+    const { logger } = makeSilentLogger();
+    const res = await reconcileFinalsR2(
+      bucket,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      logger,
+      {
+        catalog: prodCatalog,
+        now: gcNow,
+        loadCatalogDocumentKeys: async (courseIds, opts) => {
+          documentQueryCourses = courseIds;
+          courseQueryCourses = [...new Set([...courseIds, ...(opts?.revisionCourseIds ?? [])])];
+          return {
+            documents: strippedRows,
+            manifests: {
+              "public-health-policy": strippedManifest,
+              "bundled-active": bundledManifest,
+            },
+            revisions: {
+              "public-health-policy": strippedRev,
+              "bundled-active": bundledRev,
+            },
+          };
+        },
+        loadCourseRevisions: async () => {
+          revisionLoaderCalls += 1;
+          return { manifests: {}, revisions: {} };
+        },
+      },
+      budget,
+    );
+
+    assert.deepEqual(documentQueryCourses, ["public-health-policy"], "documents queried only for emptyCourses");
+    assert.deepEqual(
+      courseQueryCourses,
+      ["public-health-policy", "bundled-active"],
+      "courses queried once for both empty and bundled courses",
+    );
+    assert.equal(revisionLoaderCalls, 0, "separate loadCourseRevisions not called when combined with loadCatalogDocumentKeys");
+    assert.equal(res.deleted, 3, "deletes bundled stale PDF + bundled retired snapshot + stripped retired snapshot");
+    assert.equal(
+      budget.spent,
+      CATALOG_LOADER_SUBREQUESTS + 2,
+      "combined lookup spends 2 loader subrequests + 1 R2 list + 1 R2 delete",
+    );
+    assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+    assert.ok(bucket.objects.has(bundledActivePdf));
+    assert.ok(!bucket.objects.has(bundledStalePdf));
+    assert.ok(bucket.objects.has(bundledActiveSnap));
+    assert.ok(!bucket.objects.has(bundledOldSnap));
+    assert.ok(bucket.objects.has(strippedActivePdf));
+    assert.ok(bucket.objects.has(strippedActiveSnap));
+    assert.ok(!bucket.objects.has(strippedOldSnap));
+  }
+
+  // 28. Fail-closed bundled revision verification: manifest mismatch, invalid revision, and loader error preserve snapshots without blocking PDF cleanup
+  {
+    const gcNow = 1_801_700_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 20 };
+    const manifestA = await catalogManifest([docA]);
+    const manifestB = await catalogManifest([docB]);
+
+    const twoCourseCatalog = {
+      courses: [{ id: "good-course" }, { id: "bad-course" }],
+      findCourse: (id: string) =>
+        id === "good-course" ? { data: { documents: [docA] } } : { data: { documents: [docB] } },
+    };
+
+    const goodRev = "1".repeat(64);
+    const goodOldSnap = activeFinalsSnapshotKey("good-course", "2".repeat(64));
+    const goodActiveSnap = activeFinalsSnapshotKey("good-course", goodRev);
+    const goodActivePdf = `finals/good-course/${docA.id}/${docA.sha256}.pdf`;
+    const badRev = "3".repeat(64);
+    const badOldSnap = activeFinalsSnapshotKey("bad-course", "4".repeat(64));
+    const badActiveSnap = activeFinalsSnapshotKey("bad-course", badRev);
+    const badActivePdf = `finals/bad-course/${docB.id}/${docB.sha256}.pdf`;
+    const badStalePdf = `finals/bad-course/stale/${docA.sha256}.pdf`;
+
+    const makeBucket = () => {
+      const bucket = new FakeR2Bucket([]);
+      for (const key of [
+        goodActivePdf,
+        goodActiveSnap,
+        goodOldSnap,
+        badActivePdf,
+        badStalePdf,
+        badActiveSnap,
+        badOldSnap,
+      ]) {
+        bucket.put(key, undefined, oldUploaded);
+      }
+      return bucket;
+    };
+
+    // 28a. Manifest mismatch on bad-course preserves all bad-course snapshots, cleans bad-course stale PDF, and cleans good-course retired snapshot.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => ({
+            manifests: { "good-course": manifestA, "bad-course": "f".repeat(64) },
+            revisions: { "good-course": goodRev, "bad-course": badRev },
+          }),
+        },
+      );
+      assert.equal(res.deleted, 2, "deletes good-course retired snapshot + bad-course stale PDF");
+      assert.ok(!bucket.objects.has(goodOldSnap), "verified course retired snapshot deleted");
+      assert.ok(bucket.objects.has(goodActiveSnap), "verified course active snapshot preserved");
+      assert.ok(!bucket.objects.has(badStalePdf), "bad-course stale PDF still cleaned");
+      assert.ok(bucket.objects.has(badActivePdf), "bad-course active PDF preserved");
+      assert.ok(bucket.objects.has(badActiveSnap), "mismatched-manifest course active snapshot preserved");
+      assert.ok(bucket.objects.has(badOldSnap), "mismatched-manifest course old snapshot preserved");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_unverified"),
+        "logs structured warning on manifest mismatch",
+      );
+    }
+
+    // 28b. Invalid revision on bad-course preserves all bad-course snapshots while verified course cleans normally.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => ({
+            manifests: { "good-course": manifestA, "bad-course": manifestB },
+            revisions: { "good-course": goodRev, "bad-course": "not-a-valid-sha" },
+          }),
+        },
+      );
+      assert.equal(res.deleted, 2, "deletes good-course retired snapshot + bad-course stale PDF");
+      assert.ok(!bucket.objects.has(goodOldSnap));
+      assert.ok(bucket.objects.has(badOldSnap), "invalid-revision course old snapshot preserved");
+      assert.ok(bucket.objects.has(badActiveSnap), "invalid-revision course active snapshot preserved");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_unverified"),
+        "logs structured warning on invalid revision",
+      );
+    }
+
+    // 28c. Loader error preserves all snapshots for all courses while still allowing bundled PDF cleanup.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => {
+            throw new Error("Simulated Supabase outage");
+          },
+        },
+      );
+      assert.equal(res.deleted, 1, "loader error still cleans bundled stale PDF only");
+      assert.ok(!bucket.objects.has(badStalePdf));
+      assert.ok(bucket.objects.has(goodOldSnap), "loader error preserves good-course old snapshot");
+      assert.ok(bucket.objects.has(badOldSnap), "loader error preserves bad-course old snapshot");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_load_failed"),
+        "logs structured warning on revision loader failure",
+      );
+    }
+  }
+
+  // 29. Budget exhaustion on revision loader and full runStorageGc subrequest budget compliance
+  {
+    const gcNow = 1_801_800_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const manifestA = await catalogManifest([docA]);
+    const revA = "1".repeat(64);
+    const oldSnap = activeFinalsSnapshotKey("bundled", "2".repeat(64));
+    const activeSnap = activeFinalsSnapshotKey("bundled", revA);
+    const activePdf = `finals/bundled/${docA.id}/${docA.sha256}.pdf`;
+    const catalog = {
+      courses: [{ id: "bundled" }],
+      findCourse: () => ({ data: { documents: [docA] } }),
+    };
+
+    // Zero-budget exhausts before calling loadCourseRevisions.
+    {
+      const bucket = new FakeR2Bucket([]);
+      bucket.put(activePdf, undefined, oldUploaded);
+      bucket.put(activeSnap, undefined, oldUploaded);
+      bucket.put(oldSnap, undefined, oldUploaded);
+      const { logger, warnings } = makeSilentLogger();
+      let called = false;
+      const budget = new StorageGcBudget(0);
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog,
+          now: gcNow,
+          loadCourseRevisions: async () => {
+            called = true;
+            return { manifests: { bundled: manifestA }, revisions: { bundled: revA } };
+          },
+        },
+        budget,
+      );
+      assert.equal(called, false, "revision loader skipped when budget exhausted");
+      assert.equal(res.deleted, 0);
+      assert.equal(budget.spent, 0);
+      assert.ok(bucket.objects.has(oldSnap), "budget exhaustion preserves snapshots");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_budget_exhausted"),
+        "logs structured warning on revision budget exhaustion",
+      );
+    }
+
+    // runStorageGc in daily mode forwards loadCourseRevisions and stays within SAFE_SUBREQUEST_BUDGET.
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      const manifests: Record<string, string> = {};
+      const revisions: Record<string, string> = {};
+      const firstCourse = courses[0].id;
+      const entry = findCourse(firstCourse)!;
+      manifests[firstCourse] = await catalogManifest(
+        entry.data.documents.map((doc) => ({ id: doc.id, sha256: doc.sha256, pages: doc.pages })),
+      );
+      revisions[firstCourse] = "5".repeat(64);
+      const activeKey = activeFinalsSnapshotKey(firstCourse, revisions[firstCourse]);
+      const retiredKey = activeFinalsSnapshotKey(firstCourse, "6".repeat(64));
+      bucket.put(activeKey, undefined, oldUploaded);
+      bucket.put(retiredKey, undefined, oldUploaded);
+
+      const { logger } = makeSilentLogger();
+      const summary = await runStorageGc(
+        {
+          db,
+          bucket,
+          sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions,
+          loadCourseRevisions: async () => ({ manifests, revisions }),
+        },
+        { cron: DAILY_CRON, dryRun: false, now: gcNow, logger },
+      );
+      assert.equal(summary.errors, 0);
+      assert.equal(summary.counts.finalsR2ObjectsDeleted, 1, "daily runStorageGc deletes expired retired snapshot");
+      assert.ok(bucket.objects.has(activeKey), "daily runStorageGc preserves active snapshot");
+      assert.ok(!bucket.objects.has(retiredKey), "daily runStorageGc deletes retired snapshot");
+      assert.ok(summary.subrequests <= SAFE_SUBREQUEST_BUDGET, "daily runStorageGc stays within SAFE_SUBREQUEST_BUDGET");
+    }
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
