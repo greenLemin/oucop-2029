@@ -107,7 +107,8 @@
     "verify:request-observability": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-request-observability.ts",
     "verify:worker-observability": "npx tsx scripts/verify-worker-observability.ts",
     "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
-    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts"
+    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts",
+    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",

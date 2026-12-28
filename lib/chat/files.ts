@@ -15,6 +15,7 @@ import {
   cleanupFailedMultipartUpload,
 } from "./upload-cleanup";
 import { encodeUploadLeaseToken } from "./upload-lease";
+import { settleCleanup } from "@/lib/worker-context";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -296,15 +297,17 @@ export async function uploadAttachment(
         completed = true;
       } catch (error) {
         if (!completed) {
-          await cleanupFailedMultipartUpload({
-            upload,
-            attachmentId: id,
-            objectKey: key,
-            sessionInserted,
-            leaseToken,
-            abortFailedEvent: "chat_upload_multipart_abort_failed",
-            sessionCleanupFailedEvent: "chat_upload_session_cleanup_failed",
-          });
+          await settleCleanup(() =>
+            cleanupFailedMultipartUpload({
+              upload,
+              attachmentId: id,
+              objectKey: key,
+              sessionInserted,
+              leaseToken,
+              abortFailedEvent: "chat_upload_multipart_abort_failed",
+              sessionCleanupFailedEvent: "chat_upload_session_cleanup_failed",
+            }),
+          );
         }
         throw error;
       } finally {
@@ -330,26 +333,28 @@ export async function uploadAttachment(
       created_at: created,
     });
   } catch (error) {
-    await db().batch([
-      db()
-        .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
-        .bind(id, user),
-    ]);
-    try {
-      await bucket().delete(key);
-    } catch (cleanupError) {
-      console.warn("chat_upload_r2_cleanup_failed", {
-        attachmentId: id,
-        objectKey: key,
-        error:
-          cleanupError instanceof Error
-            ? cleanupError.message
-            : String(cleanupError),
-      });
-    }
+    await settleCleanup(async () => {
+      await db().batch([
+        db()
+          .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+          .bind(id),
+        db()
+          .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
+          .bind(id, user),
+      ]);
+      try {
+        await bucket().delete(key);
+      } catch (cleanupError) {
+        console.warn("chat_upload_r2_cleanup_failed", {
+          attachmentId: id,
+          objectKey: key,
+          error:
+            cleanupError instanceof Error
+              ? cleanupError.message
+              : String(cleanupError),
+        });
+      }
+    });
     throw error;
   }
 }

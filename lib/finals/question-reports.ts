@@ -14,6 +14,7 @@ import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
 import {
+  getSupabaseAbortContext,
   runWithDetachedSupabaseContext,
   settleCleanup,
   waitUntil,
@@ -108,7 +109,10 @@ export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   return JSON.stringify(token);
 }
 
-export async function refundGuestQuestionReport(admissionToken: string) {
+export async function refundGuestQuestionReport(
+  admissionToken: string,
+  options?: { timeoutMs?: number; deadlineMs?: number },
+) {
   let parsed: GuestReportAdmissionToken | null = null;
   try {
     const value = JSON.parse(admissionToken) as Partial<GuestReportAdmissionToken>;
@@ -125,24 +129,43 @@ export async function refundGuestQuestionReport(admissionToken: string) {
     parsed = null;
   }
   if (!parsed || !parsed.scopeKeys.length) return;
-  let last: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const { error } = await database().rpc("refund_rate_scopes", {
-        p_scope_keys: parsed.scopeKeys,
-        p_window_start: parsed.windowStart,
-      });
-      if (error) {
-        console.error("refund_rate_scopes", error.code);
-        throw Error(error.message);
+  const { scopeKeys, windowStart } = parsed;
+  await settleCleanup(
+    async () => {
+      const cleanupSignal = getSupabaseAbortContext()?.signal;
+      let last: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (cleanupSignal?.aborted) {
+          last = cleanupSignal.reason ?? last;
+          break;
+        }
+        try {
+          const { error } = await database().rpc("refund_rate_scopes", {
+            p_scope_keys: scopeKeys,
+            p_window_start: windowStart,
+          });
+          if (error) {
+            console.error("refund_rate_scopes", error.code);
+            throw Error(error.message);
+          }
+          return;
+        } catch (error) {
+          last = error;
+          if (cleanupSignal?.aborted) break;
+          if (attempt < 2) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, 25 * (attempt + 1)),
+            );
+          }
+        }
       }
-      return;
-    } catch (error) {
-      last = error;
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
-    }
-  }
-  console.warn("finals_guest_report_refund_failed", { type: last instanceof Error ? last.name : "unknown" });
+      console.warn("finals_guest_report_refund_failed", {
+        type: last instanceof Error ? last.name : "unknown",
+      });
+    },
+    options?.timeoutMs,
+    options?.deadlineMs,
+  );
 }
 
 export async function saveGuestReportItem(reportId: string, item: Item) {
