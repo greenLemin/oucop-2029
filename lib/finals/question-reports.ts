@@ -20,9 +20,13 @@ import {
 } from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
+export const reportStatuses = ["pending", "reviewing", "needs_owner", "corrected", "no_change", "rolled_back"] as const;
+export const DEFAULT_REPORT_PAGE_LIMIT = 50;
+export const MAX_REPORT_PAGE_LIMIT = 100;
 const MAX_REPORT_NOTE_LENGTH = 500;
 type Category = typeof reportCategories[number];
-type Status = "pending" | "reviewing" | "corrected" | "no_change" | "needs_owner" | "rolled_back";
+export type ReportStatus = typeof reportStatuses[number];
+type Status = ReportStatus;
 type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string };
 type Report = {
   id: string; course: string; subject: string; question_id: string; reporter_id: string; attempt_id: string;
@@ -470,18 +474,220 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
   return publicReport(prior);
 }
 
-export async function listQuestionReports() {
-  const rows = await db().prepare(`SELECT id,course,question_id,category,note,status,detail,updated_at,
-    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
-    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai,
-    CASE WHEN subject LIKE 'calc:%' THEN 1 ELSE 0 END AS guest_calc,
-    CASE WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 1 ELSE 0 END AS private_guest
-    FROM finals_question_reports
-    ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
-      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 2 ELSE 1 END ASC,
-      updated_at DESC
-    LIMIT 100`).all();
-  return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
+export type ListQuestionReportsOptions = {
+  cursor?: string;
+  limit?: number;
+  status?: ReportStatus;
+  course?: string;
+};
+
+export type QuestionReportListItem = {
+  id: string;
+  course: string;
+  question_id: string;
+  category: Category;
+  note: string | null;
+  status: Status;
+  detail: string | null;
+  updated_at: number;
+  shared: number;
+  guest_ai: number;
+  guest_calc: number;
+  private_guest: number;
+  hasProposal: boolean;
+};
+
+export type ListQuestionReportsResult = {
+  autoPublish: boolean;
+  reports: QuestionReportListItem[];
+  nextCursor: string | null;
+  totalCount: number;
+};
+
+type ReportCursor = {
+  v: 1;
+  p: 0 | 1;
+  s: 0 | 1 | 2;
+  u: number;
+  id: string;
+};
+
+type RawReportListRow = Omit<QuestionReportListItem, "hasProposal"> & {
+  has_proposal: number | boolean;
+  priority_bucket: number;
+  subject_bucket: number;
+};
+
+function encodeBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeBase64Url(encoded: string): string {
+  if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+    throw new FinalsError("Invalid pagination cursor.", 400);
+  }
+  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    throw new FinalsError("Invalid pagination cursor.", 400);
+  }
+}
+
+function encodeReportCursor(row: Pick<RawReportListRow, "priority_bucket" | "subject_bucket" | "updated_at" | "id">): string {
+  const p = Number(row.priority_bucket) === 0 ? 0 : 1;
+  const rawSubject = Number(row.subject_bucket);
+  const s = rawSubject === 0 ? 0 : rawSubject === 2 ? 2 : 1;
+  const payload: ReportCursor = {
+    v: 1,
+    p,
+    s,
+    u: Number(row.updated_at),
+    id: row.id,
+  };
+  return encodeBase64Url(JSON.stringify(payload));
+}
+
+function decodeReportCursor(cursor: string): ReportCursor {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decodeBase64Url(cursor));
+  } catch (cause) {
+    if (isFinalsError(cause)) throw cause;
+    throw new FinalsError("Invalid pagination cursor.", 400);
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new FinalsError("Invalid pagination cursor.", 400);
+  }
+  const value = parsed as Partial<ReportCursor>;
+  if (
+    value.v !== 1 ||
+    (value.p !== 0 && value.p !== 1) ||
+    (value.s !== 0 && value.s !== 1 && value.s !== 2) ||
+    typeof value.u !== "number" ||
+    !Number.isSafeInteger(value.u) ||
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    value.id.length > 128
+  ) {
+    throw new FinalsError("Invalid pagination cursor.", 400);
+  }
+  return { v: 1, p: value.p, s: value.s, u: value.u, id: value.id };
+}
+
+const PRIORITY_BUCKET_SQL = "CASE WHEN r.status IN ('pending','needs_owner','reviewing') THEN 0 ELSE 1 END";
+const SUBJECT_BUCKET_SQL = "CASE WHEN r.subject='' THEN 0 WHEN r.subject LIKE 'ai:%' OR r.subject LIKE 'calc:%' THEN 2 ELSE 1 END";
+
+export async function listQuestionReports(options: ListQuestionReportsOptions = {}): Promise<ListQuestionReportsResult> {
+  const rawLimit = options.limit ?? DEFAULT_REPORT_PAGE_LIMIT;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1) {
+    throw new FinalsError("Invalid page size.", 400);
+  }
+  const limit = Math.min(MAX_REPORT_PAGE_LIMIT, rawLimit);
+
+  const filterClauses: string[] = [];
+  const filterArgs: unknown[] = [];
+
+  if (options.status !== undefined) {
+    if (!reportStatuses.includes(options.status)) {
+      throw new FinalsError("Invalid report status filter.", 400);
+    }
+    filterClauses.push("r.status=?");
+    filterArgs.push(options.status);
+  }
+
+  const trimmedCourse = options.course?.trim();
+  if (trimmedCourse) {
+    if (!/^[a-z0-9_-]{1,100}$/i.test(trimmedCourse)) {
+      throw new FinalsError("Invalid course filter.", 400);
+    }
+    filterClauses.push("r.course=?");
+    filterArgs.push(trimmedCourse);
+  }
+
+  const pageClauses = [...filterClauses];
+  const pageArgs = [...filterArgs];
+  if (options.cursor) {
+    const cursor = decodeReportCursor(options.cursor);
+    pageClauses.push(
+      `((${PRIORITY_BUCKET_SQL})>?` +
+        ` OR ((${PRIORITY_BUCKET_SQL})=? AND (${SUBJECT_BUCKET_SQL})>?)` +
+        ` OR ((${PRIORITY_BUCKET_SQL})=? AND (${SUBJECT_BUCKET_SQL})=? AND r.updated_at<?)` +
+        ` OR ((${PRIORITY_BUCKET_SQL})=? AND (${SUBJECT_BUCKET_SQL})=? AND r.updated_at=? AND r.id<?))`,
+    );
+    pageArgs.push(
+      cursor.p,
+      cursor.p, cursor.s,
+      cursor.p, cursor.s, cursor.u,
+      cursor.p, cursor.s, cursor.u, cursor.id,
+    );
+  }
+
+  const filterWhere = filterClauses.length ? ` WHERE ${filterClauses.join(" AND ")}` : "";
+  const pageWhere = pageClauses.length ? ` WHERE ${pageClauses.join(" AND ")}` : "";
+
+  const countStmt = db()
+    .prepare(`SELECT COUNT(*) AS total FROM finals_question_reports r${filterWhere}`)
+    .bind(...filterArgs);
+
+  const pageStmt = db()
+    .prepare(
+      `SELECT r.id,r.course,r.question_id,r.category,r.note,r.status,r.detail,r.updated_at,
+        CASE WHEN r.subject='' THEN 1 ELSE 0 END AS shared,
+        CASE WHEN r.subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai,
+        CASE WHEN r.subject LIKE 'calc:%' THEN 1 ELSE 0 END AS guest_calc,
+        CASE WHEN r.subject LIKE 'ai:%' OR r.subject LIKE 'calc:%' THEN 1 ELSE 0 END AS private_guest,
+        CASE WHEN EXISTS (SELECT 1 FROM finals_report_proposals p WHERE p.report_id=r.id) THEN 1 ELSE 0 END AS has_proposal,
+        ${PRIORITY_BUCKET_SQL} AS priority_bucket,
+        ${SUBJECT_BUCKET_SQL} AS subject_bucket
+        FROM finals_question_reports r${pageWhere}
+        ORDER BY ${PRIORITY_BUCKET_SQL} ASC,
+          ${SUBJECT_BUCKET_SQL} ASC,
+          r.updated_at DESC,
+          r.id DESC
+        LIMIT ?`,
+    )
+    .bind(...pageArgs, limit + 1);
+
+  const [countRes, pageRes] = await db().batch([countStmt, pageStmt]);
+  const countRow = countRes.results[0] as { total?: number | string } | undefined;
+  const totalCount = Number(countRow?.total ?? 0);
+  const rawRows = pageRes.results as unknown as RawReportListRow[];
+  const hasMore = rawRows.length > limit;
+  const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const nextCursor = hasMore ? encodeReportCursor(pageRows[pageRows.length - 1]) : null;
+  const reports: QuestionReportListItem[] = pageRows.map((row) => ({
+    id: row.id,
+    course: row.course,
+    question_id: row.question_id,
+    category: row.category,
+    note: row.note,
+    status: row.status,
+    detail: row.detail,
+    updated_at: row.updated_at,
+    shared: row.shared,
+    guest_ai: row.guest_ai,
+    guest_calc: row.guest_calc,
+    private_guest: row.private_guest,
+    hasProposal: Boolean(row.has_proposal),
+  }));
+
+  return {
+    autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true",
+    reports,
+    nextCursor,
+    totalCount,
+  };
 }
 
 export async function retryQuestionReport(id: string, signal?: AbortSignal) {

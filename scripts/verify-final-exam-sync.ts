@@ -98,6 +98,13 @@ for (const summary of courses) {
       }
     }
     assert.ok(drillPool(course.data).every(({ objectiveIds }) => objectiveIds.every((id) => activeObjectives.has(id))));
+    const coveredObjectives = new Set(drillPool(course.data).flatMap(({ objectiveIds }) => objectiveIds));
+    const missingObjectives = [...activeObjectives].filter((id) => !coveredObjectives.has(id));
+    assert.deepEqual(
+      missingObjectives,
+      [],
+      `${course.id}: active objectives missing from drillPool (${missingObjectives.join(", ")})`,
+    );
     for (const [index, version] of featured.entries()) {
       const questions: Question[] = course.data.exams[version];
       assert.equal(versionTitle(version), "Mock exam V" + (index + 1));

@@ -861,6 +861,157 @@ async function runBenchmark() {
     assert.equal(afterGuestNotePromo.note, "Updated signed-in note", "Promoted guest report updates note when signed-in reporter provides one");
   }
 
+  // Test cursor pagination, status/course filters, totalCount, and hasProposal metadata past row 100.
+  {
+    sqlite.exec("DELETE FROM finals_report_proposals; DELETE FROM finals_question_reports;");
+
+    const insertReport = sqlite.prepare(
+      `INSERT INTO finals_question_reports
+       (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,note,status,lease,lease_until,detail,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,NULL,0,?, ?, ?)`,
+    );
+    const insertProposal = sqlite.prepare(
+      `INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)`,
+    );
+
+    const proposalReportIds = new Set<string>();
+    const totalSeeded = 135;
+    const expectedCorrectedIds: string[] = [];
+
+    for (let i = 0; i < totalSeeded; i += 1) {
+      const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`;
+      const isActive = i < 15;
+      const status = isActive
+        ? (i % 3 === 0 ? "needs_owner" : i % 3 === 1 ? "pending" : "reviewing")
+        : (i < 125 ? "corrected" : "no_change");
+      const course = i % 2 === 0 ? "pharmacy-practice-iii" : "pharmacokinetics";
+      const subject = i % 5 === 0 ? "" : i % 5 === 1 ? "ai:guest-1" : "user-1";
+      // Intentionally create ties on updated_at to verify deterministic id DESC tie-breaking across pages.
+      const updatedAt = 1_700_000_000_000 + Math.floor(i / 3) * 1000;
+      insertReport.run(
+        id,
+        course,
+        subject,
+        `q-${i}`,
+        "learner-page",
+        "attempt-page",
+        `rev-${i}`,
+        "answer_key",
+        null,
+        status,
+        `Detail ${i}`,
+        updatedAt,
+        updatedAt,
+      );
+      if (status === "needs_owner" && i % 2 === 0) {
+        insertProposal.run(id, JSON.stringify({ prior: { answer: "A", rationale: "r" }, revision: { answer: "B", rationale: "r2" }, proofs: [], basedOn: `rev-${i}` }), updatedAt);
+        proposalReportIds.add(id);
+      }
+      if (status === "corrected") {
+        expectedCorrectedIds.push(id);
+      }
+    }
+
+    const fetchAdminReports = async (query = "") => {
+      (globalThis as { __testCookie?: string }).__testCookie = "oucop_access=owner";
+      return adminRoute.GET(
+        new Request(`http://localhost/api/finals-admin?view=question-reports${query ? "&" + query : ""}`, {
+          headers: { Cookie: "oucop_access=owner" },
+        }),
+      );
+    };
+
+    type ListPayload = {
+      autoPublish: boolean;
+      reports: Array<{ id: string; course: string; status: string; shared: number; private_guest: number; updated_at: number; hasProposal: boolean }>;
+      nextCursor: string | null;
+      totalCount: number;
+    };
+
+    // Default call returns 50 rows, totalCount, nextCursor, and hasProposal boolean on every row.
+    const firstRes = await fetchAdminReports();
+    assert.equal(firstRes.status, 200);
+    const firstPage = (await firstRes.json()) as ListPayload;
+    assert.equal(firstPage.totalCount, totalSeeded);
+    assert.equal(firstPage.reports.length, 50, "Default page size should be bounded to 50 rows");
+    assert.ok(firstPage.nextCursor, "nextCursor must be returned when more rows exist");
+    for (const row of firstPage.reports) {
+      assert.equal(typeof row.hasProposal, "boolean", "hasProposal must be a boolean on every row");
+      assert.equal(row.hasProposal, proposalReportIds.has(row.id), `hasProposal mismatch for ${row.id}`);
+    }
+    // Verify active statuses come first in default unfiltered view.
+    for (let i = 0; i < 15; i += 1) {
+      assert.ok(
+        ["pending", "needs_owner", "reviewing"].includes(firstPage.reports[i].status),
+        `Row ${i} must be an active status in priority sort order`,
+      );
+    }
+
+    // Paginate through all 135 rows with default limit and verify zero duplicates and zero skips.
+    const seenAll = new Set<string>();
+    const orderedAll: ListPayload["reports"] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const res = await fetchAdminReports(cursor ? `cursor=${encodeURIComponent(cursor)}` : "");
+      assert.equal(res.status, 200);
+      const page = (await res.json()) as ListPayload;
+      assert.equal(page.totalCount, totalSeeded);
+      for (const row of page.reports) {
+        assert.equal(seenAll.has(row.id), false, `Duplicate report ${row.id} encountered across pages`);
+        seenAll.add(row.id);
+        orderedAll.push(row);
+      }
+      cursor = page.nextCursor;
+      pages += 1;
+      assert.ok(pages <= 10, "Pagination loop must terminate");
+    } while (cursor !== null);
+    assert.equal(seenAll.size, totalSeeded, "Full pagination must reach every report past row 100");
+    assert.equal(pages, 3, "135 rows at default limit 50 should span 3 pages");
+
+    // Verify status=corrected filter + cursor pagination past row 100 (110 corrected rows at limit=40).
+    const seenCorrected = new Set<string>();
+    let correctedCursor: string | null = null;
+    let correctedPages = 0;
+    do {
+      const params = new URLSearchParams({ status: "corrected", limit: "40" });
+      if (correctedCursor) params.set("cursor", correctedCursor);
+      const res = await fetchAdminReports(params.toString());
+      assert.equal(res.status, 200);
+      const page = (await res.json()) as ListPayload;
+      assert.equal(page.totalCount, expectedCorrectedIds.length);
+      for (const row of page.reports) {
+        assert.equal(row.status, "corrected");
+        assert.equal(seenCorrected.has(row.id), false, `Duplicate corrected row ${row.id}`);
+        seenCorrected.add(row.id);
+      }
+      correctedCursor = page.nextCursor;
+      correctedPages += 1;
+    } while (correctedCursor !== null);
+    assert.equal(seenCorrected.size, expectedCorrectedIds.length, "Filtered pagination must visit all 110 corrected rows");
+    assert.equal(correctedPages, 3);
+
+    // Verify course + status combined filter and limit clamping (>100 clamped to 100).
+    const clampedRes = await fetchAdminReports("limit=250");
+    assert.equal(clampedRes.status, 200);
+    const clampedBody = (await clampedRes.json()) as ListPayload;
+    assert.equal(clampedBody.reports.length, 100, "Page size must be capped at 100");
+    assert.ok(clampedBody.nextCursor, "nextCursor must be set when 135 rows exceed cap of 100");
+
+    const courseRes = await fetchAdminReports("course=pharmacokinetics&status=corrected&limit=100");
+    assert.equal(courseRes.status, 200);
+    const courseBody = (await courseRes.json()) as ListPayload;
+    assert.ok(courseBody.totalCount > 0 && courseBody.totalCount < expectedCorrectedIds.length);
+    assert.equal(courseBody.reports.length, courseBody.totalCount);
+    assert.ok(courseBody.reports.every((r) => r.course === "pharmacokinetics" && r.status === "corrected"));
+
+    // Invalid parameters return HTTP 400.
+    assert.equal((await fetchAdminReports("cursor=not-valid-base64!!!")).status, 400);
+    assert.equal((await fetchAdminReports("status=invalid_status")).status, 400);
+    assert.equal((await fetchAdminReports("limit=0")).status, 400);
+    assert.equal((await fetchAdminReports("limit=abc")).status, 400);
+  }
+
   // Test probeQuestionReport remains synchronous.
   const allQuestions = [...(pp3Raw.drills ?? []), ...Object.values(pp3Raw.exams).flat()];
   ouStub.resolveChoice = (stem) => allQuestions.find((q) => q.stem === stem)?.answer;

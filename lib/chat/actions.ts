@@ -1,4 +1,5 @@
-import {meter} from "./meter";
+import { meter, type MeterMetadata, type MeterReporter } from "./meter";
+import { ProviderError } from "./provider";
 import {
   admitGuestChatWrite,
   admitProviderCall,
@@ -123,17 +124,62 @@ export async function chatAction(request: Request, path: string[], owner: string
       });
     }
   };
-  return meter.run(async (kind,call)=>{
-    const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
-    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
-    const start=Date.now();
-    let success=false;
-    try{const result=await call();success=true;return result}
-    finally{
+  return meter.run(async (kind, call, initial) => {
+    const pool = tutor ? (tutor.guest ? "anonymous" : "tutor") : "private-chat";
+    const id = await admitProviderCall({
+      user: tutor?.user ?? owner,
+      pool,
+      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+    });
+    const start = Date.now();
+    let success = false;
+    const meta: MeterMetadata = { ...initial };
+    const report: MeterReporter = (update) => {
+      for (const [key, value] of Object.entries(update)) {
+        if (value !== undefined) {
+          (meta as Record<string, unknown>)[key] = value;
+        }
+      }
+    };
+    try {
+      const result = await call(report);
+      success = true;
+      return result;
+    } catch (error) {
+      if (error instanceof ProviderError) {
+        if (meta.status === undefined && error.status !== undefined) {
+          meta.status = error.status;
+        }
+        if (meta.code === undefined) {
+          meta.code = error.code;
+        }
+        if (meta.retries === undefined && error.retries !== undefined) {
+          meta.retries = error.retries;
+        }
+        if (meta.requestId === undefined && error.requestId !== undefined) {
+          meta.requestId = error.requestId;
+        }
+      } else if (meta.code === undefined && error instanceof Error) {
+        meta.code = error.name;
+      }
+      throw error;
+    } finally {
       await settleCleanup(() => releaseProviderCall(id));
-      console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
+      console.info("chat_provider", {
+        pool,
+        kind,
+        success,
+        ms: Date.now() - start,
+        model: meta.model,
+        inputTokens: meta.inputTokens,
+        outputTokens: meta.outputTokens,
+        retries: meta.retries ?? 0,
+        status: meta.status,
+        code: meta.code,
+        requestId: meta.requestId,
+      });
     }
-  },()=>dispatchChat(request,path,owner,tutor,tier,limitTutorWrite));
+  }, () => dispatchChat(request, path, owner, tutor, tier, limitTutorWrite));
 }
 async function dispatchChat(request: Request, path: string[], owner: string, tutor: TutorScope | undefined, tier: ChatQuotaTier, limitTutorWrite: () => Promise<void>) {
   const [resource, item, action, target, subaction] = path;

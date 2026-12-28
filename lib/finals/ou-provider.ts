@@ -3,6 +3,7 @@ import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import {
   MAX_RETRIES,
+  connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
   jitteredBackoffMs,
@@ -40,6 +41,7 @@ export type OuCompletion = {
   bytes: number;
   status: number;
   correlationId: string;
+  attempts: number;
 };
 
 export type OuFailure = "credentials" | "forbidden" | "network_access" | "model_access" | "policy" | "budget" |
@@ -56,6 +58,7 @@ export class OuError extends Error {
     readonly parameter?: "response_format" | "chat_template_kwargs" | "max_tokens" | "max_completion_tokens",
     readonly correlationId?: string,
     readonly finishReason?: string | null,
+    readonly attempts?: number,
   ) {
     super(kind);
     this.name = "OuError";
@@ -309,10 +312,12 @@ export async function completeWithOu(
   const correlationId = crypto.randomUUID().replaceAll("-", "");
   const fetcher = options.fetcher ?? trackedFetch;
   const admissionId = options.admission ? await admitProviderCall(options.admission) : undefined;
+  let attempts = 0;
   try {
     let response: Response;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
+      attempts = attempt + 1;
       try {
         response = await fetcher(endpoint, {
           method: "POST",
@@ -329,6 +334,13 @@ export async function completeWithOu(
         if (isRetryableTransportError(cause, options.signal, timeout)) {
           const delay = computeRetryDelay(attempt);
           if (canRetry(attempt, delay, deadline, signal)) {
+            console.warn("ou_provider_retry", {
+              attempt: attempt + 1,
+              delayMs: delay,
+              errorKind: connectFailureCode(cause) ?? "transport",
+              model: request.model,
+              correlationId,
+            });
             await waitForRetry(delay, signal);
             continue;
           }
@@ -337,12 +349,21 @@ export async function completeWithOu(
         // Only classify errors from the network call, never from admission or parsing.
         if (signal.aborted || cause instanceof OuError ||
             (cause instanceof Error && cause.name === "TimeoutError")) throw cause;
-        throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
+        throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId, undefined, attempts);
       }
       if (response.ok) break;
       if (isRetryableStatus(response.status)) {
         const delay = computeRetryDelay(attempt, response);
         if (canRetry(attempt, delay, deadline, signal)) {
+          console.warn("ou_provider_retry", {
+            attempt: attempt + 1,
+            delayMs: delay,
+            status: response.status,
+            errorKind: "http_status",
+            model: request.model,
+            requestId: upstreamId(response.headers),
+            correlationId,
+          });
           await response.body?.cancel().catch(() => undefined);
           await waitForRetry(delay, signal);
           continue;
@@ -356,7 +377,7 @@ export async function completeWithOu(
       const streamed = await readStreamedCompletion(response, streamByteLimit, signal, correlationId);
       return {
         text: streamed.content.trim(), requestId: requestId ?? safeId(streamed.id),
-        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId,
+        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId, attempts,
       } satisfies OuCompletion;
     }
     const raw = await readLimited(response, request.stream ? streamByteLimit : 131072);
@@ -366,7 +387,7 @@ export async function completeWithOu(
       const streamed = streamedCompletion(raw.text, response.status, response.headers, correlationId);
       return {
         text: streamed.content.trim(), requestId: requestId ?? safeId(streamed.id),
-        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId,
+        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId, attempts,
       } satisfies OuCompletion;
     }
     let decoded: unknown;
@@ -395,20 +416,20 @@ export async function completeWithOu(
         undefined, undefined, correlationId, result.finish_reason);
     return {
       text: result.message.content.trim(), requestId: requestId ?? safeId(parsed.data.id),
-      finishReason: result.finish_reason, bytes: ouBytes(body), status: response.status, correlationId,
+      finishReason: result.finish_reason, bytes: ouBytes(body), status: response.status, correlationId, attempts,
     } satisfies OuCompletion;
   } catch (cause) {
     if (cause instanceof OuError) {
-      if (cause.correlationId) throw cause;
+      if (cause.correlationId && cause.attempts !== undefined) throw cause;
       throw new OuError(cause.kind, cause.status, cause.requestId, cause.serviceCode,
-        cause.retryAfterMs, cause.parameter, correlationId, cause.finishReason);
+        cause.retryAfterMs, cause.parameter, cause.correlationId ?? correlationId, cause.finishReason, cause.attempts ?? attempts);
     }
     if (options.signal?.aborted)
-      throw new OuError("cancelled", undefined, undefined, undefined, undefined, undefined, correlationId);
+      throw new OuError("cancelled", undefined, undefined, undefined, undefined, undefined, correlationId, undefined, attempts);
     if (timeout.aborted || (cause instanceof Error && cause.name === "TimeoutError"))
-      throw new OuError("timeout", undefined, undefined, undefined, undefined, undefined, correlationId);
+      throw new OuError("timeout", undefined, undefined, undefined, undefined, undefined, correlationId, undefined, attempts);
     if (cause instanceof TypeError || (cause instanceof Error && cause.name === "AbortError"))
-      throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
+      throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId, undefined, attempts);
     throw cause;
   } finally {
     if (admissionId) await settleCleanup(() => releaseProviderCall(admissionId));

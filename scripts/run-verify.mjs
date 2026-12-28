@@ -302,6 +302,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-provider-transport.ts"],
   },
   {
+    name: "verify:ai-telemetry",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-ai-telemetry.ts"],
+  },
+  {
     name: "verify:branch-protection:offline",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -416,6 +422,12 @@ export const OFFLINE_CHECKS = [
     args: ["--test", "scripts/verify-schema-parity.test.mjs"],
   },
   {
+    name: "verify:runtime-schema-parity",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-runtime-schema-parity.ts"],
+  },
+  {
     name: "verify:chat-thread-detail",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -510,6 +522,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-run-verify.mjs"],
+  },
+  {
+    name: "verify:migration-scripts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-migration-scripts.ts"],
   },
 ];
 
