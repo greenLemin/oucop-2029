@@ -188,6 +188,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-sync.ts"],
   },
   {
+    name: "verify:occlusion-cards",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-occlusion-cards.ts"],
+  },
+  {
     name: "verify:quiz-eligibility",
     phase: "Phase 1 (offline)",
     bin: "tsx",
