@@ -140,10 +140,58 @@ for (const summary of courses) {
   } else if (course.id === "pharmaceutical-care-i-health-module") {
     assert.deepEqual(featured, mockVersions);
     assert.deepEqual(Object.keys(course.data.exams), [...legacyVersions, ...mockVersions]);
+    const nonStudyKinds = new Set(["exam", "exam-key", "scope-guide", "assignment-key"]);
+    const documentsById = new Map(course.data.documents.map((document) => [document.id, document]));
+    for (const [version, questions] of legacyExamEntries(course.data.exams)) {
+      for (const question of questions) {
+        assert.ok(
+          question.sources.every(({ documentId, page }) => {
+            const document = documentsById.get(documentId);
+            return Boolean(document && page !== null && Number.isInteger(page) && page >= 1 && page <= document.pages);
+          }),
+          `${course.id} ${version} ${question.id}: legacy source missing valid page`,
+        );
+      }
+    }
     for (const version of featured) {
       const questions: Question[] = course.data.exams[version];
+      for (const key of [false, true]) {
+        const id = examDocumentId(version, key);
+        const document = documentsById.get(id);
+        assert.ok(document, id);
+        assert.equal(document.kind, key ? "exam-key" : "exam");
+        assert.ok(
+          questions.every(({ sources }) =>
+            sources.some(({ documentId, page }) =>
+              documentId === id && page !== null && Number.isInteger(page) && page >= 1 && page <= document.pages)),
+          `${course.id} ${version}: missing ${id} source`,
+        );
+      }
       assert.equal(questions.length, 65);
-      assert.ok(questions.every((q,i) => i < 55 ? q.options.length === 4 : q.fields?.length === 1));
+      assert.ok(questions.every((q, i) => i < 55 ? q.options.length === 4 : q.fields?.length === 1));
+      for (const question of questions) {
+        assert.ok(
+          question.sources.every(({ documentId, page }) => {
+            const document = documentsById.get(documentId);
+            return Boolean(document && page !== null && Number.isInteger(page) && page >= 1 && page <= document.pages);
+          }),
+          `${course.id} ${version} ${question.id}: featured mock source missing valid page`,
+        );
+        assert.ok(
+          question.sources.some(({ documentId, page }) => {
+            const document = documentsById.get(documentId);
+            return Boolean(
+              document &&
+              !nonStudyKinds.has(document.kind) &&
+              page !== null &&
+              Number.isInteger(page) &&
+              page >= 1 &&
+              page <= document.pages,
+            );
+          }),
+          `${course.id} ${version} ${question.id}: missing study-document citation`,
+        );
+      }
       totalMocks++;
       totalMockQuestions += questions.length;
     }
