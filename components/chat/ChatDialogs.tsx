@@ -188,8 +188,45 @@ export function SkillsDialog({
     instructions?: boolean;
   }>({});
   const [saving, setSaving] = useState(false);
+  const [prevOpen, setPrevOpen] = useState(open);
   const errorId = useId();
   const errorTimerRef = useRef<number | null>(null);
+
+  const clearErrorTimer = () => {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+  };
+
+  const resetEditorFields = () => {
+    setEditing(null);
+    setName("");
+    setSlug("");
+    setDescription("");
+    setInstructions("");
+    setFormError("");
+    setInvalidFields({});
+  };
+
+  const resetEditor = () => {
+    clearErrorTimer();
+    resetEditorFields();
+  };
+
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (!open && !saving) {
+      resetEditorFields();
+    }
+  }
+
+  useEffect(() => {
+    if (!open && !saving && errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+  }, [open, saving]);
 
   useEffect(() => {
     return () => {
@@ -200,10 +237,7 @@ export function SkillsDialog({
   }, []);
 
   const announceFormError = (message: string) => {
-    if (errorTimerRef.current !== null) {
-      window.clearTimeout(errorTimerRef.current);
-      errorTimerRef.current = null;
-    }
+    clearErrorTimer();
     if (!message) {
       setFormError("");
       return;
@@ -236,15 +270,19 @@ export function SkillsDialog({
     }
   };
 
+  const handleClose = () => {
+    if (saving) return;
+    resetEditor();
+    onClose();
+  };
+
   return (
     <NativeModalDialog
       variant="chat"
       open={open}
       title="Skills"
       locked={saving}
-      onClose={() => {
-        if (!saving) onClose();
-      }}
+      onClose={handleClose}
       wide
     >
       {editing ? (
@@ -533,6 +571,15 @@ export function SourcesDialog({
 }) {
   const [query, setQuery] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (!open) {
+      setQuery("");
+      setBulkStatus("");
+    }
+  }
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<string, CourseSource[]>();
@@ -569,6 +616,7 @@ export function SourcesDialog({
   });
 
   const handleClose = () => {
+    setQuery("");
     setBulkStatus("");
     onClose();
   };
@@ -755,28 +803,30 @@ export function SourcesDialog({
                 <div className="chat-source-group" key={course}>
                   <div className="chat-source-group-head">
                     <h3>{course}</h3>
-                    <div className="chat-source-bulk-actions">
-                      <button
-                        type="button"
-                        className="chat-source-bulk-btn"
-                        aria-label={`Select all sources in ${course}`}
-                        disabled={allGroupSelected}
-                        onClick={() => handleSelectCourse(course, items)}
-                      >
-                        Select all
-                      </button>
-                      <button
-                        type="button"
-                        className="chat-source-bulk-btn"
-                        aria-label={`Clear sources in ${course}`}
-                        disabled={noneGroupSelected}
-                        onClick={() =>
-                          handleClearCourse(course, items, groupSelectedCount)
-                        }
-                      >
-                        Clear
-                      </button>
-                    </div>
+                    {grouped.length > 1 && (
+                      <div className="chat-source-bulk-actions">
+                        <button
+                          type="button"
+                          className="chat-source-bulk-btn"
+                          aria-label={`Select all sources in ${course}`}
+                          disabled={allGroupSelected}
+                          onClick={() => handleSelectCourse(course, items)}
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          className="chat-source-bulk-btn"
+                          aria-label={`Clear sources in ${course}`}
+                          disabled={noneGroupSelected}
+                          onClick={() =>
+                            handleClearCourse(course, items, groupSelectedCount)
+                          }
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
                   </div>
                   {items.map((item) => (
                     <label className="chat-source-item" key={item.id}>
