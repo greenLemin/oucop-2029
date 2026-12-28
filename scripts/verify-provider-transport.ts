@@ -33,7 +33,7 @@ const {
   readUtf8Text,
   waitForRetry,
 } = await import("../lib/ai-transport");
-const { ProviderError, embedContent, ssePackets } = await import("../lib/chat/provider");
+const { ProviderError, embedContent, ssePackets, streamCompletion } = await import("../lib/chat/provider");
 const { EmbeddingError, requestEmbeddings } = await import("../lib/finals/corpus");
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
 
@@ -436,6 +436,90 @@ function testRetryClassifiers() {
   assert.equal(isRetryableTransportError(connectErr, undefined, abortedB.signal), false);
 }
 
+async function testStreamCompletionEof() {
+  const realFetch = globalThis.fetch;
+  const sseBody = (events: string[]) =>
+    new Response(chunkStream([encoder.encode(events.join("\n\n") + "\n\n")]), {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+
+  const runWithEvents = async (events: string[]) => {
+    globalThis.fetch = async () => sseBody(events);
+    let text = "";
+    let callbackUsage: { input: number; output: number } | undefined;
+    const result = await streamCompletion({
+      key: "fixture-key",
+      alias: "fixture-model",
+      messages: [{ role: "user", content: "hello" }],
+      effort: "off",
+      signal: new AbortController().signal,
+      callbacks: {
+        delta(part) {
+          text += part;
+        },
+        usage(value) {
+          callbackUsage = value;
+        },
+      },
+    });
+    return { result, text, callbackUsage };
+  };
+
+  try {
+    // 1. Clean EOF with finish_reason: "stop" and no [DONE] succeeds.
+    {
+      const { result, text } = await runWithEvents([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Hello" } }] })}`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: " world" }, finish_reason: "stop" }] })}`,
+      ]);
+      assert.equal(result.finish, "stop");
+      assert.equal(text, "Hello world");
+    }
+
+    // 2. Trailing usage packet after finish_reason with clean EOF (no [DONE]) still processes usage.
+    {
+      const { result, text, callbackUsage } = await runWithEvents([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Answer" }, finish_reason: "stop" }] })}`,
+        `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 42, completion_tokens: 7 } })}`,
+      ]);
+      assert.equal(result.finish, "stop");
+      assert.equal(text, "Answer");
+      assert.deepEqual(result.usage, { input: 42, output: 7 });
+      assert.deepEqual(callbackUsage, { input: 42, output: 7 });
+    }
+
+    // 3. [DONE] without finish_reason returns finish: "done" (not "stop").
+    {
+      const { result, text } = await runWithEvents([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}`,
+        "data: [DONE]",
+      ]);
+      assert.equal(result.finish, "done");
+      assert.equal(text, "Partial");
+    }
+
+    // 4. Clean EOF with non-stop finish_reason and no [DONE] preserves finish_reason for callers.
+    {
+      const { result, text } = await runWithEvents([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Truncated" }, finish_reason: "length" }] })}`,
+      ]);
+      assert.equal(result.finish, "length");
+      assert.equal(text, "Truncated");
+    }
+
+    // 5. Mid-stream EOF with neither finish_reason nor [DONE] throws stream_incomplete.
+    await assert.rejects(
+      runWithEvents([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Dropped" } }] })}`,
+      ]),
+      (err: unknown) => err instanceof ProviderError && err.code === "stream_incomplete",
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 await testOuErrorClassification();
 testRetryClassifiers();
 testJitteredBackoffMs();
@@ -443,6 +527,7 @@ await testWaitForRetry();
 await testReadUtf8Lines();
 await testReadUtf8Text();
 await testSsePackets();
+await testStreamCompletionEof();
 await testEmbedContentParsing();
 await testRequestEmbeddingsParsing();
 console.log("Provider transport, retry timing, SSE line reader, and embedding parsing verification passed.");
@@ -698,7 +783,7 @@ async function testRequestEmbeddingsParsing() {
     );
 
     // 6. Mid-read caller AbortSignal on a query call rethrows caller abort (not EmbeddingError)
-    //    and must NOT activate query cooldown.
+    //    and cancels the stream without blocking subsequent calls.
     let callerAbortCanceled = false;
     const callerAbortReason = new Error("corpus caller aborted");
     const callerAbort = new AbortController();
@@ -723,7 +808,7 @@ async function testRequestEmbeddingsParsing() {
     );
     assert.equal(callerAbortCanceled, true, "caller abort in requestEmbeddings must cancel stream");
 
-    // Verify query cooldown was NOT triggered by caller abort.
+    // Verify subsequent query call still invokes fetch and succeeds.
     let postAbortFetchCalls = 0;
     globalThis.fetch = async () => {
       postAbortFetchCalls++;
@@ -736,8 +821,8 @@ async function testRequestEmbeddingsParsing() {
     assert.equal(postAbortFetchCalls, 1, "query call after caller abort must still invoke fetch");
     assert.equal(afterAbort.vectors.length, 1);
 
-    // 7. Mid-read timeout signal on a query call throws EmbeddingError(200, "application/json"),
-    //    cancels stream, and activates query cooldown.
+    // 7. Mid-read timeout signal on a query call throws EmbeddingError(200, "application/json")
+    //    and cancels the stream without blocking subsequent query calls.
     let timeoutCanceled = false;
     globalThis.fetch = async () => {
       const body = new ReadableStream<Uint8Array>({
@@ -767,20 +852,18 @@ async function testRequestEmbeddingsParsing() {
     }
     assert.equal(timeoutCanceled, true, "mid-read timeout in requestEmbeddings must cancel stream");
 
-    // Verify query cooldown IS now active (subsequent query call fails without invoking fetch).
-    let cooldownFetchCalls = 0;
+    // Verify subsequent query call is not blocked by an isolate-wide cooldown.
+    let postTimeoutFetchCalls = 0;
     globalThis.fetch = async () => {
-      cooldownFetchCalls++;
+      postTimeoutFetchCalls++;
       return new Response(JSON.stringify({ data: [{ index: 0, embedding: validVector }] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
     };
-    await assert.rejects(
-      () => requestEmbeddings(["hello"], undefined, 5_000),
-      (err: unknown) => err instanceof EmbeddingError,
-    );
-    assert.equal(cooldownFetchCalls, 0, "query cooldown must short-circuit before fetch");
+    const afterTimeout = await requestEmbeddings(["hello"], undefined, 5_000);
+    assert.equal(postTimeoutFetchCalls, 1, "query call after timeout must still invoke fetch");
+    assert.equal(afterTimeout.vectors.length, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }

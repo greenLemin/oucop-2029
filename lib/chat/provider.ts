@@ -598,10 +598,18 @@ async function streamCompletionRaw(
         input.callbacks?.usage?.(usage);
       }
     }
-    if (!ended || !finish)
+    if (!ended && !finish)
       throw new ProviderError("stream_incomplete", undefined, undefined, requestId, retries);
     await publish(leading.push("", true));
-    return { finish, tokens, reasoningEvents, usage, attempts, retries, requestId };
+    return {
+      finish: finish ?? "done",
+      tokens,
+      reasoningEvents,
+      usage,
+      attempts,
+      retries,
+      requestId,
+    };
   } catch (cause) {
     if (
       cause instanceof ProviderError &&
