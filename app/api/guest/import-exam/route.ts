@@ -25,6 +25,96 @@ const importBodySchema = z.strictObject({
   title: z.string().trim().min(1).max(80).optional(),
 });
 
+type StoredAttempt = {
+  id: string;
+  user_id: string;
+  course: string;
+  version: string | null;
+  custom_exam_id: string | null;
+  mode: string;
+  created_at: number;
+  updated_at: number;
+  deadline: number | null;
+  submitted_at: number | null;
+  score: number | null;
+  state: string;
+};
+
+type ImportedAttemptParity = {
+  id: string;
+  mode: string;
+  createdAt: number;
+  updatedAt: number;
+  deadline: number | null;
+  submittedAt: number | null;
+  score: number | null;
+  state: AttemptState;
+};
+
+function canonicalAnswer(answer: unknown) {
+  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+    return Object.fromEntries(
+      Object.entries(answer as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)),
+    );
+  }
+  return answer;
+}
+
+function canonicalAttemptState(state: AttemptState) {
+  const requiredFields = state.requiredFields && typeof state.requiredFields === "object" && !Array.isArray(state.requiredFields)
+    ? Object.fromEntries(Object.entries(state.requiredFields).sort(([a], [b]) => a.localeCompare(b)))
+    : state.requiredFields;
+  return JSON.stringify({
+    questionIds: state.questionIds,
+    answers: Object.fromEntries(
+      Object.entries(state.answers)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([qid, value]) => [qid, canonicalAnswer(value)]),
+    ),
+    flags: [...state.flags].sort(),
+    checked: [...state.checked].sort(),
+    cursor: state.cursor,
+    requiredFields,
+  });
+}
+
+function parseCanonicalAttemptState(raw: string): string | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<AttemptState> | null;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.questionIds) ||
+      !parsed.answers || typeof parsed.answers !== "object" || Array.isArray(parsed.answers) ||
+      !Array.isArray(parsed.flags) || !Array.isArray(parsed.checked) || typeof parsed.cursor !== "number") {
+      return null;
+    }
+    return canonicalAttemptState(parsed as AttemptState);
+  } catch {
+    return null;
+  }
+}
+
+function isAcknowledgedGuestAIAttempt(
+  stored: StoredAttempt | undefined,
+  imported: ImportedAttemptParity,
+  userId: string,
+  course: string,
+  examId: string,
+) {
+  if (!stored || stored.id !== imported.id || stored.user_id !== userId || stored.course !== course ||
+    stored.version !== null || stored.custom_exam_id !== examId) {
+    return false;
+  }
+  if (stored.updated_at > imported.updatedAt) {
+    return imported.submittedAt === null || stored.submitted_at !== null;
+  }
+  if (stored.mode !== imported.mode || stored.created_at !== imported.createdAt ||
+    stored.updated_at !== imported.updatedAt || stored.deadline !== imported.deadline ||
+    stored.submitted_at !== imported.submittedAt || stored.score !== imported.score) {
+    return false;
+  }
+  const storedCanonicalState = parseCanonicalAttemptState(stored.state);
+  return storedCanonicalState !== null && storedCanonicalState === canonicalAttemptState(imported.state);
+}
+
 async function importId(userId: string, token: string) {
   return stableUuidV5(userId + "\0exam\0" + token);
 }
@@ -99,9 +189,6 @@ export async function POST(request: Request) {
     const dedupJson = serializeDedup(state);
     const database = db();
     type StoredExam = { user_id: string; course: string; title: string; status: string };
-    type StoredAttempt = {
-      id: string; user_id: string; course: string; version: string | null; custom_exam_id: string | null;
-    };
     const uniqueAttemptIds = [...new Set(validAttempts.map(({ id: attemptId }) => attemptId))];
     const statements = [
       database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,dedup_json,updated_at)
@@ -119,8 +206,8 @@ export async function POST(request: Request) {
             imported.deadline, imported.submittedAt, imported.score, 0, imported.submittedAt === null ? 0 : 2, JSON.stringify(imported.state),
             id, user.userId, catalog.id)),
       ...(uniqueAttemptIds.length
-        ? [database.prepare(`SELECT id,user_id,course,version,custom_exam_id FROM finals_attempts
-            WHERE id IN (${uniqueAttemptIds.map(() => "?").join(",")})`)
+        ? [database.prepare(`SELECT id,user_id,course,version,custom_exam_id,mode,created_at,updated_at,deadline,submitted_at,score,state
+            FROM finals_attempts WHERE id IN (${uniqueAttemptIds.map(() => "?").join(",")})`)
             .bind(...uniqueAttemptIds)]
         : []),
     ];
@@ -136,8 +223,7 @@ export async function POST(request: Request) {
       const storedById = new Map(storedAttemptRows.map((row) => [row.id, row]));
       for (const imported of validAttempts) {
         const stored = storedById.get(imported.id);
-        if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.version !== null ||
-          stored.custom_exam_id !== id) continue;
+        if (!isAcknowledgedGuestAIAttempt(stored, imported, user.userId, catalog.id, id)) continue;
         acknowledgedIds.push(imported.sourceId);
         attemptIdMap[imported.sourceId] = imported.id;
       }

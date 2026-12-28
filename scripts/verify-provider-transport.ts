@@ -11,7 +11,9 @@ registerHooks({
           encodeURIComponent(
             `export const env = {
               OU_LITELLM_BASE_URL: "https://litellm.test/v1",
+              OU_LITELLM_API_KEY: "fixture-api-key",
               FINALS_EMBEDDING_ENDPOINT: "https://embed.test/v1/embeddings",
+              FINALS_LIVE_AI: "true",
             };`,
           ),
         shortCircuit: true,
@@ -31,14 +33,11 @@ const {
   jitteredBackoffMs,
   parseRetryAfterMs,
   readUtf8Lines,
+  readUtf8Text,
   waitForRetry,
 } = await import("../lib/ai-transport");
-const {
-  ProviderError,
-  embedContent,
-  ssePackets,
-  streamCompletion,
-} = await import("../lib/chat/provider");
+const { ProviderError, embedContent, ssePackets, streamCompletion } = await import("../lib/chat/provider");
+const { EmbeddingError, requestEmbeddings } = await import("../lib/finals/corpus");
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
 
 const encoder = new TextEncoder();
@@ -797,6 +796,346 @@ testJitteredBackoffMs();
 await testWaitForRetry();
 await testChatProviderRetryBudgetsAndRequestId();
 await testReadUtf8Lines();
+await testReadUtf8Text();
 await testSsePackets();
 await testStreamCompletionEof();
-console.log("Provider transport, retry timing, and SSE line reader verification passed.");
+await testEmbedContentParsing();
+await testRequestEmbeddingsParsing();
+console.log("Provider transport, retry timing, SSE line reader, and embedding parsing verification passed.");
+
+async function testReadUtf8Text() {
+  // 1. Split multi-byte UTF-8 (2-byte β and 4-byte 😀) decodes cleanly and releases lock.
+  const splitBody = chunkStream([
+    new Uint8Array([...encoder.encode("hello "), 0xce]),
+    new Uint8Array([0xb2, ...encoder.encode(" "), 0xf0, 0x9f]),
+    new Uint8Array([0x98, 0x80, ...encoder.encode(" world")]),
+  ]);
+  assert.equal(await readUtf8Text(splitBody), "hello β 😀 world");
+  assert.equal(splitBody.locked, false, "reader lock must be released after completion");
+
+  // 2. Exact maxBytes boundary succeeds.
+  const exactBytes = encoder.encode("1234567890");
+  const exactBody = chunkStream([exactBytes.subarray(0, 4), exactBytes.subarray(4)]);
+  assert.equal(await readUtf8Text(exactBody, { maxBytes: 10 }), "1234567890");
+  assert.equal(exactBody.locked, false);
+
+  // 3. Exceeding maxBytes throws onMaxBytes error, cancels stream, and releases lock.
+  let maxBytesCanceled = false;
+  const oversizedBody = chunkStream(
+    [encoder.encode("12345"), encoder.encode("678901")],
+    { closeAtEnd: false, onCancel: () => { maxBytesCanceled = true; } },
+  );
+  const byteLimitErr = new Error("text byte limit exceeded");
+  await assert.rejects(
+    () => readUtf8Text(oversizedBody, { maxBytes: 10, onMaxBytes: () => byteLimitErr }),
+    (err) => err === byteLimitErr,
+  );
+  assert.equal(maxBytesCanceled, true, "maxBytes violation must cancel stream");
+  assert.equal(oversizedBody.locked, false, "reader lock must be released on maxBytes error");
+
+  // 4. Default maxBytes error throws stream_byte_limit.
+  const defaultLimitBody = chunkStream([encoder.encode("abcdef")], { closeAtEnd: false });
+  await assert.rejects(
+    () => readUtf8Text(defaultLimitBody, { maxBytes: 3 }),
+    (err: unknown) => err instanceof Error && err.message === "stream_byte_limit",
+  );
+  assert.equal(defaultLimitBody.locked, false);
+
+  // 5. Pre-aborted signal rejects immediately, cancels stream, and releases lock.
+  let preAbortCanceled = false;
+  const preAbortReason = new Error("pre-aborted text read");
+  const preAborted = new AbortController();
+  preAborted.abort(preAbortReason);
+  const preAbortBody = chunkStream(
+    [encoder.encode("never read")],
+    { closeAtEnd: false, onCancel: () => { preAbortCanceled = true; } },
+  );
+  await assert.rejects(
+    () => readUtf8Text(preAbortBody, { signal: preAborted.signal }),
+    (err) => err === preAbortReason,
+  );
+  assert.equal(preAbortCanceled, true);
+  assert.equal(preAbortBody.locked, false);
+
+  // 6. Mid-read abort rejects with signal.reason, cancels stream, and releases lock.
+  let midAbortCanceled = false;
+  const midAbortReason = new Error("mid-read text abort");
+  const midAbort = new AbortController();
+  const hangingBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode("partial"));
+    },
+    cancel() {
+      midAbortCanceled = true;
+    },
+  });
+  setTimeout(() => midAbort.abort(midAbortReason), 15);
+  await assert.rejects(
+    () => readUtf8Text(hangingBody, { signal: midAbort.signal }),
+    (err) => err === midAbortReason,
+  );
+  assert.equal(midAbortCanceled, true, "mid-read abort must cancel stream");
+  assert.equal(hangingBody.locked, false, "reader lock must be released on mid-read abort");
+}
+
+async function testEmbedContentParsing() {
+  const originalFetch = globalThis.fetch;
+  const validVector = Array.from({ length: 128 }, (_, i) => (i === 0 ? 1 : 0.01));
+  try {
+    // 1. Valid HTTP 200 JSON embedding response succeeds.
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ data: [{ index: 0, embedding: validVector }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const vectors = await embedContent("key", "embed-alias", ["hello"], new AbortController().signal);
+    assert.equal(vectors.length, 1);
+    assert.equal(vectors[0].length, 128);
+
+    // 2. HTTP 200 HTML gateway page throws ProviderError("invalid_embedding", 200, "HTML").
+    globalThis.fetch = async () =>
+      new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    await assert.rejects(
+      () => embedContent("key", "embed-alias", ["hello"], new AbortController().signal),
+      (err: unknown) =>
+        err instanceof ProviderError &&
+        err.code === "invalid_embedding" &&
+        err.status === 200 &&
+        err.responseFormat === "HTML" &&
+        Boolean(err.requestId),
+    );
+
+    // 3. HTTP 200 truncated JSON throws ProviderError("invalid_embedding", 200, "JSON").
+    globalThis.fetch = async () =>
+      new Response('{"data":[{"index":0,"embedding":[0.1,0.2', {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(
+      () => embedContent("key", "embed-alias", ["hello"], new AbortController().signal),
+      (err: unknown) =>
+        err instanceof ProviderError &&
+        err.code === "invalid_embedding" &&
+        err.status === 200 &&
+        err.responseFormat === "JSON" &&
+        Boolean(err.requestId),
+    );
+
+    // 4. HTTP 200 payload over 1.5 MB throws ProviderError("embedding_response_limit") and cancels stream.
+    let oversizedCanceled = false;
+    globalThis.fetch = async () => {
+      const chunk = new Uint8Array(600_000).fill(0x20);
+      const body = chunkStream([chunk, chunk, chunk], {
+        closeAtEnd: false,
+        onCancel: () => { oversizedCanceled = true; },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => embedContent("key", "embed-alias", ["hello"], new AbortController().signal),
+      (err: unknown) =>
+        err instanceof ProviderError &&
+        err.code === "embedding_response_limit" &&
+        Boolean(err.requestId),
+    );
+    assert.equal(oversizedCanceled, true, "oversized embedContent response must cancel stream");
+
+    // 5. Mid-read AbortSignal rejects with caller abort reason (not ProviderError) and cancels stream.
+    let abortCanceled = false;
+    const abortReason = new Error("embed caller aborted");
+    const abortController = new AbortController();
+    globalThis.fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"data":'));
+        },
+        cancel() {
+          abortCanceled = true;
+        },
+      });
+      setTimeout(() => abortController.abort(abortReason), 15);
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => embedContent("key", "embed-alias", ["hello"], abortController.signal),
+      (err: unknown) => err === abortReason && !(err instanceof ProviderError),
+    );
+    assert.equal(abortCanceled, true, "mid-read abort in embedContent must cancel stream");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+async function testRequestEmbeddingsParsing() {
+  const originalFetch = globalThis.fetch;
+  const validVector = Array.from({ length: 512 }, (_, i) => (i === 0 ? 1 : 0.01));
+  try {
+    // 1. Valid HTTP 200 JSON embedding response succeeds.
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ data: [{ index: 0, embedding: validVector }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const ok = await requestEmbeddings(["hello"], undefined, 25_000);
+    assert.equal(ok.vectors.length, 1);
+    assert.equal(ok.contentType, "application/json");
+
+    // 2. HTTP 200 HTML gateway page throws EmbeddingError(200, "text/html").
+    globalThis.fetch = async () =>
+      new Response("<html><body>Gateway Login</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    await assert.rejects(
+      () => requestEmbeddings(["hello"], undefined, 25_000),
+      (err: unknown) =>
+        err instanceof EmbeddingError &&
+        err.status === 200 &&
+        err.contentType === "text/html",
+    );
+
+    // 3. HTTP 200 truncated JSON throws EmbeddingError(200, "application/json").
+    globalThis.fetch = async () =>
+      new Response('{"data":[{"index":0,"embedding":[0.1', {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(
+      () => requestEmbeddings(["hello"], undefined, 25_000),
+      (err: unknown) =>
+        err instanceof EmbeddingError &&
+        err.status === 200 &&
+        err.contentType === "application/json",
+    );
+
+    // 4. HTTP 200 payload over 1.5 MB throws EmbeddingError(200, "application/json") and cancels stream.
+    let oversizedCanceled = false;
+    globalThis.fetch = async () => {
+      const chunk = new Uint8Array(600_000).fill(0x20);
+      const body = chunkStream([chunk, chunk, chunk], {
+        closeAtEnd: false,
+        onCancel: () => { oversizedCanceled = true; },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => requestEmbeddings(["hello"], undefined, 25_000),
+      (err: unknown) =>
+        err instanceof EmbeddingError &&
+        err.status === 200 &&
+        err.contentType === "application/json",
+    );
+    assert.equal(oversizedCanceled, true, "oversized requestEmbeddings response must cancel stream");
+
+    // 5. Null response.body throws EmbeddingError(200, "application/json").
+    globalThis.fetch = async () =>
+      new Response(null, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(
+      () => requestEmbeddings(["hello"], undefined, 25_000),
+      (err: unknown) =>
+        err instanceof EmbeddingError &&
+        err.status === 200 &&
+        err.contentType === "application/json",
+    );
+
+    // 6. Mid-read caller AbortSignal on a query call rethrows caller abort (not EmbeddingError)
+    //    and cancels the stream without blocking subsequent calls.
+    let callerAbortCanceled = false;
+    const callerAbortReason = new Error("corpus caller aborted");
+    const callerAbort = new AbortController();
+    globalThis.fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"data":'));
+        },
+        cancel() {
+          callerAbortCanceled = true;
+        },
+      });
+      setTimeout(() => callerAbort.abort(callerAbortReason), 15);
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => requestEmbeddings(["hello"], callerAbort.signal, 5_000),
+      (err: unknown) => err === callerAbortReason && !(err instanceof EmbeddingError),
+    );
+    assert.equal(callerAbortCanceled, true, "caller abort in requestEmbeddings must cancel stream");
+
+    // Verify subsequent query call still invokes fetch and succeeds.
+    let postAbortFetchCalls = 0;
+    globalThis.fetch = async () => {
+      postAbortFetchCalls++;
+      return new Response(JSON.stringify({ data: [{ index: 0, embedding: validVector }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const afterAbort = await requestEmbeddings(["hello"], undefined, 5_000);
+    assert.equal(postAbortFetchCalls, 1, "query call after caller abort must still invoke fetch");
+    assert.equal(afterAbort.vectors.length, 1);
+
+    // 7. Mid-read timeout signal on a query call throws EmbeddingError(200, "application/json")
+    //    and cancels the stream without blocking subsequent query calls.
+    let timeoutCanceled = false;
+    globalThis.fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"data":'));
+        },
+        cancel() {
+          timeoutCanceled = true;
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const keepAlive = setTimeout(() => {}, 2_000);
+    try {
+      await assert.rejects(
+        () => requestEmbeddings(["hello"], undefined, 40),
+        (err: unknown) =>
+          err instanceof EmbeddingError &&
+          err.status === 200 &&
+          err.contentType === "application/json",
+      );
+    } finally {
+      clearTimeout(keepAlive);
+    }
+    assert.equal(timeoutCanceled, true, "mid-read timeout in requestEmbeddings must cancel stream");
+
+    // Verify subsequent query call is not blocked by an isolate-wide cooldown.
+    let postTimeoutFetchCalls = 0;
+    globalThis.fetch = async () => {
+      postTimeoutFetchCalls++;
+      return new Response(JSON.stringify({ data: [{ index: 0, embedding: validVector }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const afterTimeout = await requestEmbeddings(["hello"], undefined, 5_000);
+    assert.equal(postTimeoutFetchCalls, 1, "query call after timeout must still invoke fetch");
+    assert.equal(afterTimeout.vectors.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
