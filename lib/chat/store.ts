@@ -1,5 +1,9 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
+  MAIN_TURN_RESERVE,
+  remainingSubrequests,
+} from "@/lib/subrequest-budget";
+import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
   beginRunQuotaSql,
@@ -454,13 +458,16 @@ export async function deleteThread(owner: string, id: string) {
   }
 }
 
+export const BRANCH_HISTORY_PAGE_SIZE = 512;
+export const HISTORY_PAGINATION_RESERVE = MAIN_TURN_RESERVE + 4;
+
 function branchHistoryStatement(thread: string, cursor: string) {
   return db()
     .prepare(
       `WITH RECURSIVE branch(id,parent_id,depth) AS (
       SELECT id,parent_id,0 FROM chat_messages WHERE thread_id=? AND id=?
       UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
-        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
+        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<${BRANCH_HISTORY_PAGE_SIZE - 1})
       SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
         m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
       JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
@@ -1147,20 +1154,58 @@ export async function beginRun(
   })[];
   const historyMessages: Turn[] = [];
   const state = { bytes: 0 };
-  const done = appendBranchPage(firstPage, historyMessages, state, 3000, 11_000_000);
-  if (!done && firstPage.length === 64) {
-    let cursor = firstPage.at(-1)?.parentId ?? null;
-    while (cursor && historyMessages.length < 3000) {
-      const page = await branchHistoryStatement(threadId, cursor).all<
-        Turn & { studyText?: string }
-      >();
-      if (!page.results.length) break;
-      if (appendBranchPage(page.results, historyMessages, state, 3000, 11_000_000))
-        break;
-      cursor = page.results.at(-1)?.parentId ?? null;
+  try {
+    const done = appendBranchPage(firstPage, historyMessages, state, 3000, 11_000_000);
+    if (!done && firstPage.length === BRANCH_HISTORY_PAGE_SIZE) {
+      let cursor = firstPage.at(-1)?.parentId ?? null;
+      while (
+        cursor &&
+        historyMessages.length < 3000 &&
+        remainingSubrequests(HISTORY_PAGINATION_RESERVE) > 0
+      ) {
+        const page = await branchHistoryStatement(threadId, cursor).all<
+          Turn & { studyText?: string }
+        >();
+        if (!page.results.length) break;
+        if (appendBranchPage(page.results, historyMessages, state, 3000, 11_000_000))
+          break;
+        if (page.results.length < BRANCH_HISTORY_PAGE_SIZE) break;
+        cursor = page.results.at(-1)?.parentId ?? null;
+      }
     }
+    historyMessages.reverse();
+  } catch (error) {
+    const cleanupNow = Date.now();
+    try {
+      await db().batch([
+        db()
+          .prepare(
+            "UPDATE chat_messages SET status='interrupted', quiz_eligible=0 WHERE id=? AND thread_id=? AND status='pending'",
+          )
+          .bind(assistantId, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_runs SET status='interrupted', updated_at=? WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')",
+          )
+          .bind(cleanupNow, runId, owner, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+          )
+          .bind(threadId, owner, runId),
+      ]);
+    } catch (cleanupError) {
+      console.warn("chat_begin_run_pagination_cleanup_failed", {
+        threadId,
+        runId,
+        error:
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError),
+      });
+    }
+    throw error;
   }
-  historyMessages.reverse();
   return {
     replay: false as const,
     assistantId,
