@@ -385,6 +385,15 @@ export function evaluateCalculatorExpression(expression: string): CalculatorEval
   }
 }
 
+const NUMERIC_LITERAL_PATTERN = "[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
+const WRAPPED_NEG_NUMBER_REGEX = new RegExp(`^(.*)\\(-(${NUMERIC_LITERAL_PATTERN})\\)$`);
+const STANDALONE_SIGNED_NUMBER_REGEX = new RegExp(`^-${NUMERIC_LITERAL_PATTERN}$`);
+const STANDALONE_UNSIGNED_NUMBER_REGEX = new RegExp(`^${NUMERIC_LITERAL_PATTERN}$`);
+const TRAILING_NUMBER_REGEX = new RegExp(`^(.*?[+\\-*/^(×÷−]\\s*)(${NUMERIC_LITERAL_PATTERN})$`);
+const CLEAR_LAST_ENTRY_REGEX = new RegExp(
+  `(?:(?:ln|log|sqrt|exp|pow10|inv|10\\^|1\\/)\\(|${NUMERIC_LITERAL_PATTERN}|\\(-${NUMERIC_LITERAL_PATTERN}\\)|π|pi|[+\\-*/^%()×÷−])\\s*$`,
+);
+
 /**
  * Toggles the sign of the trailing number in an expression (or wraps a trailing
  * parenthesized group), supporting the +/- key in expression entry mode.
@@ -395,26 +404,83 @@ export function toggleExpressionSign(expression: string): string {
   if (trimmed === "-") return "";
 
   // Trailing negative number wrapped in parens e.g. "5 + (-3.2)" -> "5 + 3.2"
-  const wrappedNeg = /^(.*)\(-([0-9]+(?:\.[0-9]+)?)\)$/.exec(trimmed);
+  const wrappedNeg = WRAPPED_NEG_NUMBER_REGEX.exec(trimmed);
   if (wrappedNeg) {
     return `${wrappedNeg[1]}${wrappedNeg[2]}`;
   }
 
   // Entire expression is a single signed number
-  if (/^-[0-9]+(?:\.[0-9]+)?$/.test(trimmed)) {
+  if (STANDALONE_SIGNED_NUMBER_REGEX.test(trimmed)) {
     return trimmed.slice(1);
   }
-  if (/^[0-9]+(?:\.[0-9]+)?$/.test(trimmed)) {
+  if (STANDALONE_UNSIGNED_NUMBER_REGEX.test(trimmed)) {
     return `-${trimmed}`;
   }
 
   // Trailing number after an operator or open paren
-  const trailingNum = /^(.*[+\-*/^(×÷−]\s*)([0-9]+(?:\.[0-9]+)?)$/.exec(trimmed);
+  const trailingNum = TRAILING_NUMBER_REGEX.exec(trimmed);
   if (trailingNum) {
     return `${trailingNum[1]}(-${trailingNum[2]})`;
   }
 
   return `-(${trimmed})`;
+}
+
+const TRAILING_FUNCTION_TOKEN_RE = /(?:ln|log|sqrt|exp|pow10|inv|10\^|1\/)\($/;
+
+function expressionEndsWithValue(expression: string): boolean {
+  const trimmed = expression.trimEnd();
+  if (!trimmed) return false;
+  return /(?:[0-9.)%π]|(?:^|[^a-zA-Z])(?:pi|e))$/i.test(trimmed);
+}
+
+/**
+ * Appends a function token (such as "10^(", "1/(", or "ln(") onto an active
+ * expression, inserting an explicit multiplication operator before digit-led
+ * tokens when the expression ends with a value.
+ */
+export function appendFunctionToken(expression: string, token: string): string {
+  const trimmed = expression.trimEnd();
+  if (!trimmed || trimmed === "0") {
+    return token;
+  }
+  if (/^[0-9.]/.test(token) && expressionEndsWithValue(trimmed)) {
+    return `${trimmed} × ${token}`;
+  }
+  return `${expression}${token}`;
+}
+
+/**
+ * Appends a recalled memory value onto an active expression, inserting
+ * multiplication after trailing values and wrapping negative values in
+ * parentheses when appending onto a non-empty expression.
+ */
+export function appendMemoryRecall(expression: string, memoryText: string): string {
+  const trimmed = expression.trimEnd();
+  if (!trimmed || trimmed === "0") {
+    return memoryText;
+  }
+  const formattedMemory = memoryText.startsWith("-") ? `(${memoryText})` : memoryText;
+  if (expressionEndsWithValue(trimmed)) {
+    return `${trimmed} × ${formattedMemory}`;
+  }
+  const prefix = /\s$/.test(expression) ? `${trimmed} ` : trimmed;
+  return `${prefix}${formattedMemory}`;
+}
+
+/**
+ * Removes one trailing character or complete function token (Backspace)
+ * and trims any resulting trailing whitespace.
+ */
+export function backspaceExpression(expression: string): string {
+  const trimmed = expression.trimEnd();
+  if (!trimmed) return "";
+
+  const fnMatch = TRAILING_FUNCTION_TOKEN_RE.exec(trimmed);
+  if (fnMatch) {
+    return trimmed.slice(0, trimmed.length - fnMatch[0].length).trimEnd();
+  }
+  return trimmed.slice(0, -1).trimEnd();
 }
 
 /**
@@ -424,10 +490,7 @@ export function clearLastEntry(expression: string): string {
   const trimmed = expression.trimEnd();
   if (!trimmed) return "";
 
-  const stripped = trimmed.replace(
-    /(?:[0-9]+(?:\.[0-9]+)?|\(-[0-9]+(?:\.[0-9]+)?\)|(?:ln|log|sqrt|exp|pow10|inv)\(|π|pi|[+\-*/^%()×÷−])\s*$/,
-    "",
-  );
+  const stripped = trimmed.replace(CLEAR_LAST_ENTRY_REGEX, "");
   return stripped.trimEnd();
 }
 

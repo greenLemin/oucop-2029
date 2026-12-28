@@ -40,6 +40,7 @@ type Start = {
 };
 const FINAL_SYNC_MS = 2000;
 const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
+const ATTEMPT_LIST_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked')::text AS state`;
 
 type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
 
@@ -383,8 +384,26 @@ export async function getAttempt(scope: Scope, id: string) {
 }
 
 function listAttemptsStatement(scope: Scope, offset: number) {
-  return db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
+  return db().prepare(`SELECT ${ATTEMPT_LIST_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
     .bind(scope.user, scope.course, offset);
+}
+
+function needsAttemptReconcile(
+  course: string,
+  row: AttemptRow,
+  state: AttemptState,
+  corrections: Corrections,
+): boolean {
+  if (row.score === null) return true;
+  return state.questionIds.some((id) => {
+    const correction = corrections.get(id);
+    const expectedRevision = correction && !state.requiredFields?.[id]?.length
+      ? correction.id
+      : course === publicHealthRepair.course && id === publicHealthRepair.questionId
+        ? publicHealthRepair.revision
+        : undefined;
+    return expectedRevision !== undefined && state.gradingRevisions?.[id] !== expectedRevision;
+  });
 }
 
 async function fetchAttemptsByIds(scope: Scope, ids: string[]): Promise<Map<string, AttemptRow>> {
@@ -432,9 +451,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
     }
     const state = parse(row);
     rows.push({ row, state });
-    const affected = state.questionIds.some((id) => corrections.has(id) ||
-      (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (affected || row.score === null) {
+    if (needsAttemptReconcile(scope.course, row, state, corrections)) {
       affectedEntries.push({ index, id: row.id });
     }
   }

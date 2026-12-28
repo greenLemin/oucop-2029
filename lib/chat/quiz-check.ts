@@ -2,8 +2,8 @@ import { z } from "zod";
 import { FinalsError } from "@/lib/finals/db";
 import {
   canonicalQuote,
+  extractMatchedSourceQuote,
   normalizedQuote,
-  quoteMatchesSource,
   quoteQualityIssue,
 } from "@/lib/finals/source-quote";
 import { normalizeCitationMarkers } from "./citations";
@@ -21,6 +21,7 @@ const NORMALIZED_MEDIA_PLACEHOLDER = canonicalQuote(NATIVE_MEDIA_PLACEHOLDER)
 
 const VERIFY_QUIZ_FAILED =
   "A second check could not confirm every answer. Narrow the topic, choose fewer questions or select a different lecture and retry.";
+const NO_CITATIONS: ReadonlySet<string> = new Set();
 
 export type QuizEvidence = Citation & {
   text: string;
@@ -108,7 +109,6 @@ export async function verifyQuiz(
 ) {
   const grounded = evidence.length > 0;
   const hasNativeMedia = evidence.some((s) => Boolean(s.nativeMedia));
-  const knownEvidenceIds = new Set(evidence.map(({ id }) => id.toUpperCase()));
   const payload = JSON.stringify({
     questions: questions.map(({ prompt, choices, rationale }, index) => ({
       index,
@@ -145,10 +145,23 @@ export async function verifyQuiz(
   const seen = new Set<string>();
   return questions.map((q, index) => {
     const check = results?.find((r) => r.index === index);
-    const cited = evidence.find((s) => s.id === check?.source);
+    const sourceId = check?.source.trim().toUpperCase();
+    const cited = sourceId
+      ? evidence.find((s) => s.id.trim().toUpperCase() === sourceId)
+      : undefined;
+    const allowedRationaleIds = cited
+      ? new Set([cited.id.trim().toUpperCase()])
+      : NO_CITATIONS;
     const quote = normalizedQuote(check?.quote ?? "");
-    const key = normalizedQuote(q.prompt).toLowerCase();
     const citedNativeMedia = Boolean(cited?.nativeMedia);
+    const matchedExcerpt =
+      grounded && cited && check && !citedNativeMedia
+        ? extractMatchedSourceQuote(cited.text, check.quote, {
+            caseInsensitive: true,
+          })
+        : null;
+    const excerpt = citedNativeMedia ? check?.quote : matchedExcerpt;
+    const key = normalizedQuote(q.prompt).toLowerCase();
     const quoteInvalid =
       !cited ||
       quote.length < 18 ||
@@ -158,30 +171,31 @@ export async function verifyQuiz(
       isNativeMediaPlaceholderQuote(quote) ||
       (citedNativeMedia
         ? !hasMediaForSource(cited.id, mediaParts)
-        : !quoteMatchesSource(cited.text, check?.quote ?? "", {
-            caseInsensitive: true,
-          }));
+        : !matchedExcerpt);
     if (
       results?.length !== questions.length ||
       !check?.unambiguous ||
       !check.rationaleAligned ||
       check.answer !== q.answer ||
       seen.has(key) ||
-      hasUnknownCitation(q.rationale, knownEvidenceIds) ||
+      hasUnknownCitation(q.prompt, NO_CITATIONS) ||
+      q.choices.some((choice) => hasUnknownCitation(choice, NO_CITATIONS)) ||
+      hasUnknownCitation(q.rationale, allowedRationaleIds) ||
       (grounded && quoteInvalid)
     )
       throw new FinalsError(VERIFY_QUIZ_FAILED, 422);
     seen.add(key);
     return {
       ...q,
-      source: cited
-        ? {
-            id: cited.id,
-            href: cited.href,
-            label: cited.label,
-            excerpt: check.quote,
-          }
-        : undefined,
+      source:
+        cited && excerpt
+          ? {
+              id: cited.id,
+              href: cited.href,
+              label: cited.label,
+              excerpt,
+            }
+          : undefined,
     };
   });
 }
