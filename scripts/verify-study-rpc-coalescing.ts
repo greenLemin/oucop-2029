@@ -5,7 +5,7 @@ import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
 import type { CourseData, Question } from "../lib/finals/types";
-import type { BuildState, SavedRow } from "../lib/finals/custom-store";
+import type { BuildState, SavedCompactRow, SavedRow } from "../lib/finals/custom-store";
 
 const root = process.cwd();
 const course = "pharmacy-practice-iii";
@@ -145,15 +145,15 @@ type BundleApi = {
     scope: { user: string; course: string },
     loadQuestions: (attempt: { id: string; title: string; version: string | null; custom_exam_id: string | null; state: string; submitted_at: number }, generation: number) => Promise<Question[]>,
   ) => Promise<{ more: boolean; deferred: boolean; deferredReason?: "budget" | "conflict"; progress: boolean }>;
-  createSaved: (scope: { user: string; course: string }, id: string, title: string, state: BuildState) => Promise<SavedRow>;
-  renameSaved: (scope: { user: string; course: string }, id: string, title: string) => Promise<SavedRow>;
+  createSaved: (scope: { user: string; course: string }, id: string, title: string, state: BuildState) => Promise<SavedCompactRow>;
+  renameSaved: (scope: { user: string; course: string }, id: string, title: string) => Promise<SavedCompactRow>;
   finishSaved: (
     scope: { user: string; course: string },
     row: SavedRow,
     token: string,
     state: BuildState,
     status: "ready" | "paused" | "building",
-  ) => Promise<{ row: SavedRow; committed: boolean }>;
+  ) => Promise<{ row: SavedCompactRow; committed: boolean }>;
   claimSaved: (scope: { user: string; course: string }, id: string, token: string) => Promise<SavedRow | null>;
   decideQuestionReport: (id: string, approve: boolean) => Promise<{ id: string; status: string; detail: string | null }>;
   rollbackQuestionReport: (id: string) => Promise<{ id: string; status: string; detail: string | null }>;

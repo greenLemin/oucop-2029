@@ -7,7 +7,7 @@ import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./fina
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
 import type { BuildPause, CustomSettings } from "./custom-types";
 import { leaseOwnerFromToken } from "./build-progress";
-import { buildState, claimSaved, customSummary, findSaved, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
+import { buildState, claimSaved, customSummary, findSavedSummary, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
 import type { BuildState, DedupEntry, PendingQuestion, SavedScope } from "./custom-store";
 import { attemptItemLimit, ensureRecovery, pendingRemaining, queueKnowledgeFallback } from "./builder-recovery";
 import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builder-canary-policy";
@@ -1423,7 +1423,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   const token = crypto.randomUUID();
   const row = await claimSaved(scope, id, token, revision, clientTabId);
   if (!row) {
-    const current = await findSaved(scope, id);
+    const current = await findSavedSummary(scope, id);
     const summary = customSummary(current);
     const now = Date.now();
     return current.status === "building" && (current.lease_until ?? 0) > now
@@ -1440,7 +1440,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   try {
     const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
     const result = await runBuildStep(scope, state, signal, budget, () => previousQuestions(scope, id));
-    if (result.canceled) return customSummary(await findSaved(scope, id));
+    if (result.canceled) return customSummary(await findSavedSummary(scope, id));
     const saved = await finishSaved(scope, row, leaseToken, state, result.status);
     const summary = customSummary(saved.row);
     return !saved.committed && saved.row.status === "building"
