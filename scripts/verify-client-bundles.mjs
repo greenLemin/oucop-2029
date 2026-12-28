@@ -126,12 +126,14 @@ assert.ok(
   guestPracticeDynamic.length > 0,
   "Expected GuestPractice to dynamically import calculation-templates",
 );
-const calcChunkKey = guestPracticeDynamic.find((key) => {
-  const entry = manifest[key];
-  if (!entry?.file) return false;
-  const text = readFileSync(path.join(clientDir, entry.file), "utf8");
-  return /DecimalError|calculation/i.test(text);
-});
+const calcChunkKey =
+  guestPracticeDynamic.find((key) => key === "lib/finals/calculation-templates.ts") ??
+  guestPracticeDynamic.find((key) => {
+    const entry = manifest[key];
+    if (!entry?.file) return false;
+    const text = readFileSync(path.join(clientDir, entry.file), "utf8");
+    return /\[DecimalError\]/.test(text);
+  });
 assert.ok(
   calcChunkKey,
   "Expected GuestPractice dynamicImports to contain the calculation-templates / decimal.js chunk",
@@ -204,6 +206,46 @@ const materialsDropPct = (1 - courseMaterials.raw / BASELINE.courseSpecBaselineR
 assert.ok(
   materialsDropPct >= 60,
   `Signed-in ?view=materials initial JS (${formatKiB(courseMaterials.raw)}) dropped ${materialsDropPct.toFixed(1)}% vs 278.96 KiB baseline (expected >= 60%)`,
+);
+
+// 6b. Assert /courses/[course] (guest) lazy-loads sub-views and guest-store and stays under the raw JS cap
+const GUEST_COURSE_RAW_CAP = 160 * 1024;
+const guestLazyViewKeys = [
+  ["Exam", "components/finals/Exam.tsx"],
+  ["StudyDesk", "components/finals/StudyDesk.tsx"],
+  ["QuickDrillsPanel", "components/finals/QuickDrillsPanel.tsx"],
+  ["ReviewQueuePanel", "components/finals/ReviewQueuePanel.tsx"],
+  ["GuestAIExams", "components/finals/GuestAIExams.tsx"],
+  ["ObjectivesMatrix", "components/finals/ObjectivesMatrix.tsx"],
+  ["ReviewHistory", "components/finals/ReviewHistory.tsx"],
+];
+assert.ok(
+  guestPracticeDynamic.includes("lib/finals/guest-store.ts"),
+  "Expected GuestPractice to dynamically import lib/finals/guest-store.ts",
+);
+assert.ok(
+  !courseGuest.files.includes(guestStoreFile),
+  `Guest course initial bundle unexpectedly statically imports guest-store (${guestStoreFile})`,
+);
+for (const [label, key] of guestLazyViewKeys) {
+  const entry = manifest[key];
+  assert.ok(
+    entry?.file,
+    `Expected lazy guest view ${label} (${key}) to emit its own chunk in dist/client/.vite/manifest.json`,
+  );
+  assert.ok(
+    guestPracticeDynamic.includes(key),
+    `Expected GuestPractice dynamicImports to include ${label} (${key})`,
+  );
+  const file = "/" + entry.file;
+  assert.ok(
+    !courseGuest.files.includes(file),
+    `Guest course initial bundle unexpectedly statically imports ${label} (${file})`,
+  );
+}
+assert.ok(
+  courseGuest.raw <= GUEST_COURSE_RAW_CAP,
+  `Guest course initial JS (${formatKiB(courseGuest.raw)}) exceeds ${formatKiB(GUEST_COURSE_RAW_CAP)} cap`,
 );
 
 // 7. Assert ChatMarkdown, QuizText, math plugins, and highlight plugins emit separate async chunks
@@ -393,6 +435,21 @@ assert.ok(
   !courseGuest.files.includes(calcChunkFile),
   `Guest course initial bundle unexpectedly statically imports calculation-templates (${calcChunkFile})`,
 );
+const guestPracticeStaticAssets = collectStaticAssets("components/finals/GuestPractice.tsx");
+for (const [label, key] of [
+  ["Exam", "components/finals/Exam.tsx"],
+  ["StudyDesk", "components/finals/StudyDesk.tsx"],
+  ["QuickDrillsPanel", "components/finals/QuickDrillsPanel.tsx"],
+  ["ReviewQueuePanel", "components/finals/ReviewQueuePanel.tsx"],
+]) {
+  const viewCss = collectStaticAssets(key).css;
+  for (const cssFile of viewCss) {
+    assert.ok(
+      !guestPracticeStaticAssets.css.includes(cssFile),
+      `GuestPractice initial CSS unexpectedly statically bundles ${label} stylesheet (${cssFile})`,
+    );
+  }
+}
 for (const file of courseGuest.files) {
   const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
   assert.ok(

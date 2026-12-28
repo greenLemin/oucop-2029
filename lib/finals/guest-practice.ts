@@ -2,7 +2,7 @@ import { finalObjectives } from "./final-scope";
 import { featuredVersions } from "./premade";
 import { matchesDrillPool, type DrillPool, type DrillPoolItem, type DrillQuestionProgress } from "./drill-pool";
 import type { CourseData, Objective, Question } from "./types";
-import type { GuestReviewItem } from "./guest-store";
+import type { GuestAttemptSummary, GuestReviewItem } from "./guest-store";
 
 export function guestDrillPool(data: CourseData, versions: string[]) {
   const pool = [
@@ -137,4 +137,48 @@ export async function guestBankDigest(questions: Question[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(questions));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function latestExpiredGuestAttempt(attempts: GuestAttemptSummary[]): GuestAttemptSummary | undefined {
+  let latestSubmitted: GuestAttemptSummary | undefined;
+  for (const item of attempts) {
+    if (item.submittedAt === null) continue;
+    if (
+      !latestSubmitted ||
+      item.submittedAt > latestSubmitted.submittedAt! ||
+      (item.submittedAt === latestSubmitted.submittedAt &&
+        (item.updatedAt > latestSubmitted.updatedAt ||
+          (item.updatedAt === latestSubmitted.updatedAt && item.id > latestSubmitted.id)))
+    ) {
+      latestSubmitted = item;
+    }
+  }
+  if (
+    latestSubmitted &&
+    latestSubmitted.deadline !== null &&
+    latestSubmitted.submittedAt !== null &&
+    latestSubmitted.submittedAt >= latestSubmitted.deadline
+  ) {
+    return latestSubmitted;
+  }
+  return undefined;
+}
+
+export function latestStaleExpiredGuestAttempt(
+  attempts: GuestAttemptSummary[],
+  now = Date.now(),
+): GuestAttemptSummary | undefined {
+  if (now <= 0) return undefined;
+  let latest: GuestAttemptSummary | undefined;
+  for (const item of attempts) {
+    if (!item.needsRefresh || item.submittedAt !== null || item.deadline === null || item.deadline > now) continue;
+    if (
+      !latest ||
+      item.updatedAt > latest.updatedAt ||
+      (item.updatedAt === latest.updatedAt && item.createdAt > latest.createdAt)
+    ) {
+      latest = item;
+    }
+  }
+  return latest;
 }
