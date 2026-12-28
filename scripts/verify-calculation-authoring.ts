@@ -37,6 +37,7 @@ registerHooks({
         shortCircuit: true,
         format: "module",
         source: `export async function lecturePages() {
+          globalThis.__calcVerifyLecturePagesCalls = (globalThis.__calcVerifyLecturePagesCalls ?? 0) + 1;
           return {
             revision: "fixture-rev",
             pages: [{
@@ -151,16 +152,23 @@ for (const template of templates) {
   }
 }
 
-// 2. authorCalculations sends stemGuidance and baselinePrompt for all 16 templates.
+// 2. authorCalculations sends stemGuidance and baselinePrompt for all 16 templates
+//    and omits lecture evidence/notes even when a 240 KB LectureContext is passed.
 {
   const originalFetch = globalThis.fetch;
-  const sentPayloads: Array<{ problems: Array<{ stemGuidance: string; baselinePrompt: string; target: string; unit: string }> }> = [];
-  globalThis.fetch = (async (_input, init) => {
-    const body = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
-    const payload = JSON.parse(body.messages[1].content) as {
+  const sentPayloads: Array<{
+    bodyBytes: number;
+    payload: Record<string, unknown> & {
       problems: Array<{ stemGuidance: string; baselinePrompt: string; target: string; unit: string }>;
     };
-    sentPayloads.push(payload);
+  }> = [];
+  globalThis.fetch = (async (_input, init) => {
+    const rawBody = String(init?.body ?? "{}");
+    const body = JSON.parse(rawBody) as { messages: Array<{ content: string }> };
+    const payload = JSON.parse(body.messages[1].content) as Record<string, unknown> & {
+      problems: Array<{ stemGuidance: string; baselinePrompt: string; target: string; unit: string }>;
+    };
+    sentPayloads.push({ bodyBytes: Buffer.byteLength(rawBody, "utf8"), payload });
     return jsonCompletion({
       stems: payload.problems.map((p) => p.baselinePrompt),
     });
@@ -195,11 +203,54 @@ for (const template of templates) {
         budget,
       );
       const last = sentPayloads.at(-1);
-      assert.ok(last && last.problems.length === 1, `payload sent for ${templateId}`);
-      assert.equal(last.problems[0].stemGuidance, meta.stemGuidance, `stemGuidance forwarded for ${templateId}`);
-      assert.equal(last.problems[0].baselinePrompt, meta.baselinePrompt, `baselinePrompt forwarded for ${templateId}`);
+      assert.ok(last && last.payload.problems.length === 1, `payload sent for ${templateId}`);
+      assert.equal(last.payload.problems[0].stemGuidance, meta.stemGuidance, `stemGuidance forwarded for ${templateId}`);
+      assert.equal(last.payload.problems[0].baselinePrompt, meta.baselinePrompt, `baselinePrompt forwarded for ${templateId}`);
+      assert.equal("evidence" in last.payload, false, `evidence must be omitted for ${templateId}`);
+      assert.equal("notes" in last.payload, false, `notes must be omitted for ${templateId}`);
     }
     assert.equal(sentPayloads.length, 16, "authorCalculations sent payloads for all 16 templates");
+
+    // 5-problem batch with a 240 KB LectureContext must omit evidence/notes and stay <= 8,000 bytes.
+    const batch5 = generatedAll16.slice(0, 5);
+    const largeLectureContext = {
+      evidence: Array.from({ length: 10 }, (_, idx) => ({
+        id: `S${idx + 1}`,
+        text: `Lecture page ${idx + 1}: ` + "A".repeat(24_000),
+        source: { documentId: "l3-slides", page: idx + 1, label: `L3 Slides · p. ${idx + 1}` },
+      })),
+      notes: ["Lecture summary notes: " + "N".repeat(4_000)],
+    };
+    const batchState: BuildState = {
+      settings: {
+        total: 5,
+        multipleChoice: 0,
+        calculations: 5,
+        focus: { kind: "all" },
+        mode: "study",
+      },
+      questions: [],
+      stalls: 0,
+      issue: null,
+    };
+    const batchBudget = builderBudget(60_000, 2, 30_000, [{ model: "fixture-model", reasoningOptions: false, jsonOnly: false }]);
+    await authorCalculations(
+      { user: "u1", course: pkCourse.id, courseTitle: pkCourse.title, data: pkCourse.data },
+      batchState,
+      batch5,
+      largeLectureContext,
+      [],
+      new AbortController().signal,
+      batchBudget,
+    );
+    const batchEntry = sentPayloads.at(-1);
+    assert.ok(batchEntry && batchEntry.payload.problems.length === 5, "5-problem batch payload sent");
+    assert.equal("evidence" in batchEntry.payload, false, "evidence must be omitted from 5-problem batch payload");
+    assert.equal("notes" in batchEntry.payload, false, "notes must be omitted from 5-problem batch payload");
+    assert.ok(
+      batchEntry.bodyBytes <= 8_000,
+      `5-problem calculation authoring request body must be <= 8,000 bytes, got ${batchEntry.bodyBytes}`,
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -443,11 +494,17 @@ for (const template of templates) {
     };
 
     // Step 1: Authoring puts valid candidates into state.pending, NOT state.questions
+    (globalThis as { __calcVerifyLecturePagesCalls?: number }).__calcVerifyLecturePagesCalls = 0;
     const step1Budget = builderBudget(60_000, 2, 30_000, [{ model: "fixture-model", reasoningOptions: false, jsonOnly: false }]);
     const step1 = await runBuildStep(scope, state, new AbortController().signal, step1Budget, async () => []);
     assert.equal(step1.status, "building", "step 1 stays building while calculations await verification");
     assert.equal(authoringCalls, 1);
     assert.equal(verificationCalls, 0);
+    assert.equal(
+      (globalThis as { __calcVerifyLecturePagesCalls?: number }).__calcVerifyLecturePagesCalls,
+      0,
+      "calculation authoring must skip readLectures / lecturePages corpus reads",
+    );
     assert.equal(state.questions.length, 0, "calculations must NOT enter state.questions before verification");
     assert.ok(state.pending, "calculation candidates must enter state.pending");
     assert.equal(state.pending.provenance, "calculation");
