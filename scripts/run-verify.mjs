@@ -524,6 +524,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-custom-exams-dedup.ts"],
   },
   {
+    name: "verify:request-observability",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-request-observability.ts"],
+  },
+  {
     name: "verify:run-verify",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -582,6 +588,12 @@ export const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "tsx",
     args: ["scripts/verify-signout-revocation.ts"],
+  },
+  {
+    name: "verify:worker-observability",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-worker-observability.ts"],
   },
   {
     name: "verify:signin-errors",

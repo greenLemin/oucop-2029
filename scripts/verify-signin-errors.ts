@@ -37,6 +37,22 @@ async function waitForLogMatch(
   return getLogs();
 }
 
+function findSigninErrorLog(logs: string): Record<string, unknown> {
+  for (const rawLine of logs.split(/\r?\n/)) {
+    const start = rawLine.indexOf("{");
+    if (start === -1) continue;
+    try {
+      const parsed = JSON.parse(rawLine.slice(start)) as Record<string, unknown>;
+      if (parsed.event === "worker_signin_error") {
+        return parsed;
+      }
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  }
+  assert.fail(`Missing structured JSON worker_signin_error log: ${logs}`);
+}
+
 async function runSigninErrorTests() {
   assert.ok(
     existsSync(path.join(distServerDir, "index.js")),
@@ -133,12 +149,12 @@ async function runSigninErrorTests() {
         () => runtimeLogs,
         /worker_signin_error/,
       );
-      assert.ok(logs.includes("worker_signin_error"), `Missing worker_signin_error log: ${logs}`);
-      assert.match(logs, /action:\s*'create'/);
-      assert.match(logs, /status:\s*429/);
-      assert.match(logs, /code:\s*'over_email_send_rate_limit'/);
-      assert.match(logs, /rateLimited:\s*true/);
-      assert.match(logs, /outage:\s*false/);
+      const record = findSigninErrorLog(logs);
+      assert.equal(record.action, "create");
+      assert.equal(record.status, 429);
+      assert.equal(record.code, "over_email_send_rate_limit");
+      assert.equal(record.rateLimited, true);
+      assert.equal(record.outage, false);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
@@ -164,11 +180,11 @@ async function runSigninErrorTests() {
         () => runtimeLogs,
         /worker_signin_error/,
       );
-      assert.ok(logs.includes("worker_signin_error"), `Missing worker_signin_error log: ${logs}`);
-      assert.match(logs, /action:\s*'create'/);
-      assert.match(logs, /status:\s*500/);
-      assert.match(logs, /rateLimited:\s*false/);
-      assert.match(logs, /outage:\s*true/);
+      const record = findSigninErrorLog(logs);
+      assert.equal(record.action, "create");
+      assert.equal(record.status, 500);
+      assert.equal(record.rateLimited, false);
+      assert.equal(record.outage, true);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
@@ -193,11 +209,11 @@ async function runSigninErrorTests() {
         () => runtimeLogs,
         /worker_signin_error/,
       );
-      assert.ok(logs.includes("worker_signin_error"), `Missing worker_signin_error log: ${logs}`);
-      assert.match(logs, /action:\s*'login'/);
-      assert.match(logs, /status:\s*503/);
-      assert.match(logs, /rateLimited:\s*false/);
-      assert.match(logs, /outage:\s*true/);
+      const record = findSigninErrorLog(logs);
+      assert.equal(record.action, "login");
+      assert.equal(record.status, 503);
+      assert.equal(record.rateLimited, false);
+      assert.equal(record.outage, true);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }
@@ -223,12 +239,12 @@ async function runSigninErrorTests() {
         () => runtimeLogs,
         /worker_signin_error/,
       );
-      assert.ok(logs.includes("worker_signin_error"), `Missing worker_signin_error log: ${logs}`);
-      assert.match(logs, /action:\s*'login'/);
-      assert.match(logs, /status:\s*400/);
-      assert.match(logs, /code:\s*'invalid_credentials'/);
-      assert.match(logs, /rateLimited:\s*false/);
-      assert.match(logs, /outage:\s*false/);
+      const record = findSigninErrorLog(logs);
+      assert.equal(record.action, "login");
+      assert.equal(record.status, 400);
+      assert.equal(record.code, "invalid_credentials");
+      assert.equal(record.rateLimited, false);
+      assert.equal(record.outage, false);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
     }

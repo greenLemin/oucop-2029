@@ -11,8 +11,21 @@ import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runScheduledSchemaParityCheck } from "../lib/schema-parity";
 import {
+  createStorageGcLogger,
+  getErrorName,
+  logError,
+  logInfo,
+  logWarn,
+} from "../lib/observability/logger";
+import {
+  getRequestId,
+  REQUEST_ID_HEADER,
+  resolveRequestId,
+  runWithCronTelemetry,
   runWithExecutionContext,
   runWithRequestSignal,
+  runWithRequestTelemetry,
+  sanitizeCfRay,
 } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
@@ -34,7 +47,16 @@ const APP_CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-function withSecurityHeaders(response: Response): Response {
+function isObservedRequestPath(pathname: string): boolean {
+  return (
+    pathname === "/signin" ||
+    pathname === "/signout" ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/")
+  );
+}
+
+function withSecurityHeaders(response: Response, requestId?: string): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   if (!headers.has("Content-Security-Policy")) {
@@ -48,6 +70,10 @@ function withSecurityHeaders(response: Response): Response {
   }
   if (!headers.has("Referrer-Policy")) {
     headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  const activeRequestId = requestId ?? getRequestId();
+  if (activeRequestId) {
+    headers.set(REQUEST_ID_HEADER, activeRequestId);
   }
   return new Response(response.body, {
     status: response.status,
@@ -86,8 +112,23 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithRequestSignal(request.signal, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
+    const requestId = resolveRequestId(request.headers.get(REQUEST_ID_HEADER));
+    const cfRay = sanitizeCfRay(request.headers.get("cf-ray"));
+    const method = request.method.toUpperCase();
+    const route = url.pathname;
+    const startedAtMs = Date.now();
+    const shouldLogCompletion = isObservedRequestPath(route);
+
+    return runWithRequestTelemetry(
+      { requestId, cfRay, method, route, startedAtMs },
+      () =>
+        runWithCatalogRequestScope(() =>
+          runWithExecutionContext(ctx, () =>
+            runWithRequestSignal(request.signal, () =>
+              runWithSubrequestBudget(async () => {
+                try {
+                  const rawResponse = await (async () => {
     const cookie = request.headers.get("cookie") || "";
     const refresh = readAuthCookie(cookie, "oucop_refresh");
     const auth = () => {
@@ -139,8 +180,12 @@ const worker = {
                 const { error } = await client.admin.signOut(access, "local");
                 revoked = !error;
               } catch (error) {
-                console.error("worker_signout_exception", {
-                  name: error instanceof Error ? error.name : "Unknown",
+                logError("worker_signout_exception", {
+                  route,
+                  method,
+                  status: 303,
+                  stage: "access_signout",
+                  errorName: getErrorName(error),
                 });
                 // Access-token sign-out threw; fall back to refreshSession below.
               }
@@ -157,22 +202,34 @@ const worker = {
                       "local",
                     );
                   } catch (error) {
-                    console.error("worker_signout_exception", {
-                      name: error instanceof Error ? error.name : "Unknown",
+                    logError("worker_signout_exception", {
+                      route,
+                      method,
+                      status: 303,
+                      stage: "refreshed_access_signout",
+                      errorName: getErrorName(error),
                     });
                     // Best-effort revocation of refreshed token.
                   }
                 }
               } catch (error) {
-                console.error("worker_signout_exception", {
-                  name: error instanceof Error ? error.name : "Unknown",
+                logError("worker_signout_exception", {
+                  route,
+                  method,
+                  status: 303,
+                  stage: "refresh_fallback",
+                  errorName: getErrorName(error),
                 });
                 // Best-effort revocation; always clear local cookies below.
               }
             }
           } catch (error) {
-            console.error("worker_signout_exception", {
-              name: error instanceof Error ? error.name : "Unknown",
+            logError("worker_signout_exception", {
+              route,
+              method,
+              status: 303,
+              stage: "revocation",
+              errorName: getErrorName(error),
             });
             // Best-effort revocation; always clear local cookies below.
           }
@@ -213,9 +270,12 @@ const worker = {
           data = authResult.data;
           error = authResult.error;
         } catch (authError) {
-          console.error("worker_signin_exception", {
+          logError("worker_signin_exception", {
             action,
-            name: authError instanceof Error ? authError.name : "Unknown",
+            route,
+            method,
+            status: 503,
+            errorName: getErrorName(authError),
           });
           return loginForm(
             "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
@@ -225,9 +285,14 @@ const worker = {
         if (error) {
           const rateLimited = error.status === 429;
           const outage = !rateLimited && isAuthOutageError(error);
-          console.error("worker_signin_error", {
+          const responseStatus = rateLimited ? 429 : outage ? 503 : 400;
+          const log = outage ? logError : logWarn;
+          log("worker_signin_error", {
             action,
+            route,
+            method,
             status: typeof error.status === "number" ? error.status : null,
+            responseStatus,
             code: error.code ?? error.status ?? "unknown",
             rateLimited,
             outage,
@@ -238,7 +303,7 @@ const worker = {
               : outage
                 ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
                 : "Check your email and password, then try again.",
-            rateLimited ? 429 : outage ? 503 : 400,
+            responseStatus,
           );
         }
         if (!data.session)
@@ -260,7 +325,13 @@ const worker = {
         const result = await auth().refreshSession({ refresh_token: refresh });
         if (result.error) {
           const outage = isAuthOutageError(result.error);
-          console.error("worker_refresh_error", {
+          logError("worker_refresh_error", {
+            route,
+            method,
+            status:
+              typeof result.error.status === "number"
+                ? result.error.status
+                : 503,
             code: result.error.code ?? result.error.status ?? "unknown",
             outage,
           });
@@ -281,8 +352,11 @@ const worker = {
           }
         }
       } catch (error) {
-        console.error("worker_refresh_exception", {
-          name: error instanceof Error ? error.name : "Unknown",
+        logError("worker_refresh_exception", {
+          route,
+          method,
+          status: 503,
+          errorName: getErrorName(error),
         });
         const headers = new Headers(request.headers);
         headers.set(AUTH_OUTAGE_HEADER, "1");
@@ -294,86 +368,117 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })())))));
+                  })();
+                  const finalResponse = withSecurityHeaders(
+                    rawResponse,
+                    requestId,
+                  );
+                  if (shouldLogCompletion) {
+                    logInfo("worker_request_completed", {
+                      status: finalResponse.status,
+                      durationMs: Math.max(0, Date.now() - startedAtMs),
+                    });
+                  }
+                  return finalResponse;
+                } catch (error) {
+                  if (shouldLogCompletion) {
+                    logError("worker_request_failed", {
+                      status: 500,
+                      durationMs: Math.max(0, Date.now() - startedAtMs),
+                      errorName: getErrorName(error),
+                    });
+                  }
+                  throw error;
+                }
+              }),
+            ),
+          ),
+        ),
+    );
   },
   async scheduled(
     controller: ScheduledController,
     env: Cloudflare.Env,
     ctx: ExecutionContext,
   ) {
-    const task = (async () => {
-      const parityPromise = runScheduledSchemaParityCheck({
-        cron: controller.cron,
-      });
-      try {
-        await runStorageGc(
-          {
-            db: study,
-            bucket: env.COURSE_PDFS,
-            sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
-              const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
-                p_now: now,
-                p_batch_size: batchSize,
-                p_dry_run: dryRun,
-                p_calls_cutoff_day: callsCutoffDay,
-              });
-              if (error) throw new Error(error.message);
-              const row = (data ?? {}) as Record<string, unknown>;
-              return {
-                finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
-                finalsAiActive: Number(row.finals_ai_active ?? 0),
-                finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
-                finalsAiCalls: Number(row.finals_ai_calls ?? 0),
-                hasMore: Boolean(row.has_more),
-              };
+    const runId = crypto.randomUUID();
+    const task = runWithCronTelemetry(
+      { runId, cron: controller.cron, startedAtMs: Date.now() },
+      async () => {
+        const parityPromise = runScheduledSchemaParityCheck({
+          cron: controller.cron,
+        });
+        try {
+          await runStorageGc(
+            {
+              db: study,
+              bucket: env.COURSE_PDFS,
+              sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+                const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+                  p_now: now,
+                  p_batch_size: batchSize,
+                  p_dry_run: dryRun,
+                  p_calls_cutoff_day: callsCutoffDay,
+                });
+                if (error) throw new Error(error.message);
+                const row = (data ?? {}) as Record<string, unknown>;
+                return {
+                  finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+                  finalsAiActive: Number(row.finals_ai_active ?? 0),
+                  finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+                  finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+                  hasMore: Boolean(row.has_more),
+                };
+              },
+              loadCatalogDocumentKeys: async (courseIds) => {
+                if (!courseIds.length) return { documents: [], manifests: {} };
+                const client = database();
+                const [documentsResult, coursesResult] = await Promise.all([
+                  client
+                    .from("documents")
+                    .select("course,id,sha256,pages,r2_key")
+                    .in("course", courseIds),
+                  client
+                    .from("courses")
+                    .select("id,manifest,revision")
+                    .in("id", courseIds),
+                ]);
+                if (documentsResult.error) throw new Error(documentsResult.error.message);
+                if (coursesResult.error) throw new Error(coursesResult.error.message);
+                return {
+                  documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+                    course: typeof row.course === "string" ? row.course : "",
+                    id: typeof row.id === "string" ? row.id : "",
+                    sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+                    pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+                    r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+                  })),
+                  manifests: Object.fromEntries(
+                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                      typeof row.id === "string" ? row.id : "",
+                      typeof row.manifest === "string" ? row.manifest : "",
+                    ]),
+                  ),
+                  revisions: Object.fromEntries(
+                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                      typeof row.id === "string" ? row.id : "",
+                      typeof row.revision === "string" ? row.revision : "",
+                    ]),
+                  ),
+                };
+              },
             },
-            loadCatalogDocumentKeys: async (courseIds) => {
-              if (!courseIds.length) return { documents: [], manifests: {} };
-              const client = database();
-              const [documentsResult, coursesResult] = await Promise.all([
-                client
-                  .from("documents")
-                  .select("course,id,sha256,pages,r2_key")
-                  .in("course", courseIds),
-                client
-                  .from("courses")
-                  .select("id,manifest,revision")
-                  .in("id", courseIds),
-              ]);
-              if (documentsResult.error) throw new Error(documentsResult.error.message);
-              if (coursesResult.error) throw new Error(coursesResult.error.message);
-              return {
-                documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
-                  course: typeof row.course === "string" ? row.course : "",
-                  id: typeof row.id === "string" ? row.id : "",
-                  sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-                  pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
-                  r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
-                })),
-                manifests: Object.fromEntries(
-                  (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                    typeof row.id === "string" ? row.id : "",
-                    typeof row.manifest === "string" ? row.manifest : "",
-                  ]),
-                ),
-                revisions: Object.fromEntries(
-                  (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                    typeof row.id === "string" ? row.id : "",
-                    typeof row.revision === "string" ? row.revision : "",
-                  ]),
-                ),
-              };
+            {
+              cron: controller.cron,
+              dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+              logger: createStorageGcLogger(),
             },
-          },
-          {
-            cron: controller.cron,
-            dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-          },
-        );
-      } finally {
-        await parityPromise;
-      }
-    })();
+          );
+        } finally {
+          await parityPromise;
+        }
+      },
+    );
     ctx.waitUntil(task);
     await task;
   },
