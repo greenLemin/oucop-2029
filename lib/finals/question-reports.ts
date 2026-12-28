@@ -188,6 +188,11 @@ async function latestQuestionRevision(report: Pick<Report, "course" | "subject" 
   };
 }
 
+export const REPORT_LEASE_MS = 45_000;
+export const REVIEW_EVIDENCE_TIMEOUT_MS = 38_000;
+export const REVIEW_JUDGE_TIMEOUT_MS = 16_000;
+export const REVIEW_JUDGE_FALLBACK_TIMEOUT_MS = 13_000;
+
 function reviewSignal(timeoutMs: number, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -195,7 +200,7 @@ function reviewSignal(timeoutMs: number, signal?: AbortSignal) {
 
 async function reviewEvidence(scope: Scope, item: Item, category: Category, requestSignal?: AbortSignal, reporterNote?: string | null) {
   const { question, feedback } = item;
-  const signal = reviewSignal(26_000, requestSignal);
+  const signal = reviewSignal(REVIEW_EVIDENCE_TIMEOUT_MS, requestSignal);
   signal.throwIfAborted();
   const query = [question.stem, ...question.options].join(" ").slice(0, 1400);
   const [anchors, found] = await Promise.all([
@@ -237,12 +242,12 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category, requ
     };
     let response;
     try {
-      response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, 19_000, {
+      response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, REVIEW_JUDGE_TIMEOUT_MS, {
         signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
       });
     } catch (cause) {
       if (!(cause instanceof OuError) || cause.kind !== "parameter" && cause.kind !== "bad_request" || cause.parameter !== "response_format") throw cause;
-      response = await completeWithOu(request, config.OU_LITELLM_API_KEY, 16_000, {
+      response = await completeWithOu(request, config.OU_LITELLM_API_KEY, REVIEW_JUDGE_FALLBACK_TIMEOUT_MS, {
         signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
       });
     }
@@ -259,8 +264,11 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category, requ
     return { choice: value.choice, rationale: value.rationale, existingRationaleSupported: value.existingRationaleSupported, proofs };
   }
 
-  const [first, second] = await Promise.all([judge(0), judge(1)]);
-  if (!first || !second || first.choice !== second.choice) return null;
+  const first = await judge(0);
+  if (!first) return null;
+  signal.throwIfAborted();
+  const second = await judge(1);
+  if (!second || first.choice !== second.choice) return null;
   const verified = await verifyTeachingQuotes(scope, [...first.proofs, ...second.proofs], signal);
   if (verified.some((ok) => !ok)) return null;
   const changedKey = first.choice !== feedback.answer;
@@ -278,7 +286,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   const now = Date.now();
   const claim = await db().prepare(`UPDATE finals_question_reports SET lease=?,lease_until=?,status='reviewing',updated_at=?
     WHERE id=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?)) RETURNING id`)
-    .bind(lease, now + 45_000, now, report.id, now).first();
+    .bind(lease, now + REPORT_LEASE_MS, now, report.id, now).first();
   if (!claim) return publicReport(await findReport(report.id));
 
   async function clearProposal() {

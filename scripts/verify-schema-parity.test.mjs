@@ -338,10 +338,10 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
         ON study.finals_attempts (course, id)
         WHERE submitted_at IS NOT NULL;
 
-      CREATE FUNCTION public.study_batch(statements jsonb, lock_keys text[] DEFAULT NULL)
+      CREATE FUNCTION public.study_batch(statements jsonb, lock_keys text[] DEFAULT NULL, gate jsonb DEFAULT NULL)
       RETURNS jsonb LANGUAGE sql AS $$ SELECT '[]'::jsonb $$;
-      REVOKE ALL ON FUNCTION public.study_batch(jsonb, text[]) FROM public, anon, authenticated;
-      GRANT EXECUTE ON FUNCTION public.study_batch(jsonb, text[]) TO service_role;
+      REVOKE ALL ON FUNCTION public.study_batch(jsonb, text[], jsonb) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.study_batch(jsonb, text[], jsonb) TO service_role;
 
       CREATE FUNCTION public.admit_ai_call(
         text, text, integer, integer, text, integer, integer, integer, integer,

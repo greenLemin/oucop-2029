@@ -40,6 +40,7 @@ type Start = {
 };
 const FINAL_SYNC_MS = 2000;
 const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
+const ATTEMPT_LIST_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked')::text AS state`;
 
 type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
 
@@ -352,9 +353,25 @@ async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
     findAttemptStatement(scope, row.id),
   ];
   const results = await db().batch(statements);
+  const finalized = (results[0]?.results[0] as unknown as AttemptRow | undefined) ?? null;
+  if (finalized) return finalized;
   const updated = (results[results.length - 1]?.results[0] as unknown as AttemptRow | undefined) ?? null;
   if (!updated) throw new FinalsError("This attempt could not be found.", 404);
-  return updated;
+  if (updated.submitted_at !== null) return updated;
+  throw new FinalsError("This attempt was updated on another device. Reload it before submitting.", 409);
+}
+
+async function finalizeExpiredAttempt(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
+  try {
+    return await finalize(scope, row, ctx);
+  } catch (error) {
+    if (!isFinalsError(error) || error.status !== 409) throw error;
+    const latest = await required(scope, row.id);
+    if (latest.submitted_at !== null || latest.deadline === null || latest.deadline + FINAL_SYNC_MS > Date.now()) {
+      return latest;
+    }
+    return finalize(scope, latest, ctx);
+  }
 }
 
 async function requiredWithContext(scope: Scope, id: string): Promise<{ row: AttemptRow; ctx: QuestionContext }> {
@@ -372,7 +389,7 @@ async function requiredWithContext(scope: Scope, id: string): Promise<{ row: Att
 
 async function viewAttemptWithExpiry(scope: Scope, row: AttemptRow, ctx: QuestionContext) {
   if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) {
-    row = await finalize(scope, row, ctx);
+    row = await finalizeExpiredAttempt(scope, row, ctx);
   }
   return view(row, scope, ctx);
 }
@@ -383,8 +400,26 @@ export async function getAttempt(scope: Scope, id: string) {
 }
 
 function listAttemptsStatement(scope: Scope, offset: number) {
-  return db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
+  return db().prepare(`SELECT ${ATTEMPT_LIST_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
     .bind(scope.user, scope.course, offset);
+}
+
+function needsAttemptReconcile(
+  course: string,
+  row: AttemptRow,
+  state: AttemptState,
+  corrections: Corrections,
+): boolean {
+  if (row.score === null) return true;
+  return state.questionIds.some((id) => {
+    const correction = corrections.get(id);
+    const expectedRevision = correction && !state.requiredFields?.[id]?.length
+      ? correction.id
+      : course === publicHealthRepair.course && id === publicHealthRepair.questionId
+        ? publicHealthRepair.revision
+        : undefined;
+    return expectedRevision !== undefined && state.gradingRevisions?.[id] !== expectedRevision;
+  });
 }
 
 async function fetchAttemptsByIds(scope: Scope, ids: string[]): Promise<Map<string, AttemptRow>> {
@@ -432,9 +467,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
     }
     const state = parse(row);
     rows.push({ row, state });
-    const affected = state.questionIds.some((id) => corrections.has(id) ||
-      (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (affected || row.score === null) {
+    if (needsAttemptReconcile(scope.course, row, state, corrections)) {
       affectedEntries.push({ index, id: row.id });
     }
   }
@@ -1593,7 +1626,7 @@ export async function startAttempt(scope: Scope, input: Start) {
   let row = (created.results[0] as unknown as AttemptRow | undefined) ?? null;
   if (!row) throw new FinalsError("This attempt could not be found.", 404);
   if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) {
-    row = await finalize(scope, row, questionCtx);
+    row = await finalizeExpiredAttempt(scope, row, questionCtx);
   }
   return view(row, scope, questionCtx);
 }
@@ -1649,7 +1682,7 @@ export async function saveAttempt(scope: Scope, input: Save) {
 
 export async function submitAttempt(scope: Scope, id: string, revision: number) {
   const { row, ctx } = await requiredWithContext(scope, id);
-  if (row.revision !== revision && row.submitted_at === null && (row.deadline === null || row.deadline > Date.now()))
+  if (row.revision !== revision && row.submitted_at === null && (row.deadline === null || row.deadline + FINAL_SYNC_MS > Date.now()))
     throw new FinalsError("This attempt was updated on another device. Reload it before submitting.", 409);
   return view(await finalize(scope, row, ctx), scope, ctx);
 }
