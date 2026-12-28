@@ -15,7 +15,7 @@ import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
 import { settleCleanup } from "../worker-context";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { builderModelProfiles } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Objective, Question } from "./types";
@@ -485,8 +485,9 @@ function seenCalcLabel(question: SeenQuestion): string | undefined {
   return undefined;
 }
 
-export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext,
+export async function authorCalculations(scope: Scope, state: BuildState, questions: Question[], context: LectureContext | undefined,
   seen: SeenQuestion[], signal: AbortSignal, budget: BuilderBudget): Promise<{ pending: Question[]; fallback: Question[] }> {
+  void context;
   const problems = questions.map((q) => {
     const parts = q.stem.split("\n\n");
     const givens = parts.at(-1) ?? "";
@@ -504,7 +505,7 @@ export async function authorCalculations(scope: Scope, state: BuildState, questi
   try {
     const result = await ask(scope, {
       task: "Author one original fictional classroom calculation vignette per problem in order. Vary the setting and phrasing across items, even when the targets match. Follow every rule in stemGuidance and preserve all clinical assumptions from baselinePrompt. Ask explicitly for the target and unit using the stated method. Do not supply numeric values, solutions, or additional clinical facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
-      problems, evidence: lectureInput(context.evidence), notes: context.notes,
+      problems,
     }, state.providerFailure?.attempts ?? 0, 2200, signal, "course-proposal", budget,
     { name: "calculation_stems", definition: { type: "object", required: ["stems"], additionalProperties: false,
       properties: { stems: { type: "array", items: { type: "string" }, minItems: 0, maxItems: problems.length } } } },
@@ -829,8 +830,8 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
   const accepted = candidates.slice(0, content.items.length).flatMap(({ question, excerpt }, i) => {
     const result = responses.get(i);
     if (!result || result.answer !== question.answer) return [];
-    const quote = normalizedQuote(result.quote);
-    if (quote.length < 15 || quoteQualityIssue(quote) || !quoteMatchesSource(excerpt.text, result.quote)) return [];
+    const quote = validNormalizedQuote(result.quote);
+    if (!quote || !quoteMatchesSource(excerpt.text, result.quote)) return [];
     if(detailed&&(!result.reasoning||!result.trap||result.explanations?.length!==width))return [];
     const rationale=detailed?[result.reasoning,...result.explanations!.map((t,i)=>choices[i]+". "+t),"Common pitfall: "+result.trap,"Course evidence: “"+quote+"”"].join("\n\n"):"“"+quote+"”";
     return [{ ...question, rationale, provenance: "course-evidence" as const }];
@@ -1102,6 +1103,7 @@ export async function probeBuilderProfile(
     const solution = solved.safeParse(parseSolvedItems(verification.value, 1)[0]);
     const expected = choices[proposed.data.answer];
     if (!solution.success || solution.data.answer !== expected ||
+        !validNormalizedQuote(solution.data.quote) ||
         !quoteMatchesSource(citation.text, solution.data.quote)) {
       const failure = new BuilderOutputError("canary_course_verification", "items.0");
       logOutputFailure(verification.meta, failure);
@@ -1337,9 +1339,7 @@ export async function runBuildStep(
           Math.min(state.providerFailure ? 1 : 5, settings.calculations - calculated, target?.remaining ?? settings.calculations), seen);
         activeStage = "course-proposal";
         const objective = allowed.find(o => problems[0].objectiveIds.includes(o.id)) ?? allowed[0];
-        const context = await readLectures(scope, state, allowed, objective, signal, budget);
-        if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
-        const authored = await authorCalculations(scope, state, problems, context, seen, signal, budget);
+        const authored = await authorCalculations(scope, state, problems, { evidence: [] }, seen, signal, budget);
         added = authored.fallback;
         if (authored.pending.length) {
           state.pending = {

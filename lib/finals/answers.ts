@@ -14,7 +14,7 @@ const superscriptMap: Record<string, string> = {
 const algebraicUnitTokens = new Set([
   "1",
   "mg", "g", "gm", "gms", "gram", "grams", "kg", "mcg", "ug", "µg", "μg", "ng", "pg",
-  "l", "ml", "dl", "ul", "µl", "μl",
+  "l", "ml", "cc", "dl", "ul", "µl", "μl",
   "h", "hr", "hrs", "hour", "hours",
   "min", "mins", "minute", "minutes",
   "s", "sec", "secs", "second", "seconds",
@@ -39,6 +39,7 @@ const unitAliasMap: Record<string, string> = {
   "μg": "mcg",
   "µl": "ul",
   "μl": "ul",
+  cc: "ml",
   sec: "s",
   secs: "s",
   second: "s",
@@ -76,7 +77,7 @@ const MAX_EXPONENT = 100;
 const MAX_PAREN_DEPTH = 32;
 
 function replaceSuperscripts(value: string): string {
-  return value.replace(/[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (match) => {
+  return value.replace(/(?:[⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹0-9]+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (match) => {
     const mapped = Array.from(match, (ch) => superscriptMap[ch] ?? ch).join("");
     return "^" + mapped;
   });
@@ -358,8 +359,8 @@ function normalizeFallbackUnit(unit: string): string {
     result = "1" + result;
   }
 
-  result = result.replace(/^([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))$/, "1/$1");
-  result = result.replace(/\*([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))(?=$|\*|\/)/g, "/$1");
+  result = result.replace(/^([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))(?=$|\s)/, "1/$1");
+  result = result.replace(/\*([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))(?=$|\s|\*|\/)/g, "/$1");
 
   result = result.replace(/(?<![a-z0-9µμ])q\s*(\d+)\s*(?:h|hr|hrs|hour|hours)(?![a-z0-9µμ])/g, "q$1h");
 
@@ -368,6 +369,25 @@ function normalizeFallbackUnit(unit: string): string {
   }
 
   return result;
+}
+
+function factorMicroMilliPairs(exponents: Map<string, number>): boolean {
+  const mcgExp = exponents.get("mcg") ?? 0;
+  const mlExp = exponents.get("ml") ?? 0;
+  if ((mcgExp > 0 && mlExp < 0) || (mcgExp < 0 && mlExp > 0)) {
+    const k = Math.min(Math.abs(mcgExp), Math.abs(mlExp)) * (mcgExp > 0 ? 1 : -1);
+    return mergeExponents(
+      exponents,
+      new Map([
+        ["mcg", -k],
+        ["ml", k],
+        ["mg", k],
+        ["l", -k],
+      ]),
+      1,
+    );
+  }
+  return true;
 }
 
 export function canonicalizeUnit(raw: string): string {
@@ -387,9 +407,9 @@ export function canonicalizeUnit(raw: string): string {
 
   const exponents = parseAlgebraicUnit(tokens);
   if (!exponents) return normalizeFallbackUnit(fallback);
+  if (!factorMicroMilliPairs(exponents)) return normalizeFallbackUnit(fallback);
 
-  const serialized = serializeExponentMap(exponents);
-  return serialized === "mcg/ml" ? "mg/l" : serialized;
+  return serializeExponentMap(exponents);
 }
 
 export function writtenValues(values: Record<string, string>): Record<string, string> {
@@ -552,6 +572,7 @@ export function fieldCorrect(field: WrittenField, response: string): boolean {
   const accepted = [field.expected, ...(field.accepted ?? [])];
   if (field.decimals !== undefined && field.accepted?.length) {
     const decimals = field.decimals;
+    const expectedNumeric = normalizeNumeric(field.expected, field.unit);
     const normalizedResponse = normalized(replaceSuperscripts(response));
     const responseMatch = normalizedResponse.match(leadingNumberPattern);
     const collapseAlias = (value: string) =>
@@ -569,7 +590,15 @@ export function fieldCorrect(field: WrittenField, response: string): boolean {
         if (!responseUnit) return false;
         const expectedAliasUnit = canonicalizeUnit(aliasUnit);
         if (!expectedAliasUnit || canonicalizeUnit(responseUnit) !== expectedAliasUnit) return false;
-        return numericEqual(stripValidCommas(responseNum), stripValidCommas(aliasNum), decimals, field.exactPrecision);
+        const normalizedAliasNum = stripValidCommas(aliasNum);
+        const normalizedResponseNum = stripValidCommas(responseNum);
+        const sameScale = decimalExactEqual(normalizedAliasNum, expectedNumeric);
+        return numericEqual(
+          normalizedResponseNum,
+          normalizedAliasNum,
+          decimals,
+          field.exactPrecision || !sameScale,
+        );
       }
 
       const collapsedAlias = collapseAlias(alias);
