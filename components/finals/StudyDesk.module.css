@@ -379,8 +379,19 @@
 
 .cardEditor {
   display: grid;
-  gap: 0.5rem;
-  margin-top: .6rem;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.cardEditor label {
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .cardWorkspace {
@@ -425,6 +436,30 @@
 }
 
 .disclosureBody .toolbarBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.disclosureBody .toolbarBtn[aria-expanded="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.disclosureBody .toolbarBtnDanger {
+  font-size: var(--type-label-md);
+  font-weight: 500;
+  color: var(--danger);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line));
+}
+
+.disclosureBody .toolbarBtnDanger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+.disclosureBody .toolbarBtnDanger:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -737,6 +772,65 @@
   min-height: var(--target-min, 2.75rem);
   font-weight: 600;
   cursor: pointer;
+}
+
+.queueList {
+  display: grid;
+  margin-top: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.queueRow {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.queueRow:first-child {
+  border-top: 0;
+}
+
+.queueRowHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.queueRowInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.queueRowTitle {
+  font-size: var(--type-body-sm);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.queueRowMeta {
+  font-size: var(--type-label-md);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.queueRowActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 .links,
