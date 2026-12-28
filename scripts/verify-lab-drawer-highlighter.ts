@@ -290,4 +290,34 @@ assert.ok(examSource.includes("data-stem-segment="), "QuestionStem must tag high
 assert.ok(examSource.includes('<caption className="sr-only">Question data</caption>'), "QuestionStem must preserve table caption");
 assert.ok(examSource.includes('scope="col"') && examSource.includes('scope="row"'), "QuestionStem must preserve table header scopes");
 
+// 7. Keyboard accessibility for stem highlights and highlightPopover / clipFallbackMenu focus-exit dismissal (WCAG 2.1.1 / 2.4.11).
+const markMatch = examSource.match(/<mark\b[\s\S]*?>[\s\S]*?<\/mark>/);
+assert.ok(markMatch, "QuestionStem must render highlighted <mark> elements");
+const markMarkup = markMatch[0];
+assert.match(markMarkup, /\btabIndex=\{0\}/, "Highlighted <mark> must expose tabIndex={0}");
+assert.match(markMarkup, /\brole="button"/, 'Highlighted <mark> must expose role="button"');
+assert.match(
+  markMarkup,
+  /\baria-label=\{`[^`]*\$\{part\.text\}[^`]*`\}/,
+  "Highlighted <mark> must include part.text in its aria-label",
+);
+assert.match(markMarkup, /\bonKeyDown=\{/, "Highlighted <mark> must handle onKeyDown for keyboard activation");
+
+const examCssSource = read("components/finals/Exam.module.css");
+assert.match(
+  examCssSource,
+  /\.stemHighlight:focus-visible\s*\{[\s\S]*?outline:\s*var\(--focus-ring-width,\s*2px\)\s+solid\s+var\(--focus\);[\s\S]*?outline-offset:\s*var\(--focus-ring-offset,\s*2px\);[\s\S]*?\}/,
+  "Exam.module.css must define .stemHighlight:focus-visible using --focus-ring-width, --focus, and --focus-ring-offset",
+);
+assert.match(
+  examSource,
+  /import\s*\{[\s\S]*?\bresolvePopoverFocusExit\b[\s\S]*?\bshouldDismissDeferredFocusExit\b[\s\S]*?\}\s*from\s*"@\/hooks\/use-anchored-popover"/,
+  "Exam.tsx must import resolvePopoverFocusExit and shouldDismissDeferredFocusExit",
+);
+assert.match(
+  examSource,
+  /ref=\{clipFallbackMenuRef\}[\s\S]*?className=\{styles\.clipFallbackMenu\}/,
+  "Exam.tsx must attach clipFallbackMenuRef to clipFallbackMenu",
+);
+
 console.log("verify:lab-drawer-highlighter passed");

@@ -94,6 +94,10 @@ import {
   type HighlightRange,
   type StemHighlightMap,
 } from "@/lib/finals/stem-highlights";
+import {
+  resolvePopoverFocusExit,
+  shouldDismissDeferredFocusExit,
+} from "@/hooks/use-anchored-popover";
 import { LabValuesDrawer } from "./LabValuesDrawer";
 import styles from "./Exam.module.css";
 
@@ -2145,6 +2149,7 @@ type StemSelectionPopover = {
   placement: "above" | "below";
   segments: StemSelectionSegment[];
   hasOverlap: boolean;
+  openedByKeyboard?: boolean;
 };
 
 function computeSegmentSelectionRange(
@@ -2191,26 +2196,93 @@ export const QuestionStem = memo(function QuestionStem({
   onRemoveHighlights: (qid: string, updates: { segmentKey: string; range: HighlightRange }[]) => void;
 }) {
   const stemRef = useRef<HTMLDivElement | null>(null);
+  const highlightPopoverRef = useRef<HTMLDivElement | null>(null);
+  const highlightTriggerRef = useRef<HTMLElement | null>(null);
+  const highlightActionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const highlightRemoveBtnRef = useRef<HTMLButtonElement | null>(null);
   const [popover, setPopover] = useState<StemSelectionPopover | null>(null);
   const activePopover = popover?.questionId === questionId ? popover : null;
 
   useEffect(() => {
+    if (!activePopover?.openedByKeyboard) return;
+    const targetBtn = activePopover.hasOverlap
+      ? (highlightRemoveBtnRef.current ?? highlightActionBtnRef.current)
+      : highlightActionBtnRef.current;
+    targetBtn?.focus();
+  }, [activePopover]);
+
+  useEffect(() => {
     if (!activePopover) return;
+    const panel = highlightPopoverRef.current;
+    const trigger = highlightTriggerRef.current;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
+    const dismissWithoutFocusReturn = () => {
+      highlightTriggerRef.current = null;
+      setPopover(null);
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && stemRef.current?.contains(target)) return;
-      setPopover(null);
+      cancelDeferredFocusCheck();
+      dismissWithoutFocusReturn();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelDeferredFocusCheck();
+        const returnTarget = highlightTriggerRef.current;
+        highlightTriggerRef.current = null;
         setPopover(null);
+        if (returnTarget?.isConnected) {
+          returnTarget.focus();
+        }
       }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        dismissWithoutFocusReturn();
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          dismissWithoutFocusReturn();
+        }
+      });
     };
     document.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
+    panel?.addEventListener("focusout", handleFocusOut);
+    trigger?.addEventListener("focusout", handleFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
+      panel?.removeEventListener("focusout", handleFocusOut);
+      trigger?.removeEventListener("focusout", handleFocusOut);
     };
   }, [activePopover]);
 
@@ -2220,11 +2292,13 @@ export const QuestionStem = memo(function QuestionStem({
     if (!container || typeof window === "undefined") return;
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
     const selectionRange = selection.getRangeAt(0);
     if (!selectionRange.toString().trim()) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2245,6 +2319,7 @@ export const QuestionStem = memo(function QuestionStem({
     }
 
     if (segments.length === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2252,6 +2327,7 @@ export const QuestionStem = memo(function QuestionStem({
     const rect = selectionRange.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2265,6 +2341,7 @@ export const QuestionStem = memo(function QuestionStem({
       hasOverlappingHighlight(highlights[segment.segmentKey] ?? [], segment.range),
     );
 
+    highlightTriggerRef.current = null;
     setPopover({
       questionId,
       left,
@@ -2272,8 +2349,44 @@ export const QuestionStem = memo(function QuestionStem({
       placement,
       segments,
       hasOverlap,
+      openedByKeyboard: false,
     });
   }, [highlights, questionId]);
+
+  const openMarkPopover = useCallback(
+    (
+      target: HTMLElement,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+      openedByKeyboard: boolean,
+    ) => {
+      if (!openedByKeyboard) {
+        const selection = typeof window !== "undefined" ? window.getSelection() : null;
+        if (selection && !selection.isCollapsed) return;
+      }
+      const container = stemRef.current;
+      if (!container) return;
+      const rect = target.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
+      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
+      const offsetTop = rect.top - containerRect.top;
+      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
+      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
+      highlightTriggerRef.current = target;
+      setPopover({
+        questionId,
+        left,
+        top,
+        placement,
+        segments: [{ segmentKey, range, maxLength }],
+        hasOverlap: true,
+        openedByKeyboard,
+      });
+    },
+    [questionId],
+  );
 
   const handleMarkClick = useCallback(
     (
@@ -2282,27 +2395,23 @@ export const QuestionStem = memo(function QuestionStem({
       range: HighlightRange,
       maxLength: number,
     ) => {
-      const selection = typeof window !== "undefined" ? window.getSelection() : null;
-      if (selection && !selection.isCollapsed) return;
-      const container = stemRef.current;
-      if (!container) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
-      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
-      const offsetTop = rect.top - containerRect.top;
-      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
-      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
-      setPopover({
-        questionId,
-        left,
-        top,
-        placement,
-        segments: [{ segmentKey, range, maxLength }],
-        hasOverlap: true,
-      });
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, false);
     },
-    [questionId],
+    [openMarkPopover],
+  );
+
+  const handleMarkKeyDown = useCallback(
+    (
+      event: React.KeyboardEvent<HTMLElement>,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+    ) => {
+      if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+      event.preventDefault();
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, true);
+    },
+    [openMarkPopover],
   );
 
   const renderHighlighted = (segmentKey: string, segmentText: string) => {
@@ -2312,6 +2421,9 @@ export const QuestionStem = memo(function QuestionStem({
         <mark
           key={`${segmentKey}-${idx}`}
           className={styles.stemHighlight}
+          tabIndex={0}
+          role="button"
+          aria-label={`Highlighted text: ${part.text}`}
           onClick={(event) =>
             handleMarkClick(
               event,
@@ -2320,6 +2432,19 @@ export const QuestionStem = memo(function QuestionStem({
               segmentText.length,
             )
           }
+          onKeyDown={(event) =>
+            handleMarkKeyDown(
+              event,
+              segmentKey,
+              { start: part.start, end: part.end },
+              segmentText.length,
+            )
+          }
+          onKeyUp={(event) => {
+            if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+              event.stopPropagation();
+            }
+          }}
         >
           {part.text}
         </mark>
@@ -2343,6 +2468,7 @@ export const QuestionStem = memo(function QuestionStem({
   return (
     <div
       ref={stemRef}
+      tabIndex={-1}
       className={`question-stem ${styles.stemRoot}`}
       onMouseUp={updateSelectionPopover}
       onTouchEnd={updateSelectionPopover}
@@ -2350,6 +2476,7 @@ export const QuestionStem = memo(function QuestionStem({
     >
       {activePopover && (
         <div
+          ref={highlightPopoverRef}
           className={styles.highlightPopover}
           role="group"
           aria-label="Text highlight actions"
@@ -2361,12 +2488,26 @@ export const QuestionStem = memo(function QuestionStem({
           onTouchEnd={(event) => event.stopPropagation()}
         >
           <button
+            ref={highlightActionBtnRef}
             type="button"
             className={styles.highlightAction}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
+              const returnTarget = highlightTriggerRef.current;
               onAddHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                if (returnTarget?.isConnected) {
+                  returnTarget.focus();
+                } else {
+                  stemRef.current?.focus();
+                }
+              }
             }}
           >
             <Highlighter size={14} aria-hidden="true" />
@@ -2374,13 +2515,22 @@ export const QuestionStem = memo(function QuestionStem({
           </button>
           <span className={styles.highlightDivider} aria-hidden="true" />
           <button
+            ref={highlightRemoveBtnRef}
             type="button"
             className={styles.highlightRemove}
             disabled={!activePopover.hasOverlap}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
               onRemoveHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                stemRef.current?.focus();
+              }
             }}
           >
             <X size={14} aria-hidden="true" />
@@ -2501,6 +2651,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const clipPopoverRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackWrapRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const clipFallbackMenuRef = useRef<HTMLDivElement | null>(null);
   const confidenceId = "confidence:" + question;
   const activeConfidence = items.find((i) => i.id === confidenceId && !i.deleted)?.confidence;
   const noticeForQuestion = confidenceNotice?.question === question ? confidenceNotice : null;
@@ -2618,6 +2769,15 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
 
   useEffect(() => {
     if (!activeClipPopover && !fallbackOpen) return;
+    const panel = fallbackOpen ? clipFallbackMenuRef.current : null;
+    const trigger = fallbackOpen ? clipFallbackTriggerRef.current : null;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -2634,6 +2794,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
         clipFallbackWrapRef.current &&
         !clipFallbackWrapRef.current.contains(target)
       ) {
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
       }
     };
@@ -2647,15 +2808,50 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       } else if (fallbackOpen) {
         event.preventDefault();
         event.stopPropagation();
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
         clipFallbackTriggerRef.current?.focus();
       }
     };
+    const handleFallbackFocusOut = (event: FocusEvent) => {
+      if (!fallbackOpen) return;
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        setClipFallbackQuestion(null);
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          setClipFallbackQuestion(null);
+        }
+      });
+    };
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown, true);
+    panel?.addEventListener("focusout", handleFallbackFocusOut);
+    trigger?.addEventListener("focusout", handleFallbackFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown, true);
+      panel?.removeEventListener("focusout", handleFallbackFocusOut);
+      trigger?.removeEventListener("focusout", handleFallbackFocusOut);
     };
   }, [activeClipPopover, fallbackOpen]);
 
@@ -2832,6 +3028,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
             </button>
             {fallbackOpen && (
               <div
+                ref={clipFallbackMenuRef}
                 id={clipMenuId}
                 role="toolbar"
                 aria-label="Clip full explanation"

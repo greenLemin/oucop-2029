@@ -1400,6 +1400,51 @@ assert.equal(
   "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
 );
 
+// 11. Exam QuestionStem keyboard highlight controls & clipFallbackMenu / highlightPopover focus-exit dismissal (WCAG 2.1.1 / 2.4.11)
+{
+  const markMatch = examSource.match(/<mark\b[\s\S]*?>[\s\S]*?<\/mark>/);
+  assert.ok(markMatch, "Exam.tsx QuestionStem must render highlighted <mark> elements");
+  const markMarkup = markMatch[0];
+  assert.match(markMarkup, /\btabIndex=\{0\}/, "Highlighted <mark> must be keyboard focusable via tabIndex={0}");
+  assert.match(markMarkup, /\brole="button"/, 'Highlighted <mark> must expose role="button"');
+  assert.match(
+    markMarkup,
+    /\baria-label=\{`[^`]*\$\{part\.text\}[^`]*`\}/,
+    "Highlighted <mark> must include part.text in its accessible name",
+  );
+  assert.match(markMarkup, /\bonKeyDown=\{/, "Highlighted <mark> must handle onKeyDown for Enter/Space activation");
+  assert.match(
+    examCssSource,
+    /\.stemHighlight:focus-visible\s*\{[\s\S]*?outline:\s*var\(--focus-ring-width,\s*2px\)\s+solid\s+var\(--focus\);[\s\S]*?outline-offset:\s*var\(--focus-ring-offset,\s*2px\);[\s\S]*?\}/,
+    "Exam.module.css must style .stemHighlight:focus-visible with focus ring tokens",
+  );
+  assert.match(
+    examSource,
+    /import\s*\{[\s\S]*?\bresolvePopoverFocusExit\b[\s\S]*?\bshouldDismissDeferredFocusExit\b[\s\S]*?\}\s*from\s*"@\/hooks\/use-anchored-popover"/,
+    "Exam.tsx must import shared popover focus-exit helpers",
+  );
+  assert.match(
+    examSource,
+    /ref=\{clipFallbackMenuRef\}[\s\S]*?className=\{styles\.clipFallbackMenu\}/,
+    "Exam.tsx must attach clipFallbackMenuRef to the clipFallbackMenu toolbar",
+  );
+  assert.match(
+    examSource,
+    /const handleFallbackFocusOut = \(event: FocusEvent\) => \{[\s\S]*?resolvePopoverFocusExit\([\s\S]*?shouldDismissDeferredFocusExit\([\s\S]*?setClipFallbackQuestion\(null\)/,
+    "Exam.tsx must wire resolvePopoverFocusExit and shouldDismissDeferredFocusExit to clipFallbackMenu focusout dismissal",
+  );
+  assert.match(
+    examSource,
+    /ref=\{highlightPopoverRef\}[\s\S]*?className=\{styles\.highlightPopover\}/,
+    "Exam.tsx must attach highlightPopoverRef to highlightPopover",
+  );
+  assert.match(
+    examSource,
+    /const handleFocusOut = \(event: FocusEvent\) => \{[\s\S]*?resolvePopoverFocusExit\([\s\S]*?shouldDismissDeferredFocusExit\(/,
+    "Exam.tsx must wire resolvePopoverFocusExit and shouldDismissDeferredFocusExit to highlightPopover focusout dismissal",
+  );
+}
+
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
 
 

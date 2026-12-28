@@ -1138,6 +1138,11 @@
   cursor: pointer;
 }
 
+.stemHighlight:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
 .highlightPopover {
   position: absolute;
   transform: translate(-50%, calc(-100% - 0.5rem));
