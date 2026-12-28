@@ -1,4 +1,6 @@
 export const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
+export const AUTH_OUTAGE_ERROR_MESSAGE =
+  "Account verification is temporarily unavailable. Please try again.";
 
 export function isAuthOutageError(error: unknown): boolean {
   if (!error || typeof error !== "object") return true;
