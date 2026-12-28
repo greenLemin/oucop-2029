@@ -9,7 +9,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentType,
   type CSSProperties,
   type ReactNode,
@@ -21,6 +20,7 @@ import {
 import type { CitationDrawerProps } from "./CitationDrawer";
 import { CitationDrawerErrorBoundary } from "./CitationDrawerErrorBoundary";
 import { CitationDrawerShell } from "./CitationDrawerShell";
+import { useDesktopViewport } from "./citation-drawer-dialog";
 import {
   CitationDrawerContext,
   type CitationDrawerContextValue,
@@ -51,28 +51,6 @@ function ResolvedCitationDrawer({
   return <CitationDrawerComponent {...props} />;
 }
 
-const DESKTOP_QUERY = "(min-width: 1024px)";
-
-function subscribeDesktop(callback: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const mql = window.matchMedia(DESKTOP_QUERY);
-  mql.addEventListener("change", callback);
-  window.addEventListener("resize", callback);
-  return () => {
-    mql.removeEventListener("change", callback);
-    window.removeEventListener("resize", callback);
-  };
-}
-
-function getDesktopSnapshot() {
-  if (typeof window === "undefined") return true;
-  return window.matchMedia(DESKTOP_QUERY).matches;
-}
-
-function getDesktopServerSnapshot() {
-  return true;
-}
-
 export function CitationDrawerProvider({
   children,
   drawerLoader = defaultCitationDrawerLoader,
@@ -80,11 +58,7 @@ export function CitationDrawerProvider({
   children: ReactNode;
   drawerLoader?: CitationDrawerLoader;
 }) {
-  const isDesktop = useSyncExternalStore(
-    subscribeDesktop,
-    getDesktopSnapshot,
-    getDesktopServerSnapshot,
-  );
+  const isDesktop = useDesktopViewport();
   const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [openNonce, setOpenNonce] = useState(0);

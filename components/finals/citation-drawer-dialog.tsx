@@ -1,10 +1,38 @@
 "use client";
 
-import { useEffect, type ReactNode, type RefObject } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
 import { useNativeDialog } from "@/hooks/use-native-dialog";
 import { isDrawerEscapeFocus } from "@/lib/finals/citation-navigation";
 import styles from "./CitationDrawer.module.css";
+
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
+function subscribeDesktopViewport(onChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  media.addEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    media.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
+}
+
+const getDesktopViewportSnapshot = () =>
+  typeof window === "undefined" || typeof window.matchMedia !== "function"
+    ? true
+    : window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+
+const getServerDesktopSnapshot = () => true;
+
+export function useDesktopViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeDesktopViewport,
+    getDesktopViewportSnapshot,
+    getServerDesktopSnapshot,
+  );
+}
 
 function hasOpenTopLayer() {
   if (typeof document === "undefined") return false;
@@ -16,20 +44,26 @@ function hasOpenTopLayer() {
   }
 }
 
-export function MobileCitationDialog({
+export type MobileDrawerDialogProps = {
+  id?: string;
+  className?: string;
+  ariaLabelledBy: string;
+  onClose: () => void;
+  initialFocusRef: RefObject<HTMLElement | null>;
+  children: ReactNode;
+  [key: `data-${string}`]: string | undefined;
+};
+
+export function MobileDrawerDialog({
+  id,
+  className,
+  ariaLabelledBy,
   onClose,
   initialFocusRef,
   children,
-}: {
-  onClose: () => void;
-  initialFocusRef: RefObject<HTMLButtonElement | null>;
-  children: ReactNode;
-}) {
-  const { dialogRef, dialogHandlers } = useNativeDialog({
-    open: true,
-    onClose,
-    preventCancel: true,
-  });
+  ...dataAttributes
+}: MobileDrawerDialogProps) {
+  const { dialogRef, dialogHandlers } = useNativeDialog({ open: true, onClose, preventCancel: true });
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -40,18 +74,32 @@ export function MobileCitationDialog({
   return (
     <dialog
       ref={dialogRef}
-      className={styles.mobileDialog}
+      id={id}
+      className={className}
       aria-modal="true"
-      aria-labelledby="citation-drawer-title"
+      aria-labelledby={ariaLabelledBy}
       closedby="any"
       tabIndex={-1}
-      onKeyDown={(event) => {
-        wrapModalTabFocus(event, dialogRef.current);
-      }}
+      onKeyDown={(event) => wrapModalTabFocus(event, dialogRef.current)}
+      {...dataAttributes}
       {...dialogHandlers}
     >
       {children}
     </dialog>
+  );
+}
+
+export function MobileCitationDialog(props: {
+  onClose: () => void;
+  initialFocusRef: RefObject<HTMLButtonElement | null>;
+  children: ReactNode;
+}) {
+  return (
+    <MobileDrawerDialog
+      className={styles.mobileDialog}
+      ariaLabelledBy="citation-drawer-title"
+      {...props}
+    />
   );
 }
 
