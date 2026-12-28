@@ -89,11 +89,11 @@ npm run verify:audit
 
 ### Production Deploy & Schema Parity Gate (`.github/workflows/production-deploy.yml`)
 
-- Triggers on pushes to `main` touching `supabase/migrations/**` and on manual `workflow_dispatch` (with `dry_run_only` and `deploy_worker` inputs), using non-canceling concurrency (`production-deploy`).
+- Triggers on pushes to `main` touching `supabase/migrations/**`, `r2-lifecycle.json`, `wrangler.jsonc`, application/Worker code, or live verification scripts, and on manual `workflow_dispatch` (with `dry_run_only`, `deploy_worker`, `run_live_ai_verification`, and `promote_builder_canary` inputs), using non-canceling concurrency (`production-deploy`).
 - Runs offline migration lint, unit tests, and ephemeral PostgreSQL 17 + `pgvector` replay before requesting `production` GitHub Environment approval.
-- Inside the protected `production` GitHub Environment, runs a `--dry-run --include-all` plan against `SUPABASE_PROJECT_REF`, applies pending migrations with `--include-all`, reloads the PostgREST schema cache (`NOTIFY pgrst, 'reload schema'`), verifies live schema parity via `npm run verify:schema-parity`, and only then allows Cloudflare Worker build, version upload (`--keep-vars`), promotion (`@100%`), and read-only `npm run verify:production`.
-- Required `production` GitHub Environment secrets: `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`, optional `SUPABASE_DB_URL` (recommended session pooler URI for IPv4 runners), `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID`.
-- Offline self-tests for the schema parity verifier: `npm run verify:schema-parity:test` (also included in `npm run verify:ai-exam`).
+- Inside the protected `production` GitHub Environment, runs a `--dry-run --include-all` plan against `SUPABASE_PROJECT_REF`, applies pending migrations with `--include-all`, reloads the PostgREST schema cache (`NOTIFY pgrst, 'reload schema'`), verifies live schema parity via `npm run verify:schema-parity`, and only then allows R2 lifecycle enforcement (`npm run r2:lifecycle:apply` + `npm run verify:r2-lifecycle -- --live`), Cloudflare Worker build, version upload (`--keep-vars`), promotion (`@100%`), read-only `npm run verify:production`, and live AI & parity verification (`npm run verify:production:live`).
+- Required `production` GitHub Environment secrets: `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`, optional `SUPABASE_DB_URL` (recommended session pooler URI for IPv4 runners), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and optional canary/Supabase auth secrets (`CANARY_EMAIL` + `CANARY_PASSWORD`, or `SUPABASE_URL` + `SUPABASE_SECRET_KEY`) for authenticated live AI checks.
+- Offline self-tests: `npm run verify:schema-parity:test` and `npm run verify:production:live:test` (both included in `npm run verify:ai-exam`).
 
 ## Branch Protection & Required Status Checks (`main`)
 

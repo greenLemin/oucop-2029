@@ -53,6 +53,8 @@
     "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
     "verify:branch-protection": "node scripts/verify-branch-protection.mjs",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
+    "verify:production:live": "node scripts/verify-live-ai-and-parity.mjs --base-url=https://oucop-2029.app",
+    "verify:production:live:test": "node --test scripts/verify-live-ai-and-parity.test.mjs",
     "verify:preview": "sh -c 'npm run verify:classmate -- \"$@\" && npm run verify:chat -- \"$@\" && node scripts/migration/guest.mjs \"$@\"' --",
     "verify:smoke-config": "node scripts/verify-smoke-config.mjs",
     "verify:migration-scripts": "npx tsx scripts/verify-migration-scripts.ts",
