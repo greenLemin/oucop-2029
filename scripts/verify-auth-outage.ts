@@ -9,6 +9,7 @@ import {
   AUTH_OUTAGE_HEADER,
   isAuthOutageError,
   readAuthCookie,
+  resolveAuthErrorStatus,
 } from "../lib/auth-outage";
 import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "../lib/chat/auth";
 import {
@@ -173,7 +174,45 @@ assert.equal(
   "tok123",
 );
 
-// 12. Server-side HTTP 503 auth outage guards across all six API entry points
+// 12. resolveAuthErrorStatus: recovers upstream 5xx status from normalized 408 errors
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_500" }),
+  500,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_503" }),
+  503,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_http_522" }),
+  522,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_timeout" }),
+  408,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 408, code: "upstream_network_error" }),
+  408,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 429, code: "over_email_send_rate_limit" }),
+  429,
+);
+assert.equal(
+  resolveAuthErrorStatus({ status: 400, code: "invalid_credentials" }),
+  400,
+);
+// Non-5xx synthetic code strings must not override actual HTTP status
+assert.equal(
+  resolveAuthErrorStatus({ status: 400, code: "upstream_http_200" }),
+  400,
+);
+assert.equal(resolveAuthErrorStatus(null), null);
+assert.equal(resolveAuthErrorStatus({}), null);
+assert.equal(resolveAuthErrorStatus({ status: Number.NaN }), null);
+
+// 13. Server-side HTTP 503 auth outage guards across all six API entry points
 type AuthFixtureState = {
   headers: Record<string, string>;
   getUserResult:
