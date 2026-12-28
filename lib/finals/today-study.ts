@@ -82,13 +82,6 @@ export function daysBetweenIsoDates(
   return diff === 0 ? 0 : diff;
 }
 
-export function computeExamDays(
-  examDate: string | null | undefined,
-  now: number,
-): number | null {
-  return daysBetweenIsoDates(examDate, localIsoDate(now));
-}
-
 export function formatExamCountdownBadge(examDays: number | null | undefined): string | null {
   if (examDays === null || examDays === undefined || examDays < 0) return null;
   return examDays === 0 ? "Exam today" : `${examDays}d to exam`;
