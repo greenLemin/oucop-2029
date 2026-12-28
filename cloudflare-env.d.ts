@@ -98,5 +98,9 @@ declare namespace Cloudflare {
     FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
     FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
     FINALS_GUEST_STEPS_IP_PER_DAY?: string;
+
+    // Optional observability and alerting settings
+    ALERT_WEBHOOK_URL?: string;
+    APP_VERSION?: string;
   }
 }

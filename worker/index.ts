@@ -17,7 +17,16 @@ import {
   readAuthCookie,
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
-import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
+import {
+  isDryRunEnabled,
+  runStorageGc,
+  SAFE_SUBREQUEST_BUDGET,
+  type StorageGcSummary,
+} from "../lib/storage-gc";
+import {
+  CRON_ALERT_SUBREQUEST_RESERVE,
+  handleStorageGcResult,
+} from "../lib/cron-alert";
 import { runScheduledSchemaParityCheck } from "../lib/schema-parity";
 import {
   createStorageGcLogger,
@@ -630,11 +639,13 @@ const worker = {
     const task = runWithCronTelemetry(
       { runId, cron: controller.cron, startedAtMs: Date.now() },
       async () => {
+        const gcLogger = createStorageGcLogger();
         const parityPromise = runScheduledSchemaParityCheck({
           cron: controller.cron,
         });
+        let summary: StorageGcSummary;
         try {
-          await runStorageGc(
+          summary = await runStorageGc(
             {
               db: study,
               bucket: env.COURSE_PDFS,
@@ -696,15 +707,24 @@ const worker = {
             {
               cron: controller.cron,
               dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-              logger: createStorageGcLogger(),
+              limits: {
+                maxSubrequestsPerRun:
+                  SAFE_SUBREQUEST_BUDGET - CRON_ALERT_SUBREQUEST_RESERVE,
+              },
+              logger: gcLogger,
             },
           );
         } finally {
           await parityPromise;
         }
+        await handleStorageGcResult({
+          summary,
+          webhookUrl: env.ALERT_WEBHOOK_URL,
+          logger: gcLogger,
+        });
       },
     );
-    ctx.waitUntil(task);
+    ctx.waitUntil(task.catch(() => undefined));
     await task;
   },
 };

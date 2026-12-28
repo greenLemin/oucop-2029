@@ -548,6 +548,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-request-observability.ts"],
   },
   {
+    name: "verify:health-and-cron-alerting",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-health-and-cron-alerting.ts"],
+  },
+  {
     name: "verify:embed-loop",
     phase: "Phase 1 (offline)",
     bin: "tsx",

@@ -32,6 +32,8 @@ async function runWorkerObservabilityTests() {
   );
 
   let failAuthWithStatus: number | null = null;
+  let failRestCoursesWithStatus: number | null = null;
+  let failRpcWithStatus: number | null = null;
   let dropAuthConnections = false;
 
   const mockSupabase = http.createServer(async (req, res) => {
@@ -40,6 +42,16 @@ async function runWorkerObservabilityTests() {
       return;
     }
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname === "/rest/v1/courses" && failRestCoursesWithStatus !== null) {
+      res.writeHead(failRestCoursesWithStatus, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "supabase down internal-secret-xyz" }));
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/rest/v1/rpc/") && failRpcWithStatus !== null) {
+      res.writeHead(failRpcWithStatus, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "rpc unavailable" }));
+      return;
+    }
     if (failAuthWithStatus !== null) {
       res.writeHead(failAuthWithStatus, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ msg: "upstream auth outage" }));
@@ -77,6 +89,7 @@ async function runWorkerObservabilityTests() {
         SUPABASE_URL: mockSupabaseUrl,
         SUPABASE_SECRET_KEY: "test-secret-key",
         SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+        APP_VERSION: "2026.12.28-test",
       },
     }),
   );
@@ -180,8 +193,75 @@ async function runWorkerObservabilityTests() {
       }
     }
 
+    // 7. GET and HEAD /api/health return 200 JSON with Cache-Control: no-store and zero DB calls
+    {
+      failRestCoursesWithStatus = 503;
+      const getRes = await mf.dispatchFetch(`${workerOrigin}/api/health`);
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers.get("cache-control"), "no-store");
+      const healthBody = (await getRes.json()) as Record<string, unknown>;
+      assert.equal(healthBody.ok, true);
+      assert.equal(healthBody.status, "ok");
+      assert.equal(healthBody.version, "2026.12.28-test");
+      assert.equal(typeof healthBody.timestamp, "string");
+
+      const headRes = await mf.dispatchFetch(`${workerOrigin}/api/health`, {
+        method: "HEAD",
+      });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get("cache-control"), "no-store");
+      assert.equal(await headRes.text(), "");
+      failRestCoursesWithStatus = null;
+    }
+
+    // 8. GET /api/ready returns 200 when Supabase & R2 respond, and 503 redacted JSON when degraded
+    {
+      const okRes = await mf.dispatchFetch(`${workerOrigin}/api/ready`);
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get("cache-control"), "no-store");
+      const okBody = (await okRes.json()) as {
+        ok: boolean;
+        status: string;
+        checks: { supabase: { ok: boolean; status: string }; r2: { ok: boolean; status: string } };
+      };
+      assert.equal(okBody.ok, true);
+      assert.equal(okBody.status, "ready");
+      assert.deepEqual(okBody.checks, {
+        supabase: { ok: true, status: "ok" },
+        r2: { ok: true, status: "ok" },
+      });
+
+      failRestCoursesWithStatus = 503;
+      const degradedRes = await mf.dispatchFetch(`${workerOrigin}/api/ready`);
+      assert.equal(degradedRes.status, 503);
+      assert.equal(degradedRes.headers.get("cache-control"), "no-store");
+      const degradedText = await degradedRes.text();
+      assert.ok(!degradedText.includes("internal-secret-xyz"));
+      const degradedBody = JSON.parse(degradedText) as typeof okBody;
+      assert.equal(degradedBody.ok, false);
+      assert.equal(degradedBody.status, "degraded");
+      assert.deepEqual(degradedBody.checks, {
+        supabase: { ok: false, status: "error" },
+        r2: { ok: true, status: "ok" },
+      });
+      failRestCoursesWithStatus = null;
+    }
+
+    // 9. scheduled() records exception outcome when runStorageGc finishes with errors > 0
+    {
+      failRpcWithStatus = 500;
+      const fetcher = await mf.getWorker();
+      const scheduledRes = await fetcher.scheduled({ cron: "0 * * * *" });
+      assert.equal(
+        scheduledRes.outcome,
+        "exception",
+        "scheduled() must throw so Cloudflare Cron records failure when storage GC has errors",
+      );
+      failRpcWithStatus = null;
+    }
+
     console.log(
-      "All built-Worker X-Request-Id propagation, sanitization, auth error, and concurrent isolation checks passed.",
+      "All built-Worker X-Request-Id, /api/health, /api/ready, and scheduled() fail-fast checks passed.",
     );
   } finally {
     await mf.dispose();

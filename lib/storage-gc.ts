@@ -201,6 +201,16 @@ export interface StorageGcCounts {
   chatAttachmentR2OrphansDeleted: number;
 }
 
+export type StorageGcStepId =
+  | "finals_ai_admissions"
+  | "finals_guest_steps"
+  | "chat_uploads"
+  | "guest_chats"
+  | "finals_report_artifacts"
+  | "finals_r2"
+  | "guest_steps_r2"
+  | "chat_attachments_r2";
+
 export interface StorageGcSummary {
   cron: string;
   mode: StorageGcMode;
@@ -214,6 +224,7 @@ export interface StorageGcSummary {
     finalsR2?: string;
   };
   errors: number;
+  failedSteps: StorageGcStepId[];
 }
 
 export class StorageGcBudget {
@@ -2481,6 +2492,13 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   };
   const skipped: StorageGcSummary["skipped"] = {};
   let errors = 0;
+  const failedStepSet = new Set<StorageGcStepId>();
+  const recordStepErrors = (step: StorageGcStepId, count: number) => {
+    if (count > 0) {
+      errors += count;
+      failedStepSet.add(step);
+    }
+  };
 
   const runHourly = mode === "hourly" || mode === "full";
   const runDaily = mode === "daily" || mode === "full";
@@ -2499,7 +2517,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       counts.finalsAiRateCounters = aiResult.finalsAiRateCounters;
       counts.finalsAiCalls = aiResult.finalsAiCalls;
     } catch (error) {
-      errors += 1;
+      recordStepErrors("finals_ai_admissions", 1);
       logger.error("storage_gc_step_error", {
         step: "finals_ai_admissions",
         name: error instanceof Error ? error.name : "Unknown",
@@ -2518,9 +2536,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       );
       counts.finalsGuestStepsRows = guestResult.rows;
       counts.finalsGuestStepsObjects = guestResult.objects;
-      errors += guestResult.errors;
+      recordStepErrors("finals_guest_steps", guestResult.errors);
     } catch (error) {
-      errors += 1;
+      recordStepErrors("finals_guest_steps", 1);
       logger.error("storage_gc_step_error", {
         step: "finals_guest_steps",
         name: error instanceof Error ? error.name : "Unknown",
@@ -2541,9 +2559,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       counts.chatUploadPartsDeleted = chatResult.partsDeleted;
       counts.chatUploadSessionsDeleted = chatResult.sessionsDeleted;
       counts.chatAttachmentsDeleted = chatResult.attachmentsDeleted;
-      errors += chatResult.errors;
+      recordStepErrors("chat_uploads", chatResult.errors);
     } catch (error) {
-      errors += 1;
+      recordStepErrors("chat_uploads", 1);
       logger.error("storage_gc_step_error", {
         step: "chat_uploads",
         name: error instanceof Error ? error.name : "Unknown",
@@ -2564,9 +2582,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       counts.guestThreadAttachmentsDeleted = guestChatsResult.attachmentsDeleted;
       counts.guestThreadUploadsAborted = guestChatsResult.uploadsAborted;
       counts.guestSkillsDeleted = guestChatsResult.skillsDeleted;
-      errors += guestChatsResult.errors;
+      recordStepErrors("guest_chats", guestChatsResult.errors);
     } catch (error) {
-      errors += 1;
+      recordStepErrors("guest_chats", 1);
       logger.error("storage_gc_step_error", {
         step: "guest_chats",
         name: error instanceof Error ? error.name : "Unknown",
@@ -2584,7 +2602,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       counts.finalsReportSnapshotsDeleted = reportResult.snapshotsDeleted;
       counts.finalsReportProposalsDeleted = reportResult.proposalsDeleted;
     } catch (error) {
-      errors += 1;
+      recordStepErrors("finals_report_artifacts", 1);
       logger.error("storage_gc_step_error", {
         step: "finals_report_artifacts",
         name: error instanceof Error ? error.name : "Unknown",
@@ -2637,9 +2655,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
         if (finalsResult.skippedReason) {
           skipped.finalsR2 = finalsResult.skippedReason;
         }
-        errors += finalsResult.errors ?? 0;
+        recordStepErrors("finals_r2", finalsResult.errors ?? 0);
       } catch (error) {
-        errors += 1;
+        recordStepErrors("finals_r2", 1);
         logger.error("storage_gc_step_error", {
           step: "finals_r2",
           name: error instanceof Error ? error.name : "Unknown",
@@ -2668,9 +2686,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
           cursorContext,
         );
         counts.guestStepR2OrphansDeleted = guestR2Result.deleted;
-        errors += guestR2Result.errors ?? 0;
+        recordStepErrors("guest_steps_r2", guestR2Result.errors ?? 0);
       } catch (error) {
-        errors += 1;
+        recordStepErrors("guest_steps_r2", 1);
         logger.error("storage_gc_step_error", {
           step: "guest_steps_r2",
           name: error instanceof Error ? error.name : "Unknown",
@@ -2695,9 +2713,9 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
           cursorContext,
         );
         counts.chatAttachmentR2OrphansDeleted = chatR2Result.deleted;
-        errors += chatR2Result.errors ?? 0;
+        recordStepErrors("chat_attachments_r2", chatR2Result.errors ?? 0);
       } catch (error) {
-        errors += 1;
+        recordStepErrors("chat_attachments_r2", 1);
         logger.error("storage_gc_step_error", {
           step: "chat_attachments_r2",
           name: error instanceof Error ? error.name : "Unknown",
@@ -2729,6 +2747,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     counts,
     ...(Object.keys(skipped).length ? { skipped } : {}),
     errors,
+    failedSteps: [...failedStepSet],
   };
   logger.log("storage_gc_summary", summary);
   return summary;
