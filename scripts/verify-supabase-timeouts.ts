@@ -35,7 +35,10 @@ type FetchCallRecord = {
   reason: unknown;
 };
 
-function createHangingFetch(records: FetchCallRecord[]) {
+function createHangingFetch(
+  records: FetchCallRecord[],
+  onFetch?: (record: FetchCallRecord) => void,
+) {
   return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url =
       typeof input === "string"
@@ -71,9 +74,103 @@ function createHangingFetch(records: FetchCallRecord[]) {
         onAbort();
       } else {
         signal?.addEventListener("abort", onAbort, { once: true });
+        onFetch?.(record);
       }
     });
   };
+}
+
+type FakeScheduledTimer = {
+  id: number;
+  fireAt: number;
+  callback: () => void;
+};
+
+type FakeClock = {
+  now: () => number;
+  advanceTo: (targetTime: number) => Promise<void>;
+  advanceBy: (deltaMs: number) => Promise<void>;
+  flushMicrotasks: () => Promise<void>;
+  activeTimerCount: () => number;
+};
+
+async function withFakeClock<T>(fn: (clock: FakeClock) => Promise<T>): Promise<T> {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const originalAbortSignalTimeout = AbortSignal.timeout;
+
+  let currentTime = 0;
+  let nextTimerId = 1;
+  const timers = new Map<number, FakeScheduledTimer>();
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  const scheduleTimer = (callback: () => void, ms = 0) => {
+    const id = nextTimerId++;
+    const delay = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+    timers.set(id, { id, fireAt: currentTime + delay, callback });
+    return id;
+  };
+
+  const advanceTo = async (targetTime: number) => {
+    await flushMicrotasks();
+    while (true) {
+      let earliest: FakeScheduledTimer | undefined;
+      for (const entry of timers.values()) {
+        if (entry.fireAt <= targetTime && (!earliest || entry.fireAt < earliest.fireAt)) {
+          earliest = entry;
+        }
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      currentTime = earliest.fireAt;
+      earliest.callback();
+      await flushMicrotasks();
+    }
+    currentTime = Math.max(currentTime, targetTime);
+  };
+
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const id = scheduleTimer(() => callback(...args), ms);
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+
+  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+    if (handle !== undefined) {
+      timers.delete(handle as unknown as number);
+    }
+  }) as typeof clearTimeout;
+
+  AbortSignal.timeout = ((ms: number) => {
+    const controller = new AbortController();
+    scheduleTimer(() => {
+      controller.abort(
+        new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      );
+    }, ms);
+    return controller.signal;
+  }) as typeof AbortSignal.timeout;
+
+  const clock: FakeClock = {
+    now: () => currentTime,
+    advanceTo,
+    advanceBy: (deltaMs: number) => advanceTo(currentTime + deltaMs),
+    flushMicrotasks,
+    activeTimerCount: () => timers.size,
+  };
+
+  try {
+    return await fn(clock);
+  } finally {
+    timers.clear();
+    AbortSignal.timeout = originalAbortSignalTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    globalThis.setTimeout = originalSetTimeout;
+  }
 }
 
 // 1. Default constants sanity
@@ -98,19 +195,24 @@ assert.equal(
   const records: FetchCallRecord[] = [];
   globalThis.fetch = createHangingFetch(records) as typeof fetch;
   try {
-    const started = performance.now();
-    await runWithSubrequestBudget(async () => {
-      await assert.rejects(
-        () => supabaseFetch("https://example.supabase.co/rest/v1/pages", undefined, 40),
-        (error: unknown) =>
-          error instanceof Error &&
-          (error.name === "TimeoutError" || error.name === "AbortError"),
-        "supabaseFetch without init.signal must reject on timeout",
-      );
-      assert.equal(subrequestCount(), 1, "supabaseFetch must still count subrequests");
+    await withFakeClock(async (clock) => {
+      await runWithSubrequestBudget(async () => {
+        const pending = supabaseFetch("https://example.supabase.co/rest/v1/pages", undefined, 40);
+        const rejection = assert.rejects(
+          () => pending,
+          (error: unknown) =>
+            error instanceof Error &&
+            (error.name === "TimeoutError" || error.name === "AbortError"),
+          "supabaseFetch without init.signal must reject on timeout",
+        );
+        await clock.advanceTo(39);
+        assert.equal(records.length, 1);
+        assert.equal(records[0].aborted, false, "underlying fetch must not abort before 40ms timeout");
+        await clock.advanceTo(40);
+        await rejection;
+        assert.equal(subrequestCount(), 1, "supabaseFetch must still count subrequests");
+      });
     });
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1_000, `Expected fast timeout, took ${elapsed}ms`);
     assert.equal(records.length, 1);
     assert.equal(records[0].aborted, true, "underlying fetch must be aborted");
   } finally {
@@ -122,24 +224,22 @@ assert.equal(
 {
   const originalFetch = globalThis.fetch;
   const records: FetchCallRecord[] = [];
-  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  const controller = new AbortController();
+  const reason = new DOMException("caller cancelled", "AbortError");
+  globalThis.fetch = createHangingFetch(records, () => {
+    controller.abort(reason);
+  }) as typeof fetch;
   try {
-    const controller = new AbortController();
-    const reason = new DOMException("caller cancelled", "AbortError");
-    const promise = supabaseFetch(
-      "https://example.supabase.co/rest/v1/pages",
-      { signal: controller.signal },
-      10_000,
-    );
-    setTimeout(() => controller.abort(reason), 20);
-    const started = performance.now();
     await assert.rejects(
-      () => promise,
+      () =>
+        supabaseFetch(
+          "https://example.supabase.co/rest/v1/pages",
+          { signal: controller.signal },
+          10_000,
+        ),
       (error: unknown) => error === reason,
       "supabaseFetch must propagate caller abort reason immediately",
     );
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1_000, `Expected immediate caller abort, took ${elapsed}ms`);
     assert.equal(records.length, 1);
     assert.equal(records[0].aborted, true);
     assert.equal(records[0].reason, reason);
@@ -155,21 +255,24 @@ assert.equal(
   globalThis.fetch = createHangingFetch(records) as typeof fetch;
   try {
     const controller = new AbortController();
-    const started = performance.now();
-    await assert.rejects(
-      () =>
-        supabaseFetch(
-          "https://example.supabase.co/rest/v1/pages",
-          { signal: controller.signal },
-          40,
-        ),
-      (error: unknown) =>
-        error instanceof Error &&
-        (error.name === "TimeoutError" || error.name === "AbortError"),
-      "supabaseFetch must still time out when caller signal does not abort",
-    );
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1_000, `Expected composed timeout ceiling, took ${elapsed}ms`);
+    await withFakeClock(async (clock) => {
+      const pending = supabaseFetch(
+        "https://example.supabase.co/rest/v1/pages",
+        { signal: controller.signal },
+        40,
+      );
+      const rejection = assert.rejects(
+        () => pending,
+        (error: unknown) =>
+          error instanceof Error &&
+          (error.name === "TimeoutError" || error.name === "AbortError"),
+        "supabaseFetch must still time out when caller signal does not abort",
+      );
+      await clock.advanceTo(39);
+      assert.equal(records[0].aborted, false);
+      await clock.advanceTo(40);
+      await rejection;
+    });
     assert.equal(controller.signal.aborted, false, "caller signal must remain untouched");
     assert.equal(records[0].aborted, true);
   } finally {
@@ -244,21 +347,23 @@ assert.equal(
       ["admin.signOut", () => auth.admin.signOut("access-token", "local")],
     ];
 
-    for (const [label, fn] of cases) {
-      records.length = 0;
-      const started = performance.now();
-      const result = await fn();
-      const elapsed = performance.now() - started;
-      assert.equal(records.length, 1, `${label}: expected exactly 1 fetch attempt, got ${records.length}`);
-      assert.equal(records[0].aborted, true, `${label}: underlying fetch must be aborted on timeout`);
-      assert.ok(elapsed < 1_000, `${label}: expected fail-fast timeout, took ${elapsed}ms`);
-      assert.ok(result.error, `${label}: expected auth error on timeout`);
-      assert.equal(
-        isAuthOutageError(result.error),
-        true,
-        `${label}: timeout error must trigger outage fallback`,
-      );
-    }
+    await withFakeClock(async (clock) => {
+      for (const [label, fn] of cases) {
+        records.length = 0;
+        const pending = fn();
+        await clock.flushMicrotasks();
+        await clock.advanceBy(40);
+        const result = await pending;
+        assert.equal(records.length, 1, `${label}: expected exactly 1 fetch attempt, got ${records.length}`);
+        assert.equal(records[0].aborted, true, `${label}: underlying fetch must be aborted on timeout`);
+        assert.ok(result.error, `${label}: expected auth error on timeout`);
+        assert.equal(
+          isAuthOutageError(result.error),
+          true,
+          `${label}: timeout error must trigger outage fallback`,
+        );
+      }
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1188,27 +1293,25 @@ assert.equal(
 {
   const originalFetch = globalThis.fetch;
   const records: FetchCallRecord[] = [];
-  globalThis.fetch = createHangingFetch(records) as typeof fetch;
+  const requestController = new AbortController();
+  const callerController = new AbortController();
+  const disconnectReason = new DOMException("client disconnected", "AbortError");
+  globalThis.fetch = createHangingFetch(records, () => {
+    requestController.abort(disconnectReason);
+  }) as typeof fetch;
   try {
-    const requestController = new AbortController();
-    const callerController = new AbortController();
-    const disconnectReason = new DOMException("client disconnected", "AbortError");
-    const promise = runWithRequestSignal(requestController.signal, () =>
-      supabaseFetch(
-        "https://example.supabase.co/rest/v1/pages",
-        { signal: callerController.signal },
-        10_000,
-      ),
-    );
-    setTimeout(() => requestController.abort(disconnectReason), 20);
-    const started = performance.now();
     await assert.rejects(
-      () => promise,
+      () =>
+        runWithRequestSignal(requestController.signal, () =>
+          supabaseFetch(
+            "https://example.supabase.co/rest/v1/pages",
+            { signal: callerController.signal },
+            10_000,
+          ),
+        ),
       (error: unknown) => error === disconnectReason,
       "ambient request.signal must abort in-flight supabaseFetch immediately",
     );
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1_000, `Expected immediate ambient abort, took ${elapsed}ms`);
     assert.equal(records.length, 1);
     assert.equal(records[0].aborted, true);
     assert.equal(records[0].reason, disconnectReason);
@@ -1229,38 +1332,41 @@ assert.equal(
   globalThis.fetch = createHangingFetch(records) as typeof fetch;
   try {
     // 12a. Timeout via ambient detached scope timeout
-    const startedTimeout = performance.now();
-    await assert.rejects(
-      () =>
-        runWithDetachedSupabaseContext(
-          () => study.batch([study.prepare("SELECT 1")]),
-          { timeoutMs: 40 },
-        ),
-      (error: unknown) =>
-        error instanceof Error && /timeout|aborted/i.test(error.message),
-      "stalled study.batch RPC must reject with a timeout error",
-    );
-    const elapsedTimeout = performance.now() - startedTimeout;
-    assert.ok(elapsedTimeout < 1_000, `Expected fast study.batch timeout, took ${elapsedTimeout}ms`);
+    await withFakeClock(async (clock) => {
+      const pending = runWithDetachedSupabaseContext(
+        () => study.batch([study.prepare("SELECT 1")]),
+        { timeoutMs: 40 },
+      );
+      const rejection = assert.rejects(
+        () => pending,
+        (error: unknown) =>
+          error instanceof Error && /timeout|aborted/i.test(error.message),
+        "stalled study.batch RPC must reject with a timeout error",
+      );
+      await clock.advanceTo(39);
+      assert.equal(records.length, 1);
+      assert.equal(records[0].aborted, false);
+      await clock.advanceTo(40);
+      await rejection;
+    });
     assert.equal(records.length, 1);
     assert.equal(records[0].aborted, true);
 
     // 12b. Client disconnect via runWithRequestSignal aborts in-flight study.batch
     records.length = 0;
     const reqController = new AbortController();
-    const batchPromise = runWithRequestSignal(reqController.signal, () =>
-      study.batch([study.prepare("SELECT 2")]),
-    );
-    setTimeout(() => reqController.abort(new DOMException("client left", "AbortError")), 20);
-    const startedAbort = performance.now();
+    globalThis.fetch = createHangingFetch(records, () => {
+      reqController.abort(new DOMException("client left", "AbortError"));
+    }) as typeof fetch;
     await assert.rejects(
-      () => batchPromise,
+      () =>
+        runWithRequestSignal(reqController.signal, () =>
+          study.batch([study.prepare("SELECT 2")]),
+        ),
       (error: unknown) =>
         error instanceof Error && /abort|client left/i.test(error.message),
       "study.batch must reject when ambient request.signal aborts",
     );
-    const elapsedAbort = performance.now() - startedAbort;
-    assert.ok(elapsedAbort < 1_000, `Expected fast study.batch abort, took ${elapsedAbort}ms`);
     assert.equal(records.length, 1);
     assert.equal(records[0].aborted, true);
   } finally {
@@ -1315,33 +1421,48 @@ assert.equal(
   const records: FetchCallRecord[] = [];
   globalThis.fetch = createHangingFetch(records) as typeof fetch;
   try {
-    const waitUntilTasks: Promise<unknown>[] = [];
-    const disconnected = new AbortController();
-    disconnected.abort(new DOMException("browser closed", "AbortError"));
-    const started = performance.now();
-    await runWithWaitUntil(
-      (p) => waitUntilTasks.push(p),
-      () =>
-        runWithRequestSignal(disconnected.signal, async () => {
-          const result = await settleCleanup(
-            () => supabaseFetch("https://example.supabase.co/rest/v1/rpc/study_batch"),
-            25,
-            80,
-          );
-          assert.equal(result, undefined, "response-path await must return undefined at response timeout");
-        }),
-    );
-    assert.equal(waitUntilTasks.length, 1, "settleCleanup must register background promise with waitUntil");
-    await Promise.all(waitUntilTasks);
-    const totalElapsed = performance.now() - started;
-    assert.ok(totalElapsed >= 60 && totalElapsed < 1_000, `Expected cleanup deadline abort ~80ms, took ${totalElapsed}ms`);
-    assert.equal(records.length, 1);
-    assert.equal(records[0].aborted, true, "stalled cleanup fetch must abort at cleanup deadline");
-    assert.equal(
-      (records[0].reason as { name?: string } | undefined)?.name,
-      "TimeoutError",
-      "stalled cleanup fetch must abort with TimeoutError (not client disconnect)",
-    );
+    await withFakeClock(async (clock) => {
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const disconnected = new AbortController();
+      disconnected.abort(new DOMException("browser closed", "AbortError"));
+      let responseReturned = false;
+      const settlePromise = runWithWaitUntil(
+        (p) => waitUntilTasks.push(p),
+        () =>
+          runWithRequestSignal(disconnected.signal, async () => {
+            const result = await settleCleanup(
+              () => supabaseFetch("https://example.supabase.co/rest/v1/rpc/study_batch"),
+              25,
+              80,
+            );
+            responseReturned = true;
+            assert.equal(result, undefined, "response-path await must return undefined at response timeout");
+          }),
+      );
+      await clock.advanceTo(24);
+      assert.equal(responseReturned, false, "response-path await must not return before 25ms timeout");
+      assert.equal(records.length, 1);
+      assert.equal(records[0].aborted, false, "cleanup fetch must still be active at 24ms");
+
+      await clock.advanceTo(25);
+      await settlePromise;
+      assert.equal(responseReturned, true, "response-path await must return at 25ms timeout");
+      assert.equal(waitUntilTasks.length, 1, "settleCleanup must register background promise with waitUntil");
+      assert.equal(records[0].aborted, false, "background cleanup fetch must keep running past 25ms response timeout");
+
+      await clock.advanceTo(79);
+      assert.equal(records[0].aborted, false, "cleanup fetch must not abort before 80ms deadline");
+
+      await clock.advanceTo(80);
+      await Promise.all(waitUntilTasks);
+      assert.equal(records.length, 1);
+      assert.equal(records[0].aborted, true, "stalled cleanup fetch must abort at 80ms cleanup deadline");
+      assert.equal(
+        (records[0].reason as { name?: string } | undefined)?.name,
+        "TimeoutError",
+        "stalled cleanup fetch must abort with TimeoutError (not client disconnect)",
+      );
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1353,23 +1474,29 @@ assert.equal(
   const records: FetchCallRecord[] = [];
   globalThis.fetch = createHangingFetch(records) as typeof fetch;
   try {
-    const activeRequest = new AbortController();
-    const res = await runWithRequestSignal(activeRequest.signal, () =>
-      supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 40),
-    );
-    assert.equal(res.status, 408, "upstream auth stall with active request must convert to HTTP 408");
-    assert.equal(records.length, 1);
-    assert.equal(records[0].aborted, true);
+    await withFakeClock(async (clock) => {
+      const activeRequest = new AbortController();
+      const pending = runWithRequestSignal(activeRequest.signal, () =>
+        supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 40),
+      );
+      await clock.advanceTo(40);
+      const res = await pending;
+      assert.equal(res.status, 408, "upstream auth stall with active request must convert to HTTP 408");
+      assert.equal(records.length, 1);
+      assert.equal(records[0].aborted, true);
+    });
 
     records.length = 0;
     const disconnectingRequest = new AbortController();
     const disconnectReason = new DOMException("client closed tab", "AbortError");
-    const authPromise = runWithRequestSignal(disconnectingRequest.signal, () =>
-      supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 10_000),
-    );
-    setTimeout(() => disconnectingRequest.abort(disconnectReason), 20);
+    globalThis.fetch = createHangingFetch(records, () => {
+      disconnectingRequest.abort(disconnectReason);
+    }) as typeof fetch;
     await assert.rejects(
-      () => authPromise,
+      () =>
+        runWithRequestSignal(disconnectingRequest.signal, () =>
+          supabaseAuthFetch("https://example.supabase.co/auth/v1/token", undefined, 10_000),
+        ),
       (error: unknown) => error === disconnectReason,
       "client disconnect during auth fetch must propagate abort instead of converting to HTTP 408",
     );
