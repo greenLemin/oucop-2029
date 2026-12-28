@@ -794,6 +794,7 @@ export function resolveQuestions(
 }
 
 import {
+  drillProgressRank,
   matchesDrillPool,
   normalizeDrillProgressEntry,
   type DrillPoolItem,
@@ -802,12 +803,7 @@ import {
 } from "./drill-pool";
 
 export type { DrillPool, DrillPoolItem, DrillQuestionProgress, DrillSelectionOptions } from "./drill-pool";
-export { matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
-
-function drillProgressRank(state: DrillQuestionProgress | undefined): number {
-  if (!state || !state.answered) return 0;
-  return state.missed ? 1 : 2;
-}
+export { drillProgressRank, matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
 
 export function deduplicateDrillQuestions(
   questions: Question[],
@@ -820,10 +816,9 @@ export function deduplicateDrillQuestions(
   for (const question of questions) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
     const entry = normalizeDrillProgressEntry(progress?.get(question.id));
-    const rank = drillProgressRank(entry);
     const existing = byStem.get(key);
     if (!existing) {
-      byStem.set(key, { question, state: entry, rank });
+      byStem.set(key, { question, state: entry, rank: drillProgressRank(entry) });
       continue;
     }
     const mergedState: DrillQuestionProgress | undefined =
@@ -834,11 +829,13 @@ export function deduplicateDrillQuestions(
             flagged: Boolean(existing.state?.flagged || entry?.flagged),
           }
         : undefined;
-    const preferredQuestion = rank >= existing.rank ? question : existing.question;
+    const preferCurrent =
+      (Boolean(entry?.missed) && !existing.state?.missed) ||
+      (!existing.state?.missed && !entry?.missed && Boolean(entry?.answered) && !existing.state?.answered);
     byStem.set(key, {
-      question: preferredQuestion,
+      question: preferCurrent ? question : existing.question,
       state: mergedState,
-      rank: Math.max(existing.rank, rank),
+      rank: drillProgressRank(mergedState),
     });
   }
   return [...byStem.values()];
