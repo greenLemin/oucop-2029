@@ -5773,6 +5773,7 @@
     .today-study-copy { flex: 0 1 auto; }
     .today-study-chip { min-height: 2.25rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .button.today-study-action { width: 100%; justify-content: center; white-space: normal; text-align: center; }
+    .skeleton-today-action { width: 100%; }
     .last-result { flex-wrap: wrap; gap: 0.25rem 0.5rem; }
     .last-result strong { flex-basis: 100%; }
     .course-nav { justify-content: space-between; gap: 0; }
@@ -6054,6 +6055,28 @@
     background: var(--paper-raised);
   }
 
+  .skeleton-today-label {
+    width: 5.5rem;
+    height: 0.95rem;
+  }
+
+  .skeleton-today-title {
+    width: min(18rem, 72%);
+    height: 1.65rem;
+  }
+
+  .skeleton-today-meta {
+    width: min(14rem, 58%);
+    height: 1.1rem;
+  }
+
+  .skeleton-today-action {
+    width: 9.5rem;
+    height: 2.75rem;
+    border-radius: var(--radius-md);
+    flex: none;
+  }
+
   .skeleton-shelf-title {
     width: min(14rem, 55%);
     height: 2rem;
@@ -6089,21 +6112,6 @@
     flex: none;
   }
 
-  .skeleton-course-heading-copy {
-    flex: 1 1 auto;
-    align-items: center;
-  }
-
-  .skeleton-course-title {
-    width: min(17rem, 65%);
-    height: 1.75rem;
-  }
-
-  .skeleton-course-code {
-    width: 5.5rem;
-    height: 1.05rem;
-  }
-
   .skeleton-course-tab-slot {
     min-height: var(--target-min);
     flex: none;
@@ -6124,6 +6132,14 @@
     flex-direction: column;
     gap: 1rem;
     padding: clamp(1.5rem, 3vw, 2.25rem);
+  }
+
+  .workspace > .skeleton-panel {
+    margin-top: 0;
+  }
+
+  .skeleton-panel > .route-loading-status {
+    margin-bottom: 0;
   }
 
   .skeleton-line {

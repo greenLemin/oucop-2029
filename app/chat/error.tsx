@@ -17,7 +17,6 @@ export default function ChatError() {
         <RouteErrorCard
           title="Could not load Study Chat"
           description="A temporary connection issue interrupted Study Chat. Try again or return to your courses."
-          secondaryAction={{ label: "Back to Study Chat", href: "/chat" }}
         />
       </RouteErrorFrame>
     </>
