@@ -53,6 +53,7 @@
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "sh -c 'npm run verify:classmate -- \"$@\" && npm run verify:chat -- \"$@\" && node scripts/migration/guest.mjs \"$@\"' --",
     "verify:smoke-config": "node scripts/verify-smoke-config.mjs",
+    "verify:migration-scripts": "npx tsx scripts/verify-migration-scripts.ts",
     "verify:office-extract": "npx tsx scripts/verify-office-extract.ts",
     "verify:study-sync": "npx tsx scripts/verify-study-sync.ts",
     "verify:signout": "npx tsx scripts/verify-signout-revocation.ts",

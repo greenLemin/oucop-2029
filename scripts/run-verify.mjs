@@ -517,6 +517,12 @@ export const OFFLINE_CHECKS = [
     bin: "node",
     args: ["scripts/verify-run-verify.mjs"],
   },
+  {
+    name: "verify:migration-scripts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-migration-scripts.ts"],
+  },
 ];
 
 export const BUILD_CHECKS = [
