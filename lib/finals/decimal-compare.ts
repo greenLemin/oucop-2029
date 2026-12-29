@@ -84,3 +84,10 @@ export function decimalRoundEqual(a: string, b: string, decimals: number): boole
   const diff = scaledLeft >= scaledRight ? scaledLeft - scaledRight : scaledRight - scaledLeft;
   return diff <= scaledHalf;
 }
+
+export function scorePercent(correct: number, total: number): number {
+  if (!Number.isFinite(correct) || !Number.isFinite(total) || total <= 0) {
+    return 0;
+  }
+  return Math.floor((correct * 200 + total) / (2 * total));
+}
