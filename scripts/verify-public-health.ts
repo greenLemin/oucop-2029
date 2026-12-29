@@ -182,9 +182,7 @@ async function verifyBackfillPublicHealthScores() {
                 export async function getAccount() {
                   return { userId: "owner-user", email: "owner@test.local", admin: true };
                 }
-                export async function getAccountStatus() {
-                  return { user: await getAccount(), authUnavailable: false };
-                }
+                export const getApiAccount = getAccount;
               `,
               loader: "js",
             }));

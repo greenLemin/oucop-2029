@@ -1,5 +1,6 @@
+import { getApiAccount } from "@/app/account";
 import { expectsSignedInChat } from "@/lib/chat/auth";
-import { assertSameOrigin, config, FinalsError, getApiAccount } from "@/lib/finals/db";
+import { assertSameOrigin, config, FinalsError } from "@/lib/finals/db";
 
 export function chatAllowed(user?: {admin?:boolean} | null) {
   return (

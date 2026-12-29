@@ -1,8 +1,9 @@
+import { getApiAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
 import { expectsSignedInChat } from "@/lib/chat/auth";
 import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
-import { errorResponse, FinalsError, getApiAccount } from "@/lib/finals/db";
+import { errorResponse, FinalsError } from "@/lib/finals/db";
 import { guestQuotaId, guestSession, requireGuestSameOrigin } from "@/lib/finals/guest-ai";
 
 export const dynamic = "force-dynamic";

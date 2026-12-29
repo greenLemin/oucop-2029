@@ -1,5 +1,6 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
+import { getApiAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
@@ -23,7 +24,7 @@ import {
 import { advanceGuestBuild, focusIssue, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { generationCorpusReady } from "@/lib/finals/corpus";
-import { config, db, errorResponse, FinalsError, getApiAccount, isFinalsError, json } from "@/lib/finals/db";
+import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,

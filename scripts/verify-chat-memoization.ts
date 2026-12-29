@@ -572,4 +572,79 @@ try {
   __setHighlightPluginsLoaderForTests(null);
 }
 
+// 8. Pending assistant turn SSR verification when streamingMessageId is null and busy is false.
+{
+  const noop = () => {};
+  const asyncNoop = async () => {};
+  const pendingHtml = renderToStaticMarkup(
+    createElement(ChatMessageList as never, {
+      onFollow: noop,
+      messages: [
+        { id: "u1", parentId: null, role: "user", text: "Explain clearance" },
+        {
+          id: "a1",
+          parentId: "u1",
+          role: "assistant",
+          text: "Clearance is the volume of plasma cleared per unit time.",
+          status: "complete",
+          quizEligible: true,
+        },
+        { id: "u2", parentId: "a1", role: "user", text: "Now explain half-life" },
+        {
+          id: "a2",
+          parentId: "u2",
+          role: "assistant",
+          text: "",
+          status: "pending",
+        },
+      ],
+      branches: [],
+      checkpoints: [],
+      older: false,
+      busy: false,
+      hasActiveRun: true,
+      streamingMessageId: null,
+      liveReasoning: "",
+      liveSummary: "",
+      answers: {},
+      onAnswerChange: noop,
+      onGradeQuiz: asyncNoop,
+      onDrillQuiz: noop,
+      onLoadOlder: asyncNoop,
+      onStarterClick: noop,
+      onEdit: noop,
+      onRegenerate: noop,
+      onQuizFrom: noop,
+      onSwitchBranch: noop,
+      onOpenCheckpoint: noop,
+    }),
+  );
+  assert.match(
+    pendingHtml,
+    /Generating response…/,
+    "Empty pending assistant turn renders an active generating indicator even when streamingMessageId is null",
+  );
+  assert.match(
+    pendingHtml,
+    /chat-turn-status is-pending[^>]*>Generating…/,
+    "Pending assistant turn renders a Generating status badge",
+  );
+  const regenerateButtons = [
+    ...pendingHtml.matchAll(/<button[^>]*>[\s\S]*?<span>Regenerate<\/span><\/button>/g),
+  ];
+  assert.equal(regenerateButtons.length, 2, "Expected Regenerate buttons on both assistant turns");
+  for (const [btn] of regenerateButtons) {
+    assert.match(btn, /\bdisabled=""/, "Regenerate must be disabled while a run is active");
+  }
+  const quizMeMatch = pendingHtml.match(
+    /<button[^>]*chat-quiz-me-pill[^>]*>[\s\S]*?<span>Quiz me<\/span><\/button>/,
+  );
+  assert.ok(quizMeMatch, "Expected Quiz me button on completed eligible turn");
+  assert.match(
+    quizMeMatch[0],
+    /\bdisabled=""/,
+    "Quiz me must be disabled while a run is active",
+  );
+}
+
 console.log("All chat memoization invariants passed.");

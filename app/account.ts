@@ -2,10 +2,13 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { accountSignInPath } from "@/lib/account-links";
 import {
+  AUTH_OUTAGE_ERROR_MESSAGE,
   AUTH_OUTAGE_HEADER,
+  AUTH_OUTAGE_RETRY_AFTER_SECONDS,
   isAuthOutageError,
   readAuthCookie,
 } from "@/lib/auth-outage";
+import { FinalsError } from "@/lib/finals/errors";
 import { database } from "@/db";
 
 export type Account = {
@@ -60,6 +63,16 @@ export async function getAccountStatus(): Promise<AccountStatus> {
     });
     return { user: null, authUnavailable: true };
   }
+}
+
+export async function getApiAccount(): Promise<Account | null> {
+  const { user, authUnavailable } = await getAccountStatus();
+  if (authUnavailable) {
+    throw new FinalsError(AUTH_OUTAGE_ERROR_MESSAGE, 503, {
+      "Retry-After": AUTH_OUTAGE_RETRY_AFTER_SECONDS,
+    });
+  }
+  return user;
 }
 
 export async function getAccount(): Promise<Account | null> {

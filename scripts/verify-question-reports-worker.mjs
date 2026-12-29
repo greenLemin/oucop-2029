@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
@@ -180,7 +180,7 @@ let expected = "A";
 let onModelCall = null;
 const modelRequests = [];
 
-const worker = new Miniflare(convertV4MiniflareOptions({
+const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
   r2Buckets: ["COURSE_PDFS"], bindings: {
@@ -218,42 +218,6 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
         const { course_id: course, exam_version: version } = await request.json();
         return Response.json(await courseQuestionBank(course, version));
-      }
-      if (url.pathname === "/rest/v1/rpc/course_is_shared_question") {
-        const { course_id: course, question_id: questionId, active_objective_ids: activeObjectiveIds } = await request.json();
-        const bank = await courseQuestionBank(course, null);
-        const inExams = Object.values(bank.exams ?? {}).some((questions) =>
-          questions.some((q) => q.id === questionId),
-        );
-        if (inExams) return Response.json(true);
-        const activeSet = Array.isArray(activeObjectiveIds) ? new Set(activeObjectiveIds) : null;
-        const inDrills = (bank.drills ?? []).some((q) => {
-          if (q.id !== questionId || q.archived) return false;
-          if (!activeSet) return true;
-          if (!Array.isArray(q.objectiveIds) || q.objectiveIds.length === 0) return true;
-          return q.objectiveIds.some((id) => activeSet.has(id));
-        });
-        return Response.json(inDrills);
-      }
-      if (url.pathname === "/rest/v1/rpc/search_course_pages") {
-        const body = await request.json();
-        const docSet = Array.isArray(body.doc_ids) ? new Set(body.doc_ids) : null;
-        const purposeSet = Array.isArray(body.allowed_purposes) ? new Set(body.allowed_purposes) : null;
-        const limitCount = Number(body.limit_count ?? 80);
-        const matched = pkPages
-          .filter((p) => (!docSet || docSet.has(p.documentId)) && (!purposeSet || purposeSet.has(p.purpose)))
-          .slice(0, limitCount)
-          .map((p) => ({ document_id: p.documentId, page: p.page, purpose: p.purpose, body: p.text }));
-        return Response.json(matched);
-      }
-      if (url.pathname === "/rest/v1/rpc/corpus_pages_by_keys") {
-        const body = await request.json();
-        const keys = Array.isArray(body.page_keys) ? body.page_keys : [];
-        const keySet = new Set(keys.map((k) => `${k.documentId ?? k.document_id}:${k.page}`));
-        const matched = pkPages
-          .filter((p) => keySet.has(`${p.documentId}:${p.page}`))
-          .map((p) => ({ document_id: p.documentId, page: p.page, purpose: p.purpose, body: p.text }));
-        return Response.json(matched);
       }
       if (url.pathname === "/rest/v1/courses") {
         const accept = request.headers.get("accept") ?? "";
@@ -297,7 +261,7 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       existingRationaleSupported: true, citations: [{ id: passage.id, quote }] });
     return Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
   },
-}));
+});
 
 const api = "/api/finals/pharmacokinetics";
 const admin = "/api/finals-admin";
@@ -407,10 +371,31 @@ try {
   assert.equal(detail.proposal.revision.answer, expected);
   assert.ok(detail.proposal.proofs.length > 0);
   assert.ok(detail.proposal.proofs.every(({ source, quote }) => source && quote.length >= 24));
-  assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {})).status, "corrected");
+  assert.equal(typeof detail.updatedAt, "number");
+  assert.equal(typeof detail.proposalCreatedAt, "number");
+
+  // Stale tokens and missing tokens on approve/reject/retry are rejected cleanly.
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {}, 400);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + (detail.updatedAt - 1) + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + (detail.proposalCreatedAt - 1), {}, 409);
+  await call("owner", admin + "?action=reject-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {}, 409);
+  await call("owner", admin + "?action=retry-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + (detail.updatedAt - 1), {}, 409);
+
+  // Retry overwrites proposal in place with strictly newer tokens; stale v1 tokens must be rejected with 409.
+  const fixedRetried = await call("owner", admin + "?action=retry-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {});
+  assert.equal(fixedRetried.status, "pending");
+  assert.equal((await waitForSettled(fixed.id)).status, "needs_owner");
+  const detailV2 = await call("owner", admin + "?view=question-report&id=" + fixed.id);
+  assert.ok(detailV2.updatedAt > detail.updatedAt, "retry must monotonically advance updatedAt");
+  assert.ok(detailV2.proposalCreatedAt > detail.proposalCreatedAt, "retry must monotonically advance proposalCreatedAt");
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  await call("owner", admin + "?action=reject-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  assert.equal((await result(learner, attempt)).score, 0);
+
+  assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detailV2.updatedAt + "&proposalCreatedAt=" + detailV2.proposalCreatedAt, {})).status, "corrected");
   assert.equal((await result(learner, attempt)).score, 1);
   assert.equal((await result(other, duplicateAttempt)).score, 1);
-  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detailV2.updatedAt + "&proposalCreatedAt=" + detailV2.proposalCreatedAt, {}, 409);
   assert.equal((await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {})).status, "rolled_back");
   assert.equal((await result(learner, attempt)).score, 0);
   assert.equal((await result(other, duplicateAttempt)).score, 0);
@@ -421,22 +406,24 @@ try {
   const rejected = await call(learner, api, report(rejectedAttempt, rejectedQuestion.id));
   assert.equal(rejected.status, "pending");
   assert.equal((await waitForSettled(rejected.id)).status, "needs_owner");
-  assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id, {})).status, "no_change");
+  const rejectedDetail = await call("owner", admin + "?view=question-report&id=" + rejected.id);
+  assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id + "&expectedUpdatedAt=" + rejectedDetail.updatedAt + "&proposalCreatedAt=" + rejectedDetail.proposalCreatedAt, {})).status, "no_change");
   assert.equal((await result(learner, rejectedAttempt)).score, 0);
-  await call("owner", admin + "?action=approve-question-report&id=" + rejected.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + rejected.id + "&expectedUpdatedAt=" + rejectedDetail.updatedAt + "&proposalCreatedAt=" + rejectedDetail.proposalCreatedAt, {}, 409);
 
   expected = staleQuestion.answer === "A" ? "B" : "A";
   const staleAttempt = seed(learner, staleQuestion, expected);
   const stale = await call(learner, api, report(staleAttempt, staleQuestion.id));
   assert.equal(stale.status, "pending");
   assert.equal((await waitForSettled(stale.id)).status, "needs_owner");
+  const staleDetail = await call("owner", admin + "?view=question-report&id=" + stale.id);
   const staleRow = sqlite.prepare("SELECT based_on FROM finals_question_reports WHERE id=?").get(stale.id);
   const prior = JSON.stringify({ answer: staleQuestion.answer, rationale: staleQuestion.rationale, sources: staleQuestion.sources });
   sqlite.prepare(`INSERT INTO finals_question_corrections
     (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
     VALUES (?,'pharmacokinetics','',?,?,NULL,?,?, '[]',?)`)
     .run(crypto.randomUUID(), staleQuestion.id, staleRow.based_on, prior, prior, Date.now());
-  await call("owner", admin + "?action=approve-question-report&id=" + stale.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + stale.id + "&expectedUpdatedAt=" + staleDetail.updatedAt + "&proposalCreatedAt=" + staleDetail.proposalCreatedAt, {}, 409);
   assert.equal((await result(learner, staleAttempt)).score, 0);
 
   // Retry cleanup on the same based_on revision: prior stored proposals must be
@@ -458,13 +445,14 @@ try {
 
     mock = scenario.retryMock;
     if (scenario.retryAnswer !== null) expected = scenario.retryAnswer;
-    const retried = await call("owner", admin + "?action=retry-question-report&id=" + seeded.id, {});
+    const retried = await call("owner", admin + "?action=retry-question-report&id=" + seeded.id + "&expectedUpdatedAt=" + before.updatedAt, {});
     assert.equal(retried.status, "pending", scenario.name);
     assert.equal((await waitForSettled(seeded.id)).status, scenario.expectedStatus, scenario.name);
 
     const after = await call("owner", admin + "?view=question-report&id=" + seeded.id);
     assert.equal(after.proposal, undefined, `expected proposal omitted after ${scenario.name} retry`);
-    await call("owner", admin + "?action=approve-question-report&id=" + seeded.id, {}, 409);
+    assert.equal(after.proposalCreatedAt, undefined, `expected proposalCreatedAt omitted after ${scenario.name} retry`);
+    await call("owner", admin + "?action=approve-question-report&id=" + seeded.id + "&expectedUpdatedAt=" + after.updatedAt + "&proposalCreatedAt=" + before.proposalCreatedAt, {}, 409);
   }
 
   // Concurrent revision race on auto-publish must also clear the proposal before
@@ -491,7 +479,7 @@ try {
     onModelCall = null;
     const racedDetail = await call("owner", admin + "?view=question-report&id=" + raced.id);
     assert.equal(racedDetail.proposal, undefined);
-    await call("owner", admin + "?action=approve-question-report&id=" + raced.id, {}, 409);
+    await call("owner", admin + "?action=approve-question-report&id=" + raced.id + "&expectedUpdatedAt=" + racedDetail.updatedAt + "&proposalCreatedAt=1", {}, 409);
   }
 
   // Lease-loss guard: if another worker takes over the lease while a stale

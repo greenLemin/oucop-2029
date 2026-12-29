@@ -189,9 +189,7 @@ const bundled = await build({
               const userId = globalThis.__reviewBatchAuth?.userId;
               return userId ? { userId, email: userId + "@test.local", admin: false } : null;
             }
-            export async function getAccountStatus() {
-              return { user: await getAccount(), authUnavailable: false };
-            }
+            export const getApiAccount = getAccount;
           `,
           loader: "js",
         }));

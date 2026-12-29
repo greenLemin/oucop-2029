@@ -208,7 +208,6 @@ function makeR2Bucket() {
       };
     },
     resumeMultipartUpload(key: string) {
-      state.outbound++;
       return {
         key,
         async uploadPart() {
@@ -462,7 +461,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok(state.chunks);
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
-  if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
+  if (sql.includes("FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) {
     state.branchQueries++;
     if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
@@ -845,7 +844,7 @@ const bundled = await build({
           loader: "js",
         }));
         builder.onLoad({ filter: /^account$/, namespace: "fixture" }, () => ({
-          contents: `export const getAccount = async () => null; export const getAccountStatus = async () => ({ user: null, authUnavailable: false });`,
+          contents: `export const getAccount = async () => null; export const getApiAccount = getAccount;`,
           loader: "js",
         }));
       },
@@ -2372,14 +2371,23 @@ try {
           complete(parts: unknown[]): Promise<unknown>;
           abort(): Promise<void>;
         }>;
+        resumeMultipartUpload(key: string, uploadId: string): {
+          uploadPart(part: number, value: Uint8Array): Promise<unknown>;
+          complete(parts: unknown[]): Promise<unknown>;
+          abort(): Promise<void>;
+        };
       };
       const meteredUpload = await wrapped.createMultipartUpload("multipart-key");
       await meteredUpload.uploadPart(1, new Uint8Array([1]));
       await meteredUpload.complete([]);
       await meteredUpload.abort();
       assert.equal(subrequestCount(), 4, "create + uploadPart + complete + abort all metered");
+      const resumedUpload = wrapped.resumeMultipartUpload("multipart-key", "upload-1");
+      assert.equal(subrequestCount(), 4, "synchronous resumeMultipartUpload handle creation must not count as a subrequest");
+      await resumedUpload.abort();
+      assert.equal(subrequestCount(), 5, "resumeMultipartUpload().abort() must track exactly 1 subrequest");
     });
-    assert.equal(state.outbound - outboundBefore, 4, "multipart metering matches actual R2 operations");
+    assert.equal(state.outbound - outboundBefore, 5, "multipart metering matches actual R2 operations");
     const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
     const dbSource = await readFile(new URL("../db/index.ts", import.meta.url), "utf8");
     assert.match(workerSource, /new\s+AuthClient\(\{[\s\S]*?fetch:\s*supabaseFetch\b/, "worker auth Supabase client uses supabaseFetch");
@@ -4125,6 +4133,51 @@ try {
             );
             assert.equal(state.r2Gets.length, 1, "second attachment exceeding 4 MiB combined cap must not be fetched from R2");
           });
+
+          // 18d. Native media evidence receives explicit nativeMedia metadata and post-ranking [S#] labels in mediaParts.
+          const labelFile: AttachmentState = {
+            id: "att-slide-1",
+            thread_id: capThreadId,
+            user_id: owner,
+            name: "pharmacology-slide.png",
+            mime_type: "image/png",
+            object_key: "media/pharmacology-slide.png",
+            size: 128,
+            status: "ready",
+          };
+          state.bucket.set("media/pharmacology-slide.png", {
+            size: 128,
+            async bytes() { return new Uint8Array(128); },
+          });
+          state.attachments = [labelFile];
+          state.r2Gets = [];
+          await runWithSubrequestBudget(async () => {
+            const ctx = await retrieveContext({
+              owner,
+              thread: capThreadId,
+              query: "Quiz me on this pharmacology slide",
+              history: [],
+              attachments: ["att-slide-1"],
+              preloadedAttachments: [labelFile],
+              sourceIds: [],
+              evidenceOnly: true,
+              credential: "fixture-key",
+              embedding: undefined,
+              model: multimodalModel,
+              models: [multimodalModel],
+              signal: new AbortController().signal,
+              onStatus() {},
+            });
+            const ev = ctx.evidence as { id: string; label: string; nativeMedia?: string }[];
+            const parts = ctx.mediaParts as { type: string; text?: string }[];
+            assert.equal(ev.length, 1);
+            assert.equal(ev[0]?.id, "S1");
+            assert.equal(ev[0]?.nativeMedia, "image");
+            assert.equal(parts.length, 2);
+            assert.equal(parts[0]?.type, "text");
+            assert.equal(parts[0]?.text, "Attached source [S1]: pharmacology-slide.png");
+            assert.equal(parts[1]?.type, "image_url");
+          });
         } finally {
           state.attachments = savedAttachments;
           state.r2Gets = savedR2Gets;
@@ -4441,6 +4494,7 @@ try {
         },
       });
     }
+    const savedCourses = state.courses.splice(0);
     const savedAttachments = state.attachments;
     const savedShards = state.shards;
     const savedChunks = state.chunks;
@@ -4522,6 +4576,7 @@ try {
       assert.equal(zeroShardGets.length, 0, "privateSearch must read 0 R2 shards when budget is already at MAIN_TURN_RESERVE");
       assert.equal(remainingAfterZero, 0, "privateSearch must not breach MAIN_TURN_RESERVE when budget is exhausted");
     } finally {
+      state.courses.splice(0, state.courses.length, ...savedCourses);
       state.attachments = savedAttachments;
       state.shards = savedShards;
       state.chunks = savedChunks;

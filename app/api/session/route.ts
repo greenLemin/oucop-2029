@@ -1,4 +1,5 @@
-import { errorResponse, getApiAccount, json } from "@/lib/finals/db";
+import { getApiAccount } from "@/app/account";
+import { errorResponse, json } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
 

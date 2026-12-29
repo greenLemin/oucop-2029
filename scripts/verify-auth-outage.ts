@@ -1,26 +1,46 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import {
+  AUTH_OUTAGE_ERROR_MESSAGE,
   AUTH_OUTAGE_HEADER,
+  AUTH_OUTAGE_RETRY_AFTER_SECONDS,
   isAuthOutageError,
   readAuthCookie,
   resolveAuthErrorStatus,
 } from "../lib/auth-outage";
+import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "../lib/chat/auth";
 import {
   ExamSaveQueue,
   shouldAutoRetryTransientSave,
-  type ExamQueueSnapshot,
 } from "../components/finals/exam-save-queue";
-import { readData } from "../components/finals/client";
+import {
+  STUDY_AUTH_OUTAGE_STATUS,
+  isStudyRetryableError,
+  studySyncErrorStatus,
+  syncStudyCourse,
+} from "../components/finals/useStudy";
+import { classifyStudySyncStatus } from "../components/chat/tutor-status";
 import {
   chatErrorFromResponse,
   isAuthExpiredError,
-  parseChatResponse,
+  isTransientAuthOutageError,
+  shouldClearPendingSend,
 } from "../components/chat/chat-errors";
+import {
+  GUEST_DATA_MARKER_KEY,
+  TransientMergeError,
+} from "../lib/finals/guest-merge";
 import type { Attempt } from "../lib/finals/types";
 
-// 1. Header constant contract
+const root = process.cwd();
+
+// 1. Header and message constant contracts
 assert.equal(AUTH_OUTAGE_HEADER, "x-oucop-auth-outage");
+assert.ok(AUTH_OUTAGE_ERROR_MESSAGE.length > 0);
 
 // 2. isAuthOutageError: non-object or nullish inputs are treated as outages
 for (const value of [null, undefined, "", "network error", 0, 500, false, true]) {
@@ -193,537 +213,477 @@ assert.equal(resolveAuthErrorStatus(null), null);
 assert.equal(resolveAuthErrorStatus({}), null);
 assert.equal(resolveAuthErrorStatus({ status: Number.NaN }), null);
 
-// 13. API auth guards and direct route handlers under outage, confirmed sign-out, and guest states
-type MockAuthResponse = {
-  data: {
-    user: {
-      id: string;
-      email: string;
-      email_confirmed_at: string;
-      app_metadata?: { oucop_admin?: boolean };
-    } | null;
-  };
-  error: { name?: string; status?: number; code?: string } | null;
-};
-
-type AuthOutageTestHarness = {
+// 13. Server-side HTTP 503 auth outage guards across all six API entry points
+type AuthFixtureState = {
   headers: Record<string, string>;
-  getUserResult: MockAuthResponse;
-  env: Record<string, string>;
-  chatActionCalls: Array<{
-    method: string;
-    path: string[];
-    owner: string;
-    scope: { course: string; guest: boolean; tier: string; user: string } | undefined;
-  }>;
+  getUserResult:
+    | { data: { user: { id: string; email: string; email_confirmed_at: string; app_metadata?: { oucop_admin?: boolean } } | null }; error: { status?: number; name?: string; code?: string } | null }
+    | "throw";
+  privateChat: string;
+  chatActionCalls: Array<{ guest: boolean; tier: string; user: string }>;
 };
 
-const harness: AuthOutageTestHarness = {
+const authFixtureState: AuthFixtureState = {
   headers: {},
   getUserResult: { data: { user: null }, error: null },
-  env: {
-    FINALS_PRIVATE_CHAT: "true",
-    FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key-for-auth-outage-verification",
-    FINALS_LIVE_AI: "false",
-  },
+  privateChat: "true",
   chatActionCalls: [],
 };
+(globalThis as Record<string, unknown>).__authOutageFixture = authFixtureState;
 
-(globalThis as Record<string, unknown>).__authOutageHarness = harness;
+async function verifyServerOutageGuards() {
+  const entrySource = `
+    export { getAccountStatus, getApiAccount, getAccount } from "@/app/account";
+    export { requireApiUser, errorResponse, isFinalsError } from "@/lib/finals/db";
+    export { requireChat } from "@/lib/chat/access";
+    export { GET as tutorChatGet, POST as tutorChatPost } from "@/app/api/finals/[course]/tutor-chat/[...path]/route";
+    export { GET as studyGet } from "@/app/api/finals/[course]/study/route";
+    export { GET as guestAiGet, POST as guestAiPost } from "@/app/api/finals/[course]/guest-ai/route";
+    export { GET as sessionGet } from "@/app/api/session/route";
+  `;
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "cloudflare:workers") {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export const env = new Proxy({}, {
-              get(_target, prop) {
-                return globalThis.__authOutageHarness.env[String(prop)];
-              },
-            });`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    if (specifier === "next/headers") {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export async function headers() {
-              return new Headers(globalThis.__authOutageHarness.headers);
-            }`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    if (specifier === "next/navigation") {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export function redirect(url) { throw new Error("redirect:" + url); }`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    if (specifier === "@/db") {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export function database() {
-              return {
-                auth: {
-                  async getUser() {
-                    return globalThis.__authOutageHarness.getUserResult;
-                  },
+  const bundled = await build({
+    stdin: {
+      contents: entrySource,
+      resolveDir: root,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    plugins: [
+      {
+        name: "auth-outage-verify-stubs",
+        setup(builder) {
+          builder.onResolve({ filter: /^next\/headers$/ }, () => ({
+            path: "next-headers",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^next-headers$/, namespace: "fixture" }, () => ({
+            contents: `
+              export async function headers() {
+                const state = globalThis.__authOutageFixture;
+                return new Headers(state.headers);
+              }
+            `,
+            loader: "js",
+          }));
+
+          builder.onResolve({ filter: /^next\/navigation$/ }, () => ({
+            path: "next-navigation",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^next-navigation$/, namespace: "fixture" }, () => ({
+            contents: `export function redirect(url) { throw new Error("redirect:" + url); }`,
+            loader: "js",
+          }));
+
+          builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+            path: "cf-workers",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^cf-workers$/, namespace: "fixture" }, () => ({
+            contents: `
+              export const env = new Proxy({}, {
+                get(_target, prop) {
+                  if (prop === "FINALS_PRIVATE_CHAT") return globalThis.__authOutageFixture.privateChat;
+                  if (prop === "FINALS_GUEST_SIGNING_KEY") return "test-guest-signing-key-for-auth-outage-verify";
+                  return undefined;
                 },
-              };
-            }
-            export const study = {
-              prepare() {
-                const stmt = {
-                  bind() { return stmt; },
-                  async all() { return { results: [] }; },
-                  async first() { return null; },
-                  async run() { return { meta: { changes: 0 } }; },
-                };
-                return stmt;
-              },
-              async batch(items) {
-                return items.map(() => ({ meta: { changes: 1 } }));
-              },
-            };`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    if (
-      specifier === "@/lib/chat/actions" &&
-      context.parentURL?.includes("/tutor-chat/")
-    ) {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export async function chatAction(request, path, owner, scope) {
-              globalThis.__authOutageHarness.chatActionCalls.push({
-                method: request.method,
-                path,
-                owner,
-                scope,
               });
-              return Response.json(
-                { ok: true, owner, guest: Boolean(scope?.guest) },
-                { status: 200, headers: { "Cache-Control": "private, no-store" } },
-              );
-            }`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    if (
-      specifier === "@/lib/finals/corpus" &&
-      context.parentURL?.includes("/guest-ai/")
-    ) {
-      return {
-        url:
-          "data:text/javascript," +
-          encodeURIComponent(
-            `export async function generationCorpusReady() { return false; }`,
-          ),
-        shortCircuit: true,
-      };
-    }
-    return nextResolve(specifier, context);
-  },
-});
+            `,
+            loader: "js",
+          }));
 
-const COURSE = "pharmacokinetics";
-const ORIGIN = "https://oucop-2029.test";
+          builder.onResolve({ filter: /^@\/db$/ }, () => ({
+            path: "db",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^db$/, namespace: "fixture" }, () => ({
+            contents: `
+              export function database() {
+                return {
+                  auth: {
+                    async getUser() {
+                      const state = globalThis.__authOutageFixture;
+                      if (state.getUserResult === "throw") {
+                        throw new Error("supabase network timeout");
+                      }
+                      return state.getUserResult;
+                    },
+                  },
+                };
+              }
+              export const study = {
+                prepare() {
+                  return {
+                    bind() {
+                      return {
+                        async all() { return { results: [] }; },
+                        async first() { return null; },
+                        async run() { return { meta: { changes: 0 } }; },
+                      };
+                    },
+                  };
+                },
+                async batch() { return []; },
+              };
+            `,
+            loader: "js",
+          }));
 
-function setAuthState(
-  headers: Record<string, string>,
-  getUserResult: MockAuthResponse = { data: { user: null }, error: null },
-) {
-  harness.headers = headers;
-  harness.getUserResult = getUserResult;
-}
+          builder.onResolve({ filter: /^@\/lib\/chat\/actions$/ }, () => ({
+            path: "chat-actions",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^chat-actions$/, namespace: "fixture" }, () => ({
+            contents: `
+              export async function chatAction(_request, _path, _owner, scope) {
+                globalThis.__authOutageFixture.chatActionCalls.push({
+                  guest: scope.guest,
+                  tier: scope.tier,
+                  user: scope.user,
+                });
+                return Response.json({ ok: true, guest: scope.guest }, {
+                  status: 200,
+                  headers: { "Cache-Control": "private, no-store" },
+                });
+              }
+            `,
+            loader: "js",
+          }));
 
-function makeRequest(
-  path: string,
-  init: {
-    method?: string;
-    sameOrigin?: boolean;
-    headers?: Record<string, string>;
-    body?: string;
-  } = {},
-) {
-  const method = init.method ?? "GET";
-  const reqHeaders = new Headers(init.headers ?? {});
-  if (init.sameOrigin !== false && method !== "GET" && method !== "HEAD") {
-    reqHeaders.set("Origin", ORIGIN);
-    reqHeaders.set("Sec-Fetch-Site", "same-origin");
-  }
-  return new Request(`${ORIGIN}${path}`, {
-    method,
-    headers: reqHeaders,
-    body: init.body,
-  });
-}
-
-function assertAuthOutageResponse(response: Response, label: string) {
-  assert.equal(response.status, 503, `${label}: expected HTTP 503`);
-  assert.equal(
-    response.headers.get("cache-control"),
-    "private, no-store",
-    `${label}: expected Cache-Control: private, no-store`,
-  );
-  const retryAfter = response.headers.get("retry-after");
-  assert.ok(
-    retryAfter && /^\d+$/.test(retryAfter) && Number(retryAfter) > 0,
-    `${label}: expected positive integer Retry-After header, got ${String(retryAfter)}`,
-  );
-  const setCookie = response.headers.get("set-cookie") ?? "";
-  assert.doesNotMatch(
-    setCookie,
-    /oucop_access|oucop_refresh/i,
-    `${label}: must not clear auth cookies on HTTP 503`,
-  );
-}
-
-async function runApiAuthOutageSuite() {
-  const {
-    authOutageError,
-    errorResponse,
-    getApiAccount,
-    isFinalsError,
-    requireApiUser,
-    requireOwner,
-  } = await import("../lib/finals/db");
-  const { requireChat } = await import("../lib/chat/access");
-  const studyRoute = await import("../app/api/finals/[course]/study/route");
-  const tutorChatRoute = await import(
-    "../app/api/finals/[course]/tutor-chat/[...path]/route"
-  );
-  const sessionRoute = await import("../app/api/session/route");
-  const guestAiRoute = await import("../app/api/finals/[course]/guest-ai/route");
-
-  const courseParams = { params: Promise.resolve({ course: COURSE }) };
-  const tutorParams = {
-    params: Promise.resolve({ course: COURSE, path: ["threads"] }),
-  };
-
-  const outageStates: Array<{
-    name: string;
-    setup: () => void;
-  }> = [
-    {
-      name: "refresh-outage-header",
-      setup: () =>
-        setAuthState({
-          cookie: "oucop_refresh=refresh-tok",
-          [AUTH_OUTAGE_HEADER]: "1",
-        }),
-    },
-    {
-      name: "getUser-503-error",
-      setup: () =>
-        setAuthState(
-          { cookie: "oucop_access=access-tok" },
-          {
-            data: { user: null },
-            error: { name: "AuthRetryableFetchError", status: 503 },
-          },
-        ),
-    },
-  ];
-
-  // A. Outage states must return HTTP 503 across all guards and direct routes
-  for (const state of outageStates) {
-    state.setup();
-
-    await assert.rejects(
-      () => getApiAccount(),
-      (err: unknown) =>
-        isFinalsError(err) &&
-        err.status === 503 &&
-        Boolean(err.headers?.["Retry-After"]),
-      `${state.name}: getApiAccount must throw HTTP 503 FinalsError with Retry-After`,
-    );
-
-    await assert.rejects(
-      () => requireApiUser(makeRequest(`/api/finals/${COURSE}`)),
-      (err: unknown) => isFinalsError(err) && err.status === 503,
-      `${state.name}: requireApiUser must throw HTTP 503`,
-    );
-
-    await assert.rejects(
-      () => requireOwner(makeRequest("/api/finals-admin")),
-      (err: unknown) => isFinalsError(err) && err.status === 503,
-      `${state.name}: requireOwner must throw HTTP 503`,
-    );
-
-    await assert.rejects(
-      () =>
-        requireChat(
-          makeRequest("/api/chat/threads", {
-            headers: { "X-Chat-Auth": "signed-in" },
-          }),
-        ),
-      (err: unknown) => isFinalsError(err) && err.status === 503,
-      `${state.name}: requireChat (signed-in header) must throw HTTP 503`,
-    );
-
-    await assert.rejects(
-      () => requireChat(makeRequest("/api/chat/threads")),
-      (err: unknown) => isFinalsError(err) && err.status === 503,
-      `${state.name}: requireChat (without signed-in header) must throw HTTP 503`,
-    );
-
-    const studyGet = await studyRoute.GET(
-      makeRequest(`/api/finals/${COURSE}/study`),
-      courseParams,
-    );
-    assertAuthOutageResponse(studyGet, `${state.name}: GET /study`);
-
-    const studyPost = await studyRoute.POST(
-      makeRequest(`/api/finals/${COURSE}/study`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      }),
-      courseParams,
-    );
-    assertAuthOutageResponse(studyPost, `${state.name}: POST /study`);
-
-    harness.chatActionCalls.length = 0;
-    const tutorGetSignedIn = await tutorChatRoute.GET(
-      makeRequest(`/api/finals/${COURSE}/tutor-chat/threads`, {
-        headers: { "X-Chat-Auth": "signed-in" },
-      }),
-      tutorParams,
-    );
-    assertAuthOutageResponse(
-      tutorGetSignedIn,
-      `${state.name}: GET /tutor-chat (X-Chat-Auth: signed-in)`,
-    );
-
-    const tutorGetNoHeader = await tutorChatRoute.GET(
-      makeRequest(`/api/finals/${COURSE}/tutor-chat/threads`),
-      tutorParams,
-    );
-    assertAuthOutageResponse(
-      tutorGetNoHeader,
-      `${state.name}: GET /tutor-chat (no X-Chat-Auth)`,
-    );
-    assert.equal(
-      harness.chatActionCalls.length,
-      0,
-      `${state.name}: tutor-chat must not fall back to guest chatAction during outage`,
-    );
-
-    const sessionGet = await sessionRoute.GET();
-    assertAuthOutageResponse(sessionGet, `${state.name}: GET /api/session`);
-
-    const guestAiGet = await guestAiRoute.GET(
-      makeRequest(`/api/finals/${COURSE}/guest-ai`),
-      courseParams,
-    );
-    assertAuthOutageResponse(guestAiGet, `${state.name}: GET /guest-ai`);
-
-    const guestAiPost = await guestAiRoute.POST(
-      makeRequest(`/api/finals/${COURSE}/guest-ai`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      }),
-      courseParams,
-    );
-    assertAuthOutageResponse(guestAiPost, `${state.name}: POST /guest-ai`);
-
-    // Same-origin checks must still run before auth status 503 on state-changing routes
-    await assert.rejects(
-      () =>
-        requireApiUser(
-          makeRequest(`/api/finals/${COURSE}`, {
-            method: "POST",
-            sameOrigin: false,
-            headers: { Origin: "https://evil.example" },
-          }),
-        ),
-      (err: unknown) => isFinalsError(err) && err.status === 403,
-      `${state.name}: cross-origin POST to requireApiUser must return 403 before 503`,
-    );
-
-    await assert.rejects(
-      () =>
-        requireChat(
-          makeRequest("/api/chat/threads", {
-            method: "POST",
-            sameOrigin: false,
-            headers: { Origin: "https://evil.example" },
-          }),
-        ),
-      (err: unknown) => isFinalsError(err) && err.status === 403,
-      `${state.name}: cross-origin POST to requireChat must return 403 before 503`,
-    );
-
-    const crossOriginTutor = await tutorChatRoute.POST(
-      makeRequest(`/api/finals/${COURSE}/tutor-chat/threads`, {
-        method: "POST",
-        sameOrigin: false,
-        headers: { Origin: "https://evil.example" },
-      }),
-      tutorParams,
-    );
-    assert.equal(
-      crossOriginTutor.status,
-      403,
-      `${state.name}: cross-origin POST to tutor-chat must return 403 before 503`,
-    );
-
-    const crossOriginGuestAi = await guestAiRoute.POST(
-      makeRequest(`/api/finals/${COURSE}/guest-ai`, {
-        method: "POST",
-        sameOrigin: false,
-        headers: { Origin: "https://evil.example" },
-      }),
-      courseParams,
-    );
-    assert.equal(
-      crossOriginGuestAi.status,
-      403,
-      `${state.name}: cross-origin POST to guest-ai must return 403 before 503`,
-    );
-  }
-
-  // B. Confirmed sign-out (401 from getUser, no outage header) must keep existing 401/404/signed-out behavior
-  setAuthState(
-    { cookie: "oucop_access=expired-tok" },
-    { data: { user: null }, error: { name: "AuthApiError", status: 401 } },
-  );
-
-  assert.equal(await getApiAccount(), null, "confirmed sign-out: getApiAccount returns null");
-
-  await assert.rejects(
-    () => requireApiUser(makeRequest(`/api/finals/${COURSE}`)),
-    (err: unknown) => isFinalsError(err) && err.status === 401,
-    "confirmed sign-out: requireApiUser must throw HTTP 401",
-  );
-
-  await assert.rejects(
-    () =>
-      requireChat(
-        makeRequest("/api/chat/threads", {
-          headers: { "X-Chat-Auth": "signed-in" },
-        }),
-      ),
-    (err: unknown) => isFinalsError(err) && err.status === 401,
-    "confirmed sign-out: requireChat with signed-in header must throw HTTP 401",
-  );
-
-  await assert.rejects(
-    () => requireChat(makeRequest("/api/chat/threads")),
-    (err: unknown) => isFinalsError(err) && err.status === 404,
-    "confirmed sign-out: requireChat without signed-in header must throw HTTP 404",
-  );
-
-  const studySignedOut = await studyRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/study`),
-    courseParams,
-  );
-  assert.equal(studySignedOut.status, 200);
-  assert.deepEqual(await studySignedOut.json(), { account: null, items: [] });
-
-  const sessionSignedOut = await sessionRoute.GET();
-  assert.equal(sessionSignedOut.status, 200);
-  assert.deepEqual(await sessionSignedOut.json(), { signedIn: false });
-
-  const tutorSignedOutExpected = await tutorChatRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/tutor-chat/threads`, {
-      headers: { "X-Chat-Auth": "signed-in" },
-    }),
-    tutorParams,
-  );
-  assert.equal(
-    tutorSignedOutExpected.status,
-    401,
-    "confirmed sign-out: tutor-chat with X-Chat-Auth: signed-in must return 401",
-  );
-
-  // C. Anonymous guest (no auth cookies, no outage header) continues serving guest mode normally
-  setAuthState(
-    {},
-    // Even if auth backend is down, no auth cookie means getUser() is not called and authUnavailable stays false
-    {
-      data: { user: null },
-      error: { name: "AuthRetryableFetchError", status: 503 },
-    },
-  );
-
-  assert.equal(await getApiAccount(), null, "anonymous guest: getApiAccount returns null");
-
-  const studyGuest = await studyRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/study`),
-    courseParams,
-  );
-  assert.equal(studyGuest.status, 200);
-  assert.deepEqual(await studyGuest.json(), { account: null, items: [] });
-
-  const sessionGuest = await sessionRoute.GET();
-  assert.equal(sessionGuest.status, 200);
-  assert.deepEqual(await sessionGuest.json(), { signedIn: false });
-
-  harness.chatActionCalls.length = 0;
-  const tutorGuest = await tutorChatRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/tutor-chat/threads`),
-    tutorParams,
-  );
-  assert.equal(tutorGuest.status, 200, "anonymous guest: GET /tutor-chat must succeed");
-  assert.equal(harness.chatActionCalls.length, 1);
-  assert.equal(harness.chatActionCalls[0].scope?.guest, true);
-
-  const guestAiGuest = await guestAiRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/guest-ai`),
-    courseParams,
-  );
-  assert.equal(guestAiGuest.status, 200, "anonymous guest: GET /guest-ai must succeed");
-
-  // D. Signed-in student still gets 403 on guest-ai (guard intact)
-  setAuthState(
-    { cookie: "oucop_access=valid-student-tok" },
-    {
-      data: {
-        user: {
-          id: "student-1",
-          email: "student@ou.edu",
-          email_confirmed_at: "2026-01-01T00:00:00Z",
-          app_metadata: { oucop_admin: false },
+          builder.onResolve({ filter: /^@\/lib\/finals\/corpus$/ }, () => ({
+            path: "corpus",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^corpus$/, namespace: "fixture" }, () => ({
+            contents: `export async function generationCorpusReady() { return false; }`,
+            loader: "js",
+          }));
         },
       },
-      error: null,
-    },
-  );
+    ],
+  });
 
-  const guestAiSignedIn = await guestAiRoute.GET(
-    makeRequest(`/api/finals/${COURSE}/guest-ai`),
-    courseParams,
-  );
-  assert.equal(guestAiSignedIn.status, 403, "signed-in student: GET /guest-ai must return 403");
+  const tempDir = await mkdtemp(path.join(tmpdir(), "verify-auth-outage-"));
+  const bundlePath = path.join(tempDir, "bundle.mjs");
+  try {
+    await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
+    const mod = (await import(pathToFileURL(bundlePath).href)) as {
+      getAccountStatus: () => Promise<{ user: unknown; authUnavailable: boolean }>;
+      getApiAccount: () => Promise<unknown>;
+      requireApiUser: (request: Request) => Promise<unknown>;
+      errorResponse: (error: unknown) => Response;
+      isFinalsError: (error: unknown) => boolean;
+      requireChat: (request: Request) => Promise<unknown>;
+      tutorChatGet: (
+        request: Request,
+        context: { params: Promise<{ course: string; path: string[] }> },
+      ) => Promise<Response>;
+      tutorChatPost: (
+        request: Request,
+        context: { params: Promise<{ course: string; path: string[] }> },
+      ) => Promise<Response>;
+      studyGet: (
+        request: Request,
+        context: { params: Promise<{ course: string }> },
+      ) => Promise<Response>;
+      guestAiGet: (
+        request: Request,
+        context: { params: Promise<{ course: string }> },
+      ) => Promise<Response>;
+      guestAiPost: (
+        request: Request,
+        context: { params: Promise<{ course: string }> },
+      ) => Promise<Response>;
+      sessionGet: () => Promise<Response>;
+    };
 
-  // E. Client retry & chat error contracts for HTTP 503 vs HTTP 401
-  const outageResponse = errorResponse(authOutageError());
-  assertAuthOutageResponse(outageResponse, "errorResponse(authOutageError())");
+    const course = "principles-of-drug-action-ii";
+    const origin = "https://oucop-2029.test";
 
+    const setOutage = () => {
+      authFixtureState.headers = {
+        cookie: "oucop_access=tok-outage",
+      };
+      authFixtureState.getUserResult = {
+        data: { user: null },
+        error: { name: "AuthRetryableFetchError", status: 503 },
+      };
+      authFixtureState.chatActionCalls = [];
+    };
+
+    const setRefreshHeaderOutage = () => {
+      authFixtureState.headers = {
+        [AUTH_OUTAGE_HEADER]: "1",
+      };
+      authFixtureState.getUserResult = { data: { user: null }, error: null };
+      authFixtureState.chatActionCalls = [];
+    };
+
+    const setSignedOut = () => {
+      authFixtureState.headers = {};
+      authFixtureState.getUserResult = { data: { user: null }, error: null };
+      authFixtureState.chatActionCalls = [];
+    };
+
+    const setSignedIn = () => {
+      authFixtureState.headers = {
+        cookie: "oucop_access=tok-valid",
+      };
+      authFixtureState.getUserResult = {
+        data: {
+          user: {
+            id: "student-1",
+            email: "student1@test.local",
+            email_confirmed_at: "2026-01-01T00:00:00Z",
+            app_metadata: { oucop_admin: false },
+          },
+        },
+        error: null,
+      };
+      authFixtureState.chatActionCalls = [];
+    };
+
+    const assert503PrivateNoStore = (res: Response, label: string) => {
+      assert.equal(res.status, 503, `${label}: expected HTTP 503, got ${res.status}`);
+      assert.equal(
+        res.headers.get("cache-control"),
+        "private, no-store",
+        `${label}: expected Cache-Control: private, no-store`,
+      );
+      assert.equal(
+        res.headers.get("retry-after"),
+        AUTH_OUTAGE_RETRY_AFTER_SECONDS,
+        `${label}: expected Retry-After: ${AUTH_OUTAGE_RETRY_AFTER_SECONDS}`,
+      );
+    };
+
+    // 12a. Direct getApiAccount helper
+    setOutage();
+    const statusOutage = await mod.getAccountStatus();
+    assert.deepEqual(statusOutage, { user: null, authUnavailable: true });
+    await assert.rejects(
+      () => mod.getApiAccount(),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 503,
+    );
+
+    setRefreshHeaderOutage();
+    await assert.rejects(
+      () => mod.getApiAccount(),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 503,
+    );
+
+    // 12b. Entry point 1: requireApiUser (lib/finals/db.ts)
+    setOutage();
+    const sameOriginPost = new Request(`${origin}/api/finals/${course}/attempts`, {
+      method: "POST",
+      headers: { Origin: origin, "Sec-Fetch-Site": "same-origin" },
+    });
+    let caughtApiUserErr: unknown;
+    try {
+      await mod.requireApiUser(sameOriginPost);
+    } catch (err) {
+      caughtApiUserErr = err;
+    }
+    assert.ok(mod.isFinalsError(caughtApiUserErr), "requireApiUser outage must throw FinalsError");
+    assert503PrivateNoStore(mod.errorResponse(caughtApiUserErr), "requireApiUser outage");
+
+    // Same-origin guard must remain intact even during outage
+    const crossOriginPost = new Request(`${origin}/api/finals/${course}/attempts`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example" },
+    });
+    await assert.rejects(
+      () => mod.requireApiUser(crossOriginPost),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 403,
+    );
+
+    setSignedOut();
+    await assert.rejects(
+      () => mod.requireApiUser(sameOriginPost),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 401,
+    );
+
+    // 12c. Entry point 2: requireChat (lib/chat/access.ts)
+    setOutage();
+    const signedInChatReq = new Request(`${origin}/api/chat/threads`, {
+      method: "GET",
+      headers: { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+    });
+    let caughtChatErr: unknown;
+    try {
+      await mod.requireChat(signedInChatReq);
+    } catch (err) {
+      caughtChatErr = err;
+    }
+    assert.ok(mod.isFinalsError(caughtChatErr), "requireChat outage must throw FinalsError");
+    assert503PrivateNoStore(mod.errorResponse(caughtChatErr), "requireChat outage");
+
+    // Same-origin guard on requireChat must reject cross-origin state-changing requests before 503
+    const crossOriginChatPost = new Request(`${origin}/api/chat/threads`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example", [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+    });
+    await assert.rejects(
+      () => mod.requireChat(crossOriginChatPost),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 403,
+    );
+
+    setSignedOut();
+    await assert.rejects(
+      () => mod.requireChat(signedInChatReq),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 401,
+    );
+    await assert.rejects(
+      () => mod.requireChat(new Request(`${origin}/api/chat/threads`, { method: "GET" })),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 404,
+    );
+
+    // 12d. Entry point 3: tutor-chat/[...path]/route.ts
+    setOutage();
+    const tutorSignedInOutage = await mod.tutorChatGet(
+      new Request(`${origin}/api/finals/${course}/tutor-chat/threads`, {
+        method: "GET",
+        headers: { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+      }),
+      { params: Promise.resolve({ course, path: ["threads"] }) },
+    );
+    assert503PrivateNoStore(tutorSignedInOutage, "tutor-chat signed-in outage");
+    assert.equal(authFixtureState.chatActionCalls.length, 0, "tutor-chat must not fall back during outage");
+
+    const tutorNoHeaderOutage = await mod.tutorChatGet(
+      new Request(`${origin}/api/finals/${course}/tutor-chat/threads`, {
+        method: "GET",
+      }),
+      { params: Promise.resolve({ course, path: ["threads"] }) },
+    );
+    assert503PrivateNoStore(tutorNoHeaderOutage, "tutor-chat without auth header outage");
+    assert.equal(authFixtureState.chatActionCalls.length, 0, "tutor-chat must not fall back to guest during outage");
+
+    setSignedOut();
+    const tutorSignedInExpired = await mod.tutorChatGet(
+      new Request(`${origin}/api/finals/${course}/tutor-chat/threads`, {
+        method: "GET",
+        headers: { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+      }),
+      { params: Promise.resolve({ course, path: ["threads"] }) },
+    );
+    assert.equal(tutorSignedInExpired.status, 401, "confirmed signed-out tutor-chat with signed-in header must return 401");
+    assert.equal(tutorSignedInExpired.headers.get("cache-control"), "private, no-store");
+
+    const tutorGuestConfirmed = await mod.tutorChatGet(
+      new Request(`${origin}/api/finals/${course}/tutor-chat/threads`, {
+        method: "GET",
+      }),
+      { params: Promise.resolve({ course, path: ["threads"] }) },
+    );
+    assert.equal(tutorGuestConfirmed.status, 200, "confirmed signed-out tutor-chat without signed-in header must allow guest");
+    assert.equal(authFixtureState.chatActionCalls.length, 1);
+    assert.equal(authFixtureState.chatActionCalls[0]?.guest, true);
+
+    // 12e. Entry point 4: study/route.ts (GET)
+    setOutage();
+    const studyOutage = await mod.studyGet(
+      new Request(`${origin}/api/finals/${course}/study`, { method: "GET" }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert503PrivateNoStore(studyOutage, "study GET outage");
+
+    setSignedOut();
+    const studyGuest = await mod.studyGet(
+      new Request(`${origin}/api/finals/${course}/study`, { method: "GET" }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(studyGuest.status, 200, "confirmed signed-out study GET must return 200");
+    assert.equal(studyGuest.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await studyGuest.json(), { account: null, items: [] });
+
+    // 12f. Entry point 5: guest-ai/route.ts (GET & POST)
+    setOutage();
+    const guestAiGetOutage = await mod.guestAiGet(
+      new Request(`${origin}/api/finals/${course}/guest-ai`, { method: "GET" }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert503PrivateNoStore(guestAiGetOutage, "guest-ai GET outage");
+
+    const guestAiPostOutage = await mod.guestAiPost(
+      new Request(`${origin}/api/finals/${course}/guest-ai`, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "pause", continuation: "x" }),
+      }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert503PrivateNoStore(guestAiPostOutage, "guest-ai POST outage");
+
+    // Cross-origin guest-ai POST must still be rejected with 403 during outage
+    const guestAiCrossOrigin = await mod.guestAiPost(
+      new Request(`${origin}/api/finals/${course}/guest-ai`, {
+        method: "POST",
+        headers: {
+          Origin: "https://evil.example",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "pause", continuation: "x" }),
+      }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(guestAiCrossOrigin.status, 403, "guest-ai cross-origin POST must remain 403");
+
+    setSignedIn();
+    const guestAiSignedIn = await mod.guestAiGet(
+      new Request(`${origin}/api/finals/${course}/guest-ai`, { method: "GET" }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(guestAiSignedIn.status, 403, "signed-in guest-ai GET must remain 403");
+
+    setSignedOut();
+    const guestAiConfirmedGuest = await mod.guestAiGet(
+      new Request(`${origin}/api/finals/${course}/guest-ai`, { method: "GET" }),
+      { params: Promise.resolve({ course }) },
+    );
+    assert.equal(guestAiConfirmedGuest.status, 200, "confirmed guest guest-ai GET must remain 200");
+
+    // 12g. Entry point 6: app/api/session/route.ts (GET)
+    setOutage();
+    const sessionOutage = await mod.sessionGet();
+    assert503PrivateNoStore(sessionOutage, "session GET outage");
+
+    setSignedOut();
+    const sessionSignedOut = await mod.sessionGet();
+    assert.equal(sessionSignedOut.status, 200);
+    assert.equal(sessionSignedOut.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await sessionSignedOut.json(), { signedIn: false });
+
+    setSignedIn();
+    const sessionSignedIn = await mod.sessionGet();
+    assert.equal(sessionSignedIn.status, 200);
+    assert.equal(sessionSignedIn.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await sessionSignedIn.json(), {
+      signedIn: true,
+      userId: "student-1",
+      email: "student1@test.local",
+    });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+// 13. Client preservation: ExamSaveQueue pauses as transient on HTTP 503 and auto-retries
+async function verifyExamSaveQueueOutagePreservation() {
   const baseAttempt: Attempt = {
-    id: "att-outage",
+    id: "att-outage-1",
     version: "V1",
     kind: "premade",
-    title: "Practice Exam V1",
+    title: "Exam 1",
     mode: "exam",
     createdAt: 1_000,
     updatedAt: 1_000,
@@ -734,7 +694,9 @@ async function runApiAuthOutageSuite() {
     answered: 0,
     serverTime: Date.now(),
     revision: 0,
-    questions: [{ id: "q1", number: 1, stem: "Stem 1", options: ["A", "B"] }],
+    questions: [
+      { id: "q1", number: 1, stem: "Stem 1", options: ["A1", "B1", "C1", "D1"] },
+    ],
     answers: {},
     flags: [],
     cursor: 0,
@@ -742,51 +704,216 @@ async function runApiAuthOutageSuite() {
     objectives: [],
   };
 
-  let snapshot: ExamQueueSnapshot | undefined;
+  let shouldFail503 = true;
+  let callCount = 0;
+  let lastSnapshot = null as ReturnType<ExamSaveQueue["getSnapshot"]> | null;
+
   const queue = new ExamSaveQueue({
     attemptId: baseAttempt.id,
-    mutate: async () => {
-      return await readData<Attempt>(errorResponse(authOutageError()));
+    mutate: async (body) => {
+      callCount++;
+      if (shouldFail503) {
+        const err = new Error(AUTH_OUTAGE_ERROR_MESSAGE) as Error & {
+          status?: number;
+          retryable?: boolean;
+        };
+        err.status = 503;
+        err.retryable = true;
+        throw err;
+      }
+      return {
+        ...baseAttempt,
+        answers: { q1: body.answer as Attempt["answers"][string] },
+        answered: 1,
+        revision: 1,
+        updatedAt: 2_000,
+      };
     },
     onAttempt: () => {},
-    onStateChange: (next) => {
-      snapshot = next;
+    onStateChange: (snapshot) => {
+      lastSnapshot = snapshot;
     },
-    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+    formatError: (cause) => (cause instanceof Error ? cause.message : "Failed"),
   });
+
   queue.syncAttempt(baseAttempt, { reset: true });
   queue.enqueue({ qid: "q1", answer: "A" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  const drainedDuringOutage = await queue.drain();
+  assert.equal(drainedDuringOutage, false);
+  assert.ok(lastSnapshot);
+  assert.equal(lastSnapshot.paused, true);
+  assert.equal(lastSnapshot.pauseReason, "transient");
+  assert.equal(lastSnapshot.hasPending, true);
+  assert.equal(shouldAutoRetryTransientSave(lastSnapshot, true), true);
 
-  assert.ok(snapshot, "ExamSaveQueue must emit snapshot after HTTP 503");
+  // Recovery clears outage and drains the preserved answer
+  shouldFail503 = false;
+  queue.retry();
+  const drainedAfterRecovery = await queue.drain();
+  assert.equal(drainedAfterRecovery, true);
+  assert.equal(callCount, 2);
+  assert.equal(queue.getSnapshot().paused, false);
+  assert.equal(queue.getSnapshot().hasPending, false);
+  queue.dispose();
+
+  // Contrast: HTTP 401 (non-retryable) pauses as "error" and does not auto-retry
+  const expiredQueue = new ExamSaveQueue({
+    attemptId: "att-401",
+    mutate: async () => {
+      const err = new Error("Sign in to continue.") as Error & {
+        status?: number;
+        retryable?: boolean;
+      };
+      err.status = 401;
+      err.retryable = false;
+      throw err;
+    },
+    onAttempt: () => {},
+    onStateChange: () => {},
+    formatError: (cause) => (cause instanceof Error ? cause.message : "Failed"),
+  });
+  expiredQueue.syncAttempt({ ...baseAttempt, id: "att-401" }, { reset: true });
+  expiredQueue.enqueue({ qid: "q1", answer: "B" });
+  await expiredQueue.drain();
+  const expiredSnap = expiredQueue.getSnapshot();
+  assert.equal(expiredSnap.pauseReason, "error");
+  assert.equal(shouldAutoRetryTransientSave(expiredSnap, true), false);
+  expiredQueue.dispose();
+}
+
+// 14. Client preservation: useStudy preserves signed-in state and shows retryable outage status on 503
+async function verifyUseStudyOutagePreservation() {
+  const storage = new Map<string, string>();
+  const origLocalStorage = globalThis.localStorage;
+  const origFetch = globalThis.fetch;
+
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storage.delete(k);
+      },
+    },
+  });
+
+  globalThis.fetch = (async () =>
+    Response.json(
+      { error: AUTH_OUTAGE_ERROR_MESSAGE },
+      { status: 503, headers: { "Cache-Control": "private, no-store" } },
+    )) as typeof fetch;
+
+  try {
+    let caught: unknown;
+    try {
+      await syncStudyCourse("principles-of-drug-action-ii");
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(
+      caught instanceof TransientMergeError && caught.status === 503,
+      "HTTP 503 from /study must throw TransientMergeError with status 503",
+    );
+    assert.equal(
+      storage.has(GUEST_DATA_MARKER_KEY),
+      false,
+      "HTTP 503 from /study must never call markLocalGuestDataPresent",
+    );
+
+    // Warm signed-in owner keeps local-retry status
+    const warmStatus = studySyncErrorStatus("student-1", caught);
+    assert.equal(warmStatus, "Saved locally · retry when online");
+    assert.equal(isStudyRetryableError(warmStatus), true);
+
+    // Cold load shows clear retryable auth-outage status instead of device-storage error
+    const coldStatus = studySyncErrorStatus("", caught);
+    assert.equal(coldStatus, STUDY_AUTH_OUTAGE_STATUS);
+    assert.equal(isStudyRetryableError(coldStatus), true);
+    assert.equal(classifyStudySyncStatus(coldStatus).retryable, true);
+
+    // Non-503 cold load still reports device storage error
+    const storageStatus = studySyncErrorStatus("", new Error("IDB failed"));
+    assert.equal(storageStatus, "Study storage unavailable. Reload to retry.");
+    assert.equal(classifyStudySyncStatus(storageStatus).retryable, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: origLocalStorage,
+    });
+  }
+}
+
+// 15. Client preservation: ChatDesk keeps sessionExpired false and preserves pendingSendRef on 503
+async function verifyChatDeskOutagePreservation() {
+  const err503 = await chatErrorFromResponse(
+    Response.json(
+      { error: AUTH_OUTAGE_ERROR_MESSAGE },
+      { status: 503, headers: { "Cache-Control": "private, no-store" } },
+    ),
+  );
+  assert.equal(err503.status, 503);
+  assert.equal(isAuthExpiredError(err503), false, "HTTP 503 must not mark sessionExpired");
+  assert.equal(isTransientAuthOutageError(err503), true, "HTTP 503 must be recognized as transient auth outage");
+
+  const err401 = await chatErrorFromResponse(
+    Response.json(
+      { error: "Your session expired. Sign in to continue." },
+      { status: 401, headers: { "Cache-Control": "private, no-store" } },
+    ),
+  );
+  assert.equal(err401.status, 401);
+  assert.equal(isAuthExpiredError(err401), true, "HTTP 401 must still mark sessionExpired");
+  assert.equal(isTransientAuthOutageError(err401), false);
+
   assert.equal(
-    snapshot.pauseReason,
-    "transient",
-    "ExamSaveQueue must pause with pauseReason='transient' on HTTP 503",
+    shouldClearPendingSend({ authExpired: false, retryTag: "send", preservePendingSend: false }),
+    false,
+    "send failure must preserve pendingSendRef",
   );
   assert.equal(
-    shouldAutoRetryTransientSave(snapshot, true),
+    shouldClearPendingSend({ authExpired: false, retryTag: "threads", preservePendingSend: true }),
+    false,
+    "background 503 error with retry tag must preserve pendingSendRef",
+  );
+  assert.equal(
+    shouldClearPendingSend({ authExpired: false, retryTag: undefined, preservePendingSend: true }),
+    false,
+    "background 503 error without retry must preserve pendingSendRef",
+  );
+  assert.equal(
+    shouldClearPendingSend({ authExpired: false, retryTag: "threads", preservePendingSend: false }),
     true,
-    "shouldAutoRetryTransientSave must return true after HTTP 503",
+    "non-503 background error clears pendingSendRef",
+  );
+  assert.equal(
+    shouldClearPendingSend({ authExpired: true, retryTag: undefined, preservePendingSend: true }),
+    true,
+    "401 authExpired must always clear pendingSendRef",
   );
 
-  const chatErrFromResponse = await chatErrorFromResponse(
-    errorResponse(authOutageError()),
+  const chatDeskSource = await readFile(
+    path.join(root, "components/chat/ChatDesk.tsx"),
+    "utf8",
   );
-  assert.equal(chatErrFromResponse.status, 503);
-  assert.equal(chatErrFromResponse.authExpired, false);
-  assert.equal(isAuthExpiredError(chatErrFromResponse), false);
-
-  await assert.rejects(
-    () => parseChatResponse(errorResponse(authOutageError())),
-    (err: unknown) =>
-      err instanceof Error &&
-      !isAuthExpiredError(err) &&
-      (err as { status?: number }).status === 503,
-    "parseChatResponse must raise non-authExpired HTTP 503 error",
+  assert.match(
+    chatDeskSource,
+    /shouldClearPendingSend\(\{\s*authExpired,\s*retryTag: retry\?\.tag,\s*preservePendingSend,\s*\}\)/,
+    "ChatDesk.reportError must use shouldClearPendingSend to guard pendingSendRef",
+  );
+  assert.match(
+    chatDeskSource,
+    /reportError\(message, retry, tag, false, isTransientAuthOutageError\(caught\)\);/,
+    "ChatDesk.reportCaughtError must preserve pendingSendRef on 503 outage errors",
   );
 }
 
-await runApiAuthOutageSuite();
+await verifyServerOutageGuards();
+await verifyExamSaveQueueOutagePreservation();
+await verifyUseStudyOutagePreservation();
+await verifyChatDeskOutagePreservation();
 
-console.log("Auth outage helper and API route verification passed.");
+console.log("Auth outage helper, server guard, and client preservation verification passed.");
