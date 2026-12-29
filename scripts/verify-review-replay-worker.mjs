@@ -13,7 +13,7 @@ const worker = new Miniflare(convertV4MiniflareOptions({
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
-  r2Buckets: ["COURSE_PDFS"],
+  r2Buckets: ["BUCKET"],
   bindings: fixture.bindings,
   outboundService: fixture.outboundService,
 }));
