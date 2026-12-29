@@ -1,6 +1,6 @@
 'use client';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, FileText, FolderOpen, Upload } from 'lucide-react';
 import type { StudyItem, StudySource } from '@/lib/finals/study-items';
 import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
 import {
@@ -45,6 +45,15 @@ import {
   formatMistakeNotesCsv,
   formatMistakeNotesMarkdown,
 } from '@/lib/finals/study-export';
+import {
+  MAX_IMPORT_CARDS,
+  buildImportedCardItems,
+  delimiterLabel,
+  parseStudyCardImport,
+  validateImportFileSize,
+  type ColumnMapping,
+  type ImportDelimiter,
+} from '@/lib/finals/study-import';
 import { attemptLink } from './client';
 import { useCitationDrawer, type CitationDrawerContextValue } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -858,7 +867,9 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(
-    target.closest('[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [role="dialog"]'),
+    target.closest(
+      '[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [data-card-importer="true"], [role="dialog"]',
+    ),
   );
 }
 
@@ -894,7 +905,8 @@ export default function StudyDesk({
   const cardAnswerIdPrefix = useId();
   const cardEditorIdPrefix = useId();
   const cardComposerIdPrefix = useId();
-  const { items, save, remove } = study;
+  const cardImporterIdPrefix = useId();
+  const { items, save, saveMany, remove } = study;
   const [batchSize, setBatchSize] = useReviewBatchSize();
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -913,6 +925,13 @@ export default function StudyDesk({
   const [creatingCard, setCreatingCard] = useState(false);
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
+  const [importingCards, setImportingCards] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importFileError, setImportFileError] = useState('');
+  const [importDelimiter, setImportDelimiter] = useState<ImportDelimiter>('auto');
+  const [skipDuplicateFronts, setSkipDuplicateFronts] = useState(true);
+  const [importColumnOverride, setImportColumnOverride] = useState<Partial<ColumnMapping> | null>(null);
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
@@ -938,6 +957,8 @@ export default function StudyDesk({
   const revealButtonRef = useRef<HTMLButtonElement | null>(null);
   const firstRatingButtonRef = useRef<HTMLButtonElement | null>(null);
   const undoButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importCardsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const shortcutsEnabled = useSyncExternalStore(
     subscribeShortcutPreference,
     readShortcutPreference,
@@ -1183,8 +1204,105 @@ export default function StudyDesk({
     });
   };
 
+  const resetImportDraft = () => {
+    setImportText('');
+    setImportFileName('');
+    setImportFileError('');
+    setImportDelimiter('auto');
+    setSkipDuplicateFronts(true);
+    setImportColumnOverride(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+    }
+  };
+
+  const cancelImportCards = () => {
+    setCardError('');
+    setImportingCards(false);
+    resetImportDraft();
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
+  const openImportCards = () => {
+    setCardError('');
+    setCreatingCard(false);
+    setNewCardFront('');
+    setNewCardBack('');
+    clearEditDraft();
+    setImportingCards(true);
+  };
+
+  const importPreview = useMemo(
+    () =>
+      parseStudyCardImport(importText, {
+        delimiter: importDelimiter,
+        skipDuplicates: skipDuplicateFronts,
+        existingItems: items,
+        columnMapping: importColumnOverride ?? undefined,
+        maxCards: MAX_IMPORT_CARDS,
+      }),
+    [importColumnOverride, importDelimiter, importText, items, skipDuplicateFronts],
+  );
+
+  const handleImportFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const sizeError = validateImportFileSize(file.size);
+    if (sizeError) {
+      setImportFileError(sizeError);
+      setImportFileName('');
+      event.target.value = '';
+      return;
+    }
+    setImportFileError('');
+    setImportFileName(file.name);
+    setImportColumnOverride(null);
+    void file
+      .text()
+      .then((content) => {
+        setImportText(content);
+      })
+      .catch(() => {
+        setImportFileError('Could not read the selected file. Try choosing it again or pasting the rows.');
+      });
+  };
+
+  const handleImportCards = () => {
+    if (!study.ready || importPreview.importableRows.length === 0) return;
+    const now = timestamp();
+    const newCards = buildImportedCardItems(importPreview.importableRows, {
+      now,
+      maxCards: MAX_IMPORT_CARDS,
+    });
+    if (!newCards.length) return;
+    if (!saveMany(newCards)) {
+      setCardError('Could not save imported flashcards. Your draft was kept.');
+      setCardAnnouncement('Could not save imported flashcards. Your draft was kept.');
+      return;
+    }
+    const importedCount = newCards.length;
+    const skippedCount = importPreview.skippedDuplicateCount;
+    setCardError('');
+    setClock(now);
+    setPinnedCardId(newCards[0]!.id);
+    setImportingCards(false);
+    resetImportDraft();
+    const summaryParts = [
+      `Imported ${importedCount} ${importedCount === 1 ? 'flashcard' : 'flashcards'} to due queue`,
+    ];
+    if (skippedCount > 0) {
+      summaryParts.push(`${skippedCount} ${skippedCount === 1 ? 'duplicate' : 'duplicates'} skipped`);
+    }
+    setCardAnnouncement(`${summaryParts.join(' · ')}.`);
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
   useEffect(() => {
-    if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
+    if (!activeOpenSections.cards || editing !== null || creatingCard || importingCards || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!shortcutsEnabled || event.repeat) return;
       if (event.defaultPrevented || event.altKey) return;
@@ -1234,6 +1352,7 @@ export default function StudyDesk({
     editing,
     gradeActiveCard,
     handleUndo,
+    importingCards,
     isRevealed,
     shortcutsEnabled,
     toggleActiveCardReveal,
@@ -1302,6 +1421,7 @@ export default function StudyDesk({
     }
     setCardError('');
     setCreatingCard(false);
+    setImportingCards(false);
     setEditing(card.id);
     setEditFront(card.title);
     setEditBack(card.body);
@@ -1652,7 +1772,7 @@ export default function StudyDesk({
                 </button>
               </div>
             )}
-            <div className={styles.exportBar} role="group" aria-label="Export review cards">
+            <div className={styles.exportBar} role="group" aria-label="Export and import review cards">
               <button
                 type="button"
                 className={styles.exportBtn}
@@ -1668,6 +1788,23 @@ export default function StudyDesk({
                 onClick={exportCardsCsv}
               >
                 Export CSV (.csv)
+              </button>
+              <button
+                ref={importCardsButtonRef}
+                type="button"
+                className={`${styles.exportBtn} ${importingCards ? styles.importToggleActive : ''}`}
+                aria-expanded={importingCards}
+                disabled={!study.ready && !importingCards}
+                onClick={() => {
+                  if (importingCards) {
+                    cancelImportCards();
+                  } else {
+                    openImportCards();
+                  }
+                }}
+              >
+                <Upload size={15} aria-hidden="true" />
+                <span>Import cards</span>
               </button>
             </div>
             <div ref={cardWorkspaceRef} className={styles.cardWorkspace}>
@@ -1730,6 +1867,7 @@ export default function StudyDesk({
                         cancelNewCard();
                       } else {
                         setCardError('');
+                        setImportingCards(false);
                         clearEditDraft();
                         setCreatingCard(true);
                       }
@@ -1739,6 +1877,313 @@ export default function StudyDesk({
                   </button>
                 </div>
               </div>
+
+              {importingCards && (
+                <section
+                  className={styles.importPanel}
+                  data-card-importer="true"
+                  aria-label="Import flashcards"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelImportCards();
+                    }
+                  }}
+                >
+                  <div className={styles.importSourceRow}>
+                    <div className={styles.importFileGroup}>
+                      <label className={styles.importFilePicker} htmlFor={`${cardImporterIdPrefix}-file`}>
+                        <FolderOpen size={16} aria-hidden="true" />
+                        <span>Choose .tsv, .csv, or .txt file</span>
+                        <input
+                          ref={importFileInputRef}
+                          id={`${cardImporterIdPrefix}-file`}
+                          type="file"
+                          accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain"
+                          className="sr-only"
+                          onChange={handleImportFileChange}
+                        />
+                      </label>
+                      {importFileName && (
+                        <span className={styles.importFileChip}>
+                          <FileText size={14} aria-hidden="true" />
+                          <span className={styles.importFileName}>{importFileName}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={styles.importControlsGroup}>
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-delimiter`}
+                        >
+                          Delimiter
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-delimiter`}
+                          className={styles.importSelect}
+                          value={importDelimiter}
+                          onChange={(event) => {
+                            setImportDelimiter(event.target.value as ImportDelimiter);
+                            setImportColumnOverride(null);
+                          }}
+                        >
+                          <option value="auto">
+                            {importText.trim()
+                              ? `Auto (${delimiterLabel(importPreview.delimiter)} detected)`
+                              : 'Auto'}
+                          </option>
+                          <option value={'\t'}>Tab (\t)</option>
+                          <option value=",">Comma (,)</option>
+                          <option value=";">Semicolon (;)</option>
+                        </select>
+                      </div>
+
+                      <label
+                        className={styles.importCheckboxLabel}
+                        htmlFor={`${cardImporterIdPrefix}-skip-dups`}
+                      >
+                        <input
+                          id={`${cardImporterIdPrefix}-skip-dups`}
+                          type="checkbox"
+                          className={styles.importCheckbox}
+                          checked={skipDuplicateFronts}
+                          onChange={(event) => setSkipDuplicateFronts(event.target.checked)}
+                        />
+                        <span>
+                          {importPreview.duplicateCount > 0
+                            ? `Skip duplicate fronts (${importPreview.duplicateCount} found)`
+                            : 'Skip duplicate fronts'}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {importFileError && (
+                    <div className={styles.importAlertRow} role="alert">
+                      {importFileError}
+                    </div>
+                  )}
+
+                  {importPreview.columnCount >= 2 && (
+                    <div className={styles.importMappingRow} aria-label="Column mapping">
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-front`}
+                        >
+                          Front column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-front`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.front}
+                          onChange={(event) => {
+                            const nextFront = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              front: nextFront,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`front-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-back`}
+                        >
+                          Back column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-back`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.back}
+                          onChange={(event) => {
+                            const nextBack = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              back: nextBack,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`back-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-objectives`}
+                        >
+                          Objectives column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-objectives`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.objectives === null ? '' : String(importPreview.mapping.objectives)}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              objectives: val === '' ? null : Number(val),
+                            }));
+                          }}
+                        >
+                          <option value="">None</option>
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`obj-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importPasteSection}>
+                    <label
+                      className={styles.importPasteLabel}
+                      htmlFor={`${cardImporterIdPrefix}-paste`}
+                    >
+                      Or paste cards (Front and Back per line)
+                    </label>
+                    <textarea
+                      id={`${cardImporterIdPrefix}-paste`}
+                      className={styles.importTextarea}
+                      rows={4}
+                      spellCheck={false}
+                      value={importText}
+                      onChange={(event) => {
+                        setImportText(event.target.value);
+                        setImportFileError('');
+                      }}
+                      placeholder={'Vancomycin loading dose\t25–30 mg/kg ABW for serious MRSA infections\tPK-04\nSteady-state rule\tReached in 4 to 5 half-lives\tPK-02'}
+                    />
+                  </div>
+
+                  {importText.trim().length > 0 && (
+                    <div className={styles.importSummaryBar} role="status" aria-live="polite">
+                      <p className={styles.importSummaryText}>
+                        {(() => {
+                          const parts: string[] = [
+                            `${importPreview.importableRows.length} ready to import`,
+                          ];
+                          if (importPreview.skippedDuplicateCount > 0) {
+                            parts.push(
+                              `${importPreview.skippedDuplicateCount} ${importPreview.skippedDuplicateCount === 1 ? 'duplicate' : 'duplicates'} skipped`,
+                            );
+                          }
+                          if (importPreview.missingBackCount > 0) {
+                            parts.push(
+                              `${importPreview.missingBackCount} ${importPreview.missingBackCount === 1 ? 'row' : 'rows'} missing back`,
+                            );
+                          }
+                          if (importPreview.missingFrontCount > 0) {
+                            parts.push(
+                              `${importPreview.missingFrontCount} ${importPreview.missingFrontCount === 1 ? 'row' : 'rows'} missing front`,
+                            );
+                          }
+                          if (importPreview.exceedsMaxCards) {
+                            parts.push(
+                              `capped at ${MAX_IMPORT_CARDS} per batch (${importPreview.truncatedReadyCount} more not included)`,
+                            );
+                          }
+                          return parts.join(' · ');
+                        })()}
+                      </p>
+                      <span className={styles.importSummaryTag}>
+                        {importPreview.importableRows.length > 0
+                          ? importPreview.exceedsMaxCards
+                            ? `Capped at ${MAX_IMPORT_CARDS}`
+                            : 'Validated'
+                          : 'No valid rows'}
+                      </span>
+                    </div>
+                  )}
+
+                  {importPreview.rows.length > 0 && (
+                    <div className={styles.importPreviewSection}>
+                      <div className={styles.importPreviewHeader}>
+                        <h3 className={styles.importPreviewTitle}>Preview · first 5 rows</h3>
+                        <span className={styles.importPreviewCount}>
+                          Showing {Math.min(5, importPreview.rows.length)} of {importPreview.rows.length}
+                        </span>
+                      </div>
+                      <div className={styles.importTableWrap}>
+                        <table className={styles.importTable}>
+                          <thead>
+                            <tr>
+                              <th scope="col">Front</th>
+                              <th scope="col">Back</th>
+                              <th scope="col">Objectives</th>
+                              <th scope="col" className={styles.importStatusCol}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {importPreview.rows.slice(0, 5).map((row) => (
+                              <tr key={row.rowNumber}>
+                                <td className={styles.importCellFront}>
+                                  {row.front || '—'}
+                                </td>
+                                <td className={styles.importCellBack}>
+                                  {row.back || '—'}
+                                </td>
+                                <td className={styles.importCellObjectives}>
+                                  {row.objectiveIds.length > 0 ? row.objectiveIds.join(', ') : '—'}
+                                </td>
+                                <td className={styles.importStatusCol}>
+                                  {row.status === 'ready' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeReady}`}>
+                                      Ready
+                                    </span>
+                                  ) : row.status === 'duplicate' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeDuplicate}`}>
+                                      Duplicate
+                                    </span>
+                                  ) : (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeInvalid}`}>
+                                      {row.invalidReason === 'missing-front' ? 'Missing front' : 'Missing back'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importFooter}>
+                    <button type="button" onClick={cancelImportCards}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.cardPrimaryBtn}
+                      disabled={!study.ready || importPreview.importableRows.length === 0}
+                      onClick={handleImportCards}
+                    >
+                      {importPreview.importableRows.length > 0
+                        ? `Import ${importPreview.importableRows.length} ${importPreview.importableRows.length === 1 ? 'card' : 'cards'}`
+                        : 'Import cards'}
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {creatingCard && (
                 <form
