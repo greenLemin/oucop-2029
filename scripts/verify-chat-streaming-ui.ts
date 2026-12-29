@@ -9,6 +9,7 @@ import {
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
 import { ChatComposer, ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ComposerPlusMenu } from "../components/chat/ComposerPlusMenu";
 import {
   __setChatMarkdownLoaderForTests,
   __setQuizTextLoaderForTests,
@@ -3904,6 +3905,222 @@ assert.match(
     chatCss,
     /\.chat-pill\.is-skill-message\s*\{/,
     "chat.css styles one-message skill pills",
+  );
+}
+
+// 17. ChatComposer source pill and ComposerPlusMenu badge render all four combinations of sourceIds and evidenceOnly.
+{
+  const baseComposerProps = {
+    text: "",
+    onTextChange: noop,
+    onSend: noop,
+    onStop: noop,
+    busy: false,
+    status: "",
+    error: "",
+    onRetryError: noop,
+    onDismissError: noop,
+    canSend: false,
+    editing: false,
+    onCancelEdit: noop,
+    models: [],
+    model: "",
+    effort: "medium",
+    onSelectModel: noop,
+    skills: [],
+    skillIds: [],
+    threadSkillIds: [],
+    onRemoveSkill: noop,
+    onActivateSkill: noop,
+    onClearSources: noop,
+    files: [],
+    onAddFiles: noop,
+    onRemoveFile: noop,
+    attachments: [],
+    selectedAttachments: [],
+    onToggleAttachment: noop,
+    onOpenSkills: noop,
+    onOpenSources: noop,
+    onOpenFiles: noop,
+    contextPercent: 0,
+    hasCompacted: false,
+    focusSignal: 0,
+  };
+
+  const baseMenuProps = {
+    activeSkillCount: 0,
+    threadFileCount: 0,
+    onAttachClick: noop,
+    onOpenSkills: noop,
+    onOpenSources: noop,
+    onOpenFiles: noop,
+  };
+
+  // (a) No sources, evidenceOnly = false -> pill and badge omitted.
+  const composerNone = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: [],
+      evidenceOnly: false,
+    }),
+  );
+  assert.doesNotMatch(
+    composerNone,
+    /chat-pill is-source/,
+    "ChatComposer omits source pill when no sources are selected and evidenceOnly is false",
+  );
+  assert.doesNotMatch(
+    composerNone,
+    /chat-menu-badge/,
+    "ChatComposer plus menu omits source badge when no sources are selected and evidenceOnly is false",
+  );
+
+  const menuNone = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 0,
+      evidenceOnly: false,
+    }),
+  );
+  assert.doesNotMatch(
+    menuNone,
+    /chat-menu-badge/,
+    "ComposerPlusMenu omits badge when focusedSourceCount is 0 and evidenceOnly is false",
+  );
+
+  // (b) No sources, evidenceOnly = true -> "Sources only" pill and "Only" badge.
+  const composerOnly = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: [],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerOnly,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">Sources only<\/span><\/button>/,
+    "ChatComposer shows Sources only pill when evidenceOnly is true with no selected sources",
+  );
+  assert.match(
+    composerOnly,
+    /aria-label="Reset source focus"/,
+    "ChatComposer keeps Reset source focus button when evidenceOnly is true",
+  );
+
+  const menuOnly = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 0,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuOnly,
+    /<span class="chat-menu-badge">Only<\/span>/,
+    "ComposerPlusMenu shows Only badge when focusedSourceCount is 0 and evidenceOnly is true",
+  );
+
+  // (c) Selected sources (singular & plural), evidenceOnly = false -> count only.
+  const composerOne = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1"],
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    composerOne,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">1 source<\/span><\/button>/,
+    "ChatComposer uses singular grammar for 1 source without evidenceOnly",
+  );
+
+  const composerThree = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1", "src-2", "src-3"],
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    composerThree,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">3 sources<\/span><\/button>/,
+    "ChatComposer uses plural grammar for 3 sources without evidenceOnly",
+  );
+
+  const menuThree = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 3,
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    menuThree,
+    /<span class="chat-menu-badge">3<\/span>/,
+    "ComposerPlusMenu shows count badge when focusedSourceCount > 0 and evidenceOnly is false",
+  );
+
+  // (d) Selected sources (singular & plural), evidenceOnly = true -> combined count + strict label/badge.
+  const composerOneStrict = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1"],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerOneStrict,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">1 source · Sources only<\/span><\/button>/,
+    "ChatComposer shows singular source count alongside Sources only",
+  );
+  assert.match(
+    composerOneStrict,
+    /<span class="chat-menu-badge">1 · Only<\/span>/,
+    "ChatComposer plus menu shows 1 · Only badge when 1 source and evidenceOnly are active",
+  );
+
+  const composerThreeStrict = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1", "src-2", "src-3"],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerThreeStrict,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">3 sources · Sources only<\/span><\/button>/,
+    "ChatComposer shows plural source count alongside Sources only",
+  );
+  assert.match(
+    composerThreeStrict,
+    /<span class="chat-menu-badge">3 · Only<\/span>/,
+    "ChatComposer plus menu shows 3 · Only badge when 3 sources and evidenceOnly are active",
+  );
+
+  const menuOneStrict = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 1,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuOneStrict,
+    /<span class="chat-menu-badge">1 · Only<\/span>/,
+    "ComposerPlusMenu shows 1 · Only badge when focusedSourceCount is 1 and evidenceOnly is true",
+  );
+
+  const menuThreeStrict = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 3,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuThreeStrict,
+    /<span class="chat-menu-badge">3 · Only<\/span>/,
+    "ComposerPlusMenu shows 3 · Only badge when focusedSourceCount is 3 and evidenceOnly is true",
   );
 }
 
