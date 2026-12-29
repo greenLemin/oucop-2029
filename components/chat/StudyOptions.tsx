@@ -3,6 +3,7 @@
 import { memo, useId, useState } from "react";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { modes, type Preferences } from "@/lib/chat/study";
+import type { StudySource } from "@/lib/finals/study-items";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
 import { ChatMarkdown } from "./LazyChatMarkdown";
@@ -111,6 +112,39 @@ function FlashcardItem({
   );
 }
 
+const MAX_SAVED_SOURCE_EXCERPT_LENGTH = 1000;
+
+function toSavedStudySource(source: {
+  id?: string;
+  label: string;
+  href: string;
+  excerpt?: string;
+}): StudySource {
+  const id = typeof source.id === "string" ? source.id.trim() : "";
+  const excerpt =
+    typeof source.excerpt === "string"
+      ? source.excerpt.trim().slice(0, MAX_SAVED_SOURCE_EXCERPT_LENGTH)
+      : "";
+  return {
+    ...(id ? { id } : {}),
+    label: source.label,
+    href: source.href,
+    ...(excerpt ? { excerpt } : {}),
+  };
+}
+
+export function savedResponseSources(
+  m: Pick<Message, "quiz" | "citations">,
+): StudySource[] | undefined {
+  const quizSources =
+    m.quiz?.attempt?.results.flatMap(({ source }) =>
+      source ? [toSavedStudySource(source)] : [],
+    ) ?? [];
+  if (quizSources.length > 0) return quizSources;
+  if (!m.citations?.length) return undefined;
+  return m.citations.map((citation) => toSavedStudySource(citation));
+}
+
 export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
   const segments=parseFlashcardSegments(m.text);
   const cards=segments.flatMap(segment=>segment.kind==="cards"?segment.cards:[]);
@@ -122,7 +156,7 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
   const storageUnavailable = Boolean(library && !library.ready && library.retryableError);
   const showSaveError = Boolean(library && (saveError || storageUnavailable));
   const errorMessage = saveError || (storageUnavailable ? "Study storage unavailable. Retry to save." : "");
-  const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({id,label,href})=>({id,label,href}));
+  const sources=savedResponseSources(m);
   const body=m.quiz?m.quiz.questions.map((q,i)=>{
     const result=m.quiz?.attempt?.results.find(r=>r.id===q.id);
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");

@@ -2,8 +2,9 @@ import {
   buildPerBoundaryWrapRegex,
   canonicalQuote,
   compactedSoftWrapGlobal,
-  foldCanonicalPunctuation,
+  foldCanonicalWithSourceMap,
   lineWrapBoundaryGlobal,
+  normalizeQuoteDisplay,
   WRAP_SENTINEL,
   WRAP_SENTINEL_GLOBAL,
 } from "./source-quote";
@@ -289,9 +290,9 @@ function buildNormalizedProjection(
     }
 
     const clusterEnd = cursor;
-    const normalizedCluster = foldCanonicalPunctuation(
-      normalizePuaSymbols(text.slice(clusterStart, clusterEnd)).normalize("NFKC"),
-    ).toLowerCase();
+    const normalizedCluster = normalizeQuoteDisplay(
+      normalizePuaSymbols(text.slice(clusterStart, clusterEnd)),
+    );
 
     let unitOffset = 0;
     while (unitOffset < normalizedCluster.length) {
@@ -330,7 +331,18 @@ function buildNormalizedProjection(
     }
   }
 
-  return { normText, starts, ends };
+  const folded = foldCanonicalWithSourceMap(normText, true);
+  if (!folded.ranges) {
+    return { normText: folded.folded, starts, ends };
+  }
+
+  const mappedStarts: number[] = [];
+  const mappedEnds: number[] = [];
+  for (const [rangeStart, rangeEnd] of folded.ranges) {
+    mappedStarts.push(starts[rangeStart]);
+    mappedEnds.push(ends[rangeEnd - 1]);
+  }
+  return { normText: folded.folded, starts: mappedStarts, ends: mappedEnds };
 }
 
 function stripWrapSentinel(projection: NormalizedProjection): NormalizedProjection {
