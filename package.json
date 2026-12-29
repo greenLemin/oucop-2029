@@ -120,13 +120,13 @@
     "drizzle-orm": "0.45.4",
     "fflate": "^0.8.4",
     "katex": "^0.19.1",
-    "lucide-react": "^1.95.0",
+    "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
-    "react-resizable-panels": "^4.28.0",
+    "react-resizable-panels": "^4.28.1",
     "rehype-highlight": "^7.0.2",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
@@ -135,7 +135,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.72.3",
+    "@cloudflare/vite-plugin": "1.72.4",
     "@cloudflare/workers-types": "4.20260702.1",
     "@electric-sql/pglite": "^0.6.4",
     "@tailwindcss/postcss": "4.3.5",
@@ -153,7 +153,7 @@
     "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "vinext": "1.4.9",
-    "vite": "8.4.5",
+    "vite": "8.4.6",
     "wrangler": "4.177.0"
   },
   "type": "module"
