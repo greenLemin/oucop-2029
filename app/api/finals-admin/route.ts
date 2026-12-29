@@ -76,6 +76,22 @@ function reportId(params: URLSearchParams) {
   return id;
 }
 
+function parseTimestampParam(params: URLSearchParams, name: string, required: true): number;
+function parseTimestampParam(params: URLSearchParams, name: string, required: false): number | undefined;
+function parseTimestampParam(params: URLSearchParams, name: string, required: boolean): number | undefined {
+  const raw = params.get(name)?.trim();
+  if (!raw) {
+    if (required) throw new FinalsError(`Missing ${name}.`, 400);
+    return undefined;
+  }
+  if (!/^\d+$/.test(raw)) throw new FinalsError(`Invalid ${name}.`, 400);
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new FinalsError(`Invalid ${name}.`, 400);
+  }
+  return parsed;
+}
+
 function parseReportListOptions(params: URLSearchParams): ListQuestionReportsOptions {
   const options: ListQuestionReportsOptions = {};
   const cursor = params.get("cursor")?.trim();
@@ -154,11 +170,21 @@ export async function POST(request: Request) {
       if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId, request.signal));
       const id = reportId(params);
       try {
-        const result = action === "retry-question-report"
-          ? await retryQuestionReport(id, request.signal)
-          : action === "rollback-question-report"
-            ? await rollbackQuestionReport(id, owner.userId)
-            : await decideQuestionReport(id, action === "approve-question-report", owner.userId);
+        let result;
+        if (action === "rollback-question-report") {
+          result = await rollbackQuestionReport(id, owner.userId);
+        } else {
+          const expectedUpdatedAt = parseTimestampParam(params, "expectedUpdatedAt", true);
+          if (action === "retry-question-report") {
+            result = await retryQuestionReport(id, expectedUpdatedAt, request.signal);
+          } else if (action === "approve-question-report") {
+            const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", true);
+            result = await decideQuestionReport(id, true, expectedUpdatedAt, proposalCreatedAt, owner.userId);
+          } else {
+            const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", false);
+            result = await decideQuestionReport(id, false, expectedUpdatedAt, proposalCreatedAt, owner.userId);
+          }
+        }
         await recordAdminAuditEvent({
           actorId: owner.userId,
           action,
