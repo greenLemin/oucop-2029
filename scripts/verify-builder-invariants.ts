@@ -43,7 +43,11 @@ registerHooks({
       return {
         shortCircuit: true,
         format: "module",
-        source: "export async function getAccount() { return null; }",
+        source: `
+          export async function getAccount() { return null; }
+          export async function getApiAccount() { return null; }
+          export async function getAccountStatus() { return { user: null, authUnavailable: false }; }
+        `,
       };
     }
     if (url.endsWith("/lib/finals/ai-admission.ts")) {
