@@ -271,7 +271,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-skeleton-row {
-    animation: chatSkeletonPulse 1.6s ease-in-out infinite;
+    animation: chatSkeletonPulse var(--motion-pulse) infinite;
   }
 }
 
@@ -326,7 +326,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-spin {
-    animation: chatSpin 0.9s linear infinite;
+    animation: chatSpin var(--motion-spin) infinite;
   }
 }
 
@@ -1045,7 +1045,7 @@
   text-decoration: none;
   vertical-align: baseline;
   cursor: pointer;
-  transition: background-color var(--motion-state-change, var(--motion-state-change));
+  transition: background-color var(--motion-state-change);
 }
 
 .chat-inline-cite:hover {
@@ -1428,7 +1428,7 @@
   border-right: 1.75px solid currentColor;
   border-bottom: 1.75px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform var(--motion-state-change, 120ms ease);
+  transition: transform var(--motion-state-change);
   flex-shrink: 0;
 }
 
@@ -1761,9 +1761,45 @@
 }
 
 .chat-pill.is-skill {
+  gap: 0.5rem;
+  max-width: 20rem;
   border-color: color-mix(in srgb, var(--info) 35%, var(--line));
   background: var(--info-tint);
   color: var(--info);
+}
+
+.chat-pill.is-skill-thread {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--info) 45%, var(--line));
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.chat-pill.is-skill-message {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--info) 40%, var(--line));
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.chat-pill-scope {
+  flex: none;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.chat-pill.is-skill-thread .chat-pill-scope {
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  color: var(--info);
+}
+
+.chat-pill.is-skill-message .chat-pill-scope {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--muted);
 }
 
 .chat-pill-name {
@@ -1775,7 +1811,10 @@
 .chat-pill-label-btn {
   position: relative;
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
   min-width: var(--target-min, 2.75rem);
+  max-width: 100%;
   min-height: var(--target-wcag, 1.5rem);
   border: 0;
   padding: 0;
@@ -1797,6 +1836,7 @@
 
 .chat-pill button:last-child {
   position: relative;
+  flex: none;
   display: inline-grid;
   place-items: center;
   min-width: var(--target-wcag, 1.5rem);
@@ -2183,6 +2223,8 @@
 }
 
 .chat-menu-badge {
+  flex: none;
+  white-space: nowrap;
   padding: 0.25rem 0.5rem;
   border-radius: var(--radius-pill);
   background: var(--paper-raised);
@@ -2486,7 +2528,7 @@
   flex-wrap: wrap;
   gap: 0.5rem 0.75rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -2511,8 +2553,8 @@
   justify-content: center;
   min-height: var(--target-min, 2.75rem);
   padding: 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-size: var(--type-label-md);
@@ -2523,7 +2565,7 @@
 
 .chat-source-bulk-btn:hover:not(:disabled) {
   background: var(--paper-raised);
-  border-color: var(--control-line);
+  border-color: var(--ink);
 }
 
 .chat-source-bulk-btn:focus-visible {
@@ -2875,7 +2917,7 @@
 
   .chat-thinking-label.is-live::before,
   .chat-live-dot {
-    animation: chatPulse 1.2s ease-in-out infinite;
+    animation: chatPulse var(--motion-pulse-fast) infinite;
   }
 
   @keyframes chatPulse {
@@ -3041,7 +3083,7 @@
   border-right: 1.75px solid currentColor;
   border-bottom: 1.75px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform var(--motion-state-change, 120ms ease);
+  transition: transform var(--motion-state-change);
   flex-shrink: 0;
 }
 .chat-archive-turn details[open] > summary::before { transform: rotate(45deg); }

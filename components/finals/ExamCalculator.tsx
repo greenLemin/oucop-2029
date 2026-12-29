@@ -1,9 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import Decimal from "decimal.js";
 import { Check, ChevronDown, Copy, Delete, GripVertical, Trash2, X } from "lucide-react";
+import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
 import {
+  appendFunctionToken,
+  appendMemoryRecall,
+  backspaceExpression,
   clampCalculatorPosition,
   clearLastEntry,
   evaluateCalculatorExpression,
@@ -24,6 +36,20 @@ type HistoryEntry = {
 const MAX_HISTORY = 10;
 const MOBILE_MEDIA_QUERY = "(max-width: 54rem)";
 
+function subscribeMobileViewport(onChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const media = window.matchMedia(MOBILE_MEDIA_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+const getMobileViewportSnapshot = () =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(MOBILE_MEDIA_QUERY).matches
+    : false;
+
+const getServerMobileSnapshot = () => false;
+
 const DISPLAY_OP: Record<string, string> = {
   "+": " + ",
   "-": " − ",
@@ -35,9 +61,19 @@ const DISPLAY_OP: Record<string, string> = {
 export interface ExamCalculatorProps {
   open: boolean;
   onClose: () => void;
+  dockRightOffset?: string;
 }
 
-export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
+export default function ExamCalculator({
+  open,
+  onClose,
+  dockRightOffset,
+}: ExamCalculatorProps) {
+  const isMobile = useSyncExternalStore(
+    subscribeMobileViewport,
+    getMobileViewportSnapshot,
+    getServerMobileSnapshot,
+  );
   const [mode, setMode] = useState<CalculatorMode>("scientific");
   const [expression, setExpression] = useState("");
   const [display, setDisplay] = useState("0");
@@ -244,7 +280,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
 
     setEvaluated(false);
     setExpression((prev) => {
-      const next = prev === "0" ? token : `${prev}${token}`;
+      const next = appendFunctionToken(prev, token);
       setDisplay(next);
       return next;
     });
@@ -297,12 +333,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
       return;
     }
     setExpression((prev) => {
-      const trimmed = prev.replace(/\s+$/, "");
-      // Remove trailing function name + open paren as a single unit when present
-      const fnMatch = /(?:ln|log|sqrt|exp|pow10|inv)\($/.exec(trimmed);
-      const next = fnMatch
-        ? trimmed.slice(0, trimmed.length - fnMatch[0].length)
-        : trimmed.slice(0, -1).replace(/\s+$/, "");
+      const next = backspaceExpression(prev);
       setDisplay(next || "0");
       return next;
     });
@@ -369,18 +400,18 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
     if (memory === null) return;
     setError("");
     const memText = formatCalculatorDecimal(memory);
-    if (evaluated || !expression.trim() || expression === "0") {
+    if (evaluated) {
       setExpression(memText);
       setDisplay(memText);
       setEvaluated(false);
       return;
     }
     setExpression((prev) => {
-      const next = `${prev}${memText}`;
+      const next = appendMemoryRecall(prev, memText);
       setDisplay(next);
       return next;
     });
-  }, [evaluated, expression, memory]);
+  }, [evaluated, memory]);
 
   const handleMemoryAdd = useCallback(() => {
     const val = resolveCurrentDecimal();
@@ -432,6 +463,9 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
       event.key === "ArrowDown"
     ) {
       lastInputWasKeyboardExprRef.current = false;
+      if (event.key === "Tab" && isMobile) {
+        wrapModalTabFocus(event, rootRef.current);
+      }
       return;
     }
 
@@ -504,6 +538,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
     handleBackspace,
     handleClearAll,
     handlePercent,
+    isMobile,
     onClose,
   ]);
 
@@ -560,23 +595,32 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
   if (!open) return null;
 
   const isScientific = mode === "scientific";
-  const popoverStyle = position
+  const popoverStyle: CSSProperties | undefined = position
     ? { left: `${position.left}px`, top: `${position.top}px`, right: "auto", bottom: "auto" }
-    : undefined;
+    : dockRightOffset
+      ? ({ "--calc-dock-right": dockRightOffset } as CSSProperties)
+      : undefined;
 
   return (
-    <div
-      ref={rootRef}
-      className={styles.popover + (dragging ? " " + styles.dragging : "")}
-      style={popoverStyle}
-      role="dialog"
-      aria-labelledby={titleId}
-      aria-modal="false"
-      data-exam-calculator="true"
-      data-calculator-mode={mode}
-      tabIndex={-1}
-      onKeyDown={handleKeyDown}
-    >
+    <>
+      <div
+        className={styles.mobileBackdrop}
+        aria-hidden="true"
+        data-exam-calculator-backdrop="true"
+        onClick={onClose}
+      />
+      <div
+        ref={rootRef}
+        className={styles.popover + (dragging ? " " + styles.dragging : "")}
+        style={popoverStyle}
+        role="dialog"
+        aria-labelledby={titleId}
+        aria-modal={isMobile ? "true" : "false"}
+        data-exam-calculator="true"
+        data-calculator-mode={mode}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+      >
       <div
         className={styles.header}
         onPointerDown={handleDragPointerDown}
@@ -767,6 +811,7 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
           =
         </button>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

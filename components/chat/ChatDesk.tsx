@@ -16,7 +16,9 @@ import {
   chatErrorFromResponse,
   isAbortError,
   isAuthExpiredError,
+  isTransientAuthOutageError,
   parseChatResponse,
+  shouldClearPendingSend,
 } from "./chat-errors";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
@@ -74,6 +76,7 @@ import {
   upsertThread,
 } from "./reconciliation";
 import {
+  applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
   draftKey,
@@ -461,17 +464,36 @@ export function ChatDesk({
     retry?: Omit<RetryAction, "id">,
     tag?: RetryTag,
     authExpired = false,
+    preservePendingSend = false,
   ) => {
     if (!mountedRef.current) return;
-    if (authExpired || !retry || retry.tag !== "send") pendingSendRef.current = null;
-    setErrorState({
-      message,
-      tag: authExpired ? undefined : (retry?.tag ?? tag),
-      retry:
-        authExpired || !retry
-          ? undefined
-          : { ...retry, id: ++retrySeqRef.current },
-      authExpired,
+    if (
+      shouldClearPendingSend({
+        authExpired,
+        retryTag: retry?.tag,
+        preservePendingSend,
+      })
+    ) {
+      pendingSendRef.current = null;
+    }
+    setErrorState((prev) => {
+      if (
+        !authExpired &&
+        preservePendingSend &&
+        pendingSendRef.current &&
+        prev?.retry?.tag === "send"
+      ) {
+        return prev;
+      }
+      return {
+        message,
+        tag: authExpired ? undefined : (retry?.tag ?? tag),
+        retry:
+          authExpired || !retry
+            ? undefined
+            : { ...retry, id: ++retrySeqRef.current },
+        authExpired,
+      };
     });
   };
 
@@ -499,7 +521,7 @@ export function ChatDesk({
       markSessionExpired(message);
       return;
     }
-    reportError(message, retry, tag);
+    reportError(message, retry, tag, false, isTransientAuthOutageError(caught));
   };
 
   const clearError = (keepPending = false) => {
@@ -1590,6 +1612,7 @@ export function ChatDesk({
               const snapshotFiles = new Set(
                 pending.uploads.map((upload) => upload.file),
               );
+              const snapshotSkills = new Set(pending.skillIds);
               setText((prev) => (prev === pending.prompt ? "" : prev));
               setEditing((prev) =>
                 prev === pending.editing ? null : prev,
@@ -1604,6 +1627,9 @@ export function ChatDesk({
               );
               setFiles((prev) =>
                 prev.filter((file) => !snapshotFiles.has(file)),
+              );
+              setSkillIds((prev) =>
+                prev.filter((id) => !snapshotSkills.has(id)),
               );
               setMessages((m) => {
                 let next = m;
@@ -2143,6 +2169,8 @@ export function ChatDesk({
             retryableError: isStudyRetryableError(deskStatus),
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
               deskRef.current.save(item),
+            saveMany: (batch: Parameters<typeof deskRef.current.saveMany>[0]) =>
+              deskRef.current.saveMany(batch),
             remove: (id: string) => deskRef.current.remove(id),
             retry: () => deskRef.current.retry(),
             href:
@@ -2187,7 +2215,14 @@ export function ChatDesk({
         }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onAnswerChange: (questionId, choice) =>
@@ -2253,9 +2288,20 @@ export function ChatDesk({
         }
       },
       onStarterClick: (prompt) => {
+        if (resolveFollowUpAction(text, prompt) === "confirm") {
+          setPendingFollowPrompt(prompt);
+          return;
+        }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onEdit: (m) => {
@@ -2578,7 +2624,17 @@ export function ChatDesk({
         {pendingFollowPrompt && text.trim() && (
           <div className="chat-follow-confirm" role="status">
             <span className="chat-follow-confirm-text">
-              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+              {editing ? (
+                <>
+                  Stop editing this message and use &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              ) : (
+                <>
+                  Replace your unsent draft with &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              )}
             </span>
             <div className="chat-follow-confirm-actions">
               <button
@@ -2588,7 +2644,14 @@ export function ChatDesk({
                   const nextPrompt = pendingFollowPrompt;
                   setPendingFollowPrompt(null);
                   markDraftEdited();
-                  setText(nextPrompt);
+                  const next = applySuggestedPromptDraft(
+                    { editing, editStash, studyContext },
+                    nextPrompt,
+                  );
+                  setEditing(next.editing);
+                  setEditStash(next.editStash);
+                  setStudyContext(next.studyContext);
+                  setText(next.text);
                   setFocusSignal((n) => n + 1);
                 }}
               >

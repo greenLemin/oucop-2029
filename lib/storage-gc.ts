@@ -64,10 +64,21 @@ export interface StudyPreparedStatement {
   first<T = Record<string, unknown>>(column?: string): Promise<T | null>;
 }
 
+export type StorageGcBatchLock = { readonly lockKey: string };
+
+export type StorageGcBatchItem<S extends StudyPreparedStatement = StudyPreparedStatement> =
+  | S
+  | StorageGcBatchLock;
+
 export interface StorageGcDb<S extends StudyPreparedStatement = StudyPreparedStatement> {
   prepare(sql: string): S;
-  batch<T = Record<string, unknown>>(items: S[]): Promise<StudyStatementResult<T>[]>;
+  batch<T = Record<string, unknown>>(
+    items: StorageGcBatchItem<S>[],
+  ): Promise<StudyStatementResult<T>[]>;
 }
+
+const GUEST_CHAT_QUOTA_LOCK: StorageGcBatchLock = { lockKey: "quota:guest-chat" };
+const TUTOR_ACCOUNT_QUOTA_LOCK: StorageGcBatchLock = { lockKey: "quota:tutor-account" };
 
 export type StorageGcR2ListOptions = R2ListOptions & {
   include?: Array<"httpMetadata" | "customMetadata">;
@@ -1001,14 +1012,18 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             cutoff,
           ),
       );
-      const lockedResults = await db.batch<{ attachment_id: string }>(claimStatements);
+      const lockedResults = await db.batch<{ attachment_id: string }>([
+        GUEST_CHAT_QUOTA_LOCK,
+        TUTOR_ACCOUNT_QUOTA_LOCK,
+        ...claimStatements,
+      ]);
       const lockedRows: Array<{
         row: AbandonedUploadSessionRow;
         leaseToken: string;
       }> = [];
       for (let index = 0; index < candidates.length; index++) {
         const row = candidates[index];
-        const result = lockedResults[index];
+        const result = lockedResults[index + 2];
         if (!row || !result?.results?.length) continue;
         lockedRows.push({ row, leaseToken: claimedTokens[index] ?? token });
       }
@@ -1166,11 +1181,15 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         resultsOrder.push({ kind: "restore", row });
       }
       if (statements.length && budget.tryConsume(1)) {
-        const results = await db.batch(statements);
-        for (let index = 0; index < results.length; index++) {
+        const results = await db.batch([
+          GUEST_CHAT_QUOTA_LOCK,
+          TUTOR_ACCOUNT_QUOTA_LOCK,
+          ...statements,
+        ]);
+        for (let index = 0; index < resultsOrder.length; index++) {
           const order = resultsOrder[index];
           if (!order) continue;
-          const changes = Number(results[index]?.meta.changes ?? 0);
+          const changes = Number(results[index + 2]?.meta.changes ?? 0);
           if (order.kind === "parts") partsDeleted += changes;
           else if (order.kind === "session") sessionsDeleted += changes;
           else if (order.kind === "attachment") attachmentsDeleted += changes;
@@ -1276,9 +1295,13 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             );
             order.push("dependent");
           }
-          const results = await db.batch(statements);
-          for (let index = 0; index < results.length; index++) {
-            const changes = Number(results[index]?.meta.changes ?? 0);
+          const results = await db.batch([
+            GUEST_CHAT_QUOTA_LOCK,
+            TUTOR_ACCOUNT_QUOTA_LOCK,
+            ...statements,
+          ]);
+          for (let index = 0; index < order.length; index++) {
+            const changes = Number(results[index + 2]?.meta.changes ?? 0);
             const kind = order[index];
             if (kind === "attachment") attachmentsDeleted += changes;
             else if (kind === "parts") partsDeleted += changes;
@@ -1525,10 +1548,13 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
           .bind(candidate.id, candidate.owner_id),
       );
     }
-    const prepareResults = await db.batch<Record<string, unknown>>(prepareStatements);
+    const prepareResults = await db.batch<Record<string, unknown>>([
+      GUEST_CHAT_QUOTA_LOCK,
+      ...prepareStatements,
+    ]);
     for (let index = 0; index < candidates.length; index++) {
       const candidate = candidates[index];
-      const base = index * 6;
+      const base = 1 + index * 6;
       const reserved = prepareResults[base + 3]?.results ?? [];
       if (!reserved.length) continue;
       const keyRows = (prepareResults[base + 4]?.results ?? []) as Array<{ object_key: string }>;
@@ -1575,67 +1601,79 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
     );
     const restoreThreads = claimed.filter((thread) => !readyThreads.includes(thread));
     if (budget.tryConsume(1)) {
-      const deleteStatements: S[] = [];
-      const resultsOrder: Array<"other" | "attachments" | "thread" | "skills" | "restore"> = [];
+      const deleteStatements: StorageGcBatchItem<S>[] = [GUEST_CHAT_QUOTA_LOCK];
+      const resultsOrder: Array<
+        | { kind: "lock" | "other" | "attachments" | "skills" | "restore" }
+        | { kind: "thread"; threadId: string }
+      > = [{ kind: "lock" }];
+      const ownedDeletingGuard =
+        "AND EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting')";
       for (const thread of readyThreads) {
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?)",
+              `DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete'",
+              `DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete' ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         for (const upload of thread.uploads) {
           deleteStatements.push(
             db
               .prepare(
-                "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ?",
+                `UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ? ${ownedDeletingGuard}`,
               )
-              .bind(upload.lease_token, now, upload.attachment_id, upload.upload_id),
+              .bind(
+                upload.lease_token,
+                now,
+                upload.attachment_id,
+                upload.upload_id,
+                thread.id,
+                thread.ownerId,
+              ),
           );
-          resultsOrder.push("other");
+          resultsOrder.push({ kind: "other" });
         }
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?)",
+              `DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         for (const table of [
           "chat_history_vectors",
           "chat_messages",
@@ -1645,9 +1683,11 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
           "chat_checkpoints",
         ] as const) {
           deleteStatements.push(
-            db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).bind(thread.id),
+            db
+              .prepare(`DELETE FROM ${table} WHERE thread_id = ? ${ownedDeletingGuard}`)
+              .bind(thread.id, thread.id, thread.ownerId),
           );
-          resultsOrder.push(table === "chat_attachments" ? "attachments" : "other");
+          resultsOrder.push({ kind: table === "chat_attachments" ? "attachments" : "other" });
         }
         deleteStatements.push(
           db
@@ -1656,7 +1696,7 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
             )
             .bind(thread.id, thread.ownerId),
         );
-        resultsOrder.push("thread");
+        resultsOrder.push({ kind: "thread", threadId: thread.id });
       }
       for (const thread of restoreThreads) {
         deleteStatements.push(
@@ -1666,43 +1706,53 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
             )
             .bind(thread.id, thread.ownerId),
         );
-        resultsOrder.push("restore");
+        resultsOrder.push({ kind: "restore" });
       }
       deleteStatements.push(
         db.prepare(deleteOrphanSkillsSql).bind(GUEST_CHAT_OWNER_LIKE, cutoff),
       );
-      resultsOrder.push("skills");
+      resultsOrder.push({ kind: "skills" });
 
+      const deletedThreadIds = new Set<string>();
       try {
         const deleteResults = await db.batch(deleteStatements);
         skillsSwept = true;
         for (let index = 0; index < deleteResults.length; index++) {
           const changes = Number(deleteResults[index]?.meta.changes ?? 0);
-          const kind = resultsOrder[index];
-          if (kind === "thread") threadsDeleted += changes;
-          else if (kind === "attachments") attachmentsDeleted += changes;
-          else if (kind === "skills") skillsDeleted += changes;
+          const entry = resultsOrder[index];
+          if (!entry) continue;
+          if (entry.kind === "thread") {
+            threadsDeleted += changes;
+            if (changes > 0) deletedThreadIds.add(entry.threadId);
+          } else if (entry.kind === "attachments") {
+            attachmentsDeleted += changes;
+          } else if (entry.kind === "skills") {
+            skillsDeleted += changes;
+          }
         }
       } catch (error) {
         if (budget.tryConsume(1)) {
           await db
-            .batch(
-              claimed.map((thread) =>
+            .batch([
+              GUEST_CHAT_QUOTA_LOCK,
+              ...claimed.map((thread) =>
                 db
                   .prepare(
                     "UPDATE chat_threads SET active_run_id = NULL WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting'",
                   )
                   .bind(thread.id, thread.ownerId),
               ),
-            )
+            ])
             .catch(() => {});
         }
         throw error;
       }
 
-      const allUploads = readyThreads.flatMap((thread) =>
-        thread.uploads.map((upload) => ({ ...upload, threadId: thread.id })),
-      );
+      const allUploads = readyThreads
+        .filter((thread) => deletedThreadIds.has(thread.id))
+        .flatMap((thread) =>
+          thread.uploads.map((upload) => ({ ...upload, threadId: thread.id })),
+        );
       const abortedUploads: Array<{ attachment_id: string; lease_token: string }> = [];
       for (const upload of allUploads) {
         if (!budget.tryConsume(1)) break;
@@ -1737,11 +1787,11 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
   }
 
   if (!skillsSwept && budget.tryConsume(1)) {
-    const skillResult = await db
-      .prepare(deleteOrphanSkillsSql)
-      .bind(GUEST_CHAT_OWNER_LIKE, cutoff)
-      .run();
-    skillsDeleted += Number(skillResult.meta.changes ?? 0);
+    const [, skillResult] = await db.batch([
+      GUEST_CHAT_QUOTA_LOCK,
+      db.prepare(deleteOrphanSkillsSql).bind(GUEST_CHAT_OWNER_LIKE, cutoff),
+    ]);
+    skillsDeleted += Number(skillResult?.meta.changes ?? 0);
   }
 
   return { threadsDeleted, attachmentsDeleted, uploadsAborted, skillsDeleted, errors };
