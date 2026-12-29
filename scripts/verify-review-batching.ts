@@ -65,7 +65,7 @@ const dedupJsonMigration = await readFile(
   "utf8",
 );
 const reviewSummaryMigration = await readFile(
-  path.join(root, "supabase/migrations/202612180033_finals_attempts_review_summary.sql"),
+  path.join(root, "supabase/migrations/202612180034_finals_attempts_review_summary.sql"),
   "utf8",
 );
 await pg.exec(`
@@ -194,6 +194,7 @@ const bundled = await build({
               const userId = globalThis.__reviewBatchAuth?.userId;
               return userId ? { userId, email: userId + "@test.local", admin: false } : null;
             }
+            export const getApiAccount = getAccount;
           `,
           loader: "js",
         }));

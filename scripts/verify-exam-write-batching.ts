@@ -26,7 +26,7 @@ const migrations = [
   "supabase/migrations/202612180002_study.sql",
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
-  "supabase/migrations/202612180033_finals_attempts_review_summary.sql",
+  "supabase/migrations/202612180034_finals_attempts_review_summary.sql",
 ];
 
 await pg.exec(`
