@@ -1849,8 +1849,182 @@ try {
     "scoped single-document call must dedupe ranked and requested rows after 0028",
   );
 
+  // 14. Regression: hyphenated lecture range matching and empty/out-of-scope
+  // lectureDocs fallback in retrieveEvidence().
+  const lectureRangeCourse = await seedCourse(
+    "lecture-range-regression",
+    [
+      {
+        id: "l22-23-eicosanoids",
+        title: "Lecture 22-23 - Eicosanoids & Adrenal Steroids Slides",
+        group: "eicosanoids",
+        kind: "slide",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Eicosanoids include prostaglandins, thromboxanes, and leukotrienes derived from arachidonic acid." },
+          { page: 2, purpose: "teaching", text: "Adrenal steroids inhibit phospholipase A2 via annexin-1 induction." },
+        ],
+      },
+      {
+        id: "l24-25-prostaglandins",
+        title: "Lecture 24-25 - Chemistry of Prostaglandins Slides",
+        group: "prostaglandins",
+        kind: "slide",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Prostaglandin SAR: C-15 hydroxyl group is essential for biological activity." },
+        ],
+      },
+      {
+        id: "l27-28-steroids-study-pack",
+        title: "Lecture 27-28 - Adrenal Steroids Study Pack",
+        group: "steroids",
+        kind: "supplement",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Steroid study pack summarizing glucocorticoid receptor binding and C-11 beta-hydroxyl activity." },
+        ],
+      },
+      {
+        id: "l28-sex-hormones",
+        title: "Lecture 28 - Chemistry of Sex Hormones Slides",
+        group: "steroids",
+        kind: "slide",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Sex hormone chemistry covers estradiol aromatic A-ring and progesterone C-20 ketone." },
+        ],
+      },
+      {
+        id: "l17-19-aminoglycosides",
+        title: "Lecture 17-19 - Aminoglycosides Handout",
+        group: "aminoglycosides",
+        kind: "reference",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Aminoglycosides require peak and trough monitoring using Hartford nomogram extended-interval dosing." },
+        ],
+      },
+      {
+        id: "l28-bispecific",
+        title: "Lecture 28 - Bispecific Antibodies & T-Cell Engagers",
+        group: "antibodies",
+        kind: "slide",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Knob-and-hole CH3 mutations promote heavy chain heterodimerization while CrossMab prevents light chain mispairing." },
+        ],
+      },
+      {
+        id: "l2-excluded",
+        title: "Lecture 2 - Excluded Outside Final Scope",
+        group: "excluded",
+        kind: "slide",
+        pages: [
+          { page: 1, purpose: "teaching", text: "Excluded eicosanoids slide outside final scope." },
+        ],
+      },
+    ],
+    {
+      teaching: {
+        "l22-23-eicosanoids": true,
+        "l24-25-prostaglandins": true,
+        "l27-28-steroids-study-pack": true,
+        "l28-sex-hormones": true,
+        "l17-19-aminoglycosides": true,
+        "l28-bispecific": true,
+      },
+      excludedObjectiveIds: [],
+      topics: ["eicosanoids", "prostaglandins", "steroids", "aminoglycosides", "antibodies"],
+    },
+  );
+
+  // Range endpoints: Lecture 23, L25, Lecture 28 (both range + single doc), Lecture 18, Lecture 19.
+  resetMetrics();
+  const lec23 = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    "Explain Lecture 23 eicosanoids arachidonic acid",
+    undefined,
+    { purpose: "course-ask", signal: new AbortController().signal },
+  );
+  assert.ok(lec23.length > 0 && lec23.every((e: { source: { documentId: string } }) => e.source.documentId === "l22-23-eicosanoids"),
+    "Lecture 23 must match Lecture 22-23 document");
+
+  resetMetrics();
+  const lec25 = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    "Summarize L25 prostaglandin SAR C-15 hydroxyl",
+    undefined,
+    { purpose: "course-ask", signal: new AbortController().signal },
+  );
+  assert.ok(lec25.length > 0 && lec25.every((e: { source: { documentId: string } }) => e.source.documentId === "l24-25-prostaglandins"),
+    "L25 must match Lecture 24-25 document");
+
+  resetMetrics();
+  const lec28 = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    "Compare Lecture 28 glucocorticoid receptor and estradiol aromatic A-ring",
+    undefined,
+    { purpose: "course-ask", signal: new AbortController().signal },
+  );
+  const lec28DocIds = new Set(lec28.map((e: { source: { documentId: string } }) => e.source.documentId));
+  assert.ok(lec28DocIds.has("l27-28-steroids-study-pack") && lec28DocIds.has("l28-sex-hormones"),
+    "Lecture 28 must include both Lecture 27-28 study pack and Lecture 28 slides");
+
+  for (const label of ["Lecture 18", "Lecture 19"]) {
+    resetMetrics();
+    const lecAmg = await corpus.retrieveEvidence(
+      lectureRangeCourse.scope,
+      `Explain ${label} aminoglycosides Hartford nomogram`,
+      undefined,
+      { purpose: "course-ask", signal: new AbortController().signal },
+    );
+    assert.ok(lecAmg.length > 0 && lecAmg.every((e: { source: { documentId: string } }) => e.source.documentId === "l17-19-aminoglycosides"),
+      `${label} must match Lecture 17-19 aminoglycosides handout`);
+  }
+
+  // Empty lecture filter fallback: nonexistent lecture + page must not wipe out retrieval,
+  // must keep requested_page unset and include_scoped_fallback false.
+  resetMetrics();
+  const missingLectureFallback = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    "Explain Lecture 99 page 2 eicosanoids arachidonic acid",
+    undefined,
+    { purpose: "teaching", signal: new AbortController().signal },
+  );
+  assert.ok(missingLectureFallback.length > 0 && missingLectureFallback[0].source.documentId === "l22-23-eicosanoids",
+    "Unmatched lecture filter must fall back to unfiltered final-scope retrieval");
+  const missingLectureRpc = metrics.rpcArgs.find((call) => call.name === "search_course_pages");
+  assert.ok(missingLectureRpc, "Fallback must execute search_course_pages");
+  assert.equal(missingLectureRpc.args.requested_page, null, "Fallback must not forward requested_page when lectureDocs is undefined");
+  assert.equal(missingLectureRpc.args.include_scoped_fallback, false, "Fallback must keep include_scoped_fallback disabled");
+
+  // Out-of-finalScope lecture filter fallback: Lecture 2 only exists in l2-excluded,
+  // so documentAllowedInFinalScope must drop it and fall back cleanly without leaking l2-excluded.
+  resetMetrics();
+  const excludedLectureFallback = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    "Explain Lecture 2 page 1 eicosanoids arachidonic acid",
+    undefined,
+    { purpose: "teaching", signal: new AbortController().signal },
+  );
+  assert.ok(excludedLectureFallback.length > 0 && excludedLectureFallback.every((e: { source: { documentId: string } }) => e.source.documentId !== "l2-excluded"),
+    "Out-of-scope lecture match must fall back to final-scope documents without leaking excluded docs");
+  assert.equal(excludedLectureFallback[0].source.documentId, "l22-23-eicosanoids");
+  const excludedLectureRpc = metrics.rpcArgs.find((call) => call.name === "search_course_pages");
+  assert.ok(excludedLectureRpc);
+  assert.equal(excludedLectureRpc.args.requested_page, null);
+  assert.equal(excludedLectureRpc.args.include_scoped_fallback, false);
+
+  // Biological (L1, L2) question-report query must not trigger an empty lecture filter.
+  resetMetrics();
+  const bioReportQuery =
+    "A protein engineer co-expresses heavy chain genes (H1, H2) and light chain genes (L1, L2) using knob-and-hole CH3 mutations; while light chains L1 and L2 can still mispair, CrossMab prevents light chain mispairing and locks L1 exclusively onto heavy chain H1.";
+  const bioEvidence = await corpus.retrieveEvidence(
+    lectureRangeCourse.scope,
+    bioReportQuery,
+    undefined,
+    { purpose: "teaching", signal: new AbortController().signal },
+  );
+  assert.ok(bioEvidence.length > 0 && bioEvidence[0].source.documentId === "l28-bispecific",
+    "Biological (L1, L2) query must retrieve bispecific antibody teaching evidence");
+
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 10 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
