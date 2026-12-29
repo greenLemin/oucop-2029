@@ -67,6 +67,7 @@ export function buildCorrectionNotices(
     if (state.gradingRevisions?.[question.id] === correction.id) continue;
     try {
       const parsed = JSON.parse(correction.revision) as CorrectionValue;
+      if (parsed.answer === question.answer && parsed.rationale === question.rationale) continue;
       notices[question.id] = {
         correctionId: correction.id,
         answer: parsed.answer,

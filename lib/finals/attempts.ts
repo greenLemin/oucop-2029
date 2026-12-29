@@ -1336,7 +1336,7 @@ export async function reviewQueue(scope: Scope) {
   ]);
   const all = reviewRows.results as unknown as ReviewStateRow[];
   const dueCount = all.filter((entry) => entry.due_at !== null && entry.due_at <= now).length;
-  const details = await loader.reviewDetails(all);
+  const details = await loader.reviewDetails(all, { applyActiveCorrections: true });
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
     const unsure = Boolean(entry.unsure);
@@ -1479,7 +1479,7 @@ export async function startAttempt(scope: Scope, input: Start) {
       isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
-    questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
+    questions = (await loader.reviewDetails(selected, { applyActiveCorrections: true })).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";
     minutes = undefined;

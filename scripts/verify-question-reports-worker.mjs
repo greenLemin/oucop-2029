@@ -408,12 +408,20 @@ try {
   assert.ok(detail.proposal.proofs.length > 0);
   assert.ok(detail.proposal.proofs.every(({ source, quote }) => source && quote.length >= 24));
   assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {})).status, "corrected");
-  assert.equal((await result(learner, attempt)).score, 1);
-  assert.equal((await result(other, duplicateAttempt)).score, 1);
+  const learnerAfterApprove = await result(learner, attempt);
+  const otherAfterApprove = await result(other, duplicateAttempt);
+  assert.equal(learnerAfterApprove.score, 0);
+  assert.equal(otherAfterApprove.score, 0);
+  assert.equal(learnerAfterApprove.correctionNotices?.[shared.id]?.answer, expected);
+  assert.equal(otherAfterApprove.correctionNotices?.[shared.id]?.answer, expected);
   await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {}, 409);
   assert.equal((await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {})).status, "rolled_back");
-  assert.equal((await result(learner, attempt)).score, 0);
-  assert.equal((await result(other, duplicateAttempt)).score, 0);
+  const learnerAfterRollback = await result(learner, attempt);
+  const otherAfterRollback = await result(other, duplicateAttempt);
+  assert.equal(learnerAfterRollback.score, 0);
+  assert.equal(otherAfterRollback.score, 0);
+  assert.equal(learnerAfterRollback.correctionNotices?.[shared.id], undefined);
+  assert.equal(otherAfterRollback.correctionNotices?.[shared.id], undefined);
   await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {}, 409);
 
   expected = rejectedQuestion.answer === "A" ? "B" : "A";
@@ -547,8 +555,12 @@ try {
   const privateReport = await call(other, api, report(privateAttempt, privateQuestion.id));
   assert.equal(privateReport.status, "pending");
   assert.equal((await waitForSettled(privateReport.id)).status, "corrected");
-  assert.equal((await result(other, privateAttempt)).score, 0);
-  assert.equal((await result("unrelated", unrelated)).score, 1);
+  const privateAfterFix = await result(other, privateAttempt);
+  const unrelatedAfterFix = await result("unrelated", unrelated);
+  assert.equal(privateAfterFix.score, 1);
+  assert.equal(privateAfterFix.correctionNotices?.[privateQuestion.id]?.answer, expected);
+  assert.equal(unrelatedAfterFix.score, 1);
+  assert.equal(unrelatedAfterFix.correctionNotices?.[privateQuestion.id], undefined);
   for (const mode of ["invented", "failure"]) {
     mock = mode;
     const item = { ...shared, id: "custom-" + crypto.randomUUID() };
