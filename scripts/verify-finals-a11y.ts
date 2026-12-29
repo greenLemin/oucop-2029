@@ -1281,6 +1281,11 @@ assert.match(
   /safeRelativeReturnPath\(/,
   "app/signin/page.tsx must validate return_to with safeRelativeReturnPath",
 );
+assert.match(
+  signInPageSource,
+  /guestReturnPath\(/,
+  "app/signin/page.tsx must filter guest escape links with guestReturnPath",
+);
 
 const signInFormSource = read("components/auth/SignInForm.tsx");
 assert.match(
@@ -1290,8 +1295,13 @@ assert.match(
 );
 assert.match(
   signInFormSource,
-  /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
-  "SignInForm.tsx must bind the guest return link to validated returnTo",
+  /href=\{guestHref\}[^>]*className=\{styles\.headerGuestLink\}/,
+  "SignInForm.tsx must bind the header guest link to guestHref",
+);
+assert.match(
+  signInFormSource,
+  /href=\{guestHref\}[^>]*className=\{styles\.guestLink\}/,
+  "SignInForm.tsx must bind the footer guest return link to guestHref",
 );
 
 const signInCss = read("components/auth/SignInForm.module.css");

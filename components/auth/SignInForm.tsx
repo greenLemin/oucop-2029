@@ -19,6 +19,7 @@ type Props = {
   initialStatus: SignInStatusCode | null;
   initialTokenHash: string;
   returnTo: string;
+  guestHref: string;
   guestLabel: string;
 };
 
@@ -57,6 +58,7 @@ export function SignInForm({
   initialStatus,
   initialTokenHash,
   returnTo,
+  guestHref,
   guestLabel,
 }: Props) {
   const [mode, setMode] = useState<SignInMode>(initialMode);
@@ -152,7 +154,7 @@ export function SignInForm({
             <span className={styles.brandSub}>OUCOP 2029</span>
           </a>
           <nav aria-label="Secondary navigation">
-            <a href={returnTo} className={styles.headerGuestLink}>
+            <a href={guestHref} className={styles.headerGuestLink}>
               Continue as guest
             </a>
           </nav>
@@ -350,7 +352,7 @@ export function SignInForm({
           )}
         </div>
 
-        <a href={returnTo} className={styles.guestLink}>
+        <a href={guestHref} className={styles.guestLink}>
           {guestLabel}
         </a>
       </main>
