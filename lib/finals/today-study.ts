@@ -26,6 +26,8 @@ export type TodayStudySummary = {
   primaryCourseId: string | null;
   primaryHref: string | null;
   primaryLabel: string | null;
+  reviewAllCardsHref: string | null;
+  reviewAllCardsLabel: string | null;
   shortcuts: TodayStudyShortcut[];
   examDaysByCourse: Record<string, number | null>;
 };
@@ -170,6 +172,8 @@ export function buildTodayStudySummary(
   });
 
   const totalDue = totalDueReviews + totalDueCards;
+  const reviewAllCardsHref = totalDueCards > 0 ? "/review" : null;
+  const reviewAllCardsLabel = totalDueCards > 0 ? "Review all due cards" : null;
 
   const upcoming = entries
     .filter((entry) => entry.examDays !== null && entry.examDays >= 0)
@@ -240,6 +244,8 @@ export function buildTodayStudySummary(
       primaryCourseId: primary.course.id,
       primaryHref,
       primaryLabel,
+      reviewAllCardsHref,
+      reviewAllCardsLabel,
       shortcuts,
       examDaysByCourse,
     };
@@ -258,6 +264,8 @@ export function buildTodayStudySummary(
       primaryCourseId: primary.course.id,
       primaryHref: courseActionHref(primary.course.id, "plan"),
       primaryLabel: `Update ${primaryShort} exam date`,
+      reviewAllCardsHref,
+      reviewAllCardsLabel,
       shortcuts: [],
       examDaysByCourse,
     };
@@ -282,6 +290,8 @@ export function buildTodayStudySummary(
       primaryCourseId: primary.course.id,
       primaryHref: courseActionHref(primary.course.id, primaryKind),
       primaryLabel: courseActionLabel(primaryShort, primaryKind),
+      reviewAllCardsHref,
+      reviewAllCardsLabel,
       shortcuts: [],
       examDaysByCourse,
     };
@@ -298,6 +308,8 @@ export function buildTodayStudySummary(
     primaryCourseId: firstCourse?.id ?? null,
     primaryHref: firstCourse ? courseActionHref(firstCourse.id, "plan") : null,
     primaryLabel: firstCourse ? courseActionLabel(shortCourseTitle(firstCourse), "plan") : null,
+    reviewAllCardsHref: null,
+    reviewAllCardsLabel: null,
     shortcuts: [],
     examDaysByCourse,
   };

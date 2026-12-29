@@ -7,7 +7,16 @@ import {
   shortCourseTitle,
   type TodayStudyCourse,
 } from "../lib/finals/today-study";
-import { readGuestStudySummary } from "../components/finals/useStudy";
+import {
+  readGuestStudySummary,
+  readMultiCourseGuestItems,
+} from "../components/finals/useStudy";
+import {
+  filterDueUnifiedCards,
+  sortUnifiedDueCards,
+  unifiedCardKey,
+  type UnifiedFlashcard,
+} from "../lib/finals/unified-review";
 import type { StudyItem } from "../lib/finals/study-items";
 
 const courses: TodayStudyCourse[] = [
@@ -54,6 +63,8 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(summary.primaryCourseId, "pharmacokinetics");
   assert.equal(summary.primaryHref, "/courses/pharmacokinetics?view=review");
   assert.equal(summary.primaryLabel, "Start Pharmacokinetics review");
+  assert.equal(summary.reviewAllCardsHref, "/review");
+  assert.equal(summary.reviewAllCardsLabel, "Review all due cards");
   assert.equal(summary.shortcuts.length, 3, "At most 3 course exam shortcuts");
   assert.deepEqual(
     summary.shortcuts.map((s) => s.label),
@@ -130,6 +141,8 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(zeroDueUpcoming.subtitle, "30 min plan");
   assert.equal(zeroDueUpcoming.primaryHref, "/courses/pharmacokinetics?view=review&section=plan");
   assert.equal(zeroDueUpcoming.primaryLabel, "Open Pharmacokinetics study plan");
+  assert.equal(zeroDueUpcoming.reviewAllCardsHref, null);
+  assert.equal(zeroDueUpcoming.reviewAllCardsLabel, null);
 
   const zeroDuePrimaryWithOtherDue = buildTodayStudySummary(
     courses,
@@ -186,6 +199,8 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(cardsOnly.subtitle, "3 due cards · 15 min plan");
   assert.equal(cardsOnly.primaryHref, "/courses/pharmacokinetics?view=review&section=desk");
   assert.equal(cardsOnly.primaryLabel, "Review Pharmacokinetics cards");
+  assert.equal(cardsOnly.reviewAllCardsHref, "/review");
+  assert.equal(cardsOnly.reviewAllCardsLabel, "Review all due cards");
 }
 
 // 6. First-time student with no exam dates or due items
@@ -194,6 +209,8 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(empty.mode, "empty");
   assert.equal(empty.primaryHref, "/courses/pharmacy-practice-iii?view=review&section=plan");
   assert.equal(empty.primaryLabel, "Open Pharmacy Practice III study plan");
+  assert.equal(empty.reviewAllCardsHref, null);
+  assert.equal(empty.reviewAllCardsLabel, null);
 
   const noCourses = buildTodayStudySummary([], {}, {}, "2026-12-27");
   assert.equal(noCourses.mode, "empty");
@@ -324,9 +341,103 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
     assert.deepEqual(guestSummary, {
       pharmacokinetics: { examDate: "2026-12-31", minutes: 20, dueCards: 2 },
     });
+
+    transactionsOpened = 0;
+    closed = false;
+    const multiItems = await readMultiCourseGuestItems([
+      "pharmacokinetics",
+      "pharmacy-practice-iii",
+    ]);
+    assert.equal(transactionsOpened, 1, "readMultiCourseGuestItems must use a single readonly transaction");
+    assert.equal(closed, true, "readMultiCourseGuestItems must close IndexedDB connection");
+    assert.deepEqual(
+      (multiItems.pharmacokinetics ?? []).map((item) => item.id).sort(),
+      ["card-due", "card-future", "card-no-due", "card-suspended", "study-plan"],
+    );
+    assert.deepEqual(multiItems["pharmacy-practice-iii"], []);
   } finally {
     delete (globalThis as { indexedDB?: unknown }).indexedDB;
   }
+}
+
+// 8. Unified cross-course flashcard filtering and ordering (Interleaved vs By course + undo pin)
+{
+  const now = 1_700_000_000_000;
+  const courseOrder = [
+    "pharmacy-practice-iii",
+    "pharmacokinetics",
+    "pharmaceutical-biotechnology",
+  ];
+  const sampleCards: UnifiedFlashcard[] = [
+    {
+      course: "pharmacy-practice-iii",
+      item: { id: "pp-late", kind: "card", title: "PP Late", body: "A", dueAt: now - 100, updatedAt: now },
+    },
+    {
+      course: "pharmacokinetics",
+      item: { id: "pk-earliest", kind: "card", title: "PK Earliest", body: "B", dueAt: now - 5000, updatedAt: now },
+    },
+    {
+      course: "pharmaceutical-biotechnology",
+      item: { id: "bio-new", kind: "card", title: "Bio New", body: "C", updatedAt: now },
+    },
+    {
+      course: "pharmacokinetics",
+      item: { id: "pk-suspended", kind: "card", title: "Suspended", body: "S", suspended: true, dueAt: now - 9000, updatedAt: now },
+    },
+    {
+      course: "pharmacokinetics",
+      item: { id: "pk-future", kind: "card", title: "Future", body: "F", dueAt: now + 60_000, updatedAt: now },
+    },
+  ];
+
+  const due = filterDueUnifiedCards(sampleCards, now);
+  assert.deepEqual(
+    due.map((entry) => entry.item.id).sort(),
+    ["bio-new", "pk-earliest", "pp-late"],
+  );
+
+  // Interleaved: no-dueAt (0) first, then earliest dueAt
+  const interleaved = sortUnifiedDueCards(due, "interleaved", { courseOrder });
+  assert.deepEqual(
+    interleaved.map((entry) => `${entry.course}:${entry.item.id}`),
+    [
+      "pharmaceutical-biotechnology:bio-new",
+      "pharmacokinetics:pk-earliest",
+      "pharmacy-practice-iii:pp-late",
+    ],
+  );
+
+  // By course: upcoming exam date first (pharmacokinetics in 2d, biotech in 5d), then catalog order (pharmacy-practice-iii)
+  const byCourse = sortUnifiedDueCards(due, "by-course", {
+    courseOrder,
+    examDatesByCourse: {
+      pharmacokinetics: "2026-12-29",
+      "pharmaceutical-biotechnology": "2027-01-01",
+      "pharmacy-practice-iii": null,
+    },
+    todayIso: "2026-12-27",
+  });
+  assert.deepEqual(
+    byCourse.map((entry) => `${entry.course}:${entry.item.id}`),
+    [
+      "pharmacokinetics:pk-earliest",
+      "pharmaceutical-biotechnology:bio-new",
+      "pharmacy-practice-iii:pp-late",
+    ],
+  );
+
+  // Pinned card (after Undo) moves to top of queue
+  const pinned = sortUnifiedDueCards(due, "by-course", {
+    courseOrder,
+    examDatesByCourse: {
+      pharmacokinetics: "2026-12-29",
+      "pharmaceutical-biotechnology": "2027-01-01",
+    },
+    todayIso: "2026-12-27",
+    pinnedKey: unifiedCardKey("pharmacy-practice-iii", "pp-late"),
+  });
+  assert.equal(pinned[0]?.item.id, "pp-late");
 }
 
 console.log("Today's Study verification passed.");
