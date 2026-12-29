@@ -16,7 +16,9 @@ import {
   chatErrorFromResponse,
   isAbortError,
   isAuthExpiredError,
+  isTransientAuthOutageError,
   parseChatResponse,
+  shouldClearPendingSend,
 } from "./chat-errors";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
@@ -462,17 +464,36 @@ export function ChatDesk({
     retry?: Omit<RetryAction, "id">,
     tag?: RetryTag,
     authExpired = false,
+    preservePendingSend = false,
   ) => {
     if (!mountedRef.current) return;
-    if (authExpired || !retry || retry.tag !== "send") pendingSendRef.current = null;
-    setErrorState({
-      message,
-      tag: authExpired ? undefined : (retry?.tag ?? tag),
-      retry:
-        authExpired || !retry
-          ? undefined
-          : { ...retry, id: ++retrySeqRef.current },
-      authExpired,
+    if (
+      shouldClearPendingSend({
+        authExpired,
+        retryTag: retry?.tag,
+        preservePendingSend,
+      })
+    ) {
+      pendingSendRef.current = null;
+    }
+    setErrorState((prev) => {
+      if (
+        !authExpired &&
+        preservePendingSend &&
+        pendingSendRef.current &&
+        prev?.retry?.tag === "send"
+      ) {
+        return prev;
+      }
+      return {
+        message,
+        tag: authExpired ? undefined : (retry?.tag ?? tag),
+        retry:
+          authExpired || !retry
+            ? undefined
+            : { ...retry, id: ++retrySeqRef.current },
+        authExpired,
+      };
     });
   };
 
@@ -500,7 +521,7 @@ export function ChatDesk({
       markSessionExpired(message);
       return;
     }
-    reportError(message, retry, tag);
+    reportError(message, retry, tag, false, isTransientAuthOutageError(caught));
   };
 
   const clearError = (keepPending = false) => {
