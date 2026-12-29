@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { SiteHeader } from "@/components/finals/Shell";
 import {
   buildSignInRedirectPath,
   getSignInFeedback,
@@ -68,6 +69,14 @@ export function SignInForm({
   );
   const [recoveryAccessToken, setRecoveryAccessToken] = useState("");
   const [recoveryRefreshToken, setRecoveryRefreshToken] = useState("");
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const pendingFocusHeadingRef = useRef(false);
+
+  useEffect(() => {
+    if (!pendingFocusHeadingRef.current) return;
+    pendingFocusHeadingRef.current = false;
+    headingRef.current?.focus();
+  }, [mode]);
 
   useEffect(() => {
     const rawHash = window.location.hash.replace(/^#/, "");
@@ -82,6 +91,7 @@ export function SignInForm({
     if (hashType === "recovery" && accessToken) {
       window.history.replaceState(null, "", cleanUrl);
       queueMicrotask(() => {
+        pendingFocusHeadingRef.current = true;
         setRecoveryAccessToken(accessToken);
         setRecoveryRefreshToken(refreshToken);
         setMode("recovery");
@@ -92,6 +102,7 @@ export function SignInForm({
     } else if (hashError) {
       window.history.replaceState(null, "", cleanUrl);
       queueMicrotask(() => {
+        pendingFocusHeadingRef.current = true;
         setMode("reset");
         setPassword("");
         setConfirmPassword("");
@@ -108,7 +119,13 @@ export function SignInForm({
   const resetHref = buildSignInRedirectPath({ returnTo, mode: "reset" });
   const signInHref = buildSignInRedirectPath({ returnTo, mode: "signin" });
 
-  function switchMode(nextMode: SignInMode) {
+  function switchMode(
+    nextMode: SignInMode,
+    options?: { focusHeading?: boolean },
+  ) {
+    pendingFocusHeadingRef.current = Boolean(
+      options?.focusHeading && nextMode !== mode,
+    );
     setMode(nextMode);
     setPassword("");
     setConfirmPassword("");
@@ -144,38 +161,26 @@ export function SignInForm({
 
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerInner}>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
-          <a href="/" className={styles.brandLink}>
-            <span className={styles.brandTitle}>P2 Finals Launcher</span>
-            <span className={styles.brandSub}>OUCOP 2029</span>
-          </a>
-          <nav aria-label="Secondary navigation">
-            <a href={returnTo} className={styles.headerGuestLink}>
-              Continue as guest
-            </a>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader signedIn={null} />
 
       <main id="main-content" className={styles.main}>
         <div className={styles.card}>
           <div>
-            <h1 className={styles.heading}>{copy.heading}</h1>
+            <h1 ref={headingRef} tabIndex={-1} className={styles.heading}>
+              {copy.heading}
+            </h1>
             <p className={styles.subtitle}>{copy.subtitle}</p>
           </div>
 
           {(mode === "signin" || mode === "create") && (
             <div
               className={styles.segmented}
-              role="tablist"
+              role="group"
               aria-label="Authentication mode"
             >
               <button
                 type="button"
-                role="tab"
-                aria-selected={mode === "signin"}
+                aria-pressed={mode === "signin"}
                 className={
                   styles.segmentButton +
                   (mode === "signin" ? ` ${styles.segmentButtonActive}` : "")
@@ -186,8 +191,7 @@ export function SignInForm({
               </button>
               <button
                 type="button"
-                role="tab"
-                aria-selected={mode === "create"}
+                aria-pressed={mode === "create"}
                 className={
                   styles.segmentButton +
                   (mode === "create" ? ` ${styles.segmentButtonActive}` : "")
@@ -284,7 +288,7 @@ export function SignInForm({
                       className={styles.inlineLink}
                       onClick={(event) => {
                         event.preventDefault();
-                        switchMode("reset");
+                        switchMode("reset", { focusHeading: true });
                       }}
                     >
                       Forgot password?
@@ -341,7 +345,7 @@ export function SignInForm({
                 className={styles.inlineLink}
                 onClick={(event) => {
                   event.preventDefault();
-                  switchMode("signin");
+                  switchMode("signin", { focusHeading: true });
                 }}
               >
                 Back to sign in

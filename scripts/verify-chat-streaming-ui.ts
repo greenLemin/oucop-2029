@@ -8,7 +8,7 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
-import { ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ChatComposer, ChatErrorBanner } from "../components/chat/ChatComposer";
 import {
   __setChatMarkdownLoaderForTests,
   __setQuizTextLoaderForTests,
@@ -1222,10 +1222,17 @@ assert.match(
   /className="chat-follow-confirm"[\s\S]*?editing \?[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?Replace draft/,
   "follow-up confirmation bar shows edit-aware copy and clears edit mode when replacing draft",
 );
+const citationTriggerStart = messageList.indexOf("function CitationTrigger");
+const citationTriggerEnd = messageList.indexOf("type TurnProps", citationTriggerStart);
+assert.ok(citationTriggerStart > 0 && citationTriggerEnd > citationTriggerStart);
+const citationTriggerSource = messageList.slice(
+  citationTriggerStart,
+  citationTriggerEnd,
+);
 assert.match(
-  messageList,
-  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
-  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+  citationTriggerSource,
+  /parseCoursePdfHref\(c\.href\)[\s\S]*?if \(parsedPdf\)[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "CitationTrigger routes course PDFs through CitationDrawer with an excerpt-derived highlightQuery",
 );
 assert.match(
   messageList,
@@ -1246,13 +1253,18 @@ assert.doesNotMatch(
 );
 assert.match(
   citationGroupSource,
+  /chat-citation-pills[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-pill"[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "citation pills render via shared CitationTrigger wired to onOpenCitation",
+);
+assert.match(
+  citationGroupSource,
   /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
   "passages are filtered from displayedCitations with excerpts",
 );
 assert.match(
   citationGroupSource,
-  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
-  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-passage-link"[\s\S]*?showIdPrefix[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "ChatMessageList unifies cited passages inside div.chat-citations via shared CitationTrigger",
 );
 assert.equal(
   extractHighlightQuery("“Verbatim excerpt 1”"),
@@ -3825,7 +3837,111 @@ assert.match(
   "ChatDesk reports thread-skill PATCH failures with retry tag",
 );
 
-// 16. Composer resend runId idempotency and post-POST /threads "new" draft cleanup.
+// 16. Direct run start clears sent one-message skillIds without clearing threadSkillIds,
+// and ChatComposer distinguishes one-message vs whole-chat skill pills.
+{
+  const startEventIdx = desk.indexOf('if (event === "start") {');
+  const directBranchStart = desk.indexOf("if (pending.direct) {", startEventIdx);
+  const directBranchEnd = desk.indexOf("setMessages((m) => {", directBranchStart);
+  assert.ok(
+    startEventIdx > 0 && directBranchStart > startEventIdx && directBranchEnd > directBranchStart,
+    "Found event === start direct-send branch in ChatDesk",
+  );
+  const directBranchBody = desk.slice(directBranchStart, directBranchEnd);
+  assert.match(
+    directBranchBody,
+    /const snapshotSkills = new Set\(pending\.skillIds\);/,
+    "event === start direct branch snapshots pending.skillIds",
+  );
+  assert.match(
+    directBranchBody,
+    /setSkillIds\(\(prev\) =>\s*prev\.filter\(\(id\) => !snapshotSkills\.has\(id\)\),\s*\);/,
+    "event === start direct branch clears only sent one-message skillIds",
+  );
+  assert.doesNotMatch(
+    directBranchBody,
+    /setThreadSkillIds\(/,
+    "event === start direct branch preserves whole-chat threadSkillIds",
+  );
+
+  const composerMarkup = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      text: "",
+      onTextChange: () => {},
+      onSend: () => {},
+      onStop: () => {},
+      busy: false,
+      status: "",
+      error: "",
+      onRetryError: () => {},
+      onDismissError: () => {},
+      canSend: true,
+      editing: false,
+      onCancelEdit: () => {},
+      models: [],
+      model: "gpt-5",
+      effort: "medium",
+      onSelectModel: () => {},
+      skills: [
+        { id: "s-msg", slug: "flashcards", name: "Flashcards", description: "", instructions: "" },
+        { id: "s-chat", slug: "soap-notes", name: "SOAP Notes", description: "", instructions: "" },
+        { id: "s-both", slug: "mnemonics", name: "Mnemonics", description: "", instructions: "" },
+      ],
+      skillIds: ["s-msg", "s-both"],
+      threadSkillIds: ["s-chat", "s-both"],
+      onRemoveSkill: () => {},
+      onActivateSkill: () => {},
+      sourceIds: [],
+      evidenceOnly: false,
+      onClearSources: () => {},
+      files: [],
+      onAddFiles: () => {},
+      onRemoveFile: () => {},
+      attachments: [],
+      selectedAttachments: [],
+      onToggleAttachment: () => {},
+      onOpenSkills: () => {},
+      onOpenSources: () => {},
+      onOpenFiles: () => {},
+      contextPercent: 12,
+      hasCompacted: false,
+      focusSignal: 0,
+    }),
+  );
+
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-message"><span class="chat-pill-name">@flashcards<\/span><span class="chat-pill-scope">This message<\/span><button[^>]*aria-label="Remove this message skill Flashcards"/,
+    "ChatComposer renders one-message skill pill with is-skill-message class, This message label, and scoped aria-label",
+  );
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-thread"><span class="chat-pill-name">@soap-notes<\/span><span class="chat-pill-scope">This chat<\/span><button[^>]*aria-label="Remove this chat skill SOAP Notes"/,
+    "ChatComposer renders whole-chat skill pill with is-skill-thread class, This chat label, and scoped aria-label",
+  );
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-thread"><span class="chat-pill-name">@mnemonics<\/span><span class="chat-pill-scope">This chat<\/span><button[^>]*aria-label="Remove this chat skill Mnemonics"/,
+    "Skill enabled in both scopes renders as This chat pill",
+  );
+  assert.equal(
+    (composerMarkup.match(/@mnemonics/g) ?? []).length,
+    1,
+    "Skill enabled in both scopes renders only a single pill",
+  );
+  assert.match(
+    chatCss,
+    /\.chat-pill\.is-skill-thread\s*\{/,
+    "chat.css styles whole-chat skill pills",
+  );
+  assert.match(
+    chatCss,
+    /\.chat-pill\.is-skill-message\s*\{/,
+    "chat.css styles one-message skill pills",
+  );
+}
+
+// 17. Composer resend runId idempotency and post-POST /threads "new" draft cleanup.
 {
   const samePayload: Omit<ComparablePendingSend, "runId"> = {
     prompt: "Explain first-pass metabolism.",
