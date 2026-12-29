@@ -53,6 +53,7 @@
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts && npm run verify:study-sync && npm run verify:quiz-eligibility && tsx scripts/verify-exam-navigation.ts",
     "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
     "verify:branch-protection": "node scripts/verify-branch-protection.mjs",
+    "verify:branch-protection:test": "node --test scripts/verify-branch-protection.test.mjs",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:production:live": "node scripts/verify-live-ai-and-parity.mjs --base-url=https://oucop-2029.app",
     "verify:production:live:test": "node --test scripts/verify-live-ai-and-parity.test.mjs",
