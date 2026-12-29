@@ -458,6 +458,12 @@ export const OFFLINE_CHECKS = [
     args: ["--test", "scripts/verify-schema-parity.test.mjs"],
   },
   {
+    name: "verify:migrations:push:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/push-supabase-migrations.test.mjs"],
+  },
+  {
     name: "verify:runtime-schema-parity",
     phase: "Phase 1 (offline)",
     bin: "tsx",

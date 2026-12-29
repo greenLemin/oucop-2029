@@ -630,7 +630,12 @@ const worker = {
       async () => {
         const parityPromise = runScheduledSchemaParityCheck({
           cron: controller.cron,
-        });
+          failOnDrift: true,
+        }).then(
+          (report) => ({ status: "fulfilled" as const, report }),
+          (error: unknown) => ({ status: "rejected" as const, error }),
+        );
+        let gcError: unknown = null;
         try {
           await runStorageGc(
             {
@@ -697,8 +702,16 @@ const worker = {
               logger: createStorageGcLogger(),
             },
           );
+        } catch (error) {
+          gcError = error;
         } finally {
-          await parityPromise;
+          const parityResult = await parityPromise;
+          if (!gcError && parityResult.status === "rejected") {
+            throw parityResult.error;
+          }
+        }
+        if (gcError) {
+          throw gcError;
         }
       },
     );
