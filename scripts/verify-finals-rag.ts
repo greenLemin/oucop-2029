@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { findCourse } from "../lib/finals/catalog";
+import { namedLectures } from "../lib/finals/corpus";
 import { excerpt, findEvidence, tokens } from "../lib/finals/evidence";
 import { parseTutorReply } from "../lib/finals/tutor-output";
 import { isExactTutorLookup, needsTutorTopic, requestsLivePersonalData, tutorQuery } from "../lib/finals/tutor-study";
@@ -271,6 +272,77 @@ const scoped = findEvidence(pp3.data, "ointment occlusive dry thick hyperkeratot
   { includeDocument: ({ id }) => id !== "l2-topical-corticosteroid-assignment-key" });
 assert.ok(scoped.length && scoped.every(({ source }) => source.documentId !== "l2-topical-corticosteroid-assignment-key"), "Source-scope exclusion should survive lexical retrieval");
 assert.equal(manifest.prompts.filter(({ expected }) => expected !== "answerable").length, manifest.targets.liveClarifyOrAbstain);
+
+// Regression tests for namedLectures: hyphen/en-dash range expansion, bounds,
+// deduplication, and biological L<digits> guards.
+assert.deepEqual(namedLectures("Lecture 22-23"), [22, 23]);
+assert.deepEqual(namedLectures("Lecture 17-19"), [17, 18, 19]);
+assert.deepEqual(namedLectures("Lecture 17\u201319"), [17, 18, 19]);
+assert.deepEqual(namedLectures("l27-28-steroids-study-pack"), [27, 28]);
+assert.deepEqual(namedLectures("Lecture 22-23 l22-23-eicosanoids-adrenal"), [22, 23], "Expanded ranges must be deduplicated");
+assert.deepEqual(namedLectures("L25"), [25], "Standalone lecture shorthand must remain active");
+assert.deepEqual(namedLectures("L28-2"), [28], "Descending ranges must not expand");
+assert.deepEqual(namedLectures("L1-999"), [1], "Oversized ranges must not expand");
+assert.deepEqual(namedLectures("L1-25"), [1], "Ranges exceeding the 20-lecture span cap must not expand");
+assert.equal(namedLectures("L1-20").length, 20, "Valid 20-lecture range should expand completely");
+assert.deepEqual(namedLectures("In Lecture 28, why do light chains (L1, L2) mispair?"), [28],
+  "Explicit Lecture reference must survive alongside biological (L1, L2)");
+assert.deepEqual(namedLectures("In L28, why do light chains (L1, L2) mispair?"), [28],
+  "Standalone lecture shorthand must survive alongside biological (L1, L2)");
+assert.deepEqual(namedLectures("PD-L1 checkpoint inhibition"), [], "Hyphenated biological markers must not match");
+
+const biotechData = JSON.parse(await readFile(new URL("../data/pharmaceutical-biotechnology.json", import.meta.url), "utf8")) as {
+  exams: Record<string, { id: string; stem: string; options: string[] }[]>;
+};
+for (const [version, questionId] of [["V1", "updated-v1-q09"], ["V2", "updated-v2-q09"]] as const) {
+  const question = biotechData.exams[version]?.find((item) => item.id === questionId);
+  assert.ok(question, `Missing ${version} ${questionId} in pharmaceutical-biotechnology.json`);
+  const reportQuery = [question.stem, ...question.options].join(" ");
+  assert.deepEqual(namedLectures(reportQuery), [], `${questionId} biological L1/L2 tokens must not parse as lectures`);
+}
+
+const pdaData = JSON.parse(await readFile(new URL("../data/principles-of-drug-action-ii.json", import.meta.url), "utf8")) as {
+  documents: { id: string; title: string }[];
+};
+const pkData = JSON.parse(await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8")) as {
+  documents: { id: string; title: string }[];
+};
+const matchingDocs = (docs: { id: string; title: string }[], query: string) => {
+  const wanted = namedLectures(query);
+  return docs
+    .filter((doc) => namedLectures(doc.title + " " + doc.id).some((n) => wanted.includes(n)))
+    .map((doc) => doc.id);
+};
+assert.deepEqual(
+  matchingDocs(pdaData.documents, "Explain Lecture 23 eicosanoids").sort(),
+  [
+    "l22-23-eicosanoids-adrenal",
+    "l22-23-eicosanoids-adrenal-simplified-study-guide",
+    "l22-23-eicosanoids-adrenal-study-deck",
+    "l22-23-eicosanoids-adrenal-study-guide",
+  ],
+  "Lecture 23 must match all Lecture 22-23 PDA II documents",
+);
+assert.deepEqual(
+  matchingDocs(pdaData.documents, "Review L25 prostaglandins").sort(),
+  ["l24-25-prostaglandins-slides", "l24-25-prostaglandins-study-pack"],
+  "L25 must match all Lecture 24-25 PDA II documents",
+);
+assert.deepEqual(
+  matchingDocs(pdaData.documents, "Summarize Lecture 28").sort(),
+  ["l27-28-steroids-study-pack", "l28-sex-hormone-chemistry"],
+  "Lecture 28 must match both Lecture 27-28 and Lecture 28 PDA II documents",
+);
+assert.deepEqual(
+  matchingDocs(pkData.documents, "Explain Lecture 18 aminoglycosides"),
+  ["special-populations-aminoglycosides"],
+  "Lecture 18 must match Lecture 17-19 aminoglycosides handout",
+);
+assert.deepEqual(
+  matchingDocs(pkData.documents, "Explain Lecture 19 aminoglycosides"),
+  ["special-populations-aminoglycosides"],
+  "Lecture 19 must match Lecture 17-19 aminoglycosides handout",
+);
 
 if (resultsArg) {
   type Grade = { id: string; outcome: "answered" | "clarify" | "abstain"; coveredFacts?: string[]; citations?: { documentId: string; page: number }[]; text?: string };
