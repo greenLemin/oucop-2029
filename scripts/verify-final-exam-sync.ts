@@ -640,6 +640,7 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     itemsById: new Map<string, StudyItem>(),
     save: () => true,
     saveMany: () => true,
+    patch: () => true,
     remove: () => true,
     status: "Synced",
     ready: true,

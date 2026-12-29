@@ -118,6 +118,7 @@ function makeStudy(overrides: Partial<StudyState> = {}): StudyState {
     itemsById: new Map(items.map((item) => [item.id, item])),
     save: () => true,
     saveMany: () => true,
+    patch: () => true,
     remove: () => true,
     status,
     ready: true,
@@ -438,7 +439,7 @@ assert.match(
 );
 assert.match(
   useStudySource,
-  /return \{items,itemsById,save,saveMany,remove,status,ready,retryableError,retry,syncRevision\};/,
+  /return \{items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision\};/,
   "useStudy must expose retryableError",
 );
 
