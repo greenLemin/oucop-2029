@@ -603,10 +603,14 @@ export function isStudyRetryableError(status:string):boolean{
   return RETRYABLE_STUDY_ERROR_STATUSES.has(status.trim());
 }
 
+const STUDY_LOCAL_CHANGE_EVENT="oucop:study-local-change";
+let nextStudyInstanceId=1;
+
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const retryableError=isStudyRetryableError(status);
+  const [instanceId]=useState(()=>nextStudyInstanceId++);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItemPatch[]>());
   const itemsByIdRef=useRef(itemsById);
@@ -626,14 +630,32 @@ export function useStudy(course:string){
     const onGuestMerge=(event:Event)=>{
       if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
     };
+    const onLocalChange=(event:Event)=>{
+      if(!course)return;
+      const detail=(event as CustomEvent<{course?:string;instanceId?:number;account?:string}>).detail;
+      if(!detail||detail.course!==course||detail.instanceId===instanceId)return;
+      const account=detail.account||owner.current;
+      if(!account){
+        refresh();
+        return;
+      }
+      const revision=dirty.current;
+      void serialize(course,()=>list(account,course)).then(entries=>{
+        owner.current=account;
+        setReady(true);
+        if(dirty.current===revision)setItems(visible(entries));
+      }).catch(()=>{});
+    };
     refresh();
     window.addEventListener("online",refresh);
     window.addEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+    window.addEventListener(STUDY_LOCAL_CHANGE_EVENT,onLocalChange);
     return ()=>{
       window.removeEventListener("online",refresh);
       window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+      window.removeEventListener(STUDY_LOCAL_CHANGE_EVENT,onLocalChange);
     };
-  },[course,refresh]);
+  },[course,instanceId,refresh]);
   const retry=useCallback(()=>{
     if(!course)return;
     setStatus("Loading…");
@@ -651,6 +673,11 @@ export function useStudy(course:string){
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
+      if(typeof window!=="undefined"){
+        window.dispatchEvent(new CustomEvent(STUDY_LOCAL_CHANGE_EVENT,{
+          detail:{course,instanceId,account},
+        }));
+      }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
       if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}

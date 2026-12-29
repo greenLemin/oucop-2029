@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
+import { isClippedPdfNote } from '@/lib/finals/pdf-study';
 import {
   MISTAKE_ERROR_CATEGORIES,
   MISTAKE_FILTER_ALL,
@@ -485,7 +486,7 @@ export function MistakeNoteDrawer({
 type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
 
 type DeleteTarget =
-  | { kind: 'guide' | 'quiz' | 'card'; id: string; title: string }
+  | { kind: 'guide' | 'quiz' | 'card' | 'note'; id: string; title: string }
   | { kind: 'mistake-note'; questionId: string; ids: string[]; title: string };
 
 type UndoCardSnapshot = {
@@ -756,7 +757,7 @@ export default function StudyDesk({
   );
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
-  const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
+  const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz' || isClippedPdfNote(i));
   const activeOpenSections: Record<DisclosureSection, boolean> = openSections ?? (
     initialSection === 'plan'
       ? { plan: true, cards: false, saved: false, notes: false }
@@ -1020,7 +1021,9 @@ export default function StudyDesk({
         ? 'mistake note'
         : deleteTarget?.kind === 'card'
           ? 'flashcard'
-          : 'quiz';
+          : deleteTarget?.kind === 'note'
+            ? 'clipped note'
+            : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = async (id: string) => {
     setPrintId(id);
@@ -1717,20 +1720,22 @@ export default function StudyDesk({
               toggleSection('saved');
             }}
           >
-            <span>Saved guides and quizzes · {saved.length}</span>
+            <span>Saved guides, quizzes &amp; notes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
-            {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
+            {!saved.length && <p>Saved guides, quizzes, and clipped lecture notes will appear here.</p>}
             {saved.map(i => {
               const savedCitations = itemCitations(i);
+              const isPdfNote = i.kind === 'note';
+              const hasNonPdfHref = Boolean(i.href && !parseCoursePdfHref(i.href));
               return (
                 <div
                   className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`}
                   key={i.id}
                 >
                   <strong>{i.title}</strong>
-                  <p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+                  <p>{i.kind === 'guide' ? 'Study guide' : isPdfNote ? 'Clipped note' : 'Quiz'}</p>
                   {i.body && (
                     <ChatMarkdown
                       text={i.body}
@@ -1740,7 +1745,7 @@ export default function StudyDesk({
                   )}
                   <div className={styles.links}>{sources(i)}</div>
                   <div className={styles.actions}>
-                    {i.href && <a href={i.href}>Open</a>}
+                    {i.href && hasNonPdfHref && <a href={i.href}>Open</a>}
                     {i.kind === 'guide' && (
                       <button type="button" onClick={() => void printGuide(i.id)}>Print guide</button>
                     )}
@@ -1749,7 +1754,7 @@ export default function StudyDesk({
                       disabled={!study.ready}
                       onClick={() =>
                         setDeleteTarget({
-                          kind: i.kind === 'guide' ? 'guide' : 'quiz',
+                          kind: i.kind === 'guide' ? 'guide' : isPdfNote ? 'note' : 'quiz',
                           id: i.id,
                           title: i.title,
                         })

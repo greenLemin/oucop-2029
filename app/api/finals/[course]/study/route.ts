@@ -10,7 +10,7 @@ const MAX_STUDY_BODY_BYTES=500_000;
 const link=z.string().max(1900).refine(safeStudyLink);
 const stamp=z.number().int().nonnegative();
 const item=z.object({
-  id:z.string().min(1).max(260),kind:z.enum(["card","guide","quiz","note","plan"]),
+  id:z.string().min(1).max(260),kind:z.enum(["card","guide","quiz","note","plan","bookmark"]),
   title:z.string().max(4000),body:z.string().max(65000),href:link.optional(),
   sources:z.array(z.object({id:z.string().max(24).optional(),label:z.string().max(800),href:link})).max(25).optional(),
   objectiveIds:z.array(z.string().max(120)).max(100).optional(),dueAt:stamp.optional(),streak:stamp.optional(),
