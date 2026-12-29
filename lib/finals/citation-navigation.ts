@@ -7,6 +7,7 @@ import {
   WRAP_SENTINEL,
   WRAP_SENTINEL_GLOBAL,
 } from "./source-quote";
+import { normalizePuaSymbols } from "./pua-symbols";
 
 export type CitationTab = "pdf" | "text";
 
@@ -176,7 +177,7 @@ const MIN_DISTINCTIVE_CLAUSE_LENGTH = 12;
  */
 export function extractHighlightQuery(excerpt?: string | null): string | undefined {
   if (!excerpt) return undefined;
-  const cleaned = excerpt
+  const cleaned = normalizePuaSymbols(excerpt)
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^(?:["'“”‘’]+|\.{2,}|…+)\s*/g, "")
@@ -289,7 +290,7 @@ function buildNormalizedProjection(
 
     const clusterEnd = cursor;
     const normalizedCluster = foldCanonicalPunctuation(
-      text.slice(clusterStart, clusterEnd).normalize("NFKC"),
+      normalizePuaSymbols(text.slice(clusterStart, clusterEnd)).normalize("NFKC"),
     ).toLowerCase();
 
     let unitOffset = 0;
@@ -453,7 +454,7 @@ export function findHighlightRanges(
   query?: string | null,
 ): HighlightRange[] {
   if (!text || !query) return [];
-  const normalizedQuery = canonicalQuote(query).toLowerCase();
+  const normalizedQuery = canonicalQuote(normalizePuaSymbols(query)).toLowerCase();
   if (normalizedQuery.length < 2) return [];
 
   const baseProjection = buildNormalizedProjection(text);
@@ -472,4 +473,9 @@ export function findHighlightRanges(
     markedProjection,
     buildPerBoundaryWrapRegex(cleanQuery, "gu"),
   );
+}
+
+export function formatHighlightMatchLabel(matchCount: number): string {
+  if (matchCount <= 0) return "No exact match";
+  return matchCount === 1 ? "1 match" : `${matchCount} matches`;
 }
