@@ -1,5 +1,21 @@
 export const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
 
+const UPSTREAM_HTTP_5XX_CODE_RE = /^upstream_http_(5\d{2})$/;
+
+export function resolveAuthErrorStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const candidate = error as { status?: unknown; code?: unknown };
+  if (typeof candidate.code === "string") {
+    const match = UPSTREAM_HTTP_5XX_CODE_RE.exec(candidate.code);
+    if (match) {
+      return Number(match[1]);
+    }
+  }
+  return typeof candidate.status === "number" && Number.isFinite(candidate.status)
+    ? candidate.status
+    : null;
+}
+
 export function isAuthOutageError(error: unknown): boolean {
   if (!error || typeof error !== "object") return true;
   const candidate = error as { status?: unknown; name?: unknown };

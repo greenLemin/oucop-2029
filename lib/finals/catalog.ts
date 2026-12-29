@@ -169,24 +169,53 @@ async function fetchCourseBankFromSupabase(
   const client = database();
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+  const PAGE_SIZE = 1000;
   const unavailable = (message = "Course questions are temporarily unavailable.") =>
     new FinalsError(message, 503);
+  const runGuardedQuery = async <T>(
+    run: () => PromiseLike<T>,
+    unavailableMessage?: string,
+  ): Promise<T> => {
+    callerSignal?.throwIfAborted();
+    if (signal.aborted) throw unavailable(unavailableMessage);
+    let result: T;
+    try {
+      result = await run();
+    } catch (error) {
+      callerSignal?.throwIfAborted();
+      if (signal.aborted) throw unavailable(unavailableMessage);
+      throw error;
+    }
+    callerSignal?.throwIfAborted();
+    if (signal.aborted) throw unavailable(unavailableMessage);
+    return result;
+  };
+  const fetchAllPages = async <TRow, TOut>(
+    fetchPage: (from: number, to: number) => PromiseLike<{ data: TRow[] | null; error: unknown }>,
+    mapRow: (row: TRow) => TOut,
+    unavailableMessage?: string,
+  ): Promise<TOut[]> => {
+    const all: TOut[] = [];
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data: rows, error } = await runGuardedQuery(
+        () => fetchPage(offset, offset + PAGE_SIZE - 1),
+        unavailableMessage,
+      );
+      if (error || !rows) throw unavailable(unavailableMessage);
+      for (const row of rows) all.push(mapRow(row));
+      if (rows.length < PAGE_SIZE) break;
+    }
+    return all;
+  };
 
-  let rpc: { data: unknown; error: unknown };
-  try {
-    rpc = await client
+  const rpc = await runGuardedQuery(() =>
+    client
       .rpc("course_question_bank", {
         course_id: course,
         exam_version: version ?? null,
       })
-      .abortSignal(signal);
-  } catch (error) {
-    callerSignal?.throwIfAborted();
-    if (signal.aborted) throw unavailable();
-    throw error;
-  }
-  callerSignal?.throwIfAborted();
-  if (signal.aborted) throw unavailable();
+      .abortSignal(signal),
+  );
   if (!rpc.error) {
     const bank = normalizeBank(rpc.data);
     if (bank) return bank;
@@ -195,84 +224,46 @@ async function fetchCourseBankFromSupabase(
   // Fallback to direct PostgREST queries on primary-key-indexed tables if the
   // read RPC has not been applied yet.
   if (version) {
-    callerSignal?.throwIfAborted();
-    let result: { data: { payload: unknown }[] | null; error: unknown };
-    try {
-      result = await client
+    const { data: rows, error } = await runGuardedQuery(() =>
+      client
         .from("practice_questions")
         .select("payload")
         .eq("course", course)
         .eq("version", version)
         .order("ordinal")
-        .abortSignal(signal);
-    } catch (error) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable();
-      throw error;
-    }
-    callerSignal?.throwIfAborted();
-    const { data: rows, error } = result;
-    if (error || !rows || signal.aborted) throw unavailable();
+        .abortSignal(signal),
+    );
+    if (error || !rows) throw unavailable();
     const questions = rows.map((row) => row.payload as Question);
     return { exams: questions.length ? { [version]: questions } : {}, drills: [] };
   }
 
-  const fetchAllPractice = async () => {
-    const all: { version: string; payload: Question }[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable();
-      let result: { data: { version: unknown; payload: unknown }[] | null; error: unknown };
-      try {
-        result = await client
+  const [practiceRows, drills] = await Promise.all([
+    fetchAllPages(
+      (from, to) =>
+        client
           .from("practice_questions")
           .select("version,payload")
           .eq("course", course)
           .order("version")
           .order("ordinal")
-          .range(offset, offset + 999)
-          .abortSignal(signal);
-      } catch (error) {
-        callerSignal?.throwIfAborted();
-        if (signal.aborted) throw unavailable();
-        throw error;
-      }
-      callerSignal?.throwIfAborted();
-      const { data: rows, error } = result;
-      if (error || !rows || signal.aborted) throw unavailable();
-      for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
-      if (rows.length < 1000) break;
-    }
-    return all;
-  };
-  const fetchAllDrills = async () => {
-    const all: Question[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-      let result: { data: { payload: unknown }[] | null; error: unknown };
-      try {
-        result = await client
+          .range(from, to)
+          .abortSignal(signal),
+      (row) => ({ version: String(row.version), payload: row.payload as Question }),
+    ),
+    fetchAllPages(
+      (from, to) =>
+        client
           .from("drills")
           .select("payload")
           .eq("course", course)
           .order("ordinal")
-          .range(offset, offset + 999)
-          .abortSignal(signal);
-      } catch (error) {
-        callerSignal?.throwIfAborted();
-        if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-        throw error;
-      }
-      callerSignal?.throwIfAborted();
-      const { data: rows, error } = result;
-      if (error || !rows || signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-      for (const row of rows) all.push(row.payload as Question);
-      if (rows.length < 1000) break;
-    }
-    return all;
-  };
-  const [practiceRows, drills] = await Promise.all([fetchAllPractice(), fetchAllDrills()]);
+          .range(from, to)
+          .abortSignal(signal),
+      (row) => row.payload as Question,
+      "Course drills are temporarily unavailable.",
+    ),
+  ]);
   const exams: Record<string, Question[]> = {};
   for (const row of practiceRows) {
     (exams[row.version] ??= []).push(row.payload);
@@ -773,6 +764,7 @@ export function resolveQuestions(data: CourseData, ids: string[]) {
 }
 
 import {
+  drillProgressRank,
   matchesDrillPool,
   normalizeDrillProgressEntry,
   type DrillPoolItem,
@@ -781,12 +773,7 @@ import {
 } from "./drill-pool";
 
 export type { DrillPool, DrillPoolItem, DrillQuestionProgress, DrillSelectionOptions } from "./drill-pool";
-export { matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
-
-function drillProgressRank(state: DrillQuestionProgress | undefined): number {
-  if (!state || !state.answered) return 0;
-  return state.missed ? 1 : 2;
-}
+export { drillProgressRank, matchesDrillPool, normalizeDrillProgressEntry } from "./drill-pool";
 
 export function deduplicateDrillQuestions(
   questions: Question[],
@@ -799,10 +786,9 @@ export function deduplicateDrillQuestions(
   for (const question of questions) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
     const entry = normalizeDrillProgressEntry(progress?.get(question.id));
-    const rank = drillProgressRank(entry);
     const existing = byStem.get(key);
     if (!existing) {
-      byStem.set(key, { question, state: entry, rank });
+      byStem.set(key, { question, state: entry, rank: drillProgressRank(entry) });
       continue;
     }
     const mergedState: DrillQuestionProgress | undefined =
@@ -813,11 +799,13 @@ export function deduplicateDrillQuestions(
             flagged: Boolean(existing.state?.flagged || entry?.flagged),
           }
         : undefined;
-    const preferredQuestion = rank >= existing.rank ? question : existing.question;
+    const preferCurrent =
+      (Boolean(entry?.missed) && !existing.state?.missed) ||
+      (!existing.state?.missed && !entry?.missed && Boolean(entry?.answered) && !existing.state?.answered);
     byStem.set(key, {
-      question: preferredQuestion,
+      question: preferCurrent ? question : existing.question,
       state: mergedState,
-      rank: Math.max(existing.rank, rank),
+      rank: drillProgressRank(mergedState),
     });
   }
   return [...byStem.values()];

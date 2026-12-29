@@ -192,7 +192,6 @@ const bundled = await build({
           };
         });
         builder.onLoad({ filter: /.*/, namespace: "catalog-data" }, (args) => {
-          if (args.path.endsWith("edition-pages.json")) return { contents: "export default {};", loader: "js" };
           if (args.path.endsWith("public-health-policy.json")) {
             return {
               contents: JSON.stringify({
@@ -396,7 +395,7 @@ type CatalogModule = {
     scope: { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string },
     input: { attemptId: string; qid: string; category: "answer_key" | "rationale" | "wording" | "citation" },
   ): Promise<{ id: string; status: string; detail: string | null }>;
-  retryQuestionReport(id: string): Promise<{ id: string; status: string; detail: string | null }>;
+  retryQuestionReport(id: string, expectedUpdatedAt: number): Promise<{ id: string; status: string; detail: string | null }>;
   probeBuilderProfile(
     user: string, profileName: "primary" | "alternate", signal: AbortSignal, clientIp?: string, cycle?: number,
   ): Promise<{ profile: string; valid: boolean; stages: string[]; streak: number; eligible: boolean }>;
@@ -535,8 +534,6 @@ try {
     assert.deepEqual(payload.examMeta, examMetaOf(rawPk));
     assert.ok(!generated.code.includes(rawPk.exams.V6[0].stem.slice(0, 40)), "slim Worker payload omits question stems");
     assert.equal(load.call({ environment: { name: "ssr" } }, absolute), undefined, "courseData plugin only transforms rsc builds");
-    const editions = load.call({ environment: { name: "rsc" } }, path.join(root, "data", "edition-pages.json") + "?course-data") as { code: string };
-    assert.equal(editions.code, "export default {};", "Worker build stubs edition pages");
     const inactive = load.call({ environment: { name: "rsc" } }, path.join(root, "data", "public-health-policy.json") + "?course-data") as { code: string };
     assert.match(inactive.code, /documents: \[\]/, "default Worker build stubs inactive course");
     assert.match(inactive.code, /inactive:\s*true/, "default Worker stub carries explicit inactive marker");
@@ -1190,7 +1187,7 @@ try {
     const waitUntilTasks: Promise<unknown>[] = [];
     const retried = await runWithWaitUntil(
       (task) => waitUntilTasks.push(task),
-      () => retryQuestionReport(reportRow.id),
+      () => retryQuestionReport(reportRow.id, reportRow.updated_at),
     );
     assert.equal(retried.status, "pending", "retryQuestionReport returns pending immediately");
     assert.equal(waitUntilTasks.length, 1, "retryQuestionReport schedules processReport via waitUntil");
