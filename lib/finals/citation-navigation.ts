@@ -1,11 +1,13 @@
 import {
+  buildPerBoundaryWrapRegex,
   canonicalQuote,
-  COMPACT_HYPHEN_GLOBAL_RE,
-  COMPACT_HYPHEN_RE,
+  compactedSoftWrapGlobal,
   foldCanonicalPunctuation,
-  LINE_WRAP_HYPHEN_GLOBAL_RE,
-  LINE_WRAP_HYPHEN_RE,
+  lineWrapBoundaryGlobal,
+  WRAP_SENTINEL,
+  WRAP_SENTINEL_GLOBAL,
 } from "./source-quote";
+import { normalizePuaSymbols } from "./pua-symbols";
 
 export type CitationTab = "pdf" | "text";
 
@@ -175,7 +177,7 @@ const MIN_DISTINCTIVE_CLAUSE_LENGTH = 12;
  */
 export function extractHighlightQuery(excerpt?: string | null): string | undefined {
   if (!excerpt) return undefined;
-  const cleaned = excerpt
+  const cleaned = normalizePuaSymbols(excerpt)
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^(?:["'“”‘’]+|\.{2,}|…+)\s*/g, "")
@@ -235,7 +237,7 @@ type NormalizedProjection = {
 
 function buildNormalizedProjection(
   text: string,
-  lineWrapReplacement?: "" | "-",
+  markLineWrapBoundaries = false,
 ): NormalizedProjection {
   let normText = "";
   const starts: number[] = [];
@@ -244,10 +246,9 @@ function buildNormalizedProjection(
   let pendingSpaceStart = 0;
   let pendingSpaceEnd = 0;
 
-  const lineWrapRe =
-    lineWrapReplacement !== undefined
-      ? new RegExp(LINE_WRAP_HYPHEN_GLOBAL_RE.source, "gu")
-      : null;
+  const lineWrapRe = markLineWrapBoundaries
+    ? new RegExp(lineWrapBoundaryGlobal.source, lineWrapBoundaryGlobal.flags)
+    : null;
   let nextLineWrapMatch = lineWrapRe ? lineWrapRe.exec(text) : null;
 
   let cursor = 0;
@@ -259,17 +260,15 @@ function buildNormalizedProjection(
       if (nextLineWrapMatch && cursor === nextLineWrapMatch.index) {
         const matchStart = nextLineWrapMatch.index;
         const matchEnd = matchStart + nextLineWrapMatch[0].length;
-        if (lineWrapReplacement === "-") {
-          if (pendingSpace) {
-            normText += " ";
-            starts.push(pendingSpaceStart);
-            ends.push(pendingSpaceEnd);
-            pendingSpace = false;
-          }
-          normText += "-";
-          starts.push(matchStart);
-          ends.push(matchEnd);
+        if (pendingSpace) {
+          normText += " ";
+          starts.push(pendingSpaceStart);
+          ends.push(pendingSpaceEnd);
+          pendingSpace = false;
         }
+        normText += WRAP_SENTINEL;
+        starts.push(matchStart);
+        ends.push(matchEnd);
         cursor = matchEnd;
         nextLineWrapMatch = lineWrapRe.exec(text);
         continue;
@@ -291,7 +290,7 @@ function buildNormalizedProjection(
 
     const clusterEnd = cursor;
     const normalizedCluster = foldCanonicalPunctuation(
-      text.slice(clusterStart, clusterEnd).normalize("NFKC"),
+      normalizePuaSymbols(text.slice(clusterStart, clusterEnd)).normalize("NFKC"),
     ).toLowerCase();
 
     let unitOffset = 0;
@@ -300,6 +299,10 @@ function buildNormalizedProjection(
       const step = cp > 0xffff ? 2 : 1;
       const unit = normalizedCluster.slice(unitOffset, unitOffset + step);
       unitOffset += step;
+
+      if (markLineWrapBoundaries && unit === WRAP_SENTINEL) {
+        continue;
+      }
 
       if (SEPARATOR_CHAR_RE.test(unit)) {
         if (normText.length > 0) {
@@ -330,12 +333,24 @@ function buildNormalizedProjection(
   return { normText, starts, ends };
 }
 
-function projectCompactHyphens(
-  projection: NormalizedProjection,
-  keepHyphen: boolean,
-): NormalizedProjection {
-  const { normText: sourceText, starts: sourceStarts, ends: sourceEnds } = projection;
-  const re = new RegExp(COMPACT_HYPHEN_GLOBAL_RE.source, "gu");
+function stripWrapSentinel(projection: NormalizedProjection): NormalizedProjection {
+  if (!projection.normText.includes(WRAP_SENTINEL)) return projection;
+  let normText = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < projection.normText.length; i += 1) {
+    if (projection.normText[i] === WRAP_SENTINEL) continue;
+    normText += projection.normText[i];
+    starts.push(projection.starts[i]);
+    ends.push(projection.ends[i]);
+  }
+  return { normText, starts, ends };
+}
+
+function markCompactedSoftWraps(projection: NormalizedProjection): NormalizedProjection {
+  const cleaned = stripWrapSentinel(projection);
+  const { normText: sourceText, starts: sourceStarts, ends: sourceEnds } = cleaned;
+  const re = new RegExp(compactedSoftWrapGlobal.source, compactedSoftWrapGlobal.flags);
   let normText = "";
   const starts: number[] = [];
   const ends: number[] = [];
@@ -343,17 +358,23 @@ function projectCompactHyphens(
 
   let match = re.exec(sourceText);
   while (match !== null) {
-    const prefixEnd = match.index + match[1].length + (keepHyphen ? 1 : 0);
-    if (prefixEnd > lastIndex) {
-      normText += sourceText.slice(lastIndex, prefixEnd);
-      for (let i = lastIndex; i < prefixEnd; i += 1) {
+    const matchStart = match.index;
+    const matchEnd = matchStart + match[0].length;
+    if (matchStart > lastIndex) {
+      normText += sourceText.slice(lastIndex, matchStart);
+      for (let i = lastIndex; i < matchStart; i += 1) {
         starts.push(sourceStarts[i]);
         ends.push(sourceEnds[i]);
       }
     }
-    lastIndex = match.index + match[0].length;
+    normText += WRAP_SENTINEL;
+    starts.push(sourceStarts[matchStart]);
+    ends.push(sourceEnds[matchEnd - 1]);
+    lastIndex = matchEnd;
     match = re.exec(sourceText);
   }
+
+  if (lastIndex === 0) return cleaned;
 
   if (lastIndex < sourceText.length) {
     normText += sourceText.slice(lastIndex);
@@ -394,50 +415,67 @@ function matchProjectionRanges(
   return ranges;
 }
 
+function matchProjectionRegexRanges(
+  projection: NormalizedProjection,
+  regex: RegExp,
+): HighlightRange[] {
+  if (projection.normText.length === 0) return [];
+
+  const ranges: HighlightRange[] = [];
+  regex.lastIndex = 0;
+  let match = regex.exec(projection.normText);
+  while (match !== null) {
+    if (match[0].length === 0) {
+      if (regex.lastIndex >= projection.normText.length) break;
+      const cp = projection.normText.codePointAt(regex.lastIndex) ?? 0;
+      regex.lastIndex += cp > 0xffff ? 2 : 1;
+      match = regex.exec(projection.normText);
+      continue;
+    }
+
+    const matchStart = match.index;
+    const matchEnd = matchStart + match[0].length;
+    const rawStart = projection.starts[matchStart];
+    const rawEnd = projection.ends[matchEnd - 1];
+    const previous = ranges[ranges.length - 1];
+    if (previous && rawStart < previous.end) {
+      previous.end = Math.max(previous.end, rawEnd);
+    } else {
+      ranges.push({ start: rawStart, end: rawEnd });
+    }
+    match = regex.exec(projection.normText);
+  }
+
+  return ranges;
+}
+
 export function findHighlightRanges(
   text: string,
   query?: string | null,
 ): HighlightRange[] {
   if (!text || !query) return [];
-  const normalizedQuery = canonicalQuote(query).toLowerCase();
+  const normalizedQuery = canonicalQuote(normalizePuaSymbols(query)).toLowerCase();
   if (normalizedQuery.length < 2) return [];
 
   const baseProjection = buildNormalizedProjection(text);
   const directRanges = matchProjectionRanges(baseProjection, normalizedQuery);
   if (directRanges.length > 0) return directRanges;
+  if (!baseProjection.normText.includes("-")) return [];
 
-  if (LINE_WRAP_HYPHEN_RE.test(text)) {
-    const joinedRanges = matchProjectionRanges(
-      buildNormalizedProjection(text, ""),
-      normalizedQuery,
-    );
-    if (joinedRanges.length > 0) return joinedRanges;
+  const cleanQuery = normalizedQuery.replace(WRAP_SENTINEL_GLOBAL, "");
+  if (cleanQuery.length < 2) return [];
 
-    const hyphenatedRanges = matchProjectionRanges(
-      buildNormalizedProjection(text, "-"),
-      normalizedQuery,
-    );
-    if (hyphenatedRanges.length > 0) return hyphenatedRanges;
-  }
+  const markedProjection = text.includes("\n")
+    ? buildNormalizedProjection(text, true)
+    : markCompactedSoftWraps(baseProjection);
 
-  if (
-    COMPACT_HYPHEN_RE.test(baseProjection.normText) ||
-    COMPACT_HYPHEN_RE.test(normalizedQuery)
-  ) {
-    const compactDropQuery = normalizedQuery.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1");
-    const compactDropRanges = matchProjectionRanges(
-      projectCompactHyphens(baseProjection, false),
-      compactDropQuery,
-    );
-    if (compactDropRanges.length > 0) return compactDropRanges;
+  return matchProjectionRegexRanges(
+    markedProjection,
+    buildPerBoundaryWrapRegex(cleanQuery, "gu"),
+  );
+}
 
-    const compactHyphenQuery = normalizedQuery.replace(COMPACT_HYPHEN_GLOBAL_RE, "$1-");
-    const compactHyphenRanges = matchProjectionRanges(
-      projectCompactHyphens(baseProjection, true),
-      compactHyphenQuery,
-    );
-    if (compactHyphenRanges.length > 0) return compactHyphenRanges;
-  }
-
-  return [];
+export function formatHighlightMatchLabel(matchCount: number): string {
+  if (matchCount <= 0) return "No exact match";
+  return matchCount === 1 ? "1 match" : `${matchCount} matches`;
 }
