@@ -8,6 +8,7 @@ import {
   EXAM_TIMER_HIDDEN_CHANGE_EVENT,
   EXAM_TIMER_HIDDEN_STORAGE_KEY,
   TimeRemaining,
+  getTimerMilestoneAnnouncements,
   getTimerPresentation,
   parseTimerHiddenPreference,
   readTimerHiddenPreference,
@@ -395,35 +396,73 @@ try {
   assert.equal(readTimerHiddenPreference(), false, "in-memory fallback toggles back to visible when localStorage throws");
   resetTimerHiddenFallbackForTesting();
 
-  // 14. Five-minute urgent warning visibility and server-clock aria-label.
+  // 14. Five-minute urgent warning visibility, Label-in-Name alignment, and milestone live regions.
   const calmVisible = getTimerPresentation(300, false);
   assert.equal(calmVisible.isUrgent, false, "300 seconds is not yet urgent");
   assert.equal(calmVisible.visibleLabel, "5:00");
+  assert.ok(
+    calmVisible.ariaLabel.startsWith(calmVisible.visibleLabel),
+    "calm visible ariaLabel must start with visibleLabel (WCAG 2.5.3)",
+  );
   assert.match(calmVisible.ariaLabel, /does not pause the server clock/i);
+
+  const urgentVisible = getTimerPresentation(299, false);
+  assert.equal(urgentVisible.isUrgent, true);
+  assert.equal(urgentVisible.visibleLabel, "4:59");
+  assert.ok(
+    urgentVisible.ariaLabel.startsWith(urgentVisible.visibleLabel),
+    "urgent visible ariaLabel must start with visibleLabel (WCAG 2.5.3)",
+  );
 
   const calmHidden = getTimerPresentation(300, true);
   assert.equal(calmHidden.isUrgent, false);
   assert.equal(calmHidden.visibleLabel, "Timer hidden");
-  assert.match(calmHidden.ariaLabel, /^Timer hidden/);
+  assert.ok(
+    calmHidden.ariaLabel.startsWith(calmHidden.visibleLabel),
+    "calm hidden ariaLabel must start with visibleLabel (WCAG 2.5.3)",
+  );
   assert.match(calmHidden.ariaLabel, /does not pause the server clock/i);
 
   const urgentHidden = getTimerPresentation(299, true);
   assert.equal(urgentHidden.isUrgent, true, "seconds < 300 triggers urgent state even when hidden");
-  assert.match(urgentHidden.visibleLabel, /^Timer hidden/);
-  assert.match(urgentHidden.visibleLabel, /<5 min/);
+  assert.equal(urgentHidden.visibleLabel, "Timer hidden · <5 min");
+  assert.ok(
+    urgentHidden.ariaLabel.startsWith(urgentHidden.visibleLabel),
+    "urgent hidden ariaLabel must start with exact visibleLabel (WCAG 2.5.3)",
+  );
   assert.match(urgentHidden.ariaLabel, /under 5 minutes remaining/i);
   assert.match(urgentHidden.ariaLabel, /does not pause the server clock/i);
 
   const expiredHidden = getTimerPresentation(0, true);
   assert.equal(expiredHidden.isUrgent, true);
   assert.equal(expiredHidden.visibleLabel, "Timer hidden · 0:00");
+  assert.ok(
+    expiredHidden.ariaLabel.startsWith(expiredHidden.visibleLabel),
+    "expired hidden ariaLabel must start with exact visibleLabel (WCAG 2.5.3)",
+  );
   assert.match(expiredHidden.ariaLabel, /time ended/i);
+  assert.match(expiredHidden.ariaLabel, /does not pause the server clock/i);
 
-  // TimeRemaining default (hideable=false) preserves Bookshelf plain span; hideable=true renders toggle button.
+  assert.deepEqual(getTimerMilestoneAnnouncements(300), {
+    warningMessage: "",
+    expiredMessage: "",
+  });
+  assert.deepEqual(getTimerMilestoneAnnouncements(299), {
+    warningMessage: "Under 5 minutes remaining.",
+    expiredMessage: "",
+  });
+  assert.deepEqual(getTimerMilestoneAnnouncements(0), {
+    warningMessage: "",
+    expiredMessage: "Time ended.",
+  });
+
+  // TimeRemaining default (hideable=false) preserves Bookshelf plain span + pre-mounted live regions.
   const plainTimeHtml = renderToStaticMarkup(
     React.createElement(TimeRemaining, { deadline: 600_000, serverTime: 0 }),
   );
-  assert.equal(plainTimeHtml, "<span>10:00 remaining</span>");
+  assert.match(plainTimeHtml, /^<span>10:00 remaining<\/span>/);
+  assert.match(plainTimeHtml, /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only"><\/span>/);
+  assert.match(plainTimeHtml, /<span[^>]*role="alert"[^>]*aria-live="assertive"[^>]*aria-atomic="true"[^>]*class="sr-only"><\/span>/);
 
   const hideableUrgentHtml = renderToStaticMarkup(
     React.createElement(TimeRemaining, { deadline: 240_000, serverTime: 0, hideable: true }),
@@ -431,6 +470,27 @@ try {
   assert.match(hideableUrgentHtml, /<button\b[^>]*class="timer timer-toggle urgent"/);
   assert.match(hideableUrgentHtml, /aria-pressed="false"/);
   assert.match(hideableUrgentHtml, /does not pause the server clock/i);
+  assert.match(
+    hideableUrgentHtml,
+    /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only">Under 5 minutes remaining\.<\/span>/,
+  );
+  assert.match(
+    hideableUrgentHtml,
+    /<span[^>]*role="alert"[^>]*aria-live="assertive"[^>]*aria-atomic="true"[^>]*class="sr-only"><\/span>/,
+  );
+
+  const hideableExpiredHtml = renderToStaticMarkup(
+    React.createElement(TimeRemaining, { deadline: 0, serverTime: 0, hideable: true }),
+  );
+  assert.match(hideableExpiredHtml, /<span class="timer urgent">Time ended<\/span>/);
+  assert.match(
+    hideableExpiredHtml,
+    /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only"><\/span>/,
+  );
+  assert.match(
+    hideableExpiredHtml,
+    /<span[^>]*role="alert"[^>]*aria-live="assertive"[^>]*aria-atomic="true"[^>]*class="sr-only">Time ended\.<\/span>/,
+  );
 
   // 15. Scratchpad sessionStorage round-trips and non-destructive MistakeNoteDrawer carry-over.
   const styleStubHook = module.registerHooks({
