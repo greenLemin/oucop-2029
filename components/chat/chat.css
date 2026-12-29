@@ -1541,6 +1541,12 @@
   color: var(--caution);
 }
 
+.chat-turn-status.is-pending {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
 .chat-turn.is-user .chat-turn-actions {
   opacity: 0;
   transition: opacity var(--motion-state-change);
