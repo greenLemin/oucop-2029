@@ -10,6 +10,10 @@ import {
   isPendingReportStatus,
   startQuestionReportPolling,
 } from "./question-report-polling";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { Notice, SourceLinks } from "./Shared";
 
 const reportStatusLabels: Record<string, string> = {
@@ -76,7 +80,9 @@ export function QuestionReportAdmin() {
   const detailIdPrefix = useId();
   const requestSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [loadingQueue, setLoadingQueue] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [paginationSeq, setPaginationSeq] = useState(0);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -101,6 +107,10 @@ export function QuestionReportAdmin() {
     } catch (cause) {
       if (seq !== requestSeqRef.current) return;
       setError(messageFrom(cause));
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingQueue(false);
+      }
     }
   }, [statusFilter, courseFilter]);
 
@@ -149,6 +159,7 @@ export function QuestionReportAdmin() {
     if (!queue?.nextCursor || loadingMore || busy) return;
     const seq = requestSeqRef.current;
     setLoadingMore(true);
+    setPaginationSeq((value) => value + 1);
     setError("");
     try {
       const url = buildQuestionReportsUrl({
@@ -218,6 +229,18 @@ export function QuestionReportAdmin() {
   }
 
   const hasActiveFilters = Boolean(statusFilter || courseFilter);
+  const reportFilterStatus = useFilterStatusAnnouncement({
+    count: queue?.reports.length ?? 0,
+    totalCount: queue?.totalCount,
+    singular: "report",
+    plural: "reports",
+    emptyMessage: hasActiveFilters
+      ? "No question reports match the current filters."
+      : "No question reports yet.",
+    filterKey: `${statusFilter}:${courseFilter}:${paginationSeq}`,
+    loading: !queue || loadingQueue || loadingMore,
+    enabled: !error,
+  });
 
   return <div className="workspace">
     <section className="panel">
@@ -250,6 +273,7 @@ export function QuestionReportAdmin() {
             disabled={busy}
             onChange={(event) => {
               setStatusFilter(event.target.value);
+              setLoadingQueue(true);
               setOpenReport(undefined);
               setError("");
             }}
@@ -266,6 +290,7 @@ export function QuestionReportAdmin() {
             disabled={busy}
             onChange={(event) => {
               setCourseFilter(event.target.value);
+              setLoadingQueue(true);
               setOpenReport(undefined);
               setError("");
             }}
@@ -282,6 +307,7 @@ export function QuestionReportAdmin() {
           </p>
         )}
       </div>
+      <FilterStatusRegion message={reportFilterStatus} />
       {message && <Notice>{message}</Notice>}
       {error && <Notice error>{error}</Notice>}
       {queue && !queue.reports.length && (
