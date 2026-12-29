@@ -1,5 +1,5 @@
 import { sameAnswer, writtenValues } from "@/lib/finals/answers";
-import type { Answer, Attempt } from "@/lib/finals/types";
+import type { Answer, Attempt, SaveAttemptAck, SaveAttemptResponse } from "@/lib/finals/types";
 
 export type QueuedSaveInput = {
   qid?: string;
@@ -324,9 +324,45 @@ export function shouldAutoRetryTransientSave(
   return online && snapshot.paused && snapshot.pauseReason === "transient" && snapshot.hasPending;
 }
 
+export function isSaveAttemptAck(response: SaveAttemptResponse): response is SaveAttemptAck {
+  return response.kind === "ack";
+}
+
+export function applySaveResponse(current: Attempt, response: SaveAttemptResponse): Attempt {
+  if (!isSaveAttemptAck(response)) return response;
+  let answers = current.answers;
+  if (response.qid && response.answer !== undefined) {
+    if (response.answer === null) {
+      if (Object.hasOwn(current.answers, response.qid)) {
+        answers = { ...current.answers };
+        delete answers[response.qid];
+      }
+    } else {
+      answers = { ...current.answers, [response.qid]: response.answer };
+    }
+  }
+  const feedback =
+    response.qid && response.feedback
+      ? { ...current.feedback, [response.qid]: response.feedback }
+      : current.feedback;
+  return {
+    ...current,
+    revision: response.revision,
+    updatedAt: response.updatedAt,
+    serverTime: response.serverTime,
+    deadline: response.deadline,
+    submittedAt: response.submittedAt,
+    cursor: response.cursor,
+    answered: response.answered,
+    flags: response.flags,
+    answers,
+    feedback,
+  };
+}
+
 export type ExamQueueOptions = {
   attemptId: string;
-  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
+  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<SaveAttemptResponse>;
   onAttempt: (next: Attempt) => void;
   onStateChange: (snapshot: ExamQueueSnapshot) => void;
   formatError: (cause: unknown) => string;
@@ -747,9 +783,10 @@ export class ExamSaveQueue {
 
       try {
         const timeoutMs = batch.mutation?.finalSync ? this.finalSyncTimeoutMs : this.saveTimeoutMs;
-        const next = await this.mutate(payload, AbortSignal.timeout(timeoutMs));
+        const response = await this.mutate(payload, AbortSignal.timeout(timeoutMs));
         if (this.disposed || epoch !== this.epoch) return;
 
+        const next = applySaveResponse(this.latestAttempt ?? currentAttempt, response);
         this.latestAttempt = next;
         this.onAttempt(next);
 

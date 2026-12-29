@@ -4,7 +4,9 @@ import {
   clearExamDraftQueue,
   examDraftStorageKey,
   ExamSaveQueue,
+  applySaveResponse,
   ensureExamQueueDrained,
+  isSaveAttemptAck,
   readExamDraftQueue,
   reconcileExamDraftQueue,
   shouldAutoRetryTransientSave,
@@ -21,7 +23,7 @@ import {
   postData,
   requestError,
 } from "../components/finals/client";
-import type { Answer, Attempt } from "../lib/finals/types";
+import type { Answer, Attempt, QuestionReview, SaveAttemptAck, SaveAttemptResponse } from "../lib/finals/types";
 
 function makeAttempt(overrides: Partial<Attempt> = {}): Attempt {
   return {
@@ -1246,6 +1248,336 @@ async function testAuthExpiredNavigationUnblockingAndExamWiring() {
   assert.match(examSource, /if \(authExpired\) return;/, "Exam.tsx click interceptor unblocks links during auth expiry");
 }
 
+function testApplySaveResponseHelper() {
+  const initial = makeAttempt({
+    revision: 1,
+    answers: { q1: "A", q3: { f1: "100" } },
+    flags: ["q1"],
+    cursor: 0,
+    answered: 2,
+    feedback: {
+      q1: {
+        id: "q1",
+        answer: "A",
+        response: "A",
+        correct: true,
+        rationale: "Prior rationale",
+        objectiveIds: ["O1"],
+        sources: [],
+      },
+    },
+  });
+
+  // Full Attempt passthrough
+  const fullFallback = makeAttempt({ revision: 5, cursor: 2 });
+  assert.equal(isSaveAttemptAck(fullFallback), false);
+  assert.equal(applySaveResponse(initial, fullFallback), fullFallback);
+
+  // Answer update preserves questions/objectives/feedback references
+  const answerAck: SaveAttemptAck = {
+    kind: "ack",
+    id: initial.id,
+    revision: 2,
+    updatedAt: 2_000,
+    serverTime: 2_001,
+    deadline: initial.deadline,
+    submittedAt: null,
+    cursor: 0,
+    answered: 3,
+    flags: ["q1"],
+    qid: "q2",
+    answer: "B",
+  };
+  assert.equal(isSaveAttemptAck(answerAck), true);
+  const afterAnswer = applySaveResponse(initial, answerAck);
+  assert.equal(afterAnswer.questions, initial.questions, "questions reference stays stable on ack");
+  assert.equal(afterAnswer.objectives, initial.objectives, "objectives reference stays stable on ack");
+  assert.equal(afterAnswer.feedback, initial.feedback, "feedback reference stays stable when no feedback in ack");
+  assert.equal(afterAnswer.answers.q2, "B");
+  assert.equal(afterAnswer.answers.q1, "A");
+  assert.equal(afterAnswer.answered, 3);
+  assert.equal(afterAnswer.revision, 2);
+
+  // Written answer clear with answer: null removes qid from answers
+  const clearAck: SaveAttemptAck = {
+    kind: "ack",
+    id: initial.id,
+    revision: 3,
+    updatedAt: 3_000,
+    serverTime: 3_001,
+    deadline: initial.deadline,
+    submittedAt: null,
+    cursor: 2,
+    answered: 2,
+    flags: ["q1"],
+    qid: "q3",
+    answer: null,
+  };
+  const afterClear = applySaveResponse(afterAnswer, clearAck);
+  assert.equal(afterClear.questions, initial.questions);
+  assert.equal(Object.hasOwn(afterClear.answers, "q3"), false, "answer: null deletes cleared written response");
+  assert.equal(afterClear.answers.q2, "B");
+  assert.equal(afterClear.answered, 2);
+
+  // Flag toggle & cursor move without answer keep answers reference stable
+  const flagCursorAck: SaveAttemptAck = {
+    kind: "ack",
+    id: initial.id,
+    revision: 4,
+    updatedAt: 4_000,
+    serverTime: 4_001,
+    deadline: initial.deadline,
+    submittedAt: null,
+    cursor: 1,
+    answered: 2,
+    flags: ["q1", "q2"],
+    qid: "q2",
+  };
+  const afterFlagCursor = applySaveResponse(afterClear, flagCursorAck);
+  assert.equal(afterFlagCursor.questions, initial.questions);
+  assert.equal(afterFlagCursor.answers, afterClear.answers, "answers reference stays stable when ack omits answer");
+  assert.deepEqual(afterFlagCursor.flags, ["q1", "q2"]);
+  assert.equal(afterFlagCursor.cursor, 1);
+
+  // Single-question check appends feedback[qid] while preserving prior feedback
+  const q2Review: QuestionReview = {
+    id: "q2",
+    answer: "B",
+    response: "B",
+    correct: true,
+    rationale: "New rationale",
+    objectiveIds: ["O2"],
+    sources: [],
+  };
+  const checkAck: SaveAttemptAck = {
+    kind: "ack",
+    id: initial.id,
+    revision: 5,
+    updatedAt: 5_000,
+    serverTime: 5_001,
+    deadline: initial.deadline,
+    submittedAt: null,
+    cursor: 1,
+    answered: 2,
+    flags: ["q1", "q2"],
+    qid: "q2",
+    feedback: q2Review,
+  };
+  const afterCheck = applySaveResponse(afterFlagCursor, checkAck);
+  assert.equal(afterCheck.questions, initial.questions);
+  assert.equal(afterCheck.objectives, initial.objectives);
+  assert.equal(afterCheck.feedback.q1?.rationale, "Prior rationale");
+  assert.equal(afterCheck.feedback.q2?.rationale, "New rationale");
+}
+
+async function testExamSaveQueueCompactAckAndFullAttemptFallbacks() {
+  const initial = makeAttempt({ mode: "study" });
+  const initialQuestions = initial.questions;
+  const initialObjectives = initial.objectives;
+  let clientAttempt: Attempt = initial;
+  const serverState = {
+    revision: 0,
+    answers: {} as Record<string, Answer>,
+    flags: [] as string[],
+    cursor: 0,
+    feedback: {} as Record<string, QuestionReview>,
+    deadline: initial.deadline,
+    submittedAt: null as number | null,
+  };
+  let forceConflict = false;
+  let forceExpired = false;
+  let forceSubmitted = false;
+  let useGuestFullAttempt = false;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: initial.id,
+    mutate: async (body): Promise<SaveAttemptResponse> => {
+      const now = Date.now();
+      if (forceSubmitted) {
+        serverState.submittedAt = now;
+        return {
+          ...initial,
+          revision: serverState.revision + 1,
+          answers: { ...serverState.answers },
+          flags: [...serverState.flags],
+          cursor: serverState.cursor,
+          feedback: { ...serverState.feedback },
+          submittedAt: now,
+          serverTime: now,
+        };
+      }
+      if (forceExpired) {
+        return {
+          ...initial,
+          revision: serverState.revision,
+          answers: { ...serverState.answers },
+          flags: [...serverState.flags],
+          cursor: serverState.cursor,
+          feedback: { ...serverState.feedback },
+          deadline: now,
+          serverTime: now,
+        };
+      }
+      if (forceConflict || body.revision !== serverState.revision) {
+        forceConflict = false;
+        serverState.revision += 1;
+        return {
+          ...initial,
+          revision: serverState.revision,
+          answers: { ...serverState.answers },
+          flags: [...serverState.flags],
+          cursor: serverState.cursor,
+          feedback: { ...serverState.feedback },
+          serverTime: now,
+        };
+      }
+
+      const qid = typeof body.qid === "string" ? body.qid : undefined;
+      if (qid && body.answer !== undefined) {
+        const ans = body.answer as Answer;
+        if (typeof ans === "object" && Object.keys(ans).length === 0) {
+          delete serverState.answers[qid];
+        } else {
+          serverState.answers[qid] = ans;
+        }
+      }
+      if (qid && typeof body.flagged === "boolean") {
+        serverState.flags = body.flagged
+          ? [...new Set([...serverState.flags, qid])]
+          : serverState.flags.filter((f) => f !== qid);
+      }
+      if (typeof body.cursor === "number") {
+        serverState.cursor = body.cursor;
+      }
+      let newFeedback: QuestionReview | undefined;
+      if (qid && body.check === true) {
+        newFeedback = {
+          id: qid,
+          answer: "A",
+          response: serverState.answers[qid] ?? null,
+          correct: serverState.answers[qid] === "A",
+          rationale: `Checked ${qid}`,
+          objectiveIds: ["O1"],
+          sources: [],
+        };
+        serverState.feedback[qid] = newFeedback;
+      }
+      serverState.revision += 1;
+
+      if (useGuestFullAttempt) {
+        return {
+          ...initial,
+          revision: serverState.revision,
+          updatedAt: now,
+          serverTime: now,
+          deadline: serverState.deadline,
+          submittedAt: null,
+          cursor: serverState.cursor,
+          answered: Object.keys(serverState.answers).length,
+          flags: [...serverState.flags],
+          answers: { ...serverState.answers },
+          feedback: { ...serverState.feedback },
+        };
+      }
+
+      return {
+        kind: "ack",
+        id: initial.id,
+        revision: serverState.revision,
+        updatedAt: now,
+        serverTime: now,
+        deadline: serverState.deadline,
+        submittedAt: null,
+        cursor: serverState.cursor,
+        answered: Object.keys(serverState.answers).length,
+        flags: [...serverState.flags],
+        ...(qid ? { qid } : {}),
+        ...(qid && body.answer !== undefined ? { answer: serverState.answers[qid] ?? null } : {}),
+        ...(newFeedback ? { feedback: newFeedback } : {}),
+      };
+    },
+    onAttempt: (next) => {
+      clientAttempt = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: messageFrom,
+  });
+
+  queue.syncAttempt(initial, { reset: true });
+
+  // 1. Answer update via SaveAttemptAck
+  queue.enqueue({ qid: "q1", answer: "A" });
+  assert.equal(await queue.drain(), true);
+  assert.equal(clientAttempt.answers.q1, "A");
+  assert.equal(clientAttempt.answered, 1);
+  assert.equal(clientAttempt.questions, initialQuestions, "compact ack keeps questions reference stable");
+  assert.equal(clientAttempt.objectives, initialObjectives, "compact ack keeps objectives reference stable");
+
+  // 2. Written answer save + clear (answer: null)
+  queue.enqueue({ qid: "q3", answer: { f1: "250" } });
+  assert.equal(await queue.drain(), true);
+  assert.deepEqual(clientAttempt.answers.q3, { f1: "250" });
+  assert.equal(clientAttempt.answered, 2);
+
+  queue.enqueue({ qid: "q3", answer: {} });
+  assert.equal(await queue.drain(), true);
+  assert.equal(clientAttempt.answers.q3, undefined, "cleared written answer removed on answer: null ack");
+  assert.equal(clientAttempt.answered, 1);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+
+  // 3. Flag toggle & cursor move via SaveAttemptAck
+  queue.enqueue({ qid: "q2", flagged: true, cursor: 2 });
+  assert.equal(await queue.drain(), true);
+  assert.deepEqual(clientAttempt.flags, ["q2"]);
+  assert.equal(clientAttempt.cursor, 2);
+  assert.equal(clientAttempt.questions, initialQuestions);
+
+  // 4. Single-question check appends feedback while keeping prior feedback
+  queue.enqueue({ qid: "q1", check: true });
+  assert.equal(await queue.drain(), true);
+  assert.equal(clientAttempt.feedback.q1?.rationale, "Checked q1");
+
+  queue.enqueue({ qid: "q2", answer: "B", check: true });
+  assert.equal(await queue.drain(), true);
+  assert.equal(clientAttempt.feedback.q1?.rationale, "Checked q1", "prior checked feedback preserved");
+  assert.equal(clientAttempt.feedback.q2?.rationale, "Checked q2", "newly checked feedback appended");
+  assert.equal(clientAttempt.questions, initialQuestions);
+
+  // 5. Guest transport full Attempt passthrough
+  useGuestFullAttempt = true;
+  queue.enqueue({ qid: "q2", flagged: false });
+  assert.equal(await queue.drain(), true);
+  assert.deepEqual(clientAttempt.flags, []);
+  useGuestFullAttempt = false;
+
+  // 6. Stale revision conflict returns full Attempt and pauses queue until retry
+  forceConflict = true;
+  queue.enqueue({ cursor: 1 });
+  assert.equal(await queue.drain(), false);
+  assert.equal(latestSnapshot?.pauseReason, "conflict");
+  assert.equal(await queue.retry(), true, "retry replays on latest revision after conflict fallback");
+  assert.equal(clientAttempt.cursor, 1);
+
+  // 7. Deadline expiry returns full Attempt and pauses as expired
+  forceExpired = true;
+  queue.enqueue({ cursor: 0 });
+  assert.equal(await queue.drain(), false);
+  assert.equal(latestSnapshot?.pauseReason, "expired");
+  forceExpired = false;
+
+  // 8. Submission fallback returns full Attempt with submittedAt
+  queue.syncAttempt(clientAttempt, { reset: true });
+  forceSubmitted = true;
+  queue.enqueue({ cursor: 0 });
+  assert.equal(await queue.drain(), true);
+  assert.notEqual(clientAttempt.submittedAt, null);
+}
+
+testApplySaveResponseHelper();
+await testExamSaveQueueCompactAckAndFullAttemptFallbacks();
 await testSequentialCoalescingAndNoParallelSaves();
 await testFailureRetainsSelectionAndRecoversOnRetry();
 await testFinalSyncIsolationAndDrainBeforeSubmit();
