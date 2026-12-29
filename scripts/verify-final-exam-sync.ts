@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { edition, editionPages } from "../lib/finals/editions";
+import { edition, editionPages } from "./lib/editions";
 
 import { existsSync, readFileSync } from "node:fs";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "../lib/finals/final-scope";
