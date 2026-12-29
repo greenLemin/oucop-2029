@@ -257,7 +257,7 @@ async function sync(
   options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
   if(isMixedCourse(course)){
-    if(ready)ready(guest,visible(await list(guest,course)));
+    if(ready)ready(STUDY_GUEST_OWNER,visible(await list(STUDY_GUEST_OWNER,course)));
     return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
   }
   const path=courseApi(course)+"/study";
