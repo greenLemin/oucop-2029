@@ -17,6 +17,7 @@ import { clearAccountContinuityStorage } from "@/lib/client-storage";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
+import { clearAllActiveRuns } from "@/components/chat/run-recovery";
 
 type FocusContext = { label: string; href: string };
 type FocusSlotRefs = {
@@ -271,6 +272,11 @@ export function SiteHeader({
                       target="_top"
                       onSubmit={() => {
                         clearAccountContinuityStorage();
+                        try {
+                          clearAllActiveRuns(window.sessionStorage);
+                        } catch {
+                          /* ignore storage errors */
+                        }
                       }}
                     >
                       <button type="submit" className="header-quiet-link">

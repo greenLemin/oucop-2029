@@ -15,6 +15,7 @@ export type StorageKeyEntry = {
 };
 
 export const CHAT_DRAFT_STORAGE_PREFIX = "p2.chat.drafts.";
+export const CHAT_ACTIVE_RUN_STORAGE_PREFIX = "p2.chat.active-run.v1:";
 export const CHAT_QUIZ_STORAGE_PREFIX = "p2.quiz.";
 export const CHAT_UPLOAD_STORAGE_PREFIX = "p2-chat-upload:";
 export const GUEST_MERGE_BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
@@ -45,6 +46,14 @@ export const CLIENT_STORAGE_REGISTRY: readonly StorageKeyEntry[] = [
     match: "prefix",
     key: CHAT_DRAFT_STORAGE_PREFIX,
     description: "Unsent Study Chat / Course Tutor composer drafts",
+  },
+  {
+    id: "chat-active-runs",
+    area: "sessionStorage",
+    category: "account_continuity",
+    match: "prefix",
+    key: CHAT_ACTIVE_RUN_STORAGE_PREFIX,
+    description: "Active Study Chat / Course Tutor run replay metadata",
   },
   {
     id: "guest-merge-blocked-legacy",
