@@ -3,7 +3,9 @@ import { readAuthCookie } from "./auth-outage";
 import { findCourseSummary } from "./finals/course-meta";
 
 export const SIGNIN_EMAIL_COOKIE = "oucop_signin_email";
+export const SIGNIN_RECOVERY_COOKIE = "oucop_recovery";
 const MAX_EMAIL_COOKIE_LENGTH = 320;
+const MAX_RECOVERY_COOKIE_LENGTH = 4096;
 
 export type SignInMode = "signin" | "create" | "reset" | "recovery";
 
@@ -129,6 +131,31 @@ export function readSignInEmailCookie(
   if (!raw) return "";
   try {
     return decodeURIComponent(raw).trim().slice(0, MAX_EMAIL_COOKIE_LENGTH);
+  } catch {
+    return "";
+  }
+}
+
+export function formatRecoveryCookie(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.length > MAX_RECOVERY_COOKIE_LENGTH) return null;
+  const encoded = encodeURIComponent(trimmed);
+  if (encoded.length > MAX_RECOVERY_COOKIE_LENGTH) return null;
+  return `${SIGNIN_RECOVERY_COOKIE}=${encoded}; Path=/signin; HttpOnly; Secure; SameSite=Lax; Max-Age=600`;
+}
+
+export function clearRecoveryCookie(): string {
+  return `${SIGNIN_RECOVERY_COOKIE}=; Path=/signin; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+export function readRecoveryCookie(
+  cookieHeader: string | null | undefined,
+): string {
+  const raw = readAuthCookie(cookieHeader, SIGNIN_RECOVERY_COOKIE);
+  if (!raw) return "";
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded.length <= MAX_RECOVERY_COOKIE_LENGTH ? decoded : "";
   } catch {
     return "";
   }
