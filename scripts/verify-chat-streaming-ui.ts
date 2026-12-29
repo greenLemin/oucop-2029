@@ -8,7 +8,8 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
-import { ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ChatComposer, ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ComposerPlusMenu } from "../components/chat/ComposerPlusMenu";
 import {
   __setChatMarkdownLoaderForTests,
   __setQuizTextLoaderForTests,
@@ -1220,10 +1221,17 @@ assert.match(
   /className="chat-follow-confirm"[\s\S]*?editing \?[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?Replace draft/,
   "follow-up confirmation bar shows edit-aware copy and clears edit mode when replacing draft",
 );
+const citationTriggerStart = messageList.indexOf("function CitationTrigger");
+const citationTriggerEnd = messageList.indexOf("type TurnProps", citationTriggerStart);
+assert.ok(citationTriggerStart > 0 && citationTriggerEnd > citationTriggerStart);
+const citationTriggerSource = messageList.slice(
+  citationTriggerStart,
+  citationTriggerEnd,
+);
 assert.match(
-  messageList,
-  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
-  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+  citationTriggerSource,
+  /parseCoursePdfHref\(c\.href\)[\s\S]*?if \(parsedPdf\)[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "CitationTrigger routes course PDFs through CitationDrawer with an excerpt-derived highlightQuery",
 );
 assert.match(
   messageList,
@@ -1244,13 +1252,18 @@ assert.doesNotMatch(
 );
 assert.match(
   citationGroupSource,
+  /chat-citation-pills[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-pill"[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "citation pills render via shared CitationTrigger wired to onOpenCitation",
+);
+assert.match(
+  citationGroupSource,
   /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
   "passages are filtered from displayedCitations with excerpts",
 );
 assert.match(
   citationGroupSource,
-  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
-  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-passage-link"[\s\S]*?showIdPrefix[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "ChatMessageList unifies cited passages inside div.chat-citations via shared CitationTrigger",
 );
 assert.equal(
   extractHighlightQuery("“Verbatim excerpt 1”"),
@@ -3790,6 +3803,326 @@ assert.match(
   /tag: "thread-skills"/,
   "ChatDesk reports thread-skill PATCH failures with retry tag",
 );
+
+// 16. Direct run start clears sent one-message skillIds without clearing threadSkillIds,
+// and ChatComposer distinguishes one-message vs whole-chat skill pills.
+{
+  const startEventIdx = desk.indexOf('if (event === "start") {');
+  const directBranchStart = desk.indexOf("if (pending.direct) {", startEventIdx);
+  const directBranchEnd = desk.indexOf("setMessages((m) => {", directBranchStart);
+  assert.ok(
+    startEventIdx > 0 && directBranchStart > startEventIdx && directBranchEnd > directBranchStart,
+    "Found event === start direct-send branch in ChatDesk",
+  );
+  const directBranchBody = desk.slice(directBranchStart, directBranchEnd);
+  assert.match(
+    directBranchBody,
+    /const snapshotSkills = new Set\(pending\.skillIds\);/,
+    "event === start direct branch snapshots pending.skillIds",
+  );
+  assert.match(
+    directBranchBody,
+    /setSkillIds\(\(prev\) =>\s*prev\.filter\(\(id\) => !snapshotSkills\.has\(id\)\),\s*\);/,
+    "event === start direct branch clears only sent one-message skillIds",
+  );
+  assert.doesNotMatch(
+    directBranchBody,
+    /setThreadSkillIds\(/,
+    "event === start direct branch preserves whole-chat threadSkillIds",
+  );
+
+  const composerMarkup = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      text: "",
+      onTextChange: () => {},
+      onSend: () => {},
+      onStop: () => {},
+      busy: false,
+      status: "",
+      error: "",
+      onRetryError: () => {},
+      onDismissError: () => {},
+      canSend: true,
+      editing: false,
+      onCancelEdit: () => {},
+      models: [],
+      model: "gpt-5",
+      effort: "medium",
+      onSelectModel: () => {},
+      skills: [
+        { id: "s-msg", slug: "flashcards", name: "Flashcards", description: "", instructions: "" },
+        { id: "s-chat", slug: "soap-notes", name: "SOAP Notes", description: "", instructions: "" },
+        { id: "s-both", slug: "mnemonics", name: "Mnemonics", description: "", instructions: "" },
+      ],
+      skillIds: ["s-msg", "s-both"],
+      threadSkillIds: ["s-chat", "s-both"],
+      onRemoveSkill: () => {},
+      onActivateSkill: () => {},
+      sourceIds: [],
+      evidenceOnly: false,
+      onClearSources: () => {},
+      files: [],
+      onAddFiles: () => {},
+      onRemoveFile: () => {},
+      attachments: [],
+      selectedAttachments: [],
+      onToggleAttachment: () => {},
+      onOpenSkills: () => {},
+      onOpenSources: () => {},
+      onOpenFiles: () => {},
+      contextPercent: 12,
+      hasCompacted: false,
+      focusSignal: 0,
+    }),
+  );
+
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-message"><span class="chat-pill-name">@flashcards<\/span><span class="chat-pill-scope">This message<\/span><button[^>]*aria-label="Remove this message skill Flashcards"/,
+    "ChatComposer renders one-message skill pill with is-skill-message class, This message label, and scoped aria-label",
+  );
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-thread"><span class="chat-pill-name">@soap-notes<\/span><span class="chat-pill-scope">This chat<\/span><button[^>]*aria-label="Remove this chat skill SOAP Notes"/,
+    "ChatComposer renders whole-chat skill pill with is-skill-thread class, This chat label, and scoped aria-label",
+  );
+  assert.match(
+    composerMarkup,
+    /<span class="chat-pill is-skill is-skill-thread"><span class="chat-pill-name">@mnemonics<\/span><span class="chat-pill-scope">This chat<\/span><button[^>]*aria-label="Remove this chat skill Mnemonics"/,
+    "Skill enabled in both scopes renders as This chat pill",
+  );
+  assert.equal(
+    (composerMarkup.match(/@mnemonics/g) ?? []).length,
+    1,
+    "Skill enabled in both scopes renders only a single pill",
+  );
+  assert.match(
+    chatCss,
+    /\.chat-pill\.is-skill-thread\s*\{/,
+    "chat.css styles whole-chat skill pills",
+  );
+  assert.match(
+    chatCss,
+    /\.chat-pill\.is-skill-message\s*\{/,
+    "chat.css styles one-message skill pills",
+  );
+}
+
+// 17. ChatComposer source pill and ComposerPlusMenu badge render all four combinations of sourceIds and evidenceOnly.
+{
+  const baseComposerProps = {
+    text: "",
+    onTextChange: noop,
+    onSend: noop,
+    onStop: noop,
+    busy: false,
+    status: "",
+    error: "",
+    onRetryError: noop,
+    onDismissError: noop,
+    canSend: false,
+    editing: false,
+    onCancelEdit: noop,
+    models: [],
+    model: "",
+    effort: "medium",
+    onSelectModel: noop,
+    skills: [],
+    skillIds: [],
+    threadSkillIds: [],
+    onRemoveSkill: noop,
+    onActivateSkill: noop,
+    onClearSources: noop,
+    files: [],
+    onAddFiles: noop,
+    onRemoveFile: noop,
+    attachments: [],
+    selectedAttachments: [],
+    onToggleAttachment: noop,
+    onOpenSkills: noop,
+    onOpenSources: noop,
+    onOpenFiles: noop,
+    contextPercent: 0,
+    hasCompacted: false,
+    focusSignal: 0,
+  };
+
+  const baseMenuProps = {
+    activeSkillCount: 0,
+    threadFileCount: 0,
+    onAttachClick: noop,
+    onOpenSkills: noop,
+    onOpenSources: noop,
+    onOpenFiles: noop,
+  };
+
+  // (a) No sources, evidenceOnly = false -> pill and badge omitted.
+  const composerNone = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: [],
+      evidenceOnly: false,
+    }),
+  );
+  assert.doesNotMatch(
+    composerNone,
+    /chat-pill is-source/,
+    "ChatComposer omits source pill when no sources are selected and evidenceOnly is false",
+  );
+  assert.doesNotMatch(
+    composerNone,
+    /chat-menu-badge/,
+    "ChatComposer plus menu omits source badge when no sources are selected and evidenceOnly is false",
+  );
+
+  const menuNone = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 0,
+      evidenceOnly: false,
+    }),
+  );
+  assert.doesNotMatch(
+    menuNone,
+    /chat-menu-badge/,
+    "ComposerPlusMenu omits badge when focusedSourceCount is 0 and evidenceOnly is false",
+  );
+
+  // (b) No sources, evidenceOnly = true -> "Sources only" pill and "Only" badge.
+  const composerOnly = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: [],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerOnly,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">Sources only<\/span><\/button>/,
+    "ChatComposer shows Sources only pill when evidenceOnly is true with no selected sources",
+  );
+  assert.match(
+    composerOnly,
+    /aria-label="Reset source focus"/,
+    "ChatComposer keeps Reset source focus button when evidenceOnly is true",
+  );
+
+  const menuOnly = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 0,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuOnly,
+    /<span class="chat-menu-badge">Only<\/span>/,
+    "ComposerPlusMenu shows Only badge when focusedSourceCount is 0 and evidenceOnly is true",
+  );
+
+  // (c) Selected sources (singular & plural), evidenceOnly = false -> count only.
+  const composerOne = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1"],
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    composerOne,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">1 source<\/span><\/button>/,
+    "ChatComposer uses singular grammar for 1 source without evidenceOnly",
+  );
+
+  const composerThree = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1", "src-2", "src-3"],
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    composerThree,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">3 sources<\/span><\/button>/,
+    "ChatComposer uses plural grammar for 3 sources without evidenceOnly",
+  );
+
+  const menuThree = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 3,
+      evidenceOnly: false,
+    }),
+  );
+  assert.match(
+    menuThree,
+    /<span class="chat-menu-badge">3<\/span>/,
+    "ComposerPlusMenu shows count badge when focusedSourceCount > 0 and evidenceOnly is false",
+  );
+
+  // (d) Selected sources (singular & plural), evidenceOnly = true -> combined count + strict label/badge.
+  const composerOneStrict = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1"],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerOneStrict,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">1 source · Sources only<\/span><\/button>/,
+    "ChatComposer shows singular source count alongside Sources only",
+  );
+  assert.match(
+    composerOneStrict,
+    /<span class="chat-menu-badge">1 · Only<\/span>/,
+    "ChatComposer plus menu shows 1 · Only badge when 1 source and evidenceOnly are active",
+  );
+
+  const composerThreeStrict = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      sourceIds: ["src-1", "src-2", "src-3"],
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    composerThreeStrict,
+    /class="chat-pill-label-btn"><span class="chat-pill-name">3 sources · Sources only<\/span><\/button>/,
+    "ChatComposer shows plural source count alongside Sources only",
+  );
+  assert.match(
+    composerThreeStrict,
+    /<span class="chat-menu-badge">3 · Only<\/span>/,
+    "ChatComposer plus menu shows 3 · Only badge when 3 sources and evidenceOnly are active",
+  );
+
+  const menuOneStrict = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 1,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuOneStrict,
+    /<span class="chat-menu-badge">1 · Only<\/span>/,
+    "ComposerPlusMenu shows 1 · Only badge when focusedSourceCount is 1 and evidenceOnly is true",
+  );
+
+  const menuThreeStrict = renderToStaticMarkup(
+    createElement(ComposerPlusMenu, {
+      ...baseMenuProps,
+      focusedSourceCount: 3,
+      evidenceOnly: true,
+    }),
+  );
+  assert.match(
+    menuThreeStrict,
+    /<span class="chat-menu-badge">3 · Only<\/span>/,
+    "ComposerPlusMenu shows 3 · Only badge when focusedSourceCount is 3 and evidenceOnly is true",
+  );
+}
 
 console.log(
   "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
