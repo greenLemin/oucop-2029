@@ -1221,6 +1221,13 @@ for (const fixture of fixtures) {
     /study\.patch\('study-plan',\s*\(current\)\s*=>\s*\(\{[\s\S]{0,200}\.\.\.current,[\s\S]{0,80}\.\.\.patch/,
     "StudyDesk.setPlan must queue functional patches via study.patch against hydrated current plan",
   );
+
+  const studyRouteSource = readFileSync("app/api/finals/[course]/study/route.ts", "utf8");
+  assert.match(
+    studyRouteSource,
+    /excerpt:\s*z\.string\(\)\.max\(1000\)\.optional\(\)/,
+    "POST /api/finals/[course]/study schema must allow optional excerpt capped at 1000 chars",
+  );
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");
