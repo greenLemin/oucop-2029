@@ -392,23 +392,39 @@ const markdownStudyItems: StudyItem[] = [
   },
 ];
 
+const studyFixture = {
+  items: [...markdownStudyItems, ...sampleCards, futureCard, suspendedCard, ...sampleNotes],
+  itemsById: new Map(),
+  ready: true,
+  retryableError: false,
+  status: "",
+  syncRevision: 0,
+  save: () => true,
+  patch: () => true,
+  remove: () => true,
+  retry: () => {},
+};
+
+const closedStudyDeskHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    study: studyFixture,
+  }),
+);
+assert.equal(closedStudyDeskHtml.includes("<strong>loading dose</strong>"), false, "Closed upcoming disclosure must not mount ChatMarkdown for future cards");
+assert.equal(closedStudyDeskHtml.includes("<strong>trough</strong>"), false, "Closed upcoming disclosure must not mount ChatMarkdown");
+assert.equal(closedStudyDeskHtml.includes("<h2>Key Rules</h2>"), false, "Closed saved guides disclosure must not mount ChatMarkdown");
+assert.equal(closedStudyDeskHtml.includes("Old warfarin protocol"), false, "Closed suspended disclosure must not mount suspended card rows");
+
 const studyDeskHtml = renderToStaticMarkup(
   React.createElement(StudyDesk, {
     course: "pharmacokinetics",
     coverage: [],
     misses: [],
-    study: {
-      items: [...markdownStudyItems, ...sampleCards, futureCard, suspendedCard, ...sampleNotes],
-      itemsById: new Map(),
-      ready: true,
-      retryableError: false,
-      status: "",
-      syncRevision: 0,
-      save: () => true,
-      patch: () => true,
-      remove: () => true,
-      retry: () => {},
-    },
+    initialOpenSections: { upcoming: true, suspended: true, saved: true },
+    study: studyFixture,
   }),
 );
 
