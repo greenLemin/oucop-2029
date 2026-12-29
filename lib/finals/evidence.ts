@@ -62,17 +62,30 @@ export function askTerms(question: string) {
   return [...terms];
 }
 
+export type TokenSpan = { term: string; start: number; end: number };
+
+export function tokenSpansInCompact(compact: string, allowed?: ReadonlySet<string>): TokenSpan[] {
+  const spans: TokenSpan[] = [];
+  for (const match of compact.matchAll(wordPattern)) {
+    const word = match[0];
+    const term = searchTerm(word);
+    if (!term || (allowed && !allowed.has(term))) continue;
+    const start = match.index;
+    spans.push({ term, start, end: start + word.length });
+  }
+  return spans;
+}
+
+export function tokenSpans(text: string, allowed?: ReadonlySet<string>): TokenSpan[] {
+  return tokenSpansInCompact(normalizedQuote(text), allowed);
+}
+
 export function excerpt(text: string, words: string[], limit = 670) {
   const compact = normalizedQuote(text.replace(/\r/g, ""));
   if (compact.length <= limit) return compact;
   if (limit < 2) return compact.slice(0, Math.max(0, limit));
   const terms = new Set(words);
-  const matches = terms.size ? [...compact.matchAll(wordPattern)].flatMap((match) => {
-    const word = match[0];
-    const term = searchTerm(word);
-    const start = match.index;
-    return terms.has(term) ? [{ term, start, end: start + word.length }] : [];
-  }) : [];
+  const matches = terms.size ? tokenSpansInCompact(compact, terms) : [];
   const lead = Math.min(130, Math.floor(limit / 4));
   const starts = new Set([0]);
   const anchored = new Set<string>();
@@ -83,39 +96,72 @@ export function excerpt(text: string, words: string[], limit = 670) {
     if (start > 0) starts.add(compact.lastIndexOf(" ", start - 1) + 1);
     if (match.start > 0) starts.add(compact.lastIndexOf(" ", match.start - 1) + 1);
   }
-  let best = { from: 0, to: 0, score: -1 };
-  for (const from of starts) {
+  const candidates = [...starts]
+    .map((from, order) => ({ from, order }))
+    .sort((a, b) => a.from - b.from);
+  const counts = new Map<string, number>();
+  let distinct = 0;
+  let left = 0;
+  let right = 0;
+  let best = { from: 0, to: 0, score: -1, order: Number.POSITIVE_INFINITY };
+  for (const { from, order } of candidates) {
     const budget = limit - Number(from > 0);
     const end = from + budget - 1;
     const boundary = compact.lastIndexOf(" ", end);
     const to = compact.length - from <= budget ? compact.length : boundary > from ? boundary : end;
-    const score = new Set(matches.filter((match) => match.start >= from && match.end <= to).map(({ term }) => term)).size;
-    if (score > best.score) best = { from, to, score };
+    while (right < matches.length && matches[right].end <= to) {
+      const term = matches[right].term;
+      const prev = counts.get(term) ?? 0;
+      counts.set(term, prev + 1);
+      if (prev === 0) distinct += 1;
+      right += 1;
+    }
+    while (left < right && matches[left].start < from) {
+      const term = matches[left].term;
+      const next = (counts.get(term) ?? 1) - 1;
+      if (next <= 0) {
+        counts.delete(term);
+        distinct -= 1;
+      } else {
+        counts.set(term, next);
+      }
+      left += 1;
+    }
+    if (distinct > best.score || (distinct === best.score && order < best.order)) {
+      best = { from, to, score: distinct, order };
+    }
   }
   return (best.from ? "…" : "") + compact.slice(best.from, best.to) + (best.to < compact.length ? "…" : "");
 }
 
 export type Evidence = { id: string; text: string; source: Source };
+export type PassageWindow = { text: string; start: number; end: number };
 
-export function overlappingPassages(text: string, limit = 560) {
+export function overlappingPassageWindows(text: string, limit = 560): { compact: string; passages: PassageWindow[] } {
   const compact = normalizedQuote(text);
-  const passages: string[] = [];
+  const passages: PassageWindow[] = [];
   let start = 0;
   while (start < compact.length) {
     if (compact.length - start <= limit) {
       const tail = compact.length - limit;
       const boundary = tail > 0 ? compact.indexOf(" ", tail - 1) : -1;
-      passages.push(compact.slice(boundary >= 0 ? boundary + 1 : Math.max(0, tail)));
+      const from = boundary >= 0 ? boundary + 1 : Math.max(0, tail);
+      const to = compact.length;
+      passages.push({ text: compact.slice(from, to), start: from, end: to });
       break;
     }
     const boundary = compact.lastIndexOf(" ", start + limit);
     const end = boundary > start ? boundary : start + limit;
-    passages.push(compact.slice(start, end));
+    passages.push({ text: compact.slice(start, end), start, end });
     const overlap = Math.floor(limit / 3);
     const next = compact.lastIndexOf(" ", end - overlap);
     start = next > start ? next + 1 : end;
   }
-  return passages;
+  return { compact, passages };
+}
+
+export function overlappingPassages(text: string, limit = 560) {
+  return overlappingPassageWindows(text, limit).passages.map(({ text: passage }) => passage);
 }
 
 export function findEvidence(

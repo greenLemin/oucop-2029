@@ -7,7 +7,7 @@ import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
 import { readUtf8Text } from "../ai-transport";
 import { trackedFetch } from "../subrequest-budget";
-import { askTerms, ftsTerms, lacksStandaloneDomainTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { askTerms, ftsTerms, lacksStandaloneDomainTerms, tokens, excerpt, overlappingPassageWindows, tokenSpansInCompact } from "./evidence";
 import { ftsQuery } from "../fts-query";
 import {
   DEFAULT_SEARCH_PURPOSES,
@@ -81,10 +81,34 @@ async function hashBytes(bytes: Uint8Array<ArrayBuffer>) {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+type ManifestDigestCacheEntry = {
+  documents: CourseData["documents"];
+  length: number;
+  promise: Promise<string>;
+};
+
+const manifestDigestCache = new WeakMap<CourseData, ManifestDigestCacheEntry>();
+
 export function manifestDigest(data: CourseData) {
+  const cached = manifestDigestCache.get(data);
+  if (cached && cached.documents === data.documents && cached.length === data.documents.length) {
+    return cached.promise;
+  }
   const identity = [...data.documents].sort((a, b) => a.id.localeCompare(b.id))
     .map(({ id, sha256, pages }) => [id, sha256, pages]);
-  return hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
+  const promise = hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
+  const entry: ManifestDigestCacheEntry = {
+    documents: data.documents,
+    length: data.documents.length,
+    promise,
+  };
+  manifestDigestCache.set(data, entry);
+  promise.catch(() => {
+    if (manifestDigestCache.get(data) === entry) {
+      manifestDigestCache.delete(data);
+    }
+  });
+  return promise;
 }
 
 function normalizePageRow(raw: Record<string, unknown>): PageRow | null {
@@ -994,9 +1018,63 @@ async function practiceQuestion(
   return evidence;
 }
 
+const MAX_LECTURE_RANGE_SPAN = 20;
+const LECTURE_REF_RE = /(?:^|[^\p{L}\p{N}-])((lec(?:tures?)?\.?\s*|l)(\d{1,3})(?:[-–](\d{1,3}))?)\b/giu;
+const PARENTHESIZED_GENE_PAIR_RE = /\([^()]*\b[A-Za-z]\d{1,3}\s*(?:,|\/|&|\band\b)\s*[A-Za-z]\d{1,3}\b[^()]*\)/gi;
+const BIO_CHAIN_BEFORE_RE = /\b(?:light|heavy|kappa|lambda|polypeptide|protein|peptide|antibody|immunoglobulin)[\s-]+chains?(?:\s+genes?)?\s+(?:l\d{1,3}\s+(?:and|or|&)\s+)?$/i;
+const BIO_CLAUSE_CONTEXT_RE = /\b(?:heavy|light|chain|chains|heterodimer\w*|homodimer\w*|mispair\w*|crossmab|bispecific|antibody|igg)\b/i;
+
+function isBiologicalBareLToken(
+  query: string,
+  token: string,
+  tokenStart: number,
+  tokenEnd: number,
+  bioSpans: [number, number][],
+  bioSymbols: Set<string>,
+) {
+  if (bioSpans.some(([start, end]) => tokenStart >= start && tokenEnd <= end)) return true;
+  if (bioSymbols.has(token.toLowerCase())) return true;
+  const beforeSlice = query.slice(Math.max(0, tokenStart - 60), tokenStart);
+  const afterSlice = query.slice(tokenEnd, Math.min(query.length, tokenEnd + 60));
+  const beforeClause = beforeSlice.slice(beforeSlice.search(/[,;.:?!()\n][^,;.:?!()\n]*$/) + 1);
+  const afterBreak = afterSlice.search(/[,;.:?!()\n]/);
+  const afterClause = afterBreak < 0 ? afterSlice : afterSlice.slice(0, afterBreak);
+  if (BIO_CHAIN_BEFORE_RE.test(beforeClause)) return true;
+  const clause = beforeClause + token + afterClause;
+  return /\bH\d{1,2}\b/.test(clause) && BIO_CLAUSE_CONTEXT_RE.test(clause);
+}
+
 export function namedLectures(query: string) {
-  return [...query.matchAll(/(?:^|[^\p{L}\p{N}-])(?:lec(?:tures?)?\.?\s*|l)(\d{1,3})\b/giu)]
-    .map((match) => Number(match[1]));
+  const bioSpans: [number, number][] = [];
+  const bioSymbols = new Set<string>();
+  for (const match of query.matchAll(PARENTHESIZED_GENE_PAIR_RE)) {
+    if (match.index === undefined) continue;
+    const spanText = match[0];
+    bioSpans.push([match.index, match.index + spanText.length]);
+    for (const symbol of spanText.matchAll(/\b(l\d{1,3})\b/gi)) {
+      bioSymbols.add(symbol[1].toLowerCase());
+    }
+  }
+  const lectures = new Set<number>();
+  for (const match of query.matchAll(LECTURE_REF_RE)) {
+    if (match.index === undefined) continue;
+    const token = match[1];
+    const prefix = match[2];
+    const start = Number(match[3]);
+    const end = match[4] ? Number(match[4]) : undefined;
+    const explicitLecture = prefix.length > 1;
+    const tokenStart = match.index + match[0].length - token.length;
+    const tokenEnd = match.index + match[0].length;
+    if (!explicitLecture && end === undefined &&
+        isBiologicalBareLToken(query, token, tokenStart, tokenEnd, bioSpans, bioSymbols)) {
+      continue;
+    }
+    lectures.add(start);
+    if (end !== undefined && end > start && end - start + 1 <= MAX_LECTURE_RANGE_SPAN) {
+      for (let number = start + 1; number <= end; number++) lectures.add(number);
+    }
+  }
+  return [...lectures];
 }
 
 export async function retrieveEvidence(
@@ -1030,8 +1108,12 @@ export async function retrieveEvidence(
   const words = isOrdinaryAsk ? askTerms(query) : tokens(query);
   const extraFtsTerms: string[] = [];
   const lectureNumbers = activeTeaching ? namedLectures(query) : [];
-  const lectureDocs = lectureNumbers.length ? new Set(scope.data.documents.filter((doc) =>
-    namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number))).map(({ id }) => id)) : undefined;
+  const matchedLectureDocs = lectureNumbers.length
+    ? scope.data.documents.filter((doc) =>
+      documentAllowedInFinalScope(scope.data, doc.id) &&
+      namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number)))
+    : [];
+  const lectureDocs = matchedLectureDocs.length ? new Set(matchedLectureDocs.map(({ id }) => id)) : undefined;
   const requestedPage = lectureDocs ? Number(/\b(?:page\s+|p\.\s*)(\d+)\b/i.exec(query)?.[1]) : NaN;
   // Course-specific synonyms bridge common student phrasing to lecture terms.
   if (isOrdinaryAsk) {
@@ -1262,21 +1344,47 @@ export async function retrieveEvidence(
     let supplemental: (typeof evidence)[number] | undefined;
     let bestScore = 0;
     if (missing.length) {
+      const wordSet = new Set(words);
+      const missingSet = new Set(missing);
+      const passageLimit = Math.min(limit, 560);
       for (const candidate of relevant.slice(0, 32)) {
         if (practiceFormula(candidate)) continue;
         const { page, doc, score } = candidate;
         if (!missing.some((term) => page.terms.has(term))) continue;
         const sameDoc = anchors.filter(({ source }) => source.documentId === doc.id);
         if (sameDoc.length >= 3 && !sameDoc.some(({ source }) => source.page === page.page)) continue;
-        for (const text of overlappingPassages(page.text, Math.min(limit, 560))) {
-          const terms = new Set(tokens(text));
-          const novel = missing.filter((term) => terms.has(term));
-          if (!novel.length) continue;
-          const passageScore = novel.reduce((sum, term) => sum + weight(term), 0) * 2 +
-            words.filter((term) => terms.has(term)).reduce((sum, term) => sum + weight(term), 0) + score * 0.3;
+        const { compact, passages } = overlappingPassageWindows(page.text, passageLimit);
+        const spans = tokenSpansInCompact(compact, wordSet);
+        const counts = new Map<string, number>();
+        let novelCount = 0;
+        let left = 0;
+        let right = 0;
+        for (const passage of passages) {
+          while (right < spans.length && spans[right].end <= passage.end) {
+            const term = spans[right].term;
+            const prev = counts.get(term) ?? 0;
+            counts.set(term, prev + 1);
+            if (prev === 0 && missingSet.has(term)) novelCount += 1;
+            right += 1;
+          }
+          while (left < right && spans[left].start < passage.start) {
+            const term = spans[left].term;
+            const next = (counts.get(term) ?? 1) - 1;
+            if (next <= 0) {
+              counts.delete(term);
+              if (missingSet.has(term)) novelCount -= 1;
+            } else {
+              counts.set(term, next);
+            }
+            left += 1;
+          }
+          if (novelCount === 0) continue;
+          const novelWeight = missing.reduce((sum, term) => sum + (counts.has(term) ? weight(term) : 0), 0);
+          const allWeight = words.reduce((sum, term) => sum + (counts.has(term) ? weight(term) : 0), 0);
+          const passageScore = novelWeight * 2 + allWeight + score * 0.3;
           if (passageScore <= bestScore) continue;
           bestScore = passageScore;
-          supplemental = { text, source: { documentId: doc.id, page: page.page, label: doc.title + " · p. " + page.page } };
+          supplemental = { text: passage.text, source: { documentId: doc.id, page: page.page, label: doc.title + " · p. " + page.page } };
         }
       }
     }
