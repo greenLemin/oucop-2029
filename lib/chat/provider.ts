@@ -6,13 +6,13 @@ import {
   trackedFetch,
 } from "@/lib/subrequest-budget";
 import {
-  MAX_RETRIES,
-  RETRY_MAX_MS,
+  canRetry,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
-  jitteredBackoffMs,
   readUtf8Lines,
+  readUtf8Text,
+  retryDelayMs,
   waitForRetry,
 } from "../ai-transport";
 export type MediaKind = "image" | "video";
@@ -119,20 +119,30 @@ export class ProviderError extends Error {
   }
 }
 
-function retryAfterMs(response: Response) {
-  const header = response.headers.get("retry-after")?.trim();
-  if (!header) return undefined;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(RETRY_MAX_MS, Math.round(seconds * 1000));
+function attachProviderErrorMetadata(
+  cause: unknown,
+  requestId: string,
+  retries: number,
+): never {
+  if (
+    cause instanceof ProviderError &&
+    (cause.requestId === undefined || cause.retries === undefined)
+  ) {
+    throw new ProviderError(
+      cause.code,
+      cause.status,
+      cause.responseFormat,
+      cause.requestId ?? requestId,
+      cause.retries ?? retries,
+    );
   }
-  return undefined;
+  throw cause;
 }
 
-function retryDelayMs(attempt: number, response?: Response) {
-  const hinted = response ? retryAfterMs(response) : undefined;
-  if (hinted !== undefined) return hinted;
-  return jitteredBackoffMs(attempt);
+function resolveDeadlineMs(timeoutMs?: number, deadlineMs?: number): number | undefined {
+  if (deadlineMs !== undefined) return deadlineMs;
+  if (timeoutMs !== undefined) return Date.now() + timeoutMs;
+  return undefined;
 }
 
 async function fetchWithRetry(
@@ -146,6 +156,7 @@ async function fetchWithRetry(
     requestId: string;
     onRetry?: (retries: number) => void;
   },
+  deadlineMs?: number,
 ): Promise<{
   response: Response & { body: NonNullable<Response["body"]> };
   attempts: number;
@@ -157,23 +168,29 @@ async function fetchWithRetry(
     try {
       response = await trackedFetch(url, { ...buildInit(), signal });
     } catch (cause) {
-      if (
-        attempt < MAX_RETRIES &&
-        isRetryableTransportError(cause, signal) &&
-        remainingSubrequests(reserve) > 0
-      ) {
+      if (isRetryableTransportError(cause, signal)) {
         const delay = retryDelayMs(attempt);
-        const retries = attempt + 1;
-        telemetry?.onRetry?.(retries);
-        console.warn("chat_provider_retry", {
-          attempt: retries,
-          delayMs: delay,
-          errorKind: connectFailureCode(cause) ?? "transport",
-          model: telemetry?.model,
-          requestId: telemetry?.requestId,
-        });
-        await waitForRetry(delay, signal);
-        continue;
+        if (
+          canRetry({
+            attempt,
+            delayMs: delay,
+            signal,
+            remainingSubrequests: remainingSubrequests(reserve),
+            deadlineMs,
+          })
+        ) {
+          const retries = attempt + 1;
+          telemetry?.onRetry?.(retries);
+          console.warn("chat_provider_retry", {
+            attempt: retries,
+            delayMs: delay,
+            errorKind: connectFailureCode(cause) ?? "transport",
+            model: telemetry?.model,
+            requestId: telemetry?.requestId,
+          });
+          await waitForRetry(delay, signal);
+          continue;
+        }
       }
       throw cause;
     }
@@ -184,26 +201,31 @@ async function fetchWithRetry(
         retries: attempt,
       };
     }
-    if (
-      attempt < MAX_RETRIES &&
-      isRetryableStatus(response.status) &&
-      !signal.aborted &&
-      remainingSubrequests(reserve) > 0
-    ) {
+    if (isRetryableStatus(response.status)) {
       const delay = retryDelayMs(attempt, response);
-      const retries = attempt + 1;
-      telemetry?.onRetry?.(retries);
-      console.warn("chat_provider_retry", {
-        attempt: retries,
-        delayMs: delay,
-        status: response.status,
-        errorKind: "http_status",
-        model: telemetry?.model,
-        requestId: telemetry?.requestId,
-      });
-      await response.body?.cancel().catch(() => {});
-      await waitForRetry(delay, signal);
-      continue;
+      if (
+        canRetry({
+          attempt,
+          delayMs: delay,
+          signal,
+          remainingSubrequests: remainingSubrequests(reserve),
+          deadlineMs,
+        })
+      ) {
+        const retries = attempt + 1;
+        telemetry?.onRetry?.(retries);
+        console.warn("chat_provider_retry", {
+          attempt: retries,
+          delayMs: delay,
+          status: response.status,
+          errorKind: "http_status",
+          model: telemetry?.model,
+          requestId: telemetry?.requestId,
+        });
+        await response.body?.cancel().catch(() => {});
+        await waitForRetry(delay, signal);
+        continue;
+      }
     }
     throw await failedResponse(code, response, telemetry?.requestId, attempt);
   }
@@ -347,18 +369,22 @@ export function createJsonBody(payload: unknown): {
   return { body: stream, duplex: "half" };
 }
 
+function responseFormat(response: Response): "HTML" | "JSON" | undefined {
+  const contentType = response.headers.get("content-type") ?? "";
+  return contentType.includes("text/html")
+    ? "HTML"
+    : contentType.includes("json")
+      ? "JSON"
+      : undefined;
+}
+
 async function failedResponse(
   code: string,
   response: Response,
   requestId?: string,
   retries?: number,
 ) {
-  const contentType = response.headers.get("content-type") ?? "";
-  const format = contentType.includes("text/html")
-    ? "HTML"
-    : contentType.includes("json")
-      ? "JSON"
-      : undefined;
+  const format = responseFormat(response);
   await response.body?.cancel().catch(() => {});
   return new ProviderError(code, response.status, format, requestId, retries);
 }
@@ -471,6 +497,8 @@ async function streamCompletionRaw(
     messages: ProviderMessage[];
     effort: string;
     signal: AbortSignal;
+    timeoutMs?: number;
+    deadlineMs?: number;
     maxTokens?: number;
     includeUsage?: boolean;
     subrequestReserve?: number;
@@ -479,6 +507,7 @@ async function streamCompletionRaw(
   report: MeterReporter,
 ) {
   const requestId = crypto.randomUUID().replaceAll("-", "");
+  const deadlineMs = resolveDeadlineMs(input.timeoutMs, input.deadlineMs);
   report({ model: input.alias, requestId, retries: 0 });
   const payload = {
     model: input.alias,
@@ -519,6 +548,7 @@ async function streamCompletionRaw(
           report({ retries: count });
         },
       },
+      deadlineMs,
     );
     retries = finalRetries;
     report({ retries });
@@ -606,19 +636,7 @@ async function streamCompletionRaw(
       requestId,
     };
   } catch (cause) {
-    if (
-      cause instanceof ProviderError &&
-      (cause.requestId === undefined || cause.retries === undefined)
-    ) {
-      throw new ProviderError(
-        cause.code,
-        cause.status,
-        cause.responseFormat,
-        cause.requestId ?? requestId,
-        cause.retries ?? retries,
-      );
-    }
-    throw cause;
+    attachProviderErrorMetadata(cause, requestId, retries);
   }
 }
 
@@ -649,10 +667,11 @@ export function embedContent(
   input: string[] | ChatContent[][],
   signal: AbortSignal,
   subrequestReserve = POST_STREAM_RESERVE,
+  options?: { timeoutMs?: number; deadlineMs?: number },
 ) {
   return measured(
     "embedding",
-    (report) => embedContentRaw(key, alias, input, signal, subrequestReserve, report),
+    (report) => embedContentRaw(key, alias, input, signal, subrequestReserve, report, options),
     { model: alias },
   );
 }
@@ -663,8 +682,10 @@ async function embedContentRaw(
   signal: AbortSignal,
   subrequestReserve = POST_STREAM_RESERVE,
   report: MeterReporter = () => {},
+  options?: { timeoutMs?: number; deadlineMs?: number },
 ) {
   const requestId = crypto.randomUUID().replaceAll("-", "");
+  const deadlineMs = resolveDeadlineMs(options?.timeoutMs, options?.deadlineMs);
   report({ model: alias, requestId, retries: 0 });
   const payload = { model: alias, input };
   let retries = 0;
@@ -693,29 +714,30 @@ async function embedContentRaw(
           report({ retries: count });
         },
       },
+      deadlineMs,
     );
     retries = finalRetries;
     report({ retries });
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    try {
-      for (;;) {
-        const result = await reader.read();
-        if (result.done) break;
-        text += decoder.decode(result.value, { stream: true });
-        if (text.length > 1_500_000)
-          throw new ProviderError("embedding_response_limit", undefined, undefined, requestId, retries);
-      }
-      text += decoder.decode();
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-    const body = JSON.parse(text) as {
+    const text = await readUtf8Text(response.body, {
+      signal,
+      maxBytes: 1_500_000,
+      onMaxBytes: () => new ProviderError("embedding_response_limit"),
+    });
+    let body: {
       data?: { index: number; embedding: number[] }[];
       usage?: { prompt_tokens?: number; total_tokens?: number };
     };
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      throw new ProviderError(
+        "invalid_embedding",
+        response.status,
+        responseFormat(response),
+        requestId,
+        retries,
+      );
+    }
     const promptTokens = body?.usage?.prompt_tokens ?? body?.usage?.total_tokens;
     if (typeof promptTokens === "number" && promptTokens >= 0) {
       report({ inputTokens: promptTokens });
@@ -737,18 +759,6 @@ async function embedContentRaw(
     }
     return vectors.map((row) => row.embedding);
   } catch (cause) {
-    if (
-      cause instanceof ProviderError &&
-      (cause.requestId === undefined || cause.retries === undefined)
-    ) {
-      throw new ProviderError(
-        cause.code,
-        cause.status,
-        cause.responseFormat,
-        cause.requestId ?? requestId,
-        cause.retries ?? retries,
-      );
-    }
-    throw cause;
+    attachProviderErrorMetadata(cause, requestId, retries);
   }
 }

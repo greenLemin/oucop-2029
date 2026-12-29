@@ -7,6 +7,7 @@ import {
   commitNumericDraft,
   numericDraftValue,
   previewNumericDraft,
+  type CalculationAvailability,
   type NumericDraft,
 } from "@/lib/finals/exam-builder-state";
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
@@ -126,6 +127,7 @@ export function ExamBuilderControls({
   difficulty,
   limit,
   showCalculations,
+  calculationAvailability,
   onScopeChange,
   onToggleId,
   onToggleDocument,
@@ -144,7 +146,8 @@ export function ExamBuilderControls({
   calculations: number;
   difficulty: DifficultyOption;
   limit: number;
-  showCalculations: boolean;
+  showCalculations?: boolean;
+  calculationAvailability?: CalculationAvailability;
   onScopeChange: (nextScope: CustomFocus["kind"]) => void;
   onToggleId: (id: string) => void;
   onToggleDocument: (id: string) => void;
@@ -181,11 +184,16 @@ export function ExamBuilderControls({
     [teachingDocuments, normalizedDocSearch],
   );
 
+  const showCalcInput = calculationAvailability
+    ? calculationAvailability.showCalculations
+    : Boolean(showCalculations);
+  const calculationNotice = calculationAvailability?.notice ?? null;
+
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
   const previewTotal = previewNumericDraft(totalDraft, boundedTotal, 1, safeLimit);
-  const previewCalculations = showCalculations
+  const previewCalculations = showCalcInput
     ? previewNumericDraft(calcDraft, boundedCalculations, 0, previewTotal)
     : 0;
   const multipleChoice = Math.max(0, previewTotal - previewCalculations);
@@ -505,7 +513,7 @@ export function ExamBuilderControls({
             )}
           </div>
 
-          {showCalculations && (
+          {showCalcInput && (
             <label className="field">
               Calculation questions
               <input
@@ -548,6 +556,9 @@ export function ExamBuilderControls({
             : `${multipleChoice} multiple choice`}
           {` · ${estimateBuildTime(previewTotal)}`}
         </p>
+        {calculationNotice && (
+          <p className="builder-calculation-note muted">{calculationNotice}</p>
+        )}
       </div>
     </>
   );
