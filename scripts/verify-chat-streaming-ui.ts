@@ -1220,10 +1220,17 @@ assert.match(
   /className="chat-follow-confirm"[\s\S]*?editing \?[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?Replace draft/,
   "follow-up confirmation bar shows edit-aware copy and clears edit mode when replacing draft",
 );
+const citationTriggerStart = messageList.indexOf("function CitationTrigger");
+const citationTriggerEnd = messageList.indexOf("type TurnProps", citationTriggerStart);
+assert.ok(citationTriggerStart > 0 && citationTriggerEnd > citationTriggerStart);
+const citationTriggerSource = messageList.slice(
+  citationTriggerStart,
+  citationTriggerEnd,
+);
 assert.match(
-  messageList,
-  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
-  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+  citationTriggerSource,
+  /parseCoursePdfHref\(c\.href\)[\s\S]*?if \(parsedPdf\)[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "CitationTrigger routes course PDFs through CitationDrawer with an excerpt-derived highlightQuery",
 );
 assert.match(
   messageList,
@@ -1244,13 +1251,18 @@ assert.doesNotMatch(
 );
 assert.match(
   citationGroupSource,
+  /chat-citation-pills[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-pill"[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "citation pills render via shared CitationTrigger wired to onOpenCitation",
+);
+assert.match(
+  citationGroupSource,
   /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
   "passages are filtered from displayedCitations with excerpts",
 );
 assert.match(
   citationGroupSource,
-  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
-  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?<CitationTrigger[\s\S]*?className="chat-citation-passage-link"[\s\S]*?showIdPrefix[\s\S]*?onOpenCitation=\{onOpenCitation\}/,
+  "ChatMessageList unifies cited passages inside div.chat-citations via shared CitationTrigger",
 );
 assert.equal(
   extractHighlightQuery("“Verbatim excerpt 1”"),
