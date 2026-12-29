@@ -1,6 +1,6 @@
 'use client';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight, ExternalLink, FileText, FolderOpen, Upload } from 'lucide-react';
 import type { StudyItem, StudySource } from '@/lib/finals/study-items';
 import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
 import { parseCoursePdfHref } from '@/lib/finals/links';
@@ -39,8 +39,17 @@ import {
   formatMistakeNotesCsv,
   formatMistakeNotesMarkdown,
 } from '@/lib/finals/study-export';
+import {
+  MAX_IMPORT_CARDS,
+  buildImportedCardItems,
+  delimiterLabel,
+  parseStudyCardImport,
+  validateImportFileSize,
+  type ColumnMapping,
+  type ImportDelimiter,
+} from '@/lib/finals/study-import';
 import { attemptLink } from './client';
-import { useCitationDrawer } from './citation-drawer-context';
+import { useCitationDrawer, type CitationDrawerContextValue } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
 import { ChatMarkdown, preloadChatMarkdown } from '../chat/LazyChatMarkdown';
@@ -61,11 +70,27 @@ function formatNoteDate(ms: number) {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
+const itemCitationsCache = new WeakMap<
+  NonNullable<StudyItem['sources']>,
+  { id: string; label: string; href: string; excerpt?: string }[] | undefined
+>();
+
 export function itemCitations(
   item: StudyItem,
 ): { id: string; label: string; href: string; excerpt?: string }[] | undefined {
-  const safe = sanitizeStudySources(item.sources);
-  if (!safe?.length) return undefined;
+  const rawSources = item.sources;
+  if (!rawSources?.length) return undefined;
+  if (itemCitationsCache.has(rawSources)) {
+    return itemCitationsCache.get(rawSources);
+  }
+  const safe = sanitizeStudySources(rawSources);
+  if (!safe?.length) {
+    itemCitationsCache.set(rawSources, undefined);
+    return undefined;
+  }
   const withIds = safe
     .filter(
       (source): source is StudySource & { id: string } =>
@@ -74,7 +99,9 @@ export function itemCitations(
     .map(({ id, label, href, excerpt }) =>
       excerpt ? { id, label, href, excerpt } : { id, label, href },
     );
-  return withIds.length ? withIds : undefined;
+  const result = withIds.length ? withIds : undefined;
+  itemCitationsCache.set(rawSources, result);
+  return result;
 }
 
 export function buildStudyCitationRequest(
@@ -94,6 +121,49 @@ export function buildStudyCitationRequest(
     excerpt,
     highlightQuery: extractHighlightQuery(excerpt),
   };
+}
+
+function renderSourceLinkWith(
+  href: string,
+  rawLabel: string,
+  onOpenCitation: CitationDrawerContextValue['openCitation'],
+  key?: number,
+  rawExcerpt?: string,
+) {
+  const parsed = parseCoursePdfHref(href);
+  const label = formatCitationLabel(rawLabel, parsed?.page);
+  const request = buildStudyCitationRequest(href, rawLabel, rawExcerpt);
+  if (request) {
+    return (
+      <button
+        key={key}
+        type="button"
+        className="citation-pill"
+        onClick={(event) => onOpenCitation(request, event.currentTarget)}
+      >
+        {label}
+      </button>
+    );
+  }
+  return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
+}
+
+function renderStudyItemSources(
+  item: StudyItem,
+  onOpenCitation: CitationDrawerContextValue['openCitation'],
+) {
+  const safe = sanitizeStudySources(item.sources);
+  if (!safe?.length) return undefined;
+  const seenHrefs = new Set<string>();
+  return safe
+    .filter((source) => {
+      if (seenHrefs.has(source.href)) return false;
+      seenHrefs.add(source.href);
+      return true;
+    })
+    .map((source, index) =>
+      renderSourceLinkWith(source.href, source.label, onOpenCitation, index, source.excerpt),
+    );
 }
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -505,6 +575,7 @@ export function MistakeNoteDrawer({
 }
 
 type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
+export type StudyDeskSection = DisclosureSection | 'upcoming' | 'suspended';
 
 type DeleteTarget =
   | { kind: 'guide' | 'quiz' | 'card'; id: string; title: string }
@@ -590,13 +661,209 @@ function CardInlineEditor({
   );
 }
 
+type FlashcardQueueRowBaseProps = {
+  card: StudyItem;
+  index: number;
+  cardEditorIdPrefix: string;
+  isEditing: boolean;
+  editFront: string;
+  editBack: string;
+  studyReady: boolean;
+  onRegisterEditButton: (cardId: string, node: HTMLButtonElement | null) => void;
+  onStartEdit: (card: StudyItem) => void;
+  onDelete: (card: StudyItem) => void;
+  onEditFrontChange: (value: string) => void;
+  onEditBackChange: (value: string) => void;
+  onSaveEdit: (card: StudyItem) => void;
+  onCancelEdit: (cardId: string) => void;
+  onOpenCitation: CitationDrawerContextValue['openCitation'];
+};
+
+function FlashcardQueueRow({
+  card,
+  index,
+  cardEditorIdPrefix,
+  idPrefixSegment,
+  showDueDate,
+  toggleLabel,
+  onToggle,
+  isEditing,
+  editFront,
+  editBack,
+  studyReady,
+  onRegisterEditButton,
+  onStartEdit,
+  onDelete,
+  onEditFrontChange,
+  onEditBackChange,
+  onSaveEdit,
+  onCancelEdit,
+  onOpenCitation,
+}: FlashcardQueueRowBaseProps & {
+  idPrefixSegment: 'upcoming' | 'suspended';
+  showDueDate: boolean;
+  toggleLabel: string;
+  onToggle: (card: StudyItem) => void;
+}) {
+  const editButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      onRegisterEditButton(card.id, node);
+    },
+    [card.id, onRegisterEditButton],
+  );
+  const cardSources = renderStudyItemSources(card, onOpenCitation);
+  return (
+    <div className={styles.queueRow}>
+      <div className={styles.queueRowHeader}>
+        <div className={styles.queueRowInfo}>
+          <span className={styles.queueRowTitle}>
+            <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
+          </span>
+          {showDueDate && card.dueAt != null && (
+            <span className={styles.queueRowMeta}>
+              {new Date(card.dueAt).toLocaleDateString()}
+            </span>
+          )}
+          {cardSources && cardSources.length > 0 && (
+            <span className={styles.links}>{cardSources}</span>
+          )}
+        </div>
+        <div className={styles.queueRowActions}>
+          <button
+            ref={editButtonRef}
+            type="button"
+            className={styles.toolbarBtn}
+            aria-expanded={isEditing}
+            disabled={!studyReady}
+            onClick={() => onStartEdit(card)}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            disabled={!studyReady}
+            onClick={() => onToggle(card)}
+          >
+            {toggleLabel}
+          </button>
+          <button
+            type="button"
+            className={styles.toolbarBtnDanger}
+            disabled={!studyReady}
+            onClick={() => onDelete(card)}
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+      {isEditing && (
+        <CardInlineEditor
+          idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
+          front={editFront}
+          back={editBack}
+          onFrontChange={onEditFrontChange}
+          onBackChange={onEditBackChange}
+          onSave={() => onSaveEdit(card)}
+          onCancel={() => onCancelEdit(card.id)}
+          saveDisabled={!studyReady}
+        />
+      )}
+    </div>
+  );
+}
+
+export const UpcomingCardRow = memo(function UpcomingCardRow({
+  onSuspend,
+  ...props
+}: FlashcardQueueRowBaseProps & {
+  onSuspend: (card: StudyItem) => void;
+}) {
+  return (
+    <FlashcardQueueRow
+      {...props}
+      idPrefixSegment="upcoming"
+      showDueDate
+      toggleLabel="Suspend"
+      onToggle={onSuspend}
+    />
+  );
+});
+
+export const SuspendedCardRow = memo(function SuspendedCardRow({
+  onResume,
+  ...props
+}: FlashcardQueueRowBaseProps & {
+  onResume: (card: StudyItem) => void;
+}) {
+  return (
+    <FlashcardQueueRow
+      {...props}
+      idPrefixSegment="suspended"
+      showDueDate={false}
+      toggleLabel="Resume"
+      onToggle={onResume}
+    />
+  );
+});
+
+export const SavedGuideRow = memo(function SavedGuideRow({
+  item,
+  isPrinting,
+  studyReady,
+  onPrint,
+  onDelete,
+  onOpenCitation,
+}: {
+  item: StudyItem;
+  isPrinting: boolean;
+  studyReady: boolean;
+  onPrint: (id: string) => void;
+  onDelete: (item: StudyItem) => void;
+  onOpenCitation: CitationDrawerContextValue['openCitation'];
+}) {
+  const savedCitations = itemCitations(item);
+  const itemSources = renderStudyItemSources(item, onOpenCitation);
+  return (
+    <div
+      className={`${styles.entry} ${isPrinting ? styles.printSelected : ''}`}
+    >
+      <strong>{item.title}</strong>
+      <p>{item.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+      {item.body && (
+        <ChatMarkdown
+          text={item.body}
+          citations={savedCitations}
+          className={`${styles.guideBody} chat-markdown`}
+        />
+      )}
+      <div className={styles.links}>{itemSources}</div>
+      <div className={styles.actions}>
+        {item.href && <a href={item.href}>Open</a>}
+        {item.kind === 'guide' && (
+          <button type="button" onClick={() => onPrint(item.id)}>Print guide</button>
+        )}
+        <button
+          type="button"
+          disabled={!studyReady}
+          onClick={() => onDelete(item)}
+        >
+          Delete
+        </button>
+      </div>
+    </div>
+  );
+});
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(
-    target.closest('[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [role="dialog"]'),
+    target.closest(
+      '[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [data-card-importer="true"], [role="dialog"]',
+    ),
   );
 }
 
@@ -608,6 +875,7 @@ type Props = {
   hasDrills?: boolean;
   customOnly?: boolean;
   initialSection?: 'plan';
+  initialOpenSections?: Partial<Record<StudyDeskSection, boolean>>;
   dueQuestionCount?: number;
   spacedReviewBusy?: boolean;
   onStartSpacedReview?: (batchSize: number) => void;
@@ -621,6 +889,7 @@ export default function StudyDesk({
   hasDrills = true,
   customOnly = false,
   initialSection,
+  initialOpenSections,
   dueQuestionCount = 0,
   spacedReviewBusy = false,
   onStartSpacedReview,
@@ -630,7 +899,8 @@ export default function StudyDesk({
   const cardAnswerIdPrefix = useId();
   const cardEditorIdPrefix = useId();
   const cardComposerIdPrefix = useId();
-  const { items, save, remove } = study;
+  const cardImporterIdPrefix = useId();
+  const { items, save, saveMany, remove } = study;
   const [batchSize, setBatchSize] = useReviewBatchSize();
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -649,6 +919,13 @@ export default function StudyDesk({
   const [creatingCard, setCreatingCard] = useState(false);
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
+  const [importingCards, setImportingCards] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importFileError, setImportFileError] = useState('');
+  const [importDelimiter, setImportDelimiter] = useState<ImportDelimiter>('auto');
+  const [skipDuplicateFronts, setSkipDuplicateFronts] = useState(true);
+  const [importColumnOverride, setImportColumnOverride] = useState<Partial<ColumnMapping> | null>(null);
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
@@ -663,13 +940,15 @@ export default function StudyDesk({
   const [noteBodyDraft, setNoteBodyDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [exportStatus, setExportStatus] = useState('');
-  const [openSections, setOpenSections] = useState<Record<DisclosureSection, boolean> | null>(() =>
+  const [openSections, setOpenSections] = useState<Record<StudyDeskSection, boolean> | null>(() =>
     initialSection === 'plan'
-      ? { plan: true, cards: false, saved: false, notes: false }
+      ? { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false, ...initialOpenSections }
       : null,
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importCardsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -776,15 +1055,22 @@ export default function StudyDesk({
     () => (activeCard ? previewCardIntervals(activeCard, clock) : null),
     [activeCard, clock],
   );
-  const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
-  const suspended = items.filter(i => i.kind === 'card' && i.suspended);
-  const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
-  const activeOpenSections: Record<DisclosureSection, boolean> = openSections ?? (
+  const future = useMemo(
+    () => cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0)),
+    [cards, clock],
+  );
+  const suspended = useMemo(() => items.filter(i => i.kind === 'card' && i.suspended), [items]);
+  const saved = useMemo(() => items.filter(i => i.kind === 'guide' || i.kind === 'quiz'), [items]);
+  const defaultOpenSections: Record<StudyDeskSection, boolean> =
     initialSection === 'plan'
-      ? { plan: true, cards: false, saved: false, notes: false }
+      ? { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false }
       : due.length > 0
-        ? { plan: false, cards: true, saved: false, notes: false }
-        : { plan: true, cards: false, saved: false, notes: false }
+        ? { plan: false, cards: true, saved: false, notes: false, upcoming: false, suspended: false }
+        : { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false };
+  const activeOpenSections: Record<StudyDeskSection, boolean> = openSections ?? (
+    initialOpenSections
+      ? { ...defaultOpenSections, ...initialOpenSections }
+      : defaultOpenSections
   );
   const gradeActiveCard = useCallback((rating: CardRating) => {
     if (!activeCard || !study.ready) return;
@@ -878,8 +1164,105 @@ export default function StudyDesk({
     });
   };
 
+  const resetImportDraft = () => {
+    setImportText('');
+    setImportFileName('');
+    setImportFileError('');
+    setImportDelimiter('auto');
+    setSkipDuplicateFronts(true);
+    setImportColumnOverride(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+    }
+  };
+
+  const cancelImportCards = () => {
+    setCardError('');
+    setImportingCards(false);
+    resetImportDraft();
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
+  const openImportCards = () => {
+    setCardError('');
+    setCreatingCard(false);
+    setNewCardFront('');
+    setNewCardBack('');
+    clearEditDraft();
+    setImportingCards(true);
+  };
+
+  const importPreview = useMemo(
+    () =>
+      parseStudyCardImport(importText, {
+        delimiter: importDelimiter,
+        skipDuplicates: skipDuplicateFronts,
+        existingItems: items,
+        columnMapping: importColumnOverride ?? undefined,
+        maxCards: MAX_IMPORT_CARDS,
+      }),
+    [importColumnOverride, importDelimiter, importText, items, skipDuplicateFronts],
+  );
+
+  const handleImportFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const sizeError = validateImportFileSize(file.size);
+    if (sizeError) {
+      setImportFileError(sizeError);
+      setImportFileName('');
+      event.target.value = '';
+      return;
+    }
+    setImportFileError('');
+    setImportFileName(file.name);
+    setImportColumnOverride(null);
+    void file
+      .text()
+      .then((content) => {
+        setImportText(content);
+      })
+      .catch(() => {
+        setImportFileError('Could not read the selected file. Try choosing it again or pasting the rows.');
+      });
+  };
+
+  const handleImportCards = () => {
+    if (!study.ready || importPreview.importableRows.length === 0) return;
+    const now = timestamp();
+    const newCards = buildImportedCardItems(importPreview.importableRows, {
+      now,
+      maxCards: MAX_IMPORT_CARDS,
+    });
+    if (!newCards.length) return;
+    if (!saveMany(newCards)) {
+      setCardError('Could not save imported flashcards. Your draft was kept.');
+      setCardAnnouncement('Could not save imported flashcards. Your draft was kept.');
+      return;
+    }
+    const importedCount = newCards.length;
+    const skippedCount = importPreview.skippedDuplicateCount;
+    setCardError('');
+    setClock(now);
+    setPinnedCardId(newCards[0]!.id);
+    setImportingCards(false);
+    resetImportDraft();
+    const summaryParts = [
+      `Imported ${importedCount} ${importedCount === 1 ? 'flashcard' : 'flashcards'} to due queue`,
+    ];
+    if (skippedCount > 0) {
+      summaryParts.push(`${skippedCount} ${skippedCount === 1 ? 'duplicate' : 'duplicates'} skipped`);
+    }
+    setCardAnnouncement(`${summaryParts.join(' · ')}.`);
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
   useEffect(() => {
-    if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
+    if (!activeOpenSections.cards || editing !== null || creatingCard || importingCards || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
       if (document.querySelector('dialog[open]')) return;
@@ -922,6 +1305,7 @@ export default function StudyDesk({
     editing,
     gradeActiveCard,
     handleUndo,
+    importingCards,
     isRevealed,
     undoSnapshot,
   ]);
@@ -943,21 +1327,26 @@ export default function StudyDesk({
           cards: initialSection !== 'plan' && hasDue,
           saved: false,
           notes: false,
+          upcoming: false,
+          suspended: false,
+          ...initialOpenSections,
         },
       );
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [clock, due.length, initialSection, openSections, study.ready]);
+  }, [clock, due.length, initialOpenSections, initialSection, openSections, study.ready]);
   useEffect(() => {
     if (initialSection !== 'plan') return;
     const timer = window.setTimeout(() => {
       setOpenSections(current =>
-        current?.plan ? current : { plan: true, cards: false, saved: false, notes: false },
+        current?.plan
+          ? current
+          : { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false, ...initialOpenSections },
       );
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [initialSection]);
-  const toggleSection = (section: DisclosureSection) => {
+  }, [initialOpenSections, initialSection]);
+  const toggleSection = (section: StudyDeskSection) => {
     setOpenSections(current => {
       const base = current ?? activeOpenSections;
       return { ...base, [section]: !base[section] };
@@ -983,6 +1372,7 @@ export default function StudyDesk({
     }
     setCardError('');
     setCreatingCard(false);
+    setImportingCards(false);
     setEditing(card.id);
     setEditFront(card.title);
     setEditBack(card.body);
@@ -1034,6 +1424,14 @@ export default function StudyDesk({
   const requestDeleteCard = (card: StudyItem) => {
     if (!study.ready) return;
     setDeleteTarget({ kind: 'card', id: card.id, title: card.title });
+  };
+  const requestDeleteSaved = (item: StudyItem) => {
+    if (!study.ready) return;
+    setDeleteTarget({
+      kind: item.kind === 'guide' ? 'guide' : 'quiz',
+      id: item.id,
+      title: item.title,
+    });
   };
   const deleteItemType =
     deleteTarget?.kind === 'guide'
@@ -1105,124 +1503,73 @@ export default function StudyDesk({
       `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as CSV.`,
     );
   };
+  const rowActionsRef = useRef({
+    startEdit,
+    saveEdit,
+    cancelEdit,
+    suspendCard,
+    resumeCard,
+    requestDeleteCard,
+    requestDeleteSaved,
+    printGuide,
+    openCitation,
+  });
+  useIsomorphicLayoutEffect(() => {
+    rowActionsRef.current = {
+      startEdit,
+      saveEdit,
+      cancelEdit,
+      suspendCard,
+      resumeCard,
+      requestDeleteCard,
+      requestDeleteSaved,
+      printGuide,
+      openCitation,
+    };
+  });
+  const handleRegisterEditButton = useCallback((cardId: string, node: HTMLButtonElement | null) => {
+    if (node) editButtonRefs.current[cardId] = node;
+    else delete editButtonRefs.current[cardId];
+  }, []);
+  const handleStartEdit = useCallback((card: StudyItem) => {
+    rowActionsRef.current.startEdit(card);
+  }, []);
+  const handleSaveEdit = useCallback((card: StudyItem) => {
+    rowActionsRef.current.saveEdit(card);
+  }, []);
+  const handleCancelEdit = useCallback((cardId: string) => {
+    rowActionsRef.current.cancelEdit(cardId);
+  }, []);
+  const handleSuspendRowCard = useCallback((card: StudyItem) => {
+    rowActionsRef.current.suspendCard(card, false);
+  }, []);
+  const handleResumeCard = useCallback((card: StudyItem) => {
+    rowActionsRef.current.resumeCard(card);
+  }, []);
+  const handleDeleteCard = useCallback((card: StudyItem) => {
+    rowActionsRef.current.requestDeleteCard(card);
+  }, []);
+  const handlePrintGuide = useCallback((id: string) => {
+    void rowActionsRef.current.printGuide(id);
+  }, []);
+  const handleDeleteSaved = useCallback((item: StudyItem) => {
+    rowActionsRef.current.requestDeleteSaved(item);
+  }, []);
+  const handleOpenCitation = useCallback<CitationDrawerContextValue['openCitation']>(
+    (request, trigger) => {
+      rowActionsRef.current.openCitation(request, trigger);
+    },
+    [],
+  );
   const renderSourceLink = (
     href: string,
     rawLabel: string,
     key?: number,
     rawExcerpt?: string,
-  ) => {
-    const parsed = parseCoursePdfHref(href);
-    const label = formatCitationLabel(rawLabel, parsed?.page);
-    const request = buildStudyCitationRequest(href, rawLabel, rawExcerpt);
-    if (request) {
-      return (
-        <button
-          key={key}
-          type="button"
-          className="citation-pill"
-          onClick={(event) => openCitation(request, event.currentTarget)}
-        >
-          {label}
-        </button>
-      );
-    }
-    return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
-  };
-  const sources = (item: StudyItem) => {
-    const safe = sanitizeStudySources(item.sources);
-    if (!safe?.length) return undefined;
-    const seenHrefs = new Set<string>();
-    return safe
-      .filter((source) => {
-        if (seenHrefs.has(source.href)) return false;
-        seenHrefs.add(source.href);
-        return true;
-      })
-      .map((source, index) =>
-        renderSourceLink(source.href, source.label, index, source.excerpt),
-      );
-  };
+  ) => renderSourceLinkWith(href, rawLabel, openCitation, key, rawExcerpt);
+  const sources = (item: StudyItem) => renderStudyItemSources(item, openCitation);
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
-  const renderQueueRow = ({
-    card,
-    index,
-    idPrefixSegment,
-    showDueDate,
-    toggleLabel,
-    onToggle,
-  }: {
-    card: StudyItem;
-    index: number;
-    idPrefixSegment: 'upcoming' | 'suspended';
-    showDueDate: boolean;
-    toggleLabel: string;
-    onToggle: () => void;
-  }) => {
-    const cardSources = sources(card);
-    return (
-      <div key={card.id} className={styles.queueRow}>
-        <div className={styles.queueRowHeader}>
-          <div className={styles.queueRowInfo}>
-            <span className={styles.queueRowTitle}>
-              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-            </span>
-            {showDueDate && card.dueAt != null && (
-              <span className={styles.queueRowMeta}>
-                {new Date(card.dueAt).toLocaleDateString()}
-              </span>
-            )}
-            {cardSources && cardSources.length > 0 && (
-              <span className={styles.links}>{cardSources}</span>
-            )}
-          </div>
-          <div className={styles.queueRowActions}>
-            <button
-              ref={(node) => {
-                if (node) editButtonRefs.current[card.id] = node;
-                else delete editButtonRefs.current[card.id];
-              }}
-              type="button"
-              className={styles.toolbarBtn}
-              aria-expanded={editing === card.id}
-              disabled={!study.ready}
-              onClick={() => startEdit(card)}
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              className={styles.toolbarBtn}
-              disabled={!study.ready}
-              onClick={onToggle}
-            >
-              {toggleLabel}
-            </button>
-            <button
-              type="button"
-              className={styles.toolbarBtnDanger}
-              disabled={!study.ready}
-              onClick={() => requestDeleteCard(card)}
-            >
-              Delete
-            </button>
-          </div>
-        </div>
-        {editing === card.id && (
-          <CardInlineEditor
-            idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
-            front={editFront}
-            back={editBack}
-            onFrontChange={setEditFront}
-            onBackChange={setEditBack}
-            onSave={() => saveEdit(card)}
-            onCancel={() => cancelEdit(card.id)}
-            saveDisabled={!study.ready}
-          />
-        )}
-      </div>
-    );
-  };
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1376,7 +1723,7 @@ export default function StudyDesk({
                 </button>
               </div>
             )}
-            <div className={styles.exportBar} role="group" aria-label="Export review cards">
+            <div className={styles.exportBar} role="group" aria-label="Export and import review cards">
               <button
                 type="button"
                 className={styles.exportBtn}
@@ -1392,6 +1739,23 @@ export default function StudyDesk({
                 onClick={exportCardsCsv}
               >
                 Export CSV (.csv)
+              </button>
+              <button
+                ref={importCardsButtonRef}
+                type="button"
+                className={`${styles.exportBtn} ${importingCards ? styles.importToggleActive : ''}`}
+                aria-expanded={importingCards}
+                disabled={!study.ready && !importingCards}
+                onClick={() => {
+                  if (importingCards) {
+                    cancelImportCards();
+                  } else {
+                    openImportCards();
+                  }
+                }}
+              >
+                <Upload size={15} aria-hidden="true" />
+                <span>Import cards</span>
               </button>
             </div>
             <div className={styles.cardWorkspace}>
@@ -1453,6 +1817,7 @@ export default function StudyDesk({
                         cancelNewCard();
                       } else {
                         setCardError('');
+                        setImportingCards(false);
                         clearEditDraft();
                         setCreatingCard(true);
                       }
@@ -1462,6 +1827,313 @@ export default function StudyDesk({
                   </button>
                 </div>
               </div>
+
+              {importingCards && (
+                <section
+                  className={styles.importPanel}
+                  data-card-importer="true"
+                  aria-label="Import flashcards"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelImportCards();
+                    }
+                  }}
+                >
+                  <div className={styles.importSourceRow}>
+                    <div className={styles.importFileGroup}>
+                      <label className={styles.importFilePicker} htmlFor={`${cardImporterIdPrefix}-file`}>
+                        <FolderOpen size={16} aria-hidden="true" />
+                        <span>Choose .tsv, .csv, or .txt file</span>
+                        <input
+                          ref={importFileInputRef}
+                          id={`${cardImporterIdPrefix}-file`}
+                          type="file"
+                          accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain"
+                          className="sr-only"
+                          onChange={handleImportFileChange}
+                        />
+                      </label>
+                      {importFileName && (
+                        <span className={styles.importFileChip}>
+                          <FileText size={14} aria-hidden="true" />
+                          <span className={styles.importFileName}>{importFileName}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={styles.importControlsGroup}>
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-delimiter`}
+                        >
+                          Delimiter
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-delimiter`}
+                          className={styles.importSelect}
+                          value={importDelimiter}
+                          onChange={(event) => {
+                            setImportDelimiter(event.target.value as ImportDelimiter);
+                            setImportColumnOverride(null);
+                          }}
+                        >
+                          <option value="auto">
+                            {importText.trim()
+                              ? `Auto (${delimiterLabel(importPreview.delimiter)} detected)`
+                              : 'Auto'}
+                          </option>
+                          <option value={'\t'}>Tab (\t)</option>
+                          <option value=",">Comma (,)</option>
+                          <option value=";">Semicolon (;)</option>
+                        </select>
+                      </div>
+
+                      <label
+                        className={styles.importCheckboxLabel}
+                        htmlFor={`${cardImporterIdPrefix}-skip-dups`}
+                      >
+                        <input
+                          id={`${cardImporterIdPrefix}-skip-dups`}
+                          type="checkbox"
+                          className={styles.importCheckbox}
+                          checked={skipDuplicateFronts}
+                          onChange={(event) => setSkipDuplicateFronts(event.target.checked)}
+                        />
+                        <span>
+                          {importPreview.duplicateCount > 0
+                            ? `Skip duplicate fronts (${importPreview.duplicateCount} found)`
+                            : 'Skip duplicate fronts'}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {importFileError && (
+                    <div className={styles.importAlertRow} role="alert">
+                      {importFileError}
+                    </div>
+                  )}
+
+                  {importPreview.columnCount >= 2 && (
+                    <div className={styles.importMappingRow} aria-label="Column mapping">
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-front`}
+                        >
+                          Front column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-front`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.front}
+                          onChange={(event) => {
+                            const nextFront = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              front: nextFront,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`front-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-back`}
+                        >
+                          Back column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-back`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.back}
+                          onChange={(event) => {
+                            const nextBack = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              back: nextBack,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`back-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-objectives`}
+                        >
+                          Objectives column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-objectives`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.objectives === null ? '' : String(importPreview.mapping.objectives)}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              objectives: val === '' ? null : Number(val),
+                            }));
+                          }}
+                        >
+                          <option value="">None</option>
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`obj-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importPasteSection}>
+                    <label
+                      className={styles.importPasteLabel}
+                      htmlFor={`${cardImporterIdPrefix}-paste`}
+                    >
+                      Or paste cards (Front and Back per line)
+                    </label>
+                    <textarea
+                      id={`${cardImporterIdPrefix}-paste`}
+                      className={styles.importTextarea}
+                      rows={4}
+                      spellCheck={false}
+                      value={importText}
+                      onChange={(event) => {
+                        setImportText(event.target.value);
+                        setImportFileError('');
+                      }}
+                      placeholder={'Vancomycin loading dose\t25–30 mg/kg ABW for serious MRSA infections\tPK-04\nSteady-state rule\tReached in 4 to 5 half-lives\tPK-02'}
+                    />
+                  </div>
+
+                  {importText.trim().length > 0 && (
+                    <div className={styles.importSummaryBar} role="status" aria-live="polite">
+                      <p className={styles.importSummaryText}>
+                        {(() => {
+                          const parts: string[] = [
+                            `${importPreview.importableRows.length} ready to import`,
+                          ];
+                          if (importPreview.skippedDuplicateCount > 0) {
+                            parts.push(
+                              `${importPreview.skippedDuplicateCount} ${importPreview.skippedDuplicateCount === 1 ? 'duplicate' : 'duplicates'} skipped`,
+                            );
+                          }
+                          if (importPreview.missingBackCount > 0) {
+                            parts.push(
+                              `${importPreview.missingBackCount} ${importPreview.missingBackCount === 1 ? 'row' : 'rows'} missing back`,
+                            );
+                          }
+                          if (importPreview.missingFrontCount > 0) {
+                            parts.push(
+                              `${importPreview.missingFrontCount} ${importPreview.missingFrontCount === 1 ? 'row' : 'rows'} missing front`,
+                            );
+                          }
+                          if (importPreview.exceedsMaxCards) {
+                            parts.push(
+                              `capped at ${MAX_IMPORT_CARDS} per batch (${importPreview.truncatedReadyCount} more not included)`,
+                            );
+                          }
+                          return parts.join(' · ');
+                        })()}
+                      </p>
+                      <span className={styles.importSummaryTag}>
+                        {importPreview.importableRows.length > 0
+                          ? importPreview.exceedsMaxCards
+                            ? `Capped at ${MAX_IMPORT_CARDS}`
+                            : 'Validated'
+                          : 'No valid rows'}
+                      </span>
+                    </div>
+                  )}
+
+                  {importPreview.rows.length > 0 && (
+                    <div className={styles.importPreviewSection}>
+                      <div className={styles.importPreviewHeader}>
+                        <h3 className={styles.importPreviewTitle}>Preview · first 5 rows</h3>
+                        <span className={styles.importPreviewCount}>
+                          Showing {Math.min(5, importPreview.rows.length)} of {importPreview.rows.length}
+                        </span>
+                      </div>
+                      <div className={styles.importTableWrap}>
+                        <table className={styles.importTable}>
+                          <thead>
+                            <tr>
+                              <th scope="col">Front</th>
+                              <th scope="col">Back</th>
+                              <th scope="col">Objectives</th>
+                              <th scope="col" className={styles.importStatusCol}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {importPreview.rows.slice(0, 5).map((row) => (
+                              <tr key={row.rowNumber}>
+                                <td className={styles.importCellFront}>
+                                  {row.front || '—'}
+                                </td>
+                                <td className={styles.importCellBack}>
+                                  {row.back || '—'}
+                                </td>
+                                <td className={styles.importCellObjectives}>
+                                  {row.objectiveIds.length > 0 ? row.objectiveIds.join(', ') : '—'}
+                                </td>
+                                <td className={styles.importStatusCol}>
+                                  {row.status === 'ready' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeReady}`}>
+                                      Ready
+                                    </span>
+                                  ) : row.status === 'duplicate' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeDuplicate}`}>
+                                      Duplicate
+                                    </span>
+                                  ) : (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeInvalid}`}>
+                                      {row.invalidReason === 'missing-front' ? 'Missing front' : 'Missing back'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importFooter}>
+                    <button type="button" onClick={cancelImportCards}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.cardPrimaryBtn}
+                      disabled={!study.ready || importPreview.importableRows.length === 0}
+                      onClick={handleImportCards}
+                    >
+                      {importPreview.importableRows.length > 0
+                        ? `Import ${importPreview.importableRows.length} ${importPreview.importableRows.length === 1 ? 'card' : 'cards'}`
+                        : 'Import cards'}
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {creatingCard && (
                 <form
@@ -1515,7 +2187,7 @@ export default function StudyDesk({
                 </form>
               )}
 
-              {activeCard && (
+              {activeOpenSections.cards && activeCard && (
                 <div className={styles.cardStage}>
                   <article className={styles.activeCard}>
                     <p className={styles.cardPrompt}>
@@ -1668,37 +2340,79 @@ export default function StudyDesk({
               )}
             </div>
 
-            <details className={styles.subDisclosure}>
-              <summary>Upcoming cards · {future.length}</summary>
-              {future.length > 0 && (
+            <details className={styles.subDisclosure} open={activeOpenSections.upcoming}>
+              <summary
+                onClick={(event) => {
+                  event.preventDefault();
+                  toggleSection('upcoming');
+                }}
+              >
+                Upcoming cards · {future.length}
+              </summary>
+              {activeOpenSections.cards && activeOpenSections.upcoming && future.length > 0 && (
                 <div className={styles.queueList}>
-                  {future.map((card, index) =>
-                    renderQueueRow({
-                      card,
-                      index,
-                      idPrefixSegment: 'upcoming',
-                      showDueDate: true,
-                      toggleLabel: 'Suspend',
-                      onToggle: () => suspendCard(card, false),
-                    }),
-                  )}
+                  {future.map((card, index) => {
+                    const isEditingCard = editing === card.id;
+                    return (
+                      <UpcomingCardRow
+                        key={card.id}
+                        card={card}
+                        index={index}
+                        cardEditorIdPrefix={cardEditorIdPrefix}
+                        isEditing={isEditingCard}
+                        editFront={isEditingCard ? editFront : ''}
+                        editBack={isEditingCard ? editBack : ''}
+                        studyReady={study.ready}
+                        onRegisterEditButton={handleRegisterEditButton}
+                        onStartEdit={handleStartEdit}
+                        onSuspend={handleSuspendRowCard}
+                        onDelete={handleDeleteCard}
+                        onEditFrontChange={setEditFront}
+                        onEditBackChange={setEditBack}
+                        onSaveEdit={handleSaveEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onOpenCitation={handleOpenCitation}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </details>
-            <details className={styles.subDisclosure}>
-              <summary>Suspended cards · {suspended.length}</summary>
-              {suspended.length > 0 && (
+            <details className={styles.subDisclosure} open={activeOpenSections.suspended}>
+              <summary
+                onClick={(event) => {
+                  event.preventDefault();
+                  toggleSection('suspended');
+                }}
+              >
+                Suspended cards · {suspended.length}
+              </summary>
+              {activeOpenSections.cards && activeOpenSections.suspended && suspended.length > 0 && (
                 <div className={styles.queueList}>
-                  {suspended.map((card, index) =>
-                    renderQueueRow({
-                      card,
-                      index,
-                      idPrefixSegment: 'suspended',
-                      showDueDate: false,
-                      toggleLabel: 'Resume',
-                      onToggle: () => resumeCard(card),
-                    }),
-                  )}
+                  {suspended.map((card, index) => {
+                    const isEditingCard = editing === card.id;
+                    return (
+                      <SuspendedCardRow
+                        key={card.id}
+                        card={card}
+                        index={index}
+                        cardEditorIdPrefix={cardEditorIdPrefix}
+                        isEditing={isEditingCard}
+                        editFront={isEditingCard ? editFront : ''}
+                        editBack={isEditingCard ? editBack : ''}
+                        studyReady={study.ready}
+                        onRegisterEditButton={handleRegisterEditButton}
+                        onStartEdit={handleStartEdit}
+                        onResume={handleResumeCard}
+                        onDelete={handleDeleteCard}
+                        onEditFrontChange={setEditFront}
+                        onEditBackChange={setEditBack}
+                        onSaveEdit={handleSaveEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onOpenCitation={handleOpenCitation}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </details>
@@ -1716,48 +2430,22 @@ export default function StudyDesk({
             <span>Saved guides and quizzes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
-          <div className={styles.disclosureBody}>
-            {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
-            {saved.map(i => {
-              const savedCitations = itemCitations(i);
-              return (
-                <div
-                  className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`}
+          {activeOpenSections.saved && (
+            <div className={styles.disclosureBody}>
+              {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
+              {saved.map(i => (
+                <SavedGuideRow
                   key={i.id}
-                >
-                  <strong>{i.title}</strong>
-                  <p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
-                  {i.body && (
-                    <ChatMarkdown
-                      text={i.body}
-                      citations={savedCitations}
-                      className={`${styles.guideBody} chat-markdown`}
-                    />
-                  )}
-                  <div className={styles.links}>{sources(i)}</div>
-                  <div className={styles.actions}>
-                    {i.href && <a href={i.href}>Open</a>}
-                    {i.kind === 'guide' && (
-                      <button type="button" onClick={() => void printGuide(i.id)}>Print guide</button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={!study.ready}
-                      onClick={() =>
-                        setDeleteTarget({
-                          kind: i.kind === 'guide' ? 'guide' : 'quiz',
-                          id: i.id,
-                          title: i.title,
-                        })
-                      }
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  item={i}
+                  isPrinting={printId === i.id}
+                  studyReady={study.ready}
+                  onPrint={handlePrintGuide}
+                  onDelete={handleDeleteSaved}
+                  onOpenCitation={handleOpenCitation}
+                />
+              ))}
+            </div>
+          )}
         </details>
 
         <details
