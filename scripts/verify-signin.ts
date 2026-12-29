@@ -12,6 +12,7 @@ import {
   formatSignInEmailCookie,
   getSignInFeedback,
   guestReturnLabel,
+  guestReturnPath,
   parseSignInError,
   parseSignInMode,
   parseSignInStatus,
@@ -72,11 +73,50 @@ function runUnitTests() {
     "/signin?mode=reset&status=reset_sent",
   );
 
+  assert.equal(guestReturnPath("/"), "/");
+  assert.equal(guestReturnPath("/notebooks"), "/notebooks");
+  assert.equal(
+    guestReturnPath("/notebooks?course=pharmacokinetics#top"),
+    "/notebooks?course=pharmacokinetics#top",
+  );
+  assert.equal(
+    guestReturnPath("/courses/pharmacokinetics"),
+    "/courses/pharmacokinetics",
+  );
+  assert.equal(
+    guestReturnPath("/courses/pharmacokinetics?tab=review#section"),
+    "/courses/pharmacokinetics?tab=review#section",
+  );
+  assert.equal(guestReturnPath("/courses/phar3"), "/courses/phar3");
+  assert.equal(guestReturnPath("/courses"), "/");
+  assert.equal(guestReturnPath("/courses/"), "/");
+  assert.equal(guestReturnPath("/courses//"), "/");
+  assert.equal(guestReturnPath("/notebooks-other"), "/");
+  assert.equal(guestReturnPath("/chat"), "/");
+  assert.equal(guestReturnPath("/chat?thread=t1"), "/");
+  assert.equal(guestReturnPath("/chat/source/thread-1/source-1"), "/");
+  assert.equal(guestReturnPath("/settings/course-files"), "/");
+  assert.equal(
+    guestReturnPath("/settings/course-files?course=pharmacokinetics"),
+    "/",
+  );
+  assert.equal(guestReturnPath("/settings/question-reports"), "/");
+  assert.equal(guestReturnPath("/courses/../chat"), "/");
+  assert.equal(
+    guestReturnPath("https://evil.example/courses/pharmacokinetics"),
+    "/",
+  );
+  assert.equal(
+    guestReturnPath("//evil.example/courses/pharmacokinetics"),
+    "/",
+  );
+
   assert.equal(
     guestReturnLabel("/courses/pharmacokinetics"),
     "Continue as guest · Return to PHAR 7834",
   );
   assert.equal(guestReturnLabel("/courses/phar3"), "Continue as guest");
+  assert.equal(guestReturnLabel("/chat"), "Continue as guest");
   assert.equal(guestReturnLabel("https://evil.example"), "Continue as guest");
 
   const emailCookie = formatSignInEmailCookie("student@ouhsc.edu");
@@ -345,6 +385,58 @@ async function runWorkerTests() {
         html,
         /<a href="\/"[^>]*>Continue as guest<\/a>/,
         "unsafe return_to must fall back to href=\"/\" for Continue as guest",
+      );
+    }
+
+    // 2b. GET /signin with protected return_to routes falls back guest link to / while preserving form return_to
+    for (const protectedPath of [
+      "/chat",
+      "/chat?thread=t1",
+      "/settings/course-files",
+      "/settings/question-reports",
+    ]) {
+      const encoded = encodeURIComponent(protectedPath);
+      const res = await mf.dispatchFetch(
+        `${workerOrigin}/signin?return_to=${encoded}`,
+        { method: "GET", redirect: "manual" },
+      );
+      assert.equal(res.status, 200, `GET /signin for ${protectedPath} must return 200`);
+      const html = await res.text();
+      const guestLinks = Array.from(
+        html.matchAll(/<a href="([^"]+)"[^>]*>Continue as guest[^<]*<\/a>/g),
+        (match) => match[1],
+      );
+      assert.deepEqual(
+        guestLinks,
+        ["/"],
+        `GET /signin for ${protectedPath} must route the guest link to "/"`,
+      );
+      assert.ok(
+        html.includes(`action="/signin?return_to=${encoded}"`),
+        `GET /signin for ${protectedPath} must preserve form action return_to`,
+      );
+      assert.ok(
+        html.includes(`name="return_to" value="${protectedPath}"`),
+        `GET /signin for ${protectedPath} must preserve hidden return_to input`,
+      );
+    }
+
+    // 2c. GET /signin with guest-accessible /notebooks preserves /notebooks on the guest link
+    {
+      const res = await mf.dispatchFetch(
+        `${workerOrigin}/signin?return_to=%2Fnotebooks`,
+        { method: "GET", redirect: "manual" },
+      );
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      const guestLinks = Array.from(
+        html.matchAll(/<a href="([^"]+)"[^>]*>Continue as guest[^<]*<\/a>/g),
+        (match) => match[1],
+      );
+      assert.deepEqual(
+        guestLinks,
+        ["/notebooks"],
+        'GET /signin for /notebooks must keep href="/notebooks" on the guest link',
       );
     }
 

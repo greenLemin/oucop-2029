@@ -20,6 +20,7 @@ type Props = {
   initialStatus: SignInStatusCode | null;
   initialTokenHash: string;
   returnTo: string;
+  guestHref: string;
   guestLabel: string;
 };
 
@@ -58,6 +59,7 @@ export function SignInForm({
   initialStatus,
   initialTokenHash,
   returnTo,
+  guestHref,
   guestLabel,
 }: Props) {
   const [mode, setMode] = useState<SignInMode>(initialMode);
@@ -367,7 +369,7 @@ export function SignInForm({
           )}
         </div>
 
-        <a href={returnTo} className={styles.guestLink}>
+        <a href={guestHref} className={styles.guestLink}>
           {guestLabel}
         </a>
       </main>

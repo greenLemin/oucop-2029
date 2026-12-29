@@ -161,8 +161,21 @@ export function readRecoveryCookie(
   }
 }
 
-export function guestReturnLabel(returnTo: string): string {
+export function guestReturnPath(returnTo: string): string {
   const safePath = safeRelativeReturnPath(returnTo);
+  const { pathname } = new URL(safePath, "https://app.local");
+  if (
+    pathname === "/" ||
+    pathname === "/notebooks" ||
+    /^\/courses\/[^/]+/.test(pathname)
+  ) {
+    return safePath;
+  }
+  return "/";
+}
+
+export function guestReturnLabel(returnTo: string): string {
+  const safePath = guestReturnPath(returnTo);
   const courseMatch = /^\/courses\/([^/?#]+)/.exec(safePath);
   if (courseMatch) {
     const course = findCourseSummary(courseMatch[1]);
