@@ -45,7 +45,7 @@ import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers"
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { FEEDBACK_FIELD_LABEL, feedbackModeLabel } from "@/lib/finals/feedback-mode";
-import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
+import type { Answer, Attempt, Choice, QuestionReview, SaveAttemptResponse } from "@/lib/finals/types";
 import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
 import { useExamFocus } from "./CourseShell";
@@ -503,13 +503,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     );
   }, [attemptId, serverClock.time, serverClock.received]);
 
-  const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
+  const mutateSave = useCallback((body: Record<string, unknown>, signal?: AbortSignal): Promise<SaveAttemptResponse> => guestTransport
+    ? guestTransport.mutate(body, signal) : postData<SaveAttemptResponse>(course, body, signal), [course, guestTransport]);
+  const mutateSubmit = useCallback((body: Record<string, unknown>, signal?: AbortSignal): Promise<Attempt> => guestTransport
     ? guestTransport.mutate(body, signal) : postData<Attempt>(course, body, signal), [course, guestTransport]);
 
   useEffect(() => {
     const queue = new ExamSaveQueue({
       attemptId: id,
-      mutate,
+      mutate: mutateSave,
       onAttempt: (next) => {
         syncClock(next);
         setAttempt(next);
@@ -529,7 +531,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       queue.dispose();
       if (queueRef.current === queue) queueRef.current = null;
     };
-  }, [id, mutate, syncClock]);
+  }, [id, mutateSave, syncClock]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -764,7 +766,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         return;
       }
       const latest = queueRef.current?.getAttempt() ?? attempt;
-      const next = latest.submittedAt ? latest : await mutate({ action: "submit", id, revision: latest.revision });
+      const next = latest.submittedAt ? latest : await mutateSubmit({ action: "submit", id, revision: latest.revision });
       syncClock(next);
       setAttempt(next);
       queueRef.current?.syncAttempt(next, { reset: true });
@@ -782,7 +784,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     } finally {
       setSubmitting(false);
     }
-  }, [attempt, id, draft, deadline, mutate, gradingDeferred, submitting, syncClock, setSubmitDialogOpen]);
+  }, [attempt, id, draft, deadline, mutateSubmit, gradingDeferred, submitting, syncClock, setSubmitDialogOpen]);
 
   useEffect(() => {
     if (!expired || submitting || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
