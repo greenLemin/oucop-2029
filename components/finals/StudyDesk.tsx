@@ -636,24 +636,7 @@ function CardInlineEditor({
   );
 }
 
-export const UpcomingCardRow = memo(function UpcomingCardRow({
-  card,
-  index,
-  cardEditorIdPrefix,
-  isEditing,
-  editFront,
-  editBack,
-  studyReady,
-  onRegisterEditButton,
-  onStartEdit,
-  onSuspend,
-  onDelete,
-  onEditFrontChange,
-  onEditBackChange,
-  onSaveEdit,
-  onCancelEdit,
-  onOpenCitation,
-}: {
+type FlashcardQueueRowBaseProps = {
   card: StudyItem;
   index: number;
   cardEditorIdPrefix: string;
@@ -663,13 +646,39 @@ export const UpcomingCardRow = memo(function UpcomingCardRow({
   studyReady: boolean;
   onRegisterEditButton: (cardId: string, node: HTMLButtonElement | null) => void;
   onStartEdit: (card: StudyItem) => void;
-  onSuspend: (card: StudyItem) => void;
   onDelete: (card: StudyItem) => void;
   onEditFrontChange: (value: string) => void;
   onEditBackChange: (value: string) => void;
   onSaveEdit: (card: StudyItem) => void;
   onCancelEdit: (cardId: string) => void;
   onOpenCitation: CitationDrawerContextValue['openCitation'];
+};
+
+function FlashcardQueueRow({
+  card,
+  index,
+  cardEditorIdPrefix,
+  idPrefixSegment,
+  showDueDate,
+  toggleLabel,
+  onToggle,
+  isEditing,
+  editFront,
+  editBack,
+  studyReady,
+  onRegisterEditButton,
+  onStartEdit,
+  onDelete,
+  onEditFrontChange,
+  onEditBackChange,
+  onSaveEdit,
+  onCancelEdit,
+  onOpenCitation,
+}: FlashcardQueueRowBaseProps & {
+  idPrefixSegment: 'upcoming' | 'suspended';
+  showDueDate: boolean;
+  toggleLabel: string;
+  onToggle: (card: StudyItem) => void;
 }) {
   const editButtonRef = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -685,9 +694,11 @@ export const UpcomingCardRow = memo(function UpcomingCardRow({
           <span className={styles.queueRowTitle}>
             <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
           </span>
-          <span className={styles.queueRowMeta}>
-            {new Date(card.dueAt!).toLocaleDateString()}
-          </span>
+          {showDueDate && card.dueAt != null && (
+            <span className={styles.queueRowMeta}>
+              {new Date(card.dueAt).toLocaleDateString()}
+            </span>
+          )}
           {cardSources && cardSources.length > 0 && (
             <span className={styles.links}>{cardSources}</span>
           )}
@@ -707,9 +718,9 @@ export const UpcomingCardRow = memo(function UpcomingCardRow({
             type="button"
             className={styles.toolbarBtn}
             disabled={!studyReady}
-            onClick={() => onSuspend(card)}
+            onClick={() => onToggle(card)}
           >
-            Suspend
+            {toggleLabel}
           </button>
           <button
             type="button"
@@ -723,7 +734,7 @@ export const UpcomingCardRow = memo(function UpcomingCardRow({
       </div>
       {isEditing && (
         <CardInlineEditor
-          idPrefix={`${cardEditorIdPrefix}-upcoming-${index}`}
+          idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
           front={editFront}
           back={editBack}
           onFrontChange={onEditFrontChange}
@@ -734,104 +745,40 @@ export const UpcomingCardRow = memo(function UpcomingCardRow({
         />
       )}
     </div>
+  );
+}
+
+export const UpcomingCardRow = memo(function UpcomingCardRow({
+  onSuspend,
+  ...props
+}: FlashcardQueueRowBaseProps & {
+  onSuspend: (card: StudyItem) => void;
+}) {
+  return (
+    <FlashcardQueueRow
+      {...props}
+      idPrefixSegment="upcoming"
+      showDueDate
+      toggleLabel="Suspend"
+      onToggle={onSuspend}
+    />
   );
 });
 
 export const SuspendedCardRow = memo(function SuspendedCardRow({
-  card,
-  index,
-  cardEditorIdPrefix,
-  isEditing,
-  editFront,
-  editBack,
-  studyReady,
-  onRegisterEditButton,
-  onStartEdit,
   onResume,
-  onDelete,
-  onEditFrontChange,
-  onEditBackChange,
-  onSaveEdit,
-  onCancelEdit,
-  onOpenCitation,
-}: {
-  card: StudyItem;
-  index: number;
-  cardEditorIdPrefix: string;
-  isEditing: boolean;
-  editFront: string;
-  editBack: string;
-  studyReady: boolean;
-  onRegisterEditButton: (cardId: string, node: HTMLButtonElement | null) => void;
-  onStartEdit: (card: StudyItem) => void;
+  ...props
+}: FlashcardQueueRowBaseProps & {
   onResume: (card: StudyItem) => void;
-  onDelete: (card: StudyItem) => void;
-  onEditFrontChange: (value: string) => void;
-  onEditBackChange: (value: string) => void;
-  onSaveEdit: (card: StudyItem) => void;
-  onCancelEdit: (cardId: string) => void;
-  onOpenCitation: CitationDrawerContextValue['openCitation'];
 }) {
-  const editButtonRef = useCallback(
-    (node: HTMLButtonElement | null) => {
-      onRegisterEditButton(card.id, node);
-    },
-    [card.id, onRegisterEditButton],
-  );
-  const cardSources = renderStudyItemSources(card, onOpenCitation);
   return (
-    <div className={styles.queueRow}>
-      <div className={styles.queueRowHeader}>
-        <div className={styles.queueRowInfo}>
-          <span className={styles.queueRowTitle}>
-            <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-          </span>
-          {cardSources && cardSources.length > 0 && (
-            <span className={styles.links}>{cardSources}</span>
-          )}
-        </div>
-        <div className={styles.queueRowActions}>
-          <button
-            ref={editButtonRef}
-            type="button"
-            className={styles.toolbarBtn}
-            aria-expanded={isEditing}
-            disabled={!studyReady}
-            onClick={() => onStartEdit(card)}
-          >
-            Edit
-          </button>
-          <button
-            type="button"
-            className={styles.toolbarBtn}
-            disabled={!studyReady}
-            onClick={() => onResume(card)}
-          >
-            Resume
-          </button>
-          <button
-            type="button"
-            className={styles.toolbarBtnDanger}
-            disabled={!studyReady}
-            onClick={() => onDelete(card)}
-          >
-            Delete
-          </button>
-        </div>
-      </div>
-      {isEditing && (
-        <CardInlineEditor
-          idPrefix={`${cardEditorIdPrefix}-suspended-${index}`}
-          front={editFront}
-          back={editBack}
-          onFrontChange={onEditFrontChange}
-          onBackChange={onEditBackChange}
-          onSave={() => onSaveEdit(card)}
-          onCancel={() => onCancelEdit(card.id)}
-          saveDisabled={!studyReady}
-        />
-      )}
-    </div>
+    <FlashcardQueueRow
+      {...props}
+      idPrefixSegment="suspended"
+      showDueDate={false}
+      toggleLabel="Resume"
+      onToggle={onResume}
+    />
   );
 });
 
