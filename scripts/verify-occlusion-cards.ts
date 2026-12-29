@@ -350,6 +350,8 @@ try {
         items: [ssrCard],
         itemsById: new Map([[ssrCard.id, ssrCard]]),
         save: () => true,
+        saveMany: () => true,
+        patch: () => true,
         remove: () => true,
         status: "Saved on this device",
         ready: true,
