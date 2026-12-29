@@ -74,7 +74,7 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
     </div>
   );
 }
-export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"> & {href:string; review:string};
+export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"|"patch"> & {href:string; review:string};
 
 function FlashcardItem({
   title,
