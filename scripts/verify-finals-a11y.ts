@@ -59,6 +59,7 @@ let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").Nat
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
 let LabValuesDrawer: typeof import("../components/finals/LabValuesDrawer").LabValuesDrawer;
 let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
+let SignInForm: typeof import("../components/auth/SignInForm").SignInForm;
 
 try {
   const [
@@ -78,6 +79,7 @@ try {
     citationDrawerMod,
     labValuesDrawerMod,
     chatMarkdownMod,
+    signInFormMod,
   ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
@@ -95,6 +97,7 @@ try {
     importFromRoot("components/finals/CitationDrawer.tsx"),
     importFromRoot("components/finals/LabValuesDrawer.tsx"),
     importFromRoot("components/chat/ChatMarkdown.tsx"),
+    importFromRoot("components/auth/SignInForm.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
@@ -113,6 +116,7 @@ try {
   CitationDrawer = citationDrawerMod.default;
   LabValuesDrawer = labValuesDrawerMod.LabValuesDrawer;
   ChatMarkdown = chatMarkdownMod.ChatMarkdown;
+  SignInForm = signInFormMod.SignInForm;
 } finally {
   styleStubHook.deregister();
 }
@@ -1293,9 +1297,72 @@ assert.match(
   /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
   "SignInForm.tsx must bind the guest return link to validated returnTo",
 );
+assert.doesNotMatch(
+  signInFormSource,
+  /role="tablist"|role="tab"|aria-selected=/,
+  "SignInForm.tsx must not render incomplete tablist/tab ARIA roles on the mode switcher (WCAG 4.1.2)",
+);
+assert.match(
+  signInFormSource,
+  /pendingFocusHeadingRef[\s\S]*?headingRef\.current\?\.focus\(\)/,
+  "SignInForm.tsx must transfer focus to the mode heading on unmounting mode transitions (WCAG 2.4.3)",
+);
+
+// SSR checks for SignInForm toggle semantics and heading tabindex (WCAG 4.1.2 / 2.4.3)
+for (const mode of ["signin", "create", "reset", "recovery"] as const) {
+  const signInHtml = renderToStaticMarkup(
+    React.createElement(SignInForm, {
+      initialMode: mode,
+      initialEmail: "",
+      initialError: null,
+      initialStatus: null,
+      initialTokenHash: "",
+      returnTo: "/courses/phar3",
+      guestLabel: "Continue as guest",
+    }),
+  );
+  assert.doesNotMatch(
+    signInHtml,
+    /role="tablist"|role="tab"|aria-selected="/,
+    `SignInForm (${mode}) SSR must not emit role="tablist", role="tab", or aria-selected`,
+  );
+  const headingMatch = /<h1\b[^>]*>/.exec(signInHtml);
+  assert.ok(headingMatch, `SignInForm (${mode}) must render an <h1> heading`);
+  assert.equal(
+    getAttr(headingMatch[0], "tabindex"),
+    "-1",
+    `SignInForm (${mode}) <h1> must carry tabindex="-1" for programmatic focus`,
+  );
+
+  if (mode === "signin" || mode === "create") {
+    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(signInHtml);
+    assert.ok(
+      groupMatch,
+      `SignInForm (${mode}) must render mode switcher with role="group"`,
+    );
+    assert.equal(
+      getAttr(groupMatch[0], "aria-label"),
+      "Authentication mode",
+      `SignInForm (${mode}) mode switcher group must keep aria-label="Authentication mode"`,
+    );
+    const toggleButtons = Array.from(
+      signInHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
+    );
+    assert.equal(
+      toggleButtons.length,
+      2,
+      `SignInForm (${mode}) must render two native toggle buttons with aria-pressed`,
+    );
+    assert.equal(toggleButtons[0][2], "Sign in");
+    assert.equal(toggleButtons[0][1], mode === "signin" ? "true" : "false");
+    assert.equal(toggleButtons[1][2], "Create account");
+    assert.equal(toggleButtons[1][1], mode === "create" ? "true" : "false");
+  }
+}
 
 const signInCss = read("components/auth/SignInForm.module.css");
 for (const selector of [
+  ".brandLink",
   ".headerGuestLink",
   ".segmentButton",
   ".inlineLink",
@@ -1312,6 +1379,71 @@ for (const selector of [
     `SignInForm.module.css ${selector} must enforce min-height: var(--target-min) (44px)`,
   );
 }
+
+const signInHeaderRule = /\.header\s*\{([^}]*)\}/.exec(signInCss);
+assert.ok(signInHeaderRule, "SignInForm.module.css must define .header");
+assert.match(
+  signInHeaderRule[1],
+  /min-height:\s*3\.5rem/,
+  "SignInForm.module.css .header must use min-height: 3.5rem for narrow-viewport reflow (WCAG 1.4.10)",
+);
+assert.doesNotMatch(
+  signInHeaderRule[1],
+  /(^|[;\s])height:\s*3\.5rem/,
+  "SignInForm.module.css .header must not lock height: 3.5rem",
+);
+
+const signInHeaderInnerRule = /\.headerInner\s*\{([^}]*)\}/.exec(signInCss);
+assert.ok(signInHeaderInnerRule, "SignInForm.module.css must define .headerInner");
+assert.match(
+  signInHeaderInnerRule[1],
+  /min-height:\s*3\.5rem/,
+  "SignInForm.module.css .headerInner must set min-height: 3.5rem",
+);
+assert.match(
+  signInHeaderInnerRule[1],
+  /flex-wrap:\s*wrap/,
+  "SignInForm.module.css .headerInner must allow wrapping with flex-wrap: wrap (WCAG 1.4.10)",
+);
+assert.match(
+  signInHeaderInnerRule[1],
+  /row-gap:\s*0\.25rem/,
+  "SignInForm.module.css .headerInner must define row-gap: 0.25rem",
+);
+
+assert.match(
+  signInCss,
+  /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
+  'SignInForm.module.css must style .segmentButton[aria-pressed="true"] with border-color: var(--control-active-border) (WCAG 1.4.11)',
+);
+assert.match(
+  signInCss,
+  /\.heading:focus\s*\{[^}]*outline:\s*none/,
+  "SignInForm.module.css must suppress default outline on programmatic .heading:focus",
+);
+
+const signInNarrowMediaMatch = /@media\s*\(max-width:\s*30rem\)\s*\{([\s\S]*)\}\s*$/.exec(
+  signInCss,
+);
+assert.ok(
+  signInNarrowMediaMatch,
+  "SignInForm.module.css must define @media (max-width: 30rem) narrow-viewport reflow rules",
+);
+assert.match(
+  signInNarrowMediaMatch[1],
+  /\.header\s*\{[^}]*position:\s*static/,
+  "SignInForm.module.css narrow viewport must set position: static on .header",
+);
+assert.match(
+  signInNarrowMediaMatch[1],
+  /\.brandLink\s*\{[^}]*min-width:\s*0/,
+  "SignInForm.module.css narrow viewport must set min-width: 0 on .brandLink",
+);
+assert.match(
+  signInNarrowMediaMatch[1],
+  /\.brandTitle,\s*\.headerGuestLink\s*\{[^}]*white-space:\s*normal/,
+  "SignInForm.module.css narrow viewport must allow wrapping on .brandTitle and .headerGuestLink",
+);
 
 console.log(
   "All finals disclosure ARIA, popover trigger, heading order, live region, exam badge, and 44px target size checks passed.",
