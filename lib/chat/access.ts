@@ -1,4 +1,4 @@
-import { getAccount } from "@/app/account";
+import { getApiAccount } from "@/app/account";
 import { expectsSignedInChat } from "@/lib/chat/auth";
 import { assertSameOrigin, config, FinalsError } from "@/lib/finals/db";
 
@@ -10,7 +10,7 @@ export function chatAllowed(user?: {admin?:boolean} | null) {
 }
 
 export async function requireChat(request: Request) {
-  const user = await getAccount();
+  const user = await getApiAccount();
   if (!user) {
     if (config.FINALS_PRIVATE_CHAT === "true" && expectsSignedInChat(request)) {
       assertSameOrigin(request);
