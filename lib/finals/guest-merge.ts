@@ -52,6 +52,84 @@ const CLOCK_SKEW_GRACE_MS = 60_000;
 
 export type MergeErrorKind = "transient" | "permanent";
 
+export type GuestMergeBannerMode = "hidden" | "error" | "notice" | "status" | "syncing";
+
+export type GuestMergeBannerAction = "retry" | "export" | "remove";
+
+export type GuestMergeBannerActionVariant = "primary" | "secondary" | "link";
+
+export type GuestMergeBannerActionSpec = {
+  id: GuestMergeBannerAction;
+  variant: GuestMergeBannerActionVariant;
+};
+
+export type GuestMergeBannerInput = {
+  error: string;
+  errorKind: MergeErrorKind | null;
+  status: string;
+  pending: number;
+  unimportableCount: number;
+};
+
+export type GuestMergeBannerState = {
+  mode: GuestMergeBannerMode;
+  role: "alert" | "status" | null;
+  actions: readonly GuestMergeBannerActionSpec[];
+};
+
+const TRANSIENT_ERROR_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "retry", variant: "primary" },
+  { id: "export", variant: "secondary" },
+  { id: "remove", variant: "link" },
+];
+
+const PERMANENT_ERROR_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "export", variant: "primary" },
+  { id: "retry", variant: "secondary" },
+  { id: "remove", variant: "link" },
+];
+
+const NOTICE_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "export", variant: "primary" },
+  { id: "remove", variant: "link" },
+];
+
+export function resolveGuestMergeBannerState(input: GuestMergeBannerInput): GuestMergeBannerState {
+  if (input.error) {
+    return {
+      mode: "error",
+      role: "alert",
+      actions: input.errorKind === "permanent" ? PERMANENT_ERROR_ACTIONS : TRANSIENT_ERROR_ACTIONS,
+    };
+  }
+  if (input.status && input.unimportableCount > 0) {
+    return {
+      mode: "notice",
+      role: "status",
+      actions: NOTICE_ACTIONS,
+    };
+  }
+  if (input.status) {
+    return {
+      mode: "status",
+      role: "status",
+      actions: [],
+    };
+  }
+  if (input.pending > 0) {
+    return {
+      mode: "syncing",
+      role: "status",
+      actions: [],
+    };
+  }
+  return {
+    mode: "hidden",
+    role: null,
+    actions: [],
+  };
+}
+
 export class TransientMergeError extends Error {
   readonly kind = "transient" as const;
   readonly status?: number;
