@@ -6,11 +6,14 @@ export type TodayStudyCourse = {
   title: string;
 };
 
+export type TodayStudyShortcutKind = "upcoming" | "due" | "past-exam";
+
 export type TodayStudyShortcut = {
   id: string;
   title: string;
   shortTitle: string;
-  examDays: number;
+  kind: TodayStudyShortcutKind;
+  examDays: number | null;
   due: number;
   href: string;
   label: string;
@@ -125,7 +128,7 @@ function courseActionKind(entry: Pick<CourseEntry, "dueReviews" | "dueCards">): 
 
 function courseActionHref(courseId: string, kind: CourseActionKind): string {
   const base = courseLink(courseId);
-  if (kind === "review") return `${base}?view=review`;
+  if (kind === "review") return `${base}?view=review&filter=due`;
   if (kind === "cards") return `${base}?view=review&section=desk`;
   return `${base}?view=review&section=plan`;
 }
@@ -134,6 +137,65 @@ function courseActionLabel(shortTitle: string, kind: CourseActionKind): string {
   if (kind === "review") return `Start ${shortTitle} review`;
   if (kind === "cards") return `Review ${shortTitle} cards`;
   return `Open ${shortTitle} study plan`;
+}
+
+const MAX_SHORTCUTS = 3;
+
+function makeUpcomingShortcut(entry: CourseEntry): TodayStudyShortcut {
+  const shortTitle = shortCourseTitle(entry.course);
+  const dayBadge = entry.examDays === 0 ? "Today" : `${entry.examDays}d`;
+  const labelParts = [shortTitle, dayBadge];
+  if (entry.totalDue > 0) {
+    labelParts.push(`${entry.totalDue} due`);
+  }
+  return {
+    id: entry.course.id,
+    title: entry.course.title,
+    shortTitle,
+    kind: "upcoming",
+    examDays: entry.examDays,
+    due: entry.totalDue,
+    href: courseActionHref(entry.course.id, courseActionKind(entry)),
+    label: labelParts.join(" · "),
+  };
+}
+
+function makeDueShortcut(entry: CourseEntry): TodayStudyShortcut {
+  const shortTitle = shortCourseTitle(entry.course);
+  return {
+    id: entry.course.id,
+    title: entry.course.title,
+    shortTitle,
+    kind: "due",
+    examDays: entry.examDays,
+    due: entry.totalDue,
+    href: courseActionHref(entry.course.id, courseActionKind(entry)),
+    label: `${shortTitle} · ${entry.totalDue} due`,
+  };
+}
+
+function makePastExamShortcut(entry: CourseEntry): TodayStudyShortcut {
+  const shortTitle = shortCourseTitle(entry.course);
+  return {
+    id: entry.course.id,
+    title: entry.course.title,
+    shortTitle,
+    kind: "past-exam",
+    examDays: entry.examDays,
+    due: entry.totalDue,
+    href: courseActionHref(entry.course.id, "plan"),
+    label: `${shortTitle} · Update exam date`,
+  };
+}
+
+export function todayStudyChipsLabel(shortcuts: readonly TodayStudyShortcut[]): string {
+  const hasUpcoming = shortcuts.some((shortcut) => shortcut.kind === "upcoming");
+  const hasDue = shortcuts.some((shortcut) => shortcut.kind === "due");
+  const hasPastExam = shortcuts.some((shortcut) => shortcut.kind === "past-exam");
+  if (hasUpcoming && !hasDue && !hasPastExam) return "Other upcoming exams";
+  if (hasDue && !hasUpcoming && !hasPastExam) return "Other courses with due items";
+  if (hasPastExam && !hasUpcoming && !hasDue) return "Update past exam date";
+  return "Other course study shortcuts";
 }
 
 export function buildTodayStudySummary(
@@ -213,23 +275,18 @@ export function buildTodayStudySummary(
     const primaryKind = courseActionKind(primary);
     const primaryHref = courseActionHref(primary.course.id, primaryKind);
     const primaryLabel = courseActionLabel(primaryShort, primaryKind);
-    const shortcuts: TodayStudyShortcut[] = upcoming.slice(1, 4).map((entry) => {
-      const shortTitle = shortCourseTitle(entry.course);
-      const dayBadge = entry.examDays === 0 ? "Today" : `${entry.examDays}d`;
-      const labelParts = [shortTitle, dayBadge];
-      if (entry.totalDue > 0) {
-        labelParts.push(`${entry.totalDue} due`);
-      }
-      return {
-        id: entry.course.id,
-        title: entry.course.title,
-        shortTitle,
-        examDays: entry.examDays!,
-        due: entry.totalDue,
-        href: courseActionHref(entry.course.id, courseActionKind(entry)),
-        label: labelParts.join(" · "),
-      };
-    });
+    const secondaryUpcoming = upcoming.slice(1);
+    const otherDueCourses = withDue.filter(
+      (entry) => entry.course.id !== primary.course.id && (entry.examDays === null || entry.examDays < 0),
+    );
+    const reservedForOtherDue = otherDueCourses.length > 0 ? 1 : 0;
+    const upcomingLimit = Math.min(secondaryUpcoming.length, MAX_SHORTCUTS - reservedForOtherDue);
+    const chosenUpcoming = secondaryUpcoming.slice(0, upcomingLimit);
+    const chosenOtherDue = otherDueCourses.slice(0, MAX_SHORTCUTS - chosenUpcoming.length);
+    const shortcuts: TodayStudyShortcut[] = [
+      ...chosenUpcoming.map(makeUpcomingShortcut),
+      ...chosenOtherDue.map(makeDueShortcut),
+    ];
     return {
       mode: "upcoming",
       headline,
@@ -268,9 +325,13 @@ export function buildTodayStudySummary(
     const primaryShort = shortCourseTitle(primary.course);
     const primaryKind = courseActionKind(primary);
     const parts = formatDueSummaryParts(totalDueReviews, totalDueCards, primary.minutes);
-    const hasPastExam = pastExams.length > 0;
-    if (hasPastExam) {
-      parts.push("Choose a new exam date");
+    const secondaryDue = withDue.slice(1);
+    const firstPastExam = pastExams[0] ?? null;
+    const reservedForPastExam = firstPastExam ? 1 : 0;
+    const dueLimit = Math.min(secondaryDue.length, MAX_SHORTCUTS - reservedForPastExam);
+    const shortcuts: TodayStudyShortcut[] = secondaryDue.slice(0, dueLimit).map(makeDueShortcut);
+    if (firstPastExam) {
+      shortcuts.push(makePastExamShortcut(firstPastExam));
     }
     return {
       mode: "due-only",
@@ -282,7 +343,7 @@ export function buildTodayStudySummary(
       primaryCourseId: primary.course.id,
       primaryHref: courseActionHref(primary.course.id, primaryKind),
       primaryLabel: courseActionLabel(primaryShort, primaryKind),
-      shortcuts: [],
+      shortcuts,
       examDaysByCourse,
     };
   }
