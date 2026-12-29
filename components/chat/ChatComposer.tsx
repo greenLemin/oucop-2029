@@ -167,14 +167,15 @@ export const ChatComposer = memo(function ChatComposer(props: Props) {
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
-  const activeSkills = useMemo(
-    () =>
-      props.skills.filter(
-        (s) =>
-          props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
-      ),
-    [props.skills, props.skillIds, props.threadSkillIds],
-  );
+  const activeSkills = useMemo(() => {
+    const threadSkillSet = new Set(props.threadSkillIds);
+    return props.skills
+      .filter((s) => props.skillIds.includes(s.id) || threadSkillSet.has(s.id))
+      .map((skill) => ({
+        skill,
+        isThreadSkill: threadSkillSet.has(skill.id),
+      }));
+  }, [props.skills, props.skillIds, props.threadSkillIds]);
   const selectedSavedFiles = useMemo(
     () =>
       props.attachments.filter((a) =>
@@ -271,18 +272,28 @@ export const ChatComposer = memo(function ChatComposer(props: Props) {
                 </button>
               </span>
             )}
-            {activeSkills.map((s) => (
-              <span className="chat-pill is-skill" key={s.id}>
-                <span>@{s.slug}</span>
-                <button
-                  type="button"
-                  aria-label={"Remove skill " + s.name}
-                  onClick={() => props.onRemoveSkill(s.id)}
+            {activeSkills.map(({ skill: s, isThreadSkill }) => {
+              const scopeLabel = isThreadSkill ? "This chat" : "This message";
+              return (
+                <span
+                  className={
+                    "chat-pill is-skill " +
+                    (isThreadSkill ? "is-skill-thread" : "is-skill-message")
+                  }
+                  key={s.id}
                 >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
+                  <span className="chat-pill-name">@{s.slug}</span>
+                  <span className="chat-pill-scope">{scopeLabel}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${scopeLabel.toLowerCase()} skill ${s.name}`}
+                    onClick={() => props.onRemoveSkill(s.id)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
             {(props.sourceIds.length > 0 || props.evidenceOnly) && (
               <span className="chat-pill is-source">
                 <button
