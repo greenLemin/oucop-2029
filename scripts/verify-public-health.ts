@@ -118,7 +118,7 @@ async function verifyBackfillPublicHealthScores() {
       "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
       "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
       "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
-      "supabase/migrations/202612180032_admin_audit_and_corpus_revisions.sql",
+      "supabase/migrations/202612180033_admin_audit_and_corpus_revisions.sql",
     ]) {
       await pg.exec(await readFile(path.join(root, migration), "utf8"));
     }
