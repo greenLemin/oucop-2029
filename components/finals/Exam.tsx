@@ -73,6 +73,7 @@ import { Notice, SourceLinks } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
 import {
   getDefaultTimerHiddenPreference,
+  getTimerMilestoneAnnouncements,
   getTimerPresentation,
   readTimerHiddenPreference,
   subscribeTimerHiddenPreference,
@@ -203,22 +204,27 @@ export const ExamClock = memo(function ExamClock({
     getDefaultTimerHiddenPreference,
   );
   const timerPresentation = getTimerPresentation(seconds, timerHidden);
+  const timerMilestones = getTimerMilestoneAnnouncements(seconds);
   const TimerIcon = timerHidden ? (timerPresentation.isUrgent ? CircleAlert : EyeOff) : Clock3;
   return (
-    <button
-      type="button"
-      className={
-        "timer timer-toggle" +
-        (timerPresentation.isUrgent ? " urgent" : "") +
-        (timerHidden ? " is-hidden" : "")
-      }
-      aria-pressed={timerHidden}
-      aria-label={timerPresentation.ariaLabel}
-      onClick={() => writeTimerHiddenPreference(!timerHidden)}
-    >
-      <TimerIcon size={14} aria-hidden="true" />
-      <span>{timerPresentation.visibleLabel}</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={
+          "timer timer-toggle" +
+          (timerPresentation.isUrgent ? " urgent" : "") +
+          (timerHidden ? " is-hidden" : "")
+        }
+        aria-pressed={timerHidden}
+        aria-label={timerPresentation.ariaLabel}
+        onClick={() => writeTimerHiddenPreference(!timerHidden)}
+      >
+        <TimerIcon size={14} aria-hidden="true" />
+        <span>{timerPresentation.visibleLabel}</span>
+      </button>
+      <StatusAnnouncer srOnly politeness="polite" message={timerMilestones.warningMessage} />
+      <StatusAnnouncer srOnly politeness="assertive" message={timerMilestones.expiredMessage} />
+    </>
   );
 });
 

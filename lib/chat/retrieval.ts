@@ -34,6 +34,7 @@ import {
   type AttachmentRow,
   type Turn,
 } from "./store";
+import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
 
 export type Attachment = AttachmentRow;
 type Chunk = {
@@ -54,6 +55,8 @@ type Candidate = {
   label: string;
   href: string;
   text: string;
+  nativeMedia?: MediaKind;
+  mediaPart?: ChatContent;
 };
 export const NATIVE_MEDIA_BUDGET = 4 * 1024 * 1024;
 const nativeBudget = NATIVE_MEDIA_BUDGET;
@@ -920,7 +923,6 @@ export async function retrieveContext(input: {
       chosen.has(file.id) ||
       matchedMedia.includes(file.id),
   );
-  const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
   for (const attachment of referenced) {
@@ -975,16 +977,14 @@ export async function retrieveContext(input: {
     mediaBytes += attachment.size;
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (native) {
-      mediaParts.push(
-        { type: "text", text: "Attached source: " + attachment.name },
-        part,
-      );
       candidates.push({
         score: 20,
         label: attachment.name,
         sourceId: attachment.id,
         href,
-        text: "Native attachment supplied in this request.",
+        text: NATIVE_MEDIA_PLACEHOLDER,
+        nativeMedia: kind,
+        mediaPart: part,
       });
       continue;
     }
@@ -1065,7 +1065,7 @@ export async function retrieveContext(input: {
   const maxPerSource =
     scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
   const diverse = new Map<string, number>();
-  const evidence = candidates
+  const selectedCandidates = candidates
     .map((candidate, index) => ({ candidate, index }))
     .sort((a, b) => b.candidate.score - a.candidate.score || a.index - b.index)
     .map(({ candidate }) => candidate)
@@ -1074,13 +1074,32 @@ export async function retrieveContext(input: {
       diverse.set(sourceId, n + 1);
       return n < maxPerSource;
     })
-    .slice(0, 14)
-    .map(({ label, href, text }, i) => ({
-      id: "S" + (i + 1),
-      label,
-      href,
-      text,
-    }));
+    .slice(0, 14);
+  const mediaParts: ChatContent[] = [];
+  const evidence = selectedCandidates.map(
+    ({ label, href, text, nativeMedia, mediaPart }, i) => {
+      const id = "S" + (i + 1);
+      if (nativeMedia && mediaPart) {
+        mediaParts.push(
+          { type: "text", text: `Attached source [${id}]: ${label}` },
+          mediaPart,
+        );
+        return {
+          id,
+          label,
+          href,
+          text,
+          nativeMedia,
+        };
+      }
+      return {
+        id,
+        label,
+        href,
+        text,
+      };
+    },
+  );
   const history = !input.evidenceOnly
     ? searchHistoryFromRows(
         input.history,

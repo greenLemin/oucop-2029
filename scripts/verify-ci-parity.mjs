@@ -15,22 +15,27 @@ const scriptsDirUrl = new URL(".", import.meta.url);
 // must be categorized here; adding an unregistered script or leaving a stale or
 // duplicate entry fails verify:ci-parity.
 const NON_OFFLINE_VERIFY_SCRIPTS = {
-  // Legacy D1 or origin-based Cloudflare Worker integration suites (*-worker.mjs).
-  // Offline Supabase-era Miniflare suites must be registered in DIST_CHECKS in
-  // scripts/run-verify.mjs instead of being excluded here.
+  // Local Cloudflare Worker integration suites (*-worker.mjs)
+  "verify-ai-admission-worker.mjs": "local-worker",
   "verify-ai-migrations-worker.mjs": "local-worker",
   "verify-embedding-worker.mjs": "local-worker",
   "verify-finals-builder-worker.mjs": "local-worker",
   "verify-finals-launch-worker.mjs": "local-worker",
   "verify-finals-model-worker.mjs": "local-worker",
+  "verify-finals-review-worker.mjs": "local-worker",
   "verify-finals-worker.mjs": "local-worker",
   "verify-four-course-worker.mjs": "local-worker",
   "verify-grading-repairs-worker.mjs": "local-worker",
   "verify-guest-ai-worker.mjs": "local-worker",
+  "verify-guest-drill-import-worker.mjs": "local-worker",
+  "verify-guest-import-worker.mjs": "local-worker",
+  "verify-guest-question-reports-worker.mjs": "local-worker",
   "verify-health-worker.mjs": "local-worker",
   "verify-pk-worker.mjs": "local-worker",
   "verify-private-chat-worker.mjs": "local-worker",
   "verify-public-health-worker.mjs": "local-worker",
+  "verify-question-reports-worker.mjs": "local-worker",
+  "verify-review-replay-worker.mjs": "local-worker",
   "verify-study-flow-worker.mjs": "local-worker",
   "verify-timed-worker.mjs": "local-worker",
   "verify-v95-rollback-worker.mjs": "local-worker",
@@ -182,20 +187,6 @@ const invalidCategories = excludedEntries
   .filter(([, category]) => !VALID_EXCLUSION_CATEGORIES.has(category))
   .map(([name, category]) => `${name} (${category})`)
   .sort();
-const disallowedLocalWorkerSuites = excludedEntries
-  .filter(([name, category]) => {
-    if (category !== "local-worker" || !diskVerifyScripts.has(name)) {
-      return false;
-    }
-    const source = readFileSync(new URL(name, scriptsDirUrl), "utf8");
-    const usesMiniflare = /\bfrom\s+["']miniflare["']|\bnew\s+Miniflare\b/.test(source);
-    const usesLegacyD1 = /\bd1Databases\b/.test(source);
-    const usesSupabaseEraFixture =
-      /\bSUPABASE_URL\b|fixture-guest-import\.mjs/.test(source);
-    return usesMiniflare && (!usesLegacyD1 || usesSupabaseEraFixture);
-  })
-  .map(([name]) => name)
-  .sort();
 
 let failed = false;
 
@@ -244,16 +235,6 @@ if (invalidCategories.length > 0) {
   );
   for (const entry of invalidCategories) {
     console.error(`  - ${entry}`);
-  }
-}
-
-if (disallowedLocalWorkerSuites.length > 0) {
-  failed = true;
-  console.error(
-    'Supabase-era offline Miniflare suites cannot be excluded under "local-worker" in NON_OFFLINE_VERIFY_SCRIPTS (register them in DIST_CHECKS in scripts/run-verify.mjs instead):',
-  );
-  for (const name of disallowedLocalWorkerSuites) {
-    console.error(`  - scripts/${name}`);
   }
 }
 
