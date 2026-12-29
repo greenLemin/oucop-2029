@@ -300,6 +300,49 @@ assert.match(
   ".disclosureBody .mistakeFilterChip must use border-radius: var(--radius-md)",
 );
 
+// Home launcher study strip & shelf metadata token alignment
+const cleanedGlobalsCss = stripCssComments(globalsCss);
+const todayStudyTitleMatch = /\.today-study-title\s*\{([^}]+)\}/.exec(cleanedGlobalsCss);
+assert.ok(todayStudyTitleMatch, "Expected .today-study-title rule in app/globals.css");
+assert.match(
+  todayStudyTitleMatch[1],
+  /font-family:\s*var\(--font-sans\)/,
+  ".today-study-title must use Inter (--font-sans)",
+);
+assert.match(
+  todayStudyTitleMatch[1],
+  /font-weight:\s*600\b/,
+  ".today-study-title must use font-weight: 600",
+);
+assert.match(
+  todayStudyTitleMatch[1],
+  /line-height:\s*1\.25\b/,
+  ".today-study-title must use line-height: 1.25",
+);
+assert.match(
+  todayStudyTitleMatch[1],
+  /letter-spacing:\s*-0\.015em\b/,
+  ".today-study-title must use letter-spacing: -0.015em",
+);
+
+const todayStudyChipMatch = /\.today-study-chip\s*\{([^}]+)\}/.exec(cleanedGlobalsCss);
+assert.ok(todayStudyChipMatch, "Expected .today-study-chip rule in app/globals.css");
+assert.equal(
+  /--radius-pill|9999?px/.test(todayStudyChipMatch[1]),
+  false,
+  ".today-study-chip must not use pill radius (use var(--radius-md))",
+);
+assert.match(
+  todayStudyChipMatch[1],
+  /border-radius:\s*var\(--radius-md\)/,
+  ".today-study-chip must use border-radius: var(--radius-md)",
+);
+assert.match(
+  cleanedGlobalsCss,
+  /\.book-readiness:has\(\.book-readiness-link\)\s*\{\s*min-height:\s*var\(--target-min\);?\s*\}/,
+  "Mobile 44px touch-target min-height must be scoped to .book-readiness:has(.book-readiness-link)",
+);
+
 // Enforce flattened nested card borders, borderless recessed callouts, and single primary CTA hierarchy
 const activeCardMatch = /\.activeCard\s*\{([^}]+)\}/.exec(studyDeskCss);
 assert.ok(activeCardMatch, "Expected .activeCard rule in StudyDesk.module.css");
