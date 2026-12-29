@@ -56,6 +56,29 @@ The production sign-in redirect is `https://oucop-2029.app/signin`. Verify the a
 
 Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed.
 
+### Supabase Auth readiness
+
+Before a cohort release, verify the live Supabase Auth configuration on `yeixenfglbqgzbyxfsoe` (read-only) against the repository contract in `supabase/config.toml` (custom SMTP, email quota, email confirmation, Postgres audit logging, minimum password length, forwarded client IP handling, `site_url`, and `uri_allow_list`):
+
+```sh
+SUPABASE_PROJECT_REF=yeixenfglbqgzbyxfsoe SUPABASE_ACCESS_TOKEN="<token>" npm run verify:auth-readiness
+```
+
+To remediate hosted Auth drift on `yeixenfglbqgzbyxfsoe` (one-time operator action using a Management API token with Auth config write scope; never run automatically from CI), patch the Auth config and re-run the read-only readiness gate:
+
+```sh
+curl -fsS -X PATCH "https://api.supabase.com/v1/projects/yeixenfglbqgzbyxfsoe/config/auth" \
+  -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "audit_log_disable_postgres": false,
+    "password_min_length": 8,
+    "security_sb_forwarded_for_enabled": true
+  }'
+
+SUPABASE_PROJECT_REF=yeixenfglbqgzbyxfsoe npm run verify:auth-readiness
+```
+
 ## Data operations
 
 Supabase schema changes are tracked as forward-only SQL files in `supabase/migrations/` (`YYYYMMDDNNNN_<slug>.sql`). Never rewrite historical migrations. Keep the `study` schema private. The privileged `study_batch` RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function (or any other RPC) to `public`, `anon`, or `authenticated` roles. The historical SQLite migrations are reference material.

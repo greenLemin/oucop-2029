@@ -350,13 +350,37 @@ const bundled = await build({
                   success: true,
                 };
               }
-              if (normalized.startsWith("SELECT v.message_id AS id,v.\\"values\\" AS data FROM chat_history_vectors")) {
+              if (normalized.includes("FROM chat_history_vectors v")) {
+                const rawQuery = String(args[0] ?? "[]");
+                const queryVec = JSON.parse(rawQuery);
                 let rows = f.historyVectors;
                 if (normalized.includes("jsonb_array_elements_text(?)")) {
-                  const allowed = new Set((Array.isArray(args[2]) ? args[2] : []).map(String));
+                  const allowed = new Set((Array.isArray(args[3]) ? args[3] : []).map(String));
                   rows = rows.filter((row) => allowed.has(row.id));
                 }
-                return { results: rows.slice(0, 700), meta: { changes: 0 }, success: true };
+                const ranked = rows
+                  .map((row, idx) => {
+                    const emb = new Float32Array(Uint8Array.from(row.data).buffer);
+                    let dot = 0;
+                    let normA = 0;
+                    let normB = 0;
+                    const len = Math.max(emb.length, queryVec.length);
+                    for (let i = 0; i < len; i++) {
+                      const a = emb[i] ?? 0;
+                      const b = queryVec[i] ?? 0;
+                      dot += a * b;
+                      normA += a * a;
+                      normB += b * b;
+                    }
+                    const denom = Math.sqrt(normA) * Math.sqrt(normB);
+                    const similarity = denom > 0 ? dot / denom : Number.NaN;
+                    return { id: row.id, similarity, idx };
+                  })
+                  .filter((entry) => Number.isFinite(entry.similarity) && entry.similarity > 0.31)
+                  .sort((left, right) => right.similarity - left.similarity || left.idx - right.idx)
+                  .slice(0, 5)
+                  .map(({ id }) => ({ id }));
+                return { results: ranked, meta: { changes: 0 }, success: true };
               }
               return { results: [], meta: { changes: 0 }, success: true };
             }
@@ -1362,7 +1386,7 @@ try {
       "evidence preserves exact scoring and deterministic tie-breaking across FTS + exact-ID hits",
     );
 
-    // SQL ancestor history filter bound active ancestor IDs and returned only top 5 active-branch turns.
+    // SQL ancestor history filter bound active ancestor IDs and ranked top 5 active-branch turns in Postgres via pgvector.
     const historyQuery = state.sqlCalls.find((call) => call.sql.includes("FROM chat_history_vectors"));
     assert.ok(historyQuery, "expected chat_history_vectors query");
     assert.ok(
@@ -1370,11 +1394,15 @@ try {
       "historySemanticIdx must filter active ancestor IDs in SQL via jsonb_array_elements_text",
     );
     assert.ok(
-      historyQuery.sql.includes("ORDER BY m.created_at DESC LIMIT 700"),
-      "historySemanticIdx must preserve ORDER BY m.created_at DESC LIMIT 700",
+      historyQuery.sql.includes("OPERATOR(extensions.<=>)") && historyQuery.sql.includes("LIMIT 5"),
+      "historySemanticIdx must rank in Postgres via pgvector cosine distance and LIMIT 5",
+    );
+    assert.ok(
+      !historyQuery.sql.includes('v."values" AS data'),
+      "historySemanticIdx must not fetch raw values payloads from chat_history_vectors",
     );
     assert.deepEqual(
-      historyQuery.args[2],
+      historyQuery.args[3],
       activeHistory.map((turn) => turn.id),
       "historySemanticIdx must bind active ancestor ID array",
     );

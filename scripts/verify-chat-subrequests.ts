@@ -462,7 +462,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok(state.chunks);
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
-  if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
+  if (sql.includes("FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) {
     state.branchQueries++;
     if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
@@ -4486,6 +4486,7 @@ try {
         },
       });
     }
+    const savedCourses = state.courses.splice(0);
     const savedAttachments = state.attachments;
     const savedShards = state.shards;
     const savedChunks = state.chunks;
@@ -4567,6 +4568,7 @@ try {
       assert.equal(zeroShardGets.length, 0, "privateSearch must read 0 R2 shards when budget is already at MAIN_TURN_RESERVE");
       assert.equal(remainingAfterZero, 0, "privateSearch must not breach MAIN_TURN_RESERVE when budget is exhausted");
     } finally {
+      state.courses.splice(0, state.courses.length, ...savedCourses);
       state.attachments = savedAttachments;
       state.shards = savedShards;
       state.chunks = savedChunks;

@@ -108,9 +108,9 @@ const migration0029Sql = adaptForPglite(
     "utf8",
   ),
 );
-const migration0032Sql = adaptForPglite(
+const migration0033Sql = adaptForPglite(
   await readFile(
-    new URL("../supabase/migrations/202612180032_workspace_hybrid_search_semantic_similarity.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180033_workspace_hybrid_search_semantic_similarity.sql", import.meta.url),
     "utf8",
   ),
 );
@@ -2009,21 +2009,21 @@ try {
   assert.ok(bioEvidence.length > 0 && bioEvidence[0].source.documentId === "l28-bispecific",
     "Biological (L1, L2) query must retrieve bispecific antibody teaching evidence");
 
-  // 15. Migration 0032: workspace_hybrid_search projects semantic_similarity,
+  // 15. Migration 0033: workspace_hybrid_search projects semantic_similarity,
   // rankWorkspaceCandidates applies calibrated semantic gating, and scoped
   // fallback only runs for explicit broad selected-source intents.
   await pg.exec("begin");
   try {
-    await pg.exec(migration0032Sql);
+    await pg.exec(migration0033Sql);
     await pg.exec("commit");
   } catch (error) {
     await pg.exec("rollback");
     throw error;
   }
   // Idempotent replay check.
-  await pg.exec(migration0032Sql);
+  await pg.exec(migration0033Sql);
 
-  // Re-verify service_role-only execution grants on workspace_hybrid_search after 0032.
+  // Re-verify service_role-only execution grants on workspace_hybrid_search after 0033.
   {
     const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
       `select
@@ -2033,10 +2033,10 @@ try {
         has_function_privilege('public', $1, 'EXECUTE') as pub`,
       [wsSig],
     );
-    assert.equal(rows[0]?.svc, true, `${wsSig} must remain executable by service_role after 0032`);
-    assert.equal(rows[0]?.anon, false, `${wsSig} must remain revoked from anon after 0032`);
-    assert.equal(rows[0]?.auth, false, `${wsSig} must remain revoked from authenticated after 0032`);
-    assert.equal(rows[0]?.pub, false, `${wsSig} must remain revoked from public after 0032`);
+    assert.equal(rows[0]?.svc, true, `${wsSig} must remain executable by service_role after 0033`);
+    assert.equal(rows[0]?.anon, false, `${wsSig} must remain revoked from anon after 0033`);
+    assert.equal(rows[0]?.auth, false, `${wsSig} must remain revoked from authenticated after 0033`);
+    assert.equal(rows[0]?.pub, false, `${wsSig} must remain revoked from public after 0033`);
   }
 
   // 15a. Direct RPC checks: semantic_similarity projected for semantic hits, null for lexical/page_match.
@@ -2215,7 +2215,7 @@ try {
   }
 
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, 0029/0032 semantic_similarity gating checks passed (${parityCases.length} parity cases, 10 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, 0029/0033 semantic_similarity gating checks passed (${parityCases.length} parity cases, 10 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
