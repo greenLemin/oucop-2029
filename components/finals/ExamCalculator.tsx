@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import Decimal from "decimal.js";
@@ -119,7 +120,6 @@ function MobileCalculatorDialog({
     </dialog>
   );
 }
-
 const DISPLAY_OP: Record<string, string> = {
   "+": " + ",
   "-": " − ",
@@ -131,9 +131,14 @@ const DISPLAY_OP: Record<string, string> = {
 export interface ExamCalculatorProps {
   open: boolean;
   onClose: () => void;
+  dockRightOffset?: string;
 }
 
-export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
+export default function ExamCalculator({
+  open,
+  onClose,
+  dockRightOffset,
+}: ExamCalculatorProps) {
   const isMobile = useMobileCalculatorViewport();
   const [mode, setMode] = useState<CalculatorMode>("scientific");
   const [expression, setExpression] = useState("");
@@ -688,9 +693,11 @@ export default function ExamCalculator({ open, onClose }: ExamCalculatorProps) {
 
   const isScientific = mode === "scientific";
   const nextDockCorner = getNextCalculatorDockCorner(dockCorner);
-  const popoverStyle = position
+  const popoverStyle: CSSProperties | undefined = position
     ? { left: `${position.left}px`, top: `${position.top}px`, right: "auto", bottom: "auto" }
-    : undefined;
+    : dockRightOffset
+      ? ({ "--calc-dock-right": dockRightOffset } as CSSProperties)
+      : undefined;
 
   const calculatorBody = (
     <>

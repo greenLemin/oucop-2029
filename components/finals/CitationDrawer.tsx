@@ -36,6 +36,7 @@ import {
   clampPageNumber,
   describeDrawerWidth,
   findHighlightRanges,
+  formatHighlightMatchLabel,
   mergeDocumentTotal,
   nextCitationTab,
   nextDrawerWidthPreset,
@@ -43,6 +44,7 @@ import {
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
+import { sanitizeDisplaySnippet } from "@/lib/finals/pua-symbols";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import { type CitationRequest } from "./citation-drawer-context";
 import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
@@ -64,9 +66,53 @@ type PageTextErrorResponse = {
   totalPages?: number;
 };
 
-function HighlightedPageText({ text, query }: { text: string; query?: string }) {
+export function HighlightedPageText({
+  text,
+  query,
+  isActive = true,
+  showMissNotice = false,
+}: {
+  text: string;
+  query?: string;
+  isActive?: boolean;
+  showMissNotice?: boolean;
+}) {
   const ranges = findHighlightRanges(text, query);
-  if (ranges.length === 0) return <>{text}</>;
+  const firstMarkRef = useRef<HTMLElement | null>(null);
+  const firstRangeKey = ranges.length > 0 ? `${ranges[0].start}:${ranges[0].end}` : "";
+  const hasQuery = Boolean(query?.trim());
+
+  useEffect(() => {
+    if (!isActive || !firstRangeKey) return;
+    const mark = firstMarkRef.current;
+    if (!mark || typeof mark.scrollIntoView !== "function") return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    mark.scrollIntoView({
+      behavior: prefersReducedMotion ? "instant" : "smooth",
+      block: "center",
+    });
+  }, [isActive, firstRangeKey, text]);
+
+  if (ranges.length === 0) {
+    return (
+      <>
+        {showMissNotice && hasQuery && (
+          <div className={styles.highlightMissNotice} role="status">
+            <CircleAlert size={15} className={styles.highlightMissIcon} aria-hidden="true" />
+            <span>
+              Exact passage could not be highlighted on this page. Compare the cited passage above
+              against the page text below.
+            </span>
+          </div>
+        )}
+        <pre className={styles.textBody}>{text}</pre>
+      </>
+    );
+  }
+
   const parts: ReactNode[] = [];
   let cursor = 0;
   for (let i = 0; i < ranges.length; i += 1) {
@@ -74,13 +120,17 @@ function HighlightedPageText({ text, query }: { text: string; query?: string }) 
     if (range.start > cursor) {
       parts.push(text.slice(cursor, range.start));
     }
-    parts.push(<mark key={i}>{text.slice(range.start, range.end)}</mark>);
+    parts.push(
+      <mark key={i} ref={i === 0 ? firstMarkRef : undefined}>
+        {text.slice(range.start, range.end)}
+      </mark>,
+    );
     cursor = range.end;
   }
   if (cursor < text.length) {
     parts.push(text.slice(cursor));
   }
-  return <>{parts}</>;
+  return <pre className={styles.textBody}>{parts}</pre>;
 }
 
 const MIN_ZOOM = 70;
@@ -388,6 +438,18 @@ export default function CitationDrawer({
   const isOnCitedPage = currentPage === citedPage;
   const activeExcerpt = activeCitation.excerpt?.trim() || "";
   const showExcerptBanner = Boolean(activeExcerpt) && isOnCitedPage && !excerptDismissed;
+  const sanitizedPageText = activePageText?.data?.text
+    ? sanitizeDisplaySnippet(activePageText.data.text)
+    : "";
+  const activeHighlightQuery = isOnCitedPage
+    ? activeCitation.highlightQuery?.trim() || undefined
+    : undefined;
+  const highlightMatchCount =
+    sanitizedPageText && activeHighlightQuery
+      ? findHighlightRanges(sanitizedPageText, activeHighlightQuery).length
+      : null;
+  const highlightMatchLabel =
+    highlightMatchCount !== null ? formatHighlightMatchLabel(highlightMatchCount) : null;
 
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
@@ -695,9 +757,25 @@ export default function CitationDrawer({
         >
           <div className={styles.textCardHeader}>
             <span>{resolvedTitle}</span>
-            <span>
-              Page {currentPage}
-              {resolvedTotalPages !== null ? ` of ${resolvedTotalPages}` : ""}
+            <span className={styles.textCardMeta}>
+              {highlightMatchLabel && (
+                <>
+                  <span
+                    className={
+                      highlightMatchCount === 0
+                        ? styles.matchCountMiss
+                        : styles.matchCountHit
+                    }
+                  >
+                    {highlightMatchLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>
+                Page {currentPage}
+                {resolvedTotalPages !== null ? ` of ${resolvedTotalPages}` : ""}
+              </span>
             </span>
           </div>
           {!activePageText ? (
@@ -716,13 +794,13 @@ export default function CitationDrawer({
                 <span>Retry</span>
               </button>
             </div>
-          ) : activePageText.data?.text?.trim() ? (
-            <pre className={styles.textBody}>
-              <HighlightedPageText
-                text={activePageText.data.text}
-                query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
-              />
-            </pre>
+          ) : sanitizedPageText ? (
+            <HighlightedPageText
+              text={sanitizedPageText}
+              query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
+              isActive={tab === "text"}
+              showMissNotice={isOnCitedPage}
+            />
           ) : (
             <p className={styles.textBody}>
               No selectable text was indexed for page {currentPage}.

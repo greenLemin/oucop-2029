@@ -40,6 +40,7 @@ import {
   shouldRewriteReviewView,
 } from "@/lib/finals/course-navigation";
 import { accuracyTone, summarizeAttemptObjectives } from "@/lib/finals/objectives-mastery";
+import { scorePercent } from "@/lib/finals/decimal-compare";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
@@ -365,7 +366,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
-  const { openCitation } = useCitationDrawer();
+  const { openCitation, activeCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
   const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
@@ -848,6 +849,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
     await queueRef.current?.retry();
   }, [attempt, expired, submitting, gradingDeferred, draft, dirty, deadline]);
+
+  const keepLatestSaved = useCallback(() => {
+    setLoadError("");
+    setDraft(undefined);
+    triedDraft.current = undefined;
+    queueRef.current?.discardPending();
+  }, []);
 
   const canAutoRetryOnline = Boolean(attempt && submittedAt === null && !expired);
   const onlineRetryUsed = useRef(false);
@@ -1702,16 +1710,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </Notice>
     ))}
     {error && <Notice error>{error}{" "}
-      {canRetrySave
-        ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
-        : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
+      {canRetrySave ? (
+        queueState.pauseReason === "conflict" ? (
+          <>
+            <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Apply my changes</button>
+            {" "}
+            <button className="inline-action" type="button" disabled={queueState.saving || submitting} onClick={keepLatestSaved}>Keep latest</button>
+          </>
+        ) : (
+          <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
+        )
+      ) : (
+        <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>
+      )}
     </Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}
 
     {submitted && <section className="panel score-panel" aria-label="Score summary">
       <div className="score">
-        <strong>{Math.round((attempt.score ?? 0) * 100 / Math.max(1, attempt.total))}%</strong>
+        <strong>{scorePercent(attempt.score ?? 0, attempt.total)}%</strong>
         <div>
           <b>{(attempt.score ?? 0) * scoreMultiplier} of {attempt.total * scoreMultiplier} points</b>
           <p>{attempt.score ?? 0} correct · {groups!.incorrect.length} incorrect · {unanswered.length} unanswered</p>
@@ -2037,7 +2055,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               </div>
               <ul className={styles.objectiveList}>
                 {topicGroup.objectives.map((objective) => {
-                  const objPct = objective.total ? Math.round((objective.correct / objective.total) * 100) : 0;
+                  const objPct = objective.pct;
                   const objTone = accuracyTone(objPct);
                   const objStatusClass = objTone === "good" ? "correct" : objTone === "caution" ? "missed" : "danger";
                   const encodedId = encodeURIComponent(objective.id);
@@ -2142,7 +2160,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     />
     {calculatorMounted && (
       <Suspense fallback={null}>
-        <LazyExamCalculator open={calculatorOpen && !submitted} onClose={closeCalculator} />
+        <LazyExamCalculator
+          open={calculatorOpen && !submitted}
+          onClose={closeCalculator}
+          dockRightOffset={
+            labDrawerOpen && activeCitation
+              ? "max(calc(min(26rem, 38vw) + 0.75rem + 12px), calc(var(--citation-drawer-width, 48%) + var(--target-wcag, 1.5rem) + 12px))"
+              : activeCitation
+                ? "calc(var(--citation-drawer-width, 48%) + var(--target-wcag, 1.5rem) + 12px)"
+                : labDrawerOpen
+                  ? "calc(min(26rem, 38vw) + 0.75rem + 12px)"
+                  : undefined
+          }
+        />
       </Suspense>
     )}
     <LabValuesDrawer
