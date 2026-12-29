@@ -808,6 +808,69 @@ describe("SignInForm accessibility behavior", () => {
       expect(link.getAttribute("href")).toBe("/courses/pharmacokinetics");
     }
   });
+
+  it("uses native aria-pressed toggle buttons in role='group' without tablist roles and transfers focus to the heading on unmounting mode transitions (WCAG 4.1.2 / 2.4.3)", async () => {
+    const user = userEvent.setup();
+
+    for (const mode of ["signin", "create", "reset", "recovery"] as const) {
+      const { container, unmount } = render(
+        <SignInForm
+          initialMode={mode}
+          initialEmail=""
+          initialError={null}
+          initialStatus={null}
+          initialTokenHash=""
+          returnTo="/courses/phar3"
+          guestLabel="Continue as guest"
+        />,
+      );
+
+      expect(
+        container.querySelector('[role="tablist"], [role="tab"], [aria-selected]'),
+      ).toBeNull();
+
+      const heading = screen.getByRole("heading", { level: 1 });
+      expect(heading.getAttribute("tabindex")).toBe("-1");
+
+      if (mode === "signin" || mode === "create") {
+        const modeGroup = screen.getByRole("group", { name: "Authentication mode" });
+        const toggleButtons = Array.from(
+          modeGroup.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+        );
+        expect(toggleButtons).toHaveLength(2);
+        expect(toggleButtons[0].textContent?.trim()).toBe("Sign in");
+        expect(toggleButtons[0].getAttribute("aria-pressed")).toBe(
+          mode === "signin" ? "true" : "false",
+        );
+        expect(toggleButtons[1].textContent?.trim()).toBe("Create account");
+        expect(toggleButtons[1].getAttribute("aria-pressed")).toBe(
+          mode === "create" ? "true" : "false",
+        );
+      }
+
+      unmount();
+    }
+
+    render(
+      <SignInForm
+        initialMode="signin"
+        initialEmail=""
+        initialError={null}
+        initialStatus={null}
+        initialTokenHash=""
+        returnTo="/courses/phar3"
+        guestLabel="Continue as guest"
+      />,
+    );
+
+    await user.click(screen.getByRole("link", { name: "Forgot password?" }));
+    const resetHeading = screen.getByRole("heading", { level: 1, name: "Reset password" });
+    expect(document.activeElement).toBe(resetHeading);
+
+    await user.click(screen.getByRole("link", { name: "Back to sign in" }));
+    const signInHeading = screen.getByRole("heading", { level: 1, name: "Sign in" });
+    expect(document.activeElement).toBe(signInHeading);
+  });
 });
 
 describe("Chat lucide-react decorative icon AST guardrail (WCAG 1.1.1 / F38)", () => {
@@ -1053,6 +1116,7 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
 
     const signInCss = readSource("components/auth/SignInForm.module.css");
     for (const selector of [
+      ".brandLink",
       ".headerGuestLink",
       ".segmentButton",
       ".inlineLink",
@@ -1065,6 +1129,35 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
       expect(ruleMatch, `SignInForm.module.css must define ${selector}`).not.toBeNull();
       expect(ruleMatch![1]).toMatch(/min-height:\s*var\(--target-min\)/);
     }
+
+    const signInHeaderRule = /\.header\s*\{([^}]*)\}/.exec(signInCss);
+    expect(signInHeaderRule, "SignInForm.module.css must define .header").not.toBeNull();
+    expect(signInHeaderRule![1]).toMatch(/min-height:\s*3\.5rem/);
+    expect(signInHeaderRule![1]).not.toMatch(/(^|[;\s])height:\s*3\.5rem/);
+
+    const signInHeaderInnerRule = /\.headerInner\s*\{([^}]*)\}/.exec(signInCss);
+    expect(signInHeaderInnerRule, "SignInForm.module.css must define .headerInner").not.toBeNull();
+    expect(signInHeaderInnerRule![1]).toMatch(/min-height:\s*3\.5rem/);
+    expect(signInHeaderInnerRule![1]).toMatch(/flex-wrap:\s*wrap/);
+    expect(signInHeaderInnerRule![1]).toMatch(/row-gap:\s*0\.25rem/);
+
+    expect(signInCss).toMatch(
+      /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
+    );
+    expect(signInCss).toMatch(/\.heading:focus\s*\{[^}]*outline:\s*none/);
+
+    const signInNarrowMediaMatch = /@media\s*\(max-width:\s*30rem\)\s*\{([\s\S]*)\}\s*$/.exec(
+      signInCss,
+    );
+    expect(
+      signInNarrowMediaMatch,
+      "SignInForm.module.css must define @media (max-width: 30rem) narrow-viewport reflow rules",
+    ).not.toBeNull();
+    expect(signInNarrowMediaMatch![1]).toMatch(/\.header\s*\{[^}]*position:\s*static/);
+    expect(signInNarrowMediaMatch![1]).toMatch(/\.brandLink\s*\{[^}]*min-width:\s*0/);
+    expect(signInNarrowMediaMatch![1]).toMatch(
+      /\.brandTitle,\s*\.headerGuestLink\s*\{[^}]*white-space:\s*normal/,
+    );
   });
 
   it("pairs popoverTarget with aria-controls on anchored popover triggers", () => {
