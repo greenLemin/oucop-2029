@@ -22,11 +22,60 @@ const guest="guest";
 const MAX_STUDY_BATCH_ITEMS=20;
 const MAX_STUDY_BATCH_BYTES=500_000;
 const EMPTY_ATTEMPT_ID_MAP:ReadonlyMap<string,string>=new Map();
+const MAX_SERVER_FUTURE_SKEW_MS=300_000;
+const MAX_PLAN_COMPLETED_ITEMS=50;
 const textEncoder=new TextEncoder();
 const studyPayloadBytes=(account:string,items:StudyItem[])=>textEncoder.encode(JSON.stringify({account,items})).byteLength;
 
 export function hasUploadedConfidence(uploadedIds:readonly string[]):boolean{
   return uploadedIds.some(id=>id.startsWith(CONFIDENCE_PREFIX));
+}
+
+export type StudyItemPatch=(current:StudyItem|undefined)=>StudyItem|null;
+
+export function mergeStudyPlan(
+  remotePlan:StudyItem,
+  localPlan:StudyItem,
+  now=Date.now(),
+):StudyItem{
+  const hasCompleted=Boolean(remotePlan.completed?.length||localPlan.completed?.length);
+  const completed=hasCompleted
+    ? [...new Set([...(remotePlan.completed??[]),...(localPlan.completed??[])])].slice(0,MAX_PLAN_COMPLETED_ITEMS)
+    : (localPlan.completed??remotePlan.completed);
+  const maxAllowed=now+MAX_SERVER_FUTURE_SKEW_MS;
+  const updatedAt=Math.min(Math.max(now,remotePlan.updatedAt+1),maxAllowed);
+  return {
+    ...remotePlan,
+    id:"study-plan",
+    kind:"plan",
+    title:localPlan.title||remotePlan.title||"Study plan",
+    body:localPlan.body||remotePlan.body||"",
+    examDate:localPlan.examDate!==undefined?localPlan.examDate:remotePlan.examDate,
+    minutes:localPlan.minutes!==undefined?localPlan.minutes:remotePlan.minutes,
+    ...(completed!==undefined?{completed}:{}),
+    ...(localPlan.deleted!==undefined?{deleted:localPlan.deleted}:{}),
+    updatedAt,
+  };
+}
+
+export function applyStudyPatchQueue(
+  itemsById:ReadonlyMap<string,StudyItem>,
+  queuedPatches:ReadonlyMap<string,readonly StudyItemPatch[]>,
+):StudyItem[]{
+  const results:StudyItem[]=[];
+  for(const [id,updaters] of queuedPatches.entries()){
+    let current=itemsById.get(id);
+    let mutated=false;
+    for(const updater of updaters){
+      const next=updater(current);
+      if(next){
+        current=next;
+        mutated=true;
+      }
+    }
+    if(mutated&&current)results.push(current);
+  }
+  return results;
 }
 
 function openStudyDb():Promise<IDBDatabase>{
@@ -445,24 +494,56 @@ async function sync(
     const localById=new Map<string,Entry>();
     for(const entry of local)localById.set(entry.item.id,entry);
 
+    let rejected=0,conflicts=0,deferred=0,hasFailure=false;
+    const errors:string[]=[],transientErrors:string[]=[];
     const remoteUpserts:Entry[]=[];
+    const pending=new Map<string,{item:StudyItem;fromGuest:boolean}>();
     for(const item of remote.values()){
-      const existing=localById.get(item.id);
-      if(!existing||existing.item.updatedAt<item.updatedAt){
+      const localEntry=localById.get(item.id);
+      if(!localEntry){
         remoteUpserts.push({key:key(owner,course,item.id),owner,course,item,pending:false});
+        continue;
+      }
+      if(!localEntry.pending){
+        if(localEntry.item.updatedAt<item.updatedAt){
+          remoteUpserts.push({key:key(owner,course,item.id),owner,course,item,pending:false});
+        }
+        continue;
+      }
+      if(localEntry.item.updatedAt>item.updatedAt){
+        continue;
+      }
+      if(canonicalStudyItem(localEntry.item)===canonicalStudyItem(item)){
+        remoteUpserts.push({key:key(owner,course,item.id),owner,course,item,pending:false});
+        continue;
+      }
+      if(localEntry.item.updatedAt===item.updatedAt){
+        // Preserve equal-timestamp tie behavior (local pending stays pending without upload).
+        continue;
+      }
+      // localEntry.pending && item.updatedAt > localEntry.item.updatedAt && content differs
+      if(localEntry.item.id==="study-plan"&&localEntry.item.kind==="plan"&&item.kind==="plan"){
+        const merged=mergeStudyPlan(item,localEntry.item);
+        if(canonicalStudyItem(merged)===canonicalStudyItem(item)){
+          remoteUpserts.push({key:key(owner,course,item.id),owner,course,item,pending:false});
+        }else{
+          remoteUpserts.push({key:key(owner,course,item.id),owner,course,item:merged,pending:true});
+          pending.set(item.id,{item:merged,fromGuest:false});
+        }
+      }else{
+        hasFailure=true;
+        conflicts++;
+        errors.push(conflictMessage(false,undefined));
       }
     }
     if(remoteUpserts.length)await putManyOn(db,remoteUpserts);
     if(ready)ready(owner,visible(await listOn(db,owner,course)));
 
-    const pending=new Map<string,{item:StudyItem;fromGuest:boolean}>();
     for(const entry of local){
       if((remote.get(entry.item.id)?.updatedAt??-1)<entry.item.updatedAt){
         pending.set(entry.item.id,{item:entry.item,fromGuest:false});
       }
     }
-    let rejected=0,conflicts=0,deferred=0,hasFailure=false;
-    const errors:string[]=[],transientErrors:string[]=[];
     const duplicateGuestEntries:Entry[]=[];
     for(const entry of imports){
       const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
@@ -579,19 +660,15 @@ async function pushPending(
   if(pushResult.conflicts>0){
     const fallback=await sync(course,ready,onGuestItemRemoved,options);
     return {
-      status:!fallback.account
-        ? fallback.status
-        : fallback.status!=="Synced"
-          ? fallback.status
-          : "Saved locally · retry when online",
+      status:fallback.status,
       account:fallback.account,
       imported:fallback.imported,
       uploaded:pushResult.uploaded+fallback.uploaded,
       uploadedIds:[...pushResult.uploadedIds,...fallback.uploadedIds],
-      rejected:pushResult.rejected+fallback.rejected,
-      conflicts:pushResult.conflicts+fallback.conflicts,
+      rejected:fallback.rejected,
+      conflicts:fallback.conflicts,
       deferred:fallback.deferred,
-      errors:[...new Set([...pushResult.errors,...fallback.errors])],
+      errors:fallback.errors,
       transientErrors:[...new Set([...pushResult.transientErrors,...fallback.transientErrors])],
     };
   }
@@ -672,7 +749,8 @@ export function useStudy(course:string){
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const retryableError=isStudyRetryableError(status);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-  const queued=useRef(new Map<string,StudyItem>());
+  const queued=useRef(new Map<string,StudyItemPatch[]>());
+  const itemsByIdRef=useRef(itemsById);
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
   const refresh=useCallback(()=>{
     if(!course)return;
@@ -721,13 +799,13 @@ export function useStudy(course:string){
   },[course,refresh]);
   function save(item:StudyItem):boolean{
     if(!owner.current){
-      queued.current.set(item.id,item);
+      queued.current.set(item.id,[()=>item]);
       setStatus("Still loading. Your changes will save when ready.");
       return false;
     }
     queued.current.delete(item.id);
     const revision=++dirty.current,account=owner.current;
-    const next={...item,updatedAt:Math.max(Date.now(),(itemsById.get(item.id)?.updatedAt??0)+1)};
+    const next={...item,updatedAt:Math.max(Date.now(),(itemsByIdRef.current.get(item.id)?.updatedAt??0)+1)};
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
@@ -737,13 +815,29 @@ export function useStudy(course:string){
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
-  useEffect(()=>{saveRef.current=save;});
+  function patch(id:string,updater:StudyItemPatch):boolean{
+    if(!owner.current){
+      const existing=queued.current.get(id)??[];
+      existing.push(updater);
+      queued.current.set(id,existing);
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    const next=updater(itemsByIdRef.current.get(id));
+    if(!next)return false;
+    return save(next);
+  }
+  useEffect(()=>{
+    itemsByIdRef.current=itemsById;
+    saveRef.current=save;
+  });
   useEffect(()=>{
     if(!ready)return;
-    const pending=[...queued.current.values()];
-    if(!pending.length)return;
+    if(!queued.current.size)return;
+    const snapshot=new Map(queued.current);
     queued.current.clear();
-    for(const item of pending)saveRef.current(item);
+    const replayed=applyStudyPatchQueue(itemsByIdRef.current,snapshot);
+    for(const item of replayed)saveRef.current(item);
   },[ready]);
   function remove(id:string):boolean{
     if(!owner.current){
@@ -754,5 +848,5 @@ export function useStudy(course:string){
     if(!item)return false;
     return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
   }
-  return {items,itemsById,save,remove,status,ready,retryableError,retry,syncRevision};
+  return {items,itemsById,save,patch,remove,status,ready,retryableError,retry,syncRevision};
 }

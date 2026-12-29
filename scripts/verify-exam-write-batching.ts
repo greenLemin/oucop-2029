@@ -38,6 +38,8 @@ for (const file of migrations) {
 }
 
 let raceRevisionBumpAttemptId: string | null = null;
+let raceFinalizeBumpAttemptId: string | null = null;
+let raceFinalizeSubmitAttemptId: string | null = null;
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -62,6 +64,35 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       await pg.query(
         "UPDATE study.finals_attempts SET revision = revision + 1 WHERE id = $1",
         [targetId],
+      );
+    }
+
+    // Optional concurrency simulation: right before the conditional UPDATE in finalize,
+    // bump revision (simulating a concurrent saveAttempt) so UPDATE returns 0 rows.
+    if (
+      raceFinalizeBumpAttemptId &&
+      body.statements.some((s) => s.query.includes("UPDATE finals_attempts SET submitted_at="))
+    ) {
+      const targetId = raceFinalizeBumpAttemptId;
+      raceFinalizeBumpAttemptId = null;
+      await pg.query(
+        "UPDATE study.finals_attempts SET revision = revision + 1 WHERE id = $1",
+        [targetId],
+      );
+    }
+
+    // Optional concurrency simulation: right before the conditional UPDATE in finalize,
+    // mark the row submitted (simulating another racing submitAttempt winning first).
+    if (
+      raceFinalizeSubmitAttemptId &&
+      body.statements.some((s) => s.query.includes("UPDATE finals_attempts SET submitted_at="))
+    ) {
+      const targetId = raceFinalizeSubmitAttemptId;
+      raceFinalizeSubmitAttemptId = null;
+      const now = Date.now();
+      await pg.query(
+        "UPDATE study.finals_attempts SET submitted_at = $2, score = 1, updated_at = $2, revision = revision + 1 WHERE id = $1",
+        [targetId, now],
       );
     }
 
@@ -607,6 +638,79 @@ try {
         err.message === "This attempt could not be found." &&
         (err as { status?: number }).status === 404,
     );
+
+    // 8. Stale revision on submitAttempt 1s after deadline (within FINAL_SYNC_MS grace) throws 409
+    const graceStaleSubmitId = crypto.randomUUID();
+    await seedAttempt({
+      id: graceStaleSubmitId,
+      user,
+      version: "V1",
+      mode: "exam",
+      questions: v1.slice(0, 2),
+      revision: 2,
+      deadline: Date.now() - 1_000,
+    });
+    await assert.rejects(
+      () => api.submitAttempt(scope, graceStaleSubmitId, 1),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === "This attempt was updated on another device. Reload it before submitting." &&
+        (err as { status?: number }).status === 409,
+      "submitAttempt with stale revision 1s after deadline throws HTTP 409",
+    );
+
+    // 9. Concurrent save bumping revision before finalize UPDATE causes submitAttempt to throw HTTP 409
+    const conflictedFinalizeId = crypto.randomUUID();
+    await seedAttempt({
+      id: conflictedFinalizeId,
+      user,
+      version: "V1",
+      mode: "exam",
+      questions: v1.slice(0, 2),
+      revision: 0,
+      answers: { [v1[0].id]: correctedAnswer },
+    });
+    raceFinalizeBumpAttemptId = conflictedFinalizeId;
+    await assert.rejects(
+      () => api.submitAttempt(scope, conflictedFinalizeId, 0),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === "This attempt was updated on another device. Reload it before submitting." &&
+        (err as { status?: number }).status === 409,
+      "conflicted finalize due to concurrent revision bump throws HTTP 409 instead of returning submittedAt: null",
+    );
+
+    // 10. Two racing submitAttempt calls on the same revision both return a finalized attempt with non-null submittedAt
+    const racingSubmitId = crypto.randomUUID();
+    await seedAttempt({
+      id: racingSubmitId,
+      user,
+      version: "V1",
+      mode: "exam",
+      questions: v1.slice(0, 2),
+      revision: 0,
+      answers: { [v1[0].id]: correctedAnswer },
+    });
+    raceFinalizeSubmitAttemptId = racingSubmitId;
+    const racedSubmitResult = await api.submitAttempt(scope, racingSubmitId, 0);
+    assert.notEqual(racedSubmitResult.submittedAt, null, "racing submitAttempt returns finalized attempt when another submit won");
+
+    // 11. Expiry-triggered getAttempt retries once when finalize hits a 409 revision conflict
+    const expiryRetryId = crypto.randomUUID();
+    await seedAttempt({
+      id: expiryRetryId,
+      user,
+      version: "V1",
+      mode: "exam",
+      questions: v1.slice(0, 2),
+      revision: 0,
+      answers: { [v1[0].id]: correctedAnswer },
+      deadline: Date.now() - 5_000,
+    });
+    raceFinalizeBumpAttemptId = expiryRetryId;
+    const expiryRetried = await api.getAttempt(scope, expiryRetryId);
+    assert.notEqual(expiryRetried.submittedAt, null, "viewAttemptWithExpiry retries finalize once after HTTP 409 conflict");
+    assert.equal(expiryRetried.score, 1, "retried expiry finalization grades saved answers");
 
     console.log("All exam write batching RPC count and functional equivalence checks passed.");
   }

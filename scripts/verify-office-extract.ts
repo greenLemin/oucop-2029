@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { Worker as NodeWorker } from "node:worker_threads";
@@ -44,8 +43,11 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
+let onDomParse: (() => void) | null = null;
+
 class NodeDOMParser {
   parseFromString(xml: string) {
+    onDomParse?.();
     const root = new NodeXmlElement("#document");
     const stack: { tag: string; node: NodeXmlElement }[] = [
       { tag: "#document", node: root },
@@ -253,18 +255,114 @@ async function runSuite(mode: "fallback" | "worker") {
       },
     ]);
 
-    // 2. PPTX slide ordering (slide10, slide2, slide1 -> 1, 2, 10)
+    // 2. PPTX slide ordering from OOXML presentation metadata (reordered slides + deleted-slide gaps)
     const pptxBytes = zipSync({
-      "ppt/presentation.xml": strToU8("<p:presentation/>"),
-      "ppt/slides/slide10.xml": strToU8(makeSlideXml([["Slide Ten"]])),
-      "ppt/slides/slide2.xml": strToU8(makeSlideXml([["Slide ", "Two"]])),
-      "ppt/slides/slide1.xml": strToU8(makeSlideXml([["Slide One"], ["Intro"]])),
+      "ppt/presentation.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+          `<p:sldIdLst>` +
+          `<!-- <p:sldId id="999" r:id="rId99"/> -->` +
+          `<p:sldId id="256" r:id="rId3"/>` +
+          `<p:sldId r:id='rId1' id='257'/>` +
+          `<p:sldId id="258" r:id="rId10"/>` +
+          `<p:sldId id="259" r:id="rId1"/>` +
+          `</p:sldIdLst>` +
+          `</p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/>` +
+          `<Relationship Target='slides/slide1.xml' Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide'/>` +
+          `<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide10.xml"/>` +
+          `</Relationships>`,
+      ),
+      "ppt/slides/slide10.xml": strToU8(makeSlideXml([["Slide Three (from slide10)"]])),
+      "ppt/slides/slide3.xml": strToU8(makeSlideXml([["Slide One"], ["Intro"]])),
+      "ppt/slides/slide1.xml": strToU8(makeSlideXml([["Slide ", "Two"]])),
     });
     const pptxPages = await extractDocument(makeFile(pptxBytes, "deck.pptx"));
     assert.deepEqual(pptxPages, [
       { content: "Slide One\nIntro", locator: { slide: 1 } },
       { content: "Slide Two", locator: { slide: 2 } },
-      { content: "Slide Ten", locator: { slide: 10 } },
+      { content: "Slide Three (from slide10)", locator: { slide: 3 } },
+    ]);
+
+    // 2b. PPTX absolute/relative/backslash Target paths + orphaned slide XML ignored
+    const pptxPathsAndOrphanBytes = zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<ns0:presentation xmlns:ns0="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+          `<ns0:sldIdLst>` +
+          `<ns0:sldId id="300" rel:id="rIdAbs"/>` +
+          `<ns0:sldId id="301" rel:id="rIdDot"/>` +
+          `<ns0:sldId id="302" rel:id="rIdParent"/>` +
+          `<ns0:sldId id="303" rel:id="rIdBackslash"/>` +
+          `<ns0:sldId id="304" rel:id="rIdExternal"/>` +
+          `<ns0:sldId id="305" rel:id="rIdEscape"/>` +
+          `</ns0:sldIdLst>` +
+          `</ns0:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          `<Relationship Id="rIdAbs" Target="/ppt/slides/slide4.xml"/>` +
+          `<Relationship Id="rIdDot" Target="./slides/slide2.xml"/>` +
+          `<Relationship Target="../ppt/slides/slide7.xml" Id="rIdParent"/>` +
+          `<Relationship Id="rIdBackslash" Target="slides\\slide5.xml"/>` +
+          `<Relationship Id="rIdExternal" Target="slides/slide9.xml" TargetMode="External"/>` +
+          `<Relationship Id="rIdEscape" Target="../../ppt/slides/slide9.xml"/>` +
+          `</Relationships>`,
+      ),
+      "ppt/slides/slide2.xml": strToU8(makeSlideXml([["Dot Relative Slide"]])),
+      "ppt/slides/slide4.xml": strToU8(makeSlideXml([["Absolute Path Slide"]])),
+      "ppt/slides/slide5.xml": strToU8(makeSlideXml([["Backslash Path Slide"]])),
+      "ppt/slides/slide7.xml": strToU8(makeSlideXml([["Parent Relative Slide"]])),
+      "ppt/slides/slide9.xml": strToU8(makeSlideXml([["Orphaned Slide Should Be Ignored"]])),
+    });
+    const pptxPathsAndOrphanPages = await extractDocument(
+      makeFile(pptxPathsAndOrphanBytes, "paths-and-orphans.pptx"),
+    );
+    assert.deepEqual(pptxPathsAndOrphanPages, [
+      { content: "Absolute Path Slide", locator: { slide: 1 } },
+      { content: "Dot Relative Slide", locator: { slide: 2 } },
+      { content: "Parent Relative Slide", locator: { slide: 3 } },
+      { content: "Backslash Path Slide", locator: { slide: 4 } },
+    ]);
+
+    // 2c. PPTX missing-metadata fallback sorts slideN.xml numerically with sequential 1-based locators
+    const pptxFallbackBytes = zipSync({
+      "ppt/presentation.xml": strToU8("<p:presentation/>"),
+      "ppt/slides/slide10.xml": strToU8(makeSlideXml([["Slide Ten"]])),
+      "ppt/slides/slide2.xml": strToU8(makeSlideXml([["Slide ", "Two"]])),
+      "ppt/slides/slide1.xml": strToU8(makeSlideXml([["Slide One"], ["Intro"]])),
+    });
+    const pptxFallbackPages = await extractDocument(
+      makeFile(pptxFallbackBytes, "fallback-deck.pptx"),
+    );
+    assert.deepEqual(pptxFallbackPages, [
+      { content: "Slide One\nIntro", locator: { slide: 1 } },
+      { content: "Slide Two", locator: { slide: 2 } },
+      { content: "Slide Ten", locator: { slide: 3 } },
+    ]);
+
+    // 2d. PPTX unresolved/malformed metadata fallback yields sequential 1-based locators
+    const pptxUnresolvedMetaBytes = zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rIdMissing"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": strToU8(
+        `<Relationships><Relationship Id="rIdOther" Target="slides/slide999.xml"/></Relationships>`,
+      ),
+      "ppt/slides/slide8.xml": strToU8(makeSlideXml([["Fallback Second"]])),
+      "ppt/slides/slide3.xml": strToU8(makeSlideXml([["Fallback First"]])),
+    });
+    const pptxUnresolvedMetaPages = await extractDocument(
+      makeFile(pptxUnresolvedMetaBytes, "unresolved-meta.pptx"),
+    );
+    assert.deepEqual(pptxUnresolvedMetaPages, [
+      { content: "Fallback First", locator: { slide: 1 } },
+      { content: "Fallback Second", locator: { slide: 2 } },
     ]);
 
     // 3. Missing word/document.xml
@@ -301,7 +399,7 @@ async function runSuite(mode: "fallback" | "worker") {
     );
 
     if (mode === "worker") {
-      assert.equal(stats.created, 6, "Expected 6 worker invocations in worker suite");
+      assert.equal(stats.created, 9, "Expected 9 worker invocations in worker suite");
       assert.equal(
         stats.terminated,
         stats.created,
@@ -354,7 +452,7 @@ async function runSuite(mode: "fallback" | "worker") {
           onerror: null,
           onmessageerror: null,
           postMessage() {
-            setTimeout(() => controller.abort(), 5);
+            controller.abort();
           },
           terminate() {
             abortTerminated = true;
@@ -442,38 +540,6 @@ async function runSuite(mode: "fallback" | "worker") {
   }
 }
 
-async function measureEventLoopLag(fn: () => Promise<void>): Promise<{
-  durationMs: number;
-  maxLagMs: number;
-  ticks: number;
-}> {
-  const intervalMs = 5;
-  let lastTick = performance.now();
-  let maxLagMs = 0;
-  let ticks = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    const lag = Math.max(0, now - lastTick - intervalMs);
-    if (lag > maxLagMs) maxLagMs = lag;
-    lastTick = now;
-    ticks++;
-  }, intervalMs);
-
-  const start = performance.now();
-  let durationMs = 0;
-  try {
-    await fn();
-    durationMs = performance.now() - start;
-    // Allow at least one pending timer callback to fire so synchronous freezes are measured.
-    await new Promise((resolve) => setTimeout(resolve, intervalMs * 2));
-    const trailingLag = Math.max(0, performance.now() - lastTick - intervalMs);
-    if (trailingLag > maxLagMs) maxLagMs = trailingLag;
-  } finally {
-    clearInterval(timer);
-  }
-  return { durationMs, maxLagMs, ticks };
-}
-
 function makeIncompressibleBytes(length: number, seed: number): Uint8Array {
   const out = new Uint8Array(length);
   let x = seed >>> 0 || 0x12345678;
@@ -507,82 +573,96 @@ function buildLargePptxFixture(slideCount: number, paragraphsPerSlide: number): 
   return zipSync(files, { level: 6 });
 }
 
-async function runResponsivenessBenchmark() {
+async function runOffloadAndYieldVerification() {
   const pptxBytes = buildLargePptxFixture(50, 120);
   const sizeMiB = pptxBytes.byteLength / (1024 * 1024);
   console.log(
     `Generated large PPTX fixture: ${pptxBytes.byteLength} B (${sizeMiB.toFixed(2)} MiB compressed, 50 slides)`,
   );
 
-  // Baseline (before): synchronous archive extraction + synchronous DOMParser loop on main thread.
+  // Reference synchronous extraction output for parity verification.
   const baselineFile = makeFile(pptxBytes, "large-deck.pptx");
   const baselineBuffer = await baselineFile.arrayBuffer();
-  const baseline = await measureEventLoopLag(async () => {
-    const entries = extractOfficeXmlEntries(baselineBuffer, "pptx");
-    const parser = new NodeDOMParser();
-    const pages = entries.map((entry) => {
-      const doc = parser.parseFromString(entry.xml);
-      if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
-      const content = Array.from(doc.getElementsByTagNameNS("*", "p"))
-        .map((p) =>
-          Array.from(p.getElementsByTagNameNS("*", "t"))
-            .map((t) => t.textContent || "")
-            .join(""),
-        )
-        .filter(Boolean)
-        .join("\n");
-      return { content, locator: entry.locator };
-    });
-    assert.equal(pages.length, 50);
+  const entries = extractOfficeXmlEntries(baselineBuffer, "pptx");
+  const parser = new NodeDOMParser();
+  const expectedPages = entries.map((entry) => {
+    const doc = parser.parseFromString(entry.xml);
+    if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
+    const content = Array.from(doc.getElementsByTagNameNS("*", "p"))
+      .map((p) =>
+        Array.from(p.getElementsByTagNameNS("*", "t"))
+          .map((t) => t.textContent || "")
+          .join(""),
+      )
+      .filter(Boolean)
+      .join("\n");
+    return { content, locator: entry.locator };
   });
+  assert.equal(expectedPages.length, 50);
 
-  // After: Web Worker archive extraction + time-sliced per-slide DOMParser loop.
-  // Take the median of several runs so one GC/scheduler outlier cannot make the
-  // timing comparison flaky.
+  // Deterministic worker offload + time-sliced yielding check via scheduler.yield spy
+  // and synthetic monotonic clock stepped on each DOMParser parse.
   const stats: TrackedWorkerStats = {
     created: 0,
     terminated: 0,
     transferredDetached: 0,
   };
+  let yieldCalls = 0;
+  let virtualNow = 0;
   const prevWorker = globalThis.Worker;
+  const prevSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+  const origPerfNow = globalThis.performance.now;
+
   (globalThis as unknown as { Worker: unknown }).Worker = function MockWorker() {};
   __setOfficeWorkerFactoryForTest(() => createThreadWorkerAdapter(stats));
-  const afterRuns: { durationMs: number; maxLagMs: number; ticks: number }[] = [];
+  Object.defineProperty(globalThis, "scheduler", {
+    value: {
+      yield: async () => {
+        yieldCalls++;
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  globalThis.performance.now = () => virtualNow;
+  onDomParse = () => {
+    virtualNow += 8;
+  };
+
   try {
-    for (let run = 0; run < 3; run++) {
-      const workerFile = makeFile(pptxBytes, "large-deck.pptx");
-      afterRuns.push(
-        await measureEventLoopLag(async () => {
-          const pages = await extractDocument(workerFile);
-          assert.equal(pages?.length, 50);
-        }),
-      );
-    }
+    const workerFile = makeFile(pptxBytes, "large-deck.pptx");
+    const pages = await extractDocument(workerFile);
+    assert.equal(pages?.length, 50, "Expected all 50 slides to be extracted");
+    assert.deepEqual(
+      pages,
+      expectedPages,
+      "Worker + yielded PPTX extraction must match synchronous reference output",
+    );
+    assert.equal(stats.created, 1, "Expected exactly 1 worker created for large PPTX");
+    assert.equal(stats.terminated, 1, "Expected worker to be terminated after extraction");
+    assert.equal(
+      stats.transferredDetached,
+      1,
+      "Expected ArrayBuffer to be transferred (zero-copy) to worker",
+    );
+    assert.ok(
+      yieldCalls > 0,
+      `Expected time-sliced slide parsing to invoke scheduler.yield() (got ${yieldCalls})`,
+    );
+    console.log(
+      `Verified worker offload & yielding: created=${stats.created}, terminated=${stats.terminated}, transferredDetached=${stats.transferredDetached}, scheduler.yield=${yieldCalls}`,
+    );
   } finally {
+    onDomParse = null;
+    globalThis.performance.now = origPerfNow;
+    if (prevSchedulerDesc) {
+      Object.defineProperty(globalThis, "scheduler", prevSchedulerDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).scheduler;
+    }
     __setOfficeWorkerFactoryForTest(null);
     (globalThis as unknown as { Worker: unknown }).Worker = prevWorker;
   }
-  const median = (values: number[]) =>
-    [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const after = {
-    durationMs: median(afterRuns.map((run) => run.durationMs)),
-    maxLagMs: median(afterRuns.map((run) => run.maxLagMs)),
-    ticks: median(afterRuns.map((run) => run.ticks)),
-  };
-
-  console.log(
-    `Responsiveness benchmark (5ms timer):
-  Before (sync main thread): maxLag=${baseline.maxLagMs.toFixed(1)} ms, duration=${baseline.durationMs.toFixed(1)} ms, timerTicks=${baseline.ticks}
-  After  (worker + yields) : maxLag=${after.maxLagMs.toFixed(1)} ms, duration=${after.durationMs.toFixed(1)} ms, timerTicks=${after.ticks} (median of 3)`,
-  );
-  assert.ok(
-    after.maxLagMs < baseline.maxLagMs,
-    `Expected worker + yielding max lag (${after.maxLagMs.toFixed(1)} ms) to be lower than synchronous baseline (${baseline.maxLagMs.toFixed(1)} ms)`,
-  );
-  assert.ok(
-    after.ticks > baseline.ticks,
-    `Expected more responsive timer ticks during extraction (${after.ticks} vs ${baseline.ticks})`,
-  );
 }
 
 async function main() {
@@ -590,8 +670,8 @@ async function main() {
   console.log("PASS: fallback path regression suite");
   await runSuite("worker");
   console.log("PASS: worker path regression suite");
-  await runResponsivenessBenchmark();
-  console.log("PASS: office extraction responsiveness benchmark");
+  await runOffloadAndYieldVerification();
+  console.log("PASS: office extraction offload and yielding verification");
 }
 
 await main();
