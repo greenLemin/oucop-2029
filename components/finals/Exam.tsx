@@ -40,6 +40,7 @@ import {
   shouldRewriteReviewView,
 } from "@/lib/finals/course-navigation";
 import { accuracyTone, summarizeAttemptObjectives } from "@/lib/finals/objectives-mastery";
+import { scorePercent } from "@/lib/finals/decimal-compare";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
@@ -72,6 +73,7 @@ import { Notice, SourceLinks } from "./Shared";
 import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
 import {
   getDefaultTimerHiddenPreference,
+  getTimerMilestoneAnnouncements,
   getTimerPresentation,
   readTimerHiddenPreference,
   subscribeTimerHiddenPreference,
@@ -202,22 +204,27 @@ export const ExamClock = memo(function ExamClock({
     getDefaultTimerHiddenPreference,
   );
   const timerPresentation = getTimerPresentation(seconds, timerHidden);
+  const timerMilestones = getTimerMilestoneAnnouncements(seconds);
   const TimerIcon = timerHidden ? (timerPresentation.isUrgent ? CircleAlert : EyeOff) : Clock3;
   return (
-    <button
-      type="button"
-      className={
-        "timer timer-toggle" +
-        (timerPresentation.isUrgent ? " urgent" : "") +
-        (timerHidden ? " is-hidden" : "")
-      }
-      aria-pressed={timerHidden}
-      aria-label={timerPresentation.ariaLabel}
-      onClick={() => writeTimerHiddenPreference(!timerHidden)}
-    >
-      <TimerIcon size={14} aria-hidden="true" />
-      <span>{timerPresentation.visibleLabel}</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={
+          "timer timer-toggle" +
+          (timerPresentation.isUrgent ? " urgent" : "") +
+          (timerHidden ? " is-hidden" : "")
+        }
+        aria-pressed={timerHidden}
+        aria-label={timerPresentation.ariaLabel}
+        onClick={() => writeTimerHiddenPreference(!timerHidden)}
+      >
+        <TimerIcon size={14} aria-hidden="true" />
+        <span>{timerPresentation.visibleLabel}</span>
+      </button>
+      <StatusAnnouncer srOnly politeness="polite" message={timerMilestones.warningMessage} />
+      <StatusAnnouncer srOnly politeness="assertive" message={timerMilestones.expiredMessage} />
+    </>
   );
 });
 
@@ -365,7 +372,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
-  const { openCitation } = useCitationDrawer();
+  const { openCitation, activeCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
   const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
@@ -1704,7 +1711,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {submitted && <section className="panel score-panel" aria-label="Score summary">
       <div className="score">
-        <strong>{Math.round((attempt.score ?? 0) * 100 / Math.max(1, attempt.total))}%</strong>
+        <strong>{scorePercent(attempt.score ?? 0, attempt.total)}%</strong>
         <div>
           <b>{(attempt.score ?? 0) * scoreMultiplier} of {attempt.total * scoreMultiplier} points</b>
           <p>{attempt.score ?? 0} correct · {groups!.incorrect.length} incorrect · {unanswered.length} unanswered</p>
@@ -2030,7 +2037,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               </div>
               <ul className={styles.objectiveList}>
                 {topicGroup.objectives.map((objective) => {
-                  const objPct = objective.total ? Math.round((objective.correct / objective.total) * 100) : 0;
+                  const objPct = objective.pct;
                   const objTone = accuracyTone(objPct);
                   const objStatusClass = objTone === "good" ? "correct" : objTone === "caution" ? "missed" : "danger";
                   const encodedId = encodeURIComponent(objective.id);
@@ -2135,7 +2142,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     />
     {calculatorMounted && (
       <Suspense fallback={null}>
-        <LazyExamCalculator open={calculatorOpen && !submitted} onClose={closeCalculator} />
+        <LazyExamCalculator
+          open={calculatorOpen && !submitted}
+          onClose={closeCalculator}
+          dockRightOffset={
+            labDrawerOpen && activeCitation
+              ? "max(calc(min(26rem, 38vw) + 0.75rem + 12px), calc(var(--citation-drawer-width, 48%) + var(--target-wcag, 1.5rem) + 12px))"
+              : activeCitation
+                ? "calc(var(--citation-drawer-width, 48%) + var(--target-wcag, 1.5rem) + 12px)"
+                : labDrawerOpen
+                  ? "calc(min(26rem, 38vw) + 0.75rem + 12px)"
+                  : undefined
+          }
+        />
       </Suspense>
     )}
     <LabValuesDrawer

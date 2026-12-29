@@ -1,4 +1,5 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
+import { scorePercent } from "./decimal-compare";
 import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { DrillQuestionProgress } from "./drill-pool";
@@ -9,6 +10,7 @@ import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { objectiveScores, publicQuestion, reviewAnswer } from "./question-review";
 import { dueDrillTitle } from "./review-constants";
+import { openStudyDb, STUDY_GUEST_OWNER, STUDY_STORE_NAME, type StudyEntry } from "./study-db";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -1515,7 +1517,7 @@ export function computeGuestCourseReadiness(
   let latestPercent: number | null = null;
   if (latest && latest.questions.length > 0) {
     const score = latest.questions.filter(({ correct }) => correct).length;
-    latestPercent = Math.round((score / latest.questions.length) * 100);
+    latestPercent = scorePercent(score, latest.questions.length);
   }
   if (due === 0 && latestPercent === null) return undefined;
   return { due, latestPercent };
@@ -2007,32 +2009,7 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   });
 }
 
-const studyDbName = "finals-study-v1";
-const studyStoreName = "items";
-const studyGuestOwner = "guest";
-
-export type GuestStudyEntry = {
-  key: string;
-  owner: string;
-  course: string;
-  item: import("./study-items").StudyItem;
-  pending: boolean;
-};
-
-function openStudyDb(): Promise<IDBDatabase> {
-  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(studyDbName, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(studyStoreName)) {
-        db.createObjectStore(studyStoreName, { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
-  });
-}
+export type GuestStudyEntry = StudyEntry;
 
 export type GuestMergeSnapshot = {
   attempts: GuestExportRecord[];
@@ -2113,12 +2090,12 @@ export async function exportGuestMergeSnapshot(now = Date.now()): Promise<GuestM
 export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
   const database = await openStudyDb();
   return new Promise((resolve, reject) => {
-    const tx = database.transaction(studyStoreName, "readonly");
-    const request = tx.objectStore(studyStoreName).getAll();
+    const tx = database.transaction(STUDY_STORE_NAME, "readonly");
+    const request = tx.objectStore(STUDY_STORE_NAME).getAll();
     tx.oncomplete = () => {
       database.close();
       const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
-      resolve(rows.filter((entry) => entry.owner === studyGuestOwner));
+      resolve(rows.filter((entry) => entry.owner === STUDY_GUEST_OWNER));
     };
     tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
     tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
@@ -2128,13 +2105,13 @@ export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
 async function clearGuestStudyEntries(): Promise<void> {
   const database = await openStudyDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction(studyStoreName, "readwrite");
-    const store = tx.objectStore(studyStoreName);
+    const tx = database.transaction(STUDY_STORE_NAME, "readwrite");
+    const store = tx.objectStore(STUDY_STORE_NAME);
     const request = store.getAll();
     request.onsuccess = () => {
       const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
       for (const entry of rows) {
-        if (entry.owner === studyGuestOwner) {
+        if (entry.owner === STUDY_GUEST_OWNER) {
           store.delete(entry.key);
         }
       }
