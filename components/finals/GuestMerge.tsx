@@ -19,11 +19,13 @@ import {
   type GuestMergeCategory,
   type GuestMergeRetryScheduler,
   markLocalGuestDataEmpty,
+  type MergeErrorKind,
   mightHaveLocalGuestData,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
   remapGuestTutorChat,
+  resolveGuestMergeBannerState,
   TransientMergeError,
   writeBlockedFingerprint,
 } from "@/lib/finals/guest-merge";
@@ -142,7 +144,9 @@ export function GuestMerge({ userId }: { userId?: string }) {
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [errorKind, setErrorKind] = useState<MergeErrorKind | null>(null);
   const [pending, setPending] = useState(0);
+  const [unimportableCount, setUnimportableCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
@@ -155,7 +159,10 @@ export function GuestMerge({ userId }: { userId?: string }) {
     if (force) {
       retryScheduler.current?.reset();
     }
-    setError(""); setStatus("");
+    setError("");
+    setErrorKind(null);
+    setStatus("");
+    setUnimportableCount(0);
     let currentFingerprint = "";
     let imported = 0;
     let drillsImported = 0;
@@ -223,6 +230,7 @@ export function GuestMerge({ userId }: { userId?: string }) {
           throw new TransientMergeError(transientErrors.join(" "), undefined, transientRetryAfterMs);
         } else if (errors.length > 0) {
           retryScheduler.current?.reset();
+          setErrorKind("permanent");
           setError(errors.join(" "));
         } else {
           retryScheduler.current?.reset();
@@ -255,10 +263,12 @@ export function GuestMerge({ userId }: { userId?: string }) {
       } = await exportGuestMergeSnapshot();
       const aiAttempts = aiBatches.flatMap((batch) => batch.attempts);
       const pendingCount = all.length + drills.length + aiAttempts.length + aiBatches.length + aiDrafts.length + tutorChats.length + studyEntries.length + (hasTutorMarker ? 1 : 0);
-      if (pendingCount === 0 && unimportableAttempts === 0 && unimportableAIRecords === 0) {
+      const initialUnimportableCount = unimportableAttempts + unimportableAIRecords;
+      if (pendingCount === 0 && initialUnimportableCount === 0) {
         markLocalGuestDataEmpty();
       }
       setPending(pendingCount);
+      setUnimportableCount(initialUnimportableCount);
       const fingerprint = computeMergeFingerprint({
         attempts: all,
         drills,
@@ -272,6 +282,7 @@ export function GuestMerge({ userId }: { userId?: string }) {
       currentFingerprint = fingerprint;
       const blocked = readBlockedFingerprint(undefined, undefined, userId);
       if (!force && blocked === fingerprint && pendingCount) {
+        setErrorKind("permanent");
         setError(pendingCount > 1 || !hasTutorMarker
           ? "Some guest records could not be imported. Their local copies remain safe in this browser to export or remove."
           : "Guest Tutor chats could not be synced. Retry import or remove browser guest data.");
@@ -577,6 +588,7 @@ export function GuestMerge({ userId }: { userId?: string }) {
       );
       const unsupportedCount = unimportableAttempts;
       const unsupportedAIRecords = unimportableAIRecords + expiredDraftsSkipped;
+      setUnimportableCount(unsupportedCount + unsupportedAIRecords);
       if (anyImported) {
         const importedParts = [
           ...(totalImported ? [`${totalImported} guest ${totalImported === 1 ? "attempt was" : "attempts were"}`] : []),
@@ -600,6 +612,7 @@ export function GuestMerge({ userId }: { userId?: string }) {
         retryScheduler.current?.reset();
         const permanentMessage = [failureMessage, ...errors].filter(Boolean).join(" ") ||
           "Some records could not be verified. Their local copies are safe. Retry import or export a backup.";
+        setErrorKind("permanent");
         setError(permanentMessage);
         writeBlockedFingerprint(currentFingerprint, undefined, undefined, userId);
       } else {
@@ -612,6 +625,7 @@ export function GuestMerge({ userId }: { userId?: string }) {
       const unfinished = guestStore ? await guestStore.countUnimportableGuestAIRecords().catch(() => 0) : 0;
       const permanentParts = [failureMessage, ...errors].filter(Boolean);
       const combined = [message, ...transientErrors.filter((item) => !message.includes(item)), ...permanentParts.filter((item) => !message.includes(item))].join(" ");
+      setErrorKind("transient");
       setError(combined + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
       clearBlockedFingerprint(undefined, userId);
       const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
@@ -666,14 +680,74 @@ export function GuestMerge({ userId }: { userId?: string }) {
     clearBlockedFingerprint(undefined, userId);
     retryScheduler.current?.reset();
     setPending(0);
+    setUnimportableCount(0);
     setError("");
+    setErrorKind(null);
     setStatus("Guest study data was removed from this browser.");
   }
 
-  if (!pending && !status && !error) return null;
+  const bannerState = resolveGuestMergeBannerState({
+    error,
+    errorKind,
+    status,
+    pending,
+    unimportableCount,
+  });
+
+  if (bannerState.mode === "hidden") return null;
+
+  const renderBannerActions = () => (
+    <div className="import-error-actions">
+      {bannerState.actions.map((action) => {
+        const className = action.variant === "primary"
+          ? "button primary"
+          : action.variant === "secondary"
+            ? "button secondary"
+            : "text-link import-remove-link";
+        if (action.id === "retry") {
+          return (
+            <button
+              key={action.id}
+              className={className}
+              type="button"
+              disabled={syncing}
+              onClick={() => void run(true)}
+            >
+              {syncing ? "Retrying…" : "Retry import"}
+            </button>
+          );
+        }
+        if (action.id === "export") {
+          return (
+            <button
+              key={action.id}
+              className={className}
+              type="button"
+              disabled={syncing}
+              onClick={() => void download()}
+            >
+              Export backup
+            </button>
+          );
+        }
+        return (
+          <button
+            key={action.id}
+            className={className}
+            type="button"
+            disabled={syncing}
+            onClick={() => setConfirmClear(true)}
+          >
+            Remove browser guest data
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return <>
     <section className="import-status">
-      {error ? (
+      {bannerState.mode === "error" ? (
         <div className="import-error-banner" role="alert">
           <div className="import-error-copy">
             <h2 className="import-error-title">
@@ -684,35 +758,25 @@ export function GuestMerge({ userId }: { userId?: string }) {
             <p className="import-error-body">{error}</p>
             {status && <p className="import-partial-status">{status}</p>}
           </div>
-          <div className="import-error-actions">
-            <button
-              className="button primary"
-              type="button"
-              disabled={syncing}
-              onClick={() => void run(true)}
-            >
-              {syncing ? "Retrying…" : "Retry import"}
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              disabled={syncing}
-              onClick={() => void download()}
-            >
-              Export backup
-            </button>
-            <button
-              className="text-link import-remove-link"
-              type="button"
-              disabled={syncing}
-              onClick={() => setConfirmClear(true)}
-            >
-              Remove browser guest data
-            </button>
-          </div>
+          {renderBannerActions()}
         </div>
-      )
-        : status ? <p role="status">{status}</p> : <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
+      ) : bannerState.mode === "notice" ? (
+        <div className="import-error-banner import-notice-banner" role="status">
+          <div className="import-error-copy">
+            <h2 className="import-error-title">
+              {unimportableCount === 1
+                ? "1 local-only guest item remains in this browser"
+                : `${unimportableCount} local-only guest items remain in this browser`}
+            </h2>
+            <p className="import-error-body">{status}</p>
+          </div>
+          {renderBannerActions()}
+        </div>
+      ) : bannerState.mode === "status" ? (
+        <p role="status">{status}</p>
+      ) : (
+        <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>
+      )}
     </section>
     <ConfirmDialog
       open={confirmClear}

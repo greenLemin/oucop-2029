@@ -27,6 +27,7 @@ import {
   readBlockedFingerprint,
   remapAttemptHref,
   remapGuestTutorChat,
+  resolveGuestMergeBannerState,
   shouldRefreshForGuestMerge,
   STUDY_DB_NAME,
   toAttemptIdMap,
@@ -494,9 +495,114 @@ const tutorSyncSrc = fs.readFileSync(path.join(process.cwd(), "components/chat/t
 assert.ok(!/<details[\s>]/i.test(guestMergeSrc), "GuestMerge must not hide recovery controls inside <details>");
 assert.ok(!/<summary[\s>]/i.test(guestMergeSrc), "GuestMerge must not use a <summary> disclosure toggle");
 assert.ok(guestMergeSrc.includes('role="alert"'), "GuestMerge must render an inline role=\"alert\" banner");
+assert.ok(guestMergeSrc.includes('className="import-error-banner import-notice-banner" role="status"'), "GuestMerge must render an inline actionable role=\"status\" notice banner");
+assert.ok(guestMergeSrc.includes("resolveGuestMergeBannerState("), "GuestMerge must derive banner mode and CTA order from resolveGuestMergeBannerState");
+assert.ok(guestMergeSrc.includes('setErrorKind("permanent")'), "GuestMerge must mark permanent failures for Export-first CTA ordering");
+assert.ok(guestMergeSrc.includes('setErrorKind("transient")'), "GuestMerge must mark transient failures for Retry-first CTA ordering");
+assert.ok(guestMergeSrc.includes("setUnimportableCount(0)"), "GuestMerge must reset unimportableCount when clearing browser guest data");
 assert.ok(guestMergeSrc.includes("Retry import"), "GuestMerge must expose Retry import");
 assert.ok(guestMergeSrc.includes("Export backup"), "GuestMerge must expose Export backup");
 assert.ok(guestMergeSrc.includes("Remove browser guest data"), "GuestMerge must expose Remove browser guest data");
+
+// 11b. Banner mode and CTA ordering across transient error, permanent error, status-only unimportable notice, plain status, syncing, and hidden states
+{
+  const transientBanner = resolveGuestMergeBannerState({
+    error: "Connection dropped while syncing guest progress.",
+    errorKind: "transient",
+    status: "",
+    pending: 2,
+    unimportableCount: 0,
+  });
+  assert.equal(transientBanner.mode, "error");
+  assert.equal(transientBanner.role, "alert");
+  assert.deepEqual(transientBanner.actions, [
+    { id: "retry", variant: "primary" },
+    { id: "export", variant: "secondary" },
+    { id: "remove", variant: "link" },
+  ], "transient error keeps Retry import as primary CTA");
+
+  const defaultErrorBanner = resolveGuestMergeBannerState({
+    error: "Sync interrupted.",
+    errorKind: null,
+    status: "",
+    pending: 1,
+    unimportableCount: 0,
+  });
+  assert.deepEqual(defaultErrorBanner.actions, transientBanner.actions, "null errorKind defaults to transient CTA ordering");
+
+  const permanentBanner = resolveGuestMergeBannerState({
+    error: "Your guest Tutor session expired or its cookie is missing.",
+    errorKind: "permanent",
+    status: "",
+    pending: 1,
+    unimportableCount: 0,
+  });
+  assert.equal(permanentBanner.mode, "error");
+  assert.equal(permanentBanner.role, "alert");
+  assert.deepEqual(permanentBanner.actions, [
+    { id: "export", variant: "primary" },
+    { id: "retry", variant: "secondary" },
+    { id: "remove", variant: "link" },
+  ], "permanent error promotes Export backup to primary and demotes Retry import to secondary");
+
+  const unimportableNotice = resolveGuestMergeBannerState({
+    error: "",
+    errorKind: null,
+    status: "1 local-only guest attempt remains in this browser and is not imported.",
+    pending: 0,
+    unimportableCount: 1,
+  });
+  assert.equal(unimportableNotice.mode, "notice");
+  assert.equal(unimportableNotice.role, "status");
+  assert.deepEqual(unimportableNotice.actions, [
+    { id: "export", variant: "primary" },
+    { id: "remove", variant: "link" },
+  ], "status-only unimportable notice exposes Export backup and Remove browser guest data without Retry import");
+
+  const combinedImportedAndUnimportable = resolveGuestMergeBannerState({
+    error: "",
+    errorKind: null,
+    status: "2 guest attempts were imported into your account. 1 local-only guest attempt remains in this browser and is not imported.",
+    pending: 0,
+    unimportableCount: 1,
+  });
+  assert.equal(combinedImportedAndUnimportable.mode, "notice", "combined imported + unimportable status uses actionable notice banner");
+  assert.equal(combinedImportedAndUnimportable.role, "status");
+  assert.deepEqual(combinedImportedAndUnimportable.actions, unimportableNotice.actions);
+
+  const plainStatus = resolveGuestMergeBannerState({
+    error: "",
+    errorKind: null,
+    status: "Guest study data was removed from this browser.",
+    pending: 0,
+    unimportableCount: 0,
+  });
+  assert.equal(plainStatus.mode, "status");
+  assert.equal(plainStatus.role, "status");
+  assert.deepEqual(plainStatus.actions, [], "plain status confirmation renders without cleanup actions");
+
+  const syncingStatus = resolveGuestMergeBannerState({
+    error: "",
+    errorKind: null,
+    status: "",
+    pending: 3,
+    unimportableCount: 1,
+  });
+  assert.equal(syncingStatus.mode, "syncing");
+  assert.equal(syncingStatus.role, "status");
+  assert.deepEqual(syncingStatus.actions, [], "active syncing status renders without cleanup actions");
+
+  const hiddenBanner = resolveGuestMergeBannerState({
+    error: "",
+    errorKind: null,
+    status: "",
+    pending: 0,
+    unimportableCount: 0,
+  });
+  assert.equal(hiddenBanner.mode, "hidden");
+  assert.equal(hiddenBanner.role, null);
+  assert.deepEqual(hiddenBanner.actions, []);
+}
 
 const catchStart = guestMergeSrc.lastIndexOf("} catch (cause) {");
 const finallyStart = guestMergeSrc.indexOf("} finally {", catchStart);

@@ -10,6 +10,10 @@ import {
   isPendingReportStatus,
   startQuestionReportPolling,
 } from "./question-report-polling";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { Notice, SourceLinks } from "./Shared";
 
 const reportStatusLabels: Record<string, string> = {
@@ -53,7 +57,7 @@ type Report = {
   note?: string | null;
   status: string;
   detail: string | null;
-  updated_at?: number;
+  updated_at: number;
   shared: number;
   guest_ai?: number;
   guest_calc?: number;
@@ -68,15 +72,28 @@ type QueueState = {
   totalCount: number;
 };
 
-type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; note?: string | null; fieldResults?: WrittenFieldResult[]; proof?: {
-  prior: { answer: string }; revision: { answer: string }; sources: Source[];
-} };
+type ReportDetail = {
+  updatedAt: number;
+  proposalCreatedAt?: number;
+  proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] };
+  question: QuestionView;
+  rationale: string;
+  answer?: string;
+  sources: Source[];
+  note?: string | null;
+  fieldResults?: WrittenFieldResult[];
+  proof?: {
+    prior: { answer: string }; revision: { answer: string }; sources: Source[];
+  };
+};
 
 export function QuestionReportAdmin() {
   const detailIdPrefix = useId();
   const requestSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [loadingQueue, setLoadingQueue] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [paginationSeq, setPaginationSeq] = useState(0);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -101,6 +118,10 @@ export function QuestionReportAdmin() {
     } catch (cause) {
       if (seq !== requestSeqRef.current) return;
       setError(messageFrom(cause));
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingQueue(false);
+      }
     }
   }, [statusFilter, courseFilter]);
 
@@ -149,6 +170,7 @@ export function QuestionReportAdmin() {
     if (!queue?.nextCursor || loadingMore || busy) return;
     const seq = requestSeqRef.current;
     setLoadingMore(true);
+    setPaginationSeq((value) => value + 1);
     setError("");
     try {
       const url = buildQuestionReportsUrl({
@@ -175,13 +197,33 @@ export function QuestionReportAdmin() {
     }
   }
 
-  async function reportAction(action: string, id?: string) {
+  async function reportAction(
+    action: string,
+    id?: string,
+    tokens?: { expectedUpdatedAt?: number; proposalCreatedAt?: number },
+  ) {
     setBusy(true);
     setError("");
     setMessage("");
     try {
       const params = new URLSearchParams({ action });
       if (id) params.set("id", id);
+      if (
+        action === "approve-question-report" ||
+        action === "reject-question-report" ||
+        action === "retry-question-report"
+      ) {
+        const matchingReport = id ? queue?.reports.find((item) => item.id === id) : undefined;
+        const matchingDetail = id && openReport?.id === id ? openReport.detail : undefined;
+        const expectedUpdatedAt =
+          tokens?.expectedUpdatedAt ?? matchingDetail?.updatedAt ?? matchingReport?.updated_at;
+        if (expectedUpdatedAt !== undefined) {
+          params.set("expectedUpdatedAt", String(expectedUpdatedAt));
+        }
+        if (tokens?.proposalCreatedAt !== undefined) {
+          params.set("proposalCreatedAt", String(tokens.proposalCreatedAt));
+        }
+      }
       const result = await readData<{ status?: string; detail?: string | null }>(
         await fetch("/api/finals-admin?" + params, { method: "POST" }),
       );
@@ -201,6 +243,10 @@ export function QuestionReportAdmin() {
       await load();
     } catch (cause) {
       setError(messageFrom(cause));
+      if (cause && typeof cause === "object" && "status" in cause && (cause as { status?: unknown }).status === 409) {
+        setOpenReport(undefined);
+        await load();
+      }
     } finally {
       setBusy(false);
     }
@@ -218,6 +264,18 @@ export function QuestionReportAdmin() {
   }
 
   const hasActiveFilters = Boolean(statusFilter || courseFilter);
+  const reportFilterStatus = useFilterStatusAnnouncement({
+    count: queue?.reports.length ?? 0,
+    totalCount: queue?.totalCount,
+    singular: "report",
+    plural: "reports",
+    emptyMessage: hasActiveFilters
+      ? "No question reports match the current filters."
+      : "No question reports yet.",
+    filterKey: `${statusFilter}:${courseFilter}:${paginationSeq}`,
+    loading: !queue || loadingQueue || loadingMore,
+    enabled: !error,
+  });
 
   return <div className="workspace">
     <section className="panel">
@@ -250,6 +308,7 @@ export function QuestionReportAdmin() {
             disabled={busy}
             onChange={(event) => {
               setStatusFilter(event.target.value);
+              setLoadingQueue(true);
               setOpenReport(undefined);
               setError("");
             }}
@@ -266,6 +325,7 @@ export function QuestionReportAdmin() {
             disabled={busy}
             onChange={(event) => {
               setCourseFilter(event.target.value);
+              setLoadingQueue(true);
               setOpenReport(undefined);
               setError("");
             }}
@@ -282,6 +342,7 @@ export function QuestionReportAdmin() {
           </p>
         )}
       </div>
+      <FilterStatusRegion message={reportFilterStatus} />
       {message && <Notice>{message}</Notice>}
       {error && <Notice error>{error}</Notice>}
       {queue && !queue.reports.length && (
@@ -320,7 +381,7 @@ export function QuestionReportAdmin() {
               </ul>}
               <p>{detail.rationale}</p>
               <SourceLinks course={report.course} sources={detail.sources} />
-              {detail.proposal && <div><h3>Proposed correction</h3><p>Before: {detail.proposal.prior.answer} — {detail.proposal.prior.rationale}</p><p>After: {detail.proposal.revision.answer} — {detail.proposal.revision.rationale}</p>{detail.proposal.proofs.map((proof, index) => <blockquote key={index}><p>“{proof.quote}”</p><SourceLinks course={report.course} sources={[proof.source]} /></blockquote>)}{report.status === "needs_owner" && <div className="button-row">{!privateGuest && <button type="button" className="button small" disabled={busy} onClick={() => void reportAction("approve-question-report", report.id)}>Approve correction</button>}<button type="button" className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id)}>Reject correction</button></div>}</div>}
+              {detail.proposal && <div><h3>Proposed correction</h3><p>Before: {detail.proposal.prior.answer} — {detail.proposal.prior.rationale}</p><p>After: {detail.proposal.revision.answer} — {detail.proposal.revision.rationale}</p>{detail.proposal.proofs.map((proof, index) => <blockquote key={index}><p>“{proof.quote}”</p><SourceLinks course={report.course} sources={[proof.source]} /></blockquote>)}{report.status === "needs_owner" && <div className="button-row">{!privateGuest && <button type="button" className="button small" disabled={busy} onClick={() => void reportAction("approve-question-report", report.id, { expectedUpdatedAt: detail.updatedAt, proposalCreatedAt: detail.proposalCreatedAt })}>Approve correction</button>}<button type="button" className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id, { expectedUpdatedAt: detail.updatedAt, proposalCreatedAt: detail.proposalCreatedAt })}>Reject correction</button></div>}</div>}
               {detail.proof && <p>Recorded key change {detail.proof.prior.answer} → {detail.proof.revision.answer}</p>}
             </div>}
           </div>
@@ -336,7 +397,7 @@ export function QuestionReportAdmin() {
               {detail ? "Hide question" : "Inspect question"}
             </button>
             {["pending", "needs_owner", "reviewing"].includes(report.status) && <button type="button"
-              className="button secondary small" disabled={busy} onClick={() => void reportAction("retry-question-report", report.id)}>Retry AI review</button>}
+              className="button secondary small" disabled={busy} onClick={() => void reportAction("retry-question-report", report.id, { expectedUpdatedAt: detail?.updatedAt ?? report.updated_at })}>Retry AI review</button>}
             {report.status === "needs_owner" && !hasPendingProposal && <button type="button"
               className="button secondary small" disabled={busy} onClick={() => setDismissId(report.id)}>Dismiss report</button>}
             {report.status === "corrected" && <button type="button" className="button secondary small" disabled={busy}
