@@ -74,6 +74,7 @@ import {
   upsertThread,
 } from "./reconciliation";
 import {
+  applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
   draftKey,
@@ -1953,6 +1954,7 @@ export function ChatDesk({
               const snapshotFiles = new Set(
                 pending.uploads.map((upload) => upload.file),
               );
+              const snapshotSkills = new Set(pending.skillIds);
               setText((prev) => (prev === pending.prompt ? "" : prev));
               setEditing((prev) =>
                 prev === pending.editing ? null : prev,
@@ -1967,6 +1969,9 @@ export function ChatDesk({
               );
               setFiles((prev) =>
                 prev.filter((file) => !snapshotFiles.has(file)),
+              );
+              setSkillIds((prev) =>
+                prev.filter((id) => !snapshotSkills.has(id)),
               );
               setMessages((m) => {
                 let next = m;
@@ -2587,7 +2592,14 @@ export function ChatDesk({
         }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onAnswerChange: (questionId, choice) =>
@@ -2653,9 +2665,20 @@ export function ChatDesk({
         }
       },
       onStarterClick: (prompt) => {
+        if (resolveFollowUpAction(text, prompt) === "confirm") {
+          setPendingFollowPrompt(prompt);
+          return;
+        }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onEdit: (m) => {
@@ -2979,7 +3002,17 @@ export function ChatDesk({
         {pendingFollowPrompt && text.trim() && (
           <div className="chat-follow-confirm" role="status">
             <span className="chat-follow-confirm-text">
-              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+              {editing ? (
+                <>
+                  Stop editing this message and use &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              ) : (
+                <>
+                  Replace your unsent draft with &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              )}
             </span>
             <div className="chat-follow-confirm-actions">
               <button
@@ -2989,7 +3022,14 @@ export function ChatDesk({
                   const nextPrompt = pendingFollowPrompt;
                   setPendingFollowPrompt(null);
                   markDraftEdited();
-                  setText(nextPrompt);
+                  const next = applySuggestedPromptDraft(
+                    { editing, editStash, studyContext },
+                    nextPrompt,
+                  );
+                  setEditing(next.editing);
+                  setEditStash(next.editStash);
+                  setStudyContext(next.studyContext);
+                  setText(next.text);
                   setFocusSignal((n) => n + 1);
                 }}
               >

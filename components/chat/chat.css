@@ -1767,9 +1767,45 @@
 }
 
 .chat-pill.is-skill {
+  gap: 0.5rem;
+  max-width: 20rem;
   border-color: color-mix(in srgb, var(--info) 35%, var(--line));
   background: var(--info-tint);
   color: var(--info);
+}
+
+.chat-pill.is-skill-thread {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--info) 45%, var(--line));
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.chat-pill.is-skill-message {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--info) 40%, var(--line));
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.chat-pill-scope {
+  flex: none;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.chat-pill.is-skill-thread .chat-pill-scope {
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  color: var(--info);
+}
+
+.chat-pill.is-skill-message .chat-pill-scope {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--muted);
 }
 
 .chat-pill-name {
