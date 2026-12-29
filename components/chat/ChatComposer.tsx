@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
@@ -16,6 +17,7 @@ type Props = {
   onStop: () => void;
   busy: boolean;
   status: string;
+  streamAnnouncement?: string;
   error: string;
   retryAvailable?: boolean;
   signInHref?: string;
@@ -108,6 +110,8 @@ export function ChatErrorBanner(props: {
 export function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const stopButtonFocusedRef = useRef(false);
+  const wasBusyRef = useRef(props.busy);
   const skillListboxId = useId();
   const [dragging, setDragging] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
@@ -151,6 +155,16 @@ export function ChatComposer(props: Props) {
   useEffect(() => {
     if (props.focusSignal > 0) textareaRef.current?.focus();
   }, [props.focusSignal]);
+
+  useEffect(() => {
+    if (wasBusyRef.current && !props.busy && stopButtonFocusedRef.current) {
+      stopButtonFocusedRef.current = false;
+      textareaRef.current?.focus();
+    } else if (!props.busy) {
+      stopButtonFocusedRef.current = false;
+    }
+    wasBusyRef.current = props.busy;
+  }, [props.busy]);
 
   const applySkill = (skill: Skill) => {
     props.onTextChange(
@@ -196,11 +210,13 @@ export function ChatComposer(props: Props) {
       />
 
       {props.status && (
-        <div role="status" className="chat-live-status">
+        <div className="chat-live-status">
           <span className="chat-live-dot" aria-hidden="true" />
           <span>{props.status}</span>
         </div>
       )}
+
+      <StatusAnnouncer srOnly message={props.streamAnnouncement} />
 
       <div
         className={"chat-composer" + (dragging ? " is-dragging" : "")}
@@ -475,6 +491,12 @@ export function ChatComposer(props: Props) {
                 className="chat-send-circle is-stop"
                 aria-label="Stop generating"
                 title="Stop generating"
+                onFocus={() => {
+                  stopButtonFocusedRef.current = true;
+                }}
+                onBlur={() => {
+                  stopButtonFocusedRef.current = false;
+                }}
                 onClick={props.onStop}
               >
                 <Square size={14} fill="currentColor" aria-hidden="true" />

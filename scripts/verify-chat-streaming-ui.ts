@@ -8,7 +8,7 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
-import { ChatErrorBanner } from "../components/chat/ChatComposer";
+import { ChatComposer, ChatErrorBanner } from "../components/chat/ChatComposer";
 import {
   __setChatMarkdownLoaderForTests,
   __setQuizTextLoaderForTests,
@@ -3714,6 +3714,163 @@ assert.match(
   /tag: "thread-skills"/,
   "ChatDesk reports thread-skill PATCH failures with retry tag",
 );
+
+// 16. Tutor Chat focus preservation, aria-busy on streaming turns, and persistent StatusAnnouncer.
+{
+  const baseComposerProps = {
+    text: "",
+    onTextChange: () => {},
+    onSend: () => {},
+    onStop: () => {},
+    busy: false,
+    status: "",
+    streamAnnouncement: "",
+    error: "",
+    onRetryError: () => {},
+    onDismissError: () => {},
+    canSend: false,
+    editing: false,
+    onCancelEdit: () => {},
+    models: [],
+    model: "",
+    effort: "",
+    onSelectModel: () => {},
+    skills: [],
+    skillIds: [],
+    threadSkillIds: [],
+    onRemoveSkill: () => {},
+    onActivateSkill: () => {},
+    sourceIds: [],
+    evidenceOnly: false,
+    onClearSources: () => {},
+    files: [],
+    onAddFiles: () => {},
+    onRemoveFile: () => {},
+    attachments: [],
+    selectedAttachments: [],
+    onToggleAttachment: () => {},
+    onOpenSkills: () => {},
+    onOpenSources: () => {},
+    onOpenFiles: () => {},
+    contextPercent: 0,
+    hasCompacted: false,
+    focusSignal: 0,
+  };
+
+  const idleComposerHtml = renderToStaticMarkup(
+    createElement(ChatComposer, baseComposerProps),
+  );
+  assert.match(
+    idleComposerHtml,
+    /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only"[^>]*><\/span>/,
+    "ChatComposer mounts a persistent StatusAnnouncer live region even when status is empty",
+  );
+  assert.doesNotMatch(
+    idleComposerHtml,
+    /class="chat-live-status"/,
+    "ChatComposer omits visual .chat-live-status when status is empty",
+  );
+
+  const preparingComposerHtml = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      busy: true,
+      status: "Preparing response…",
+      streamAnnouncement: "Preparing response...",
+    }),
+  );
+  assert.match(
+    preparingComposerHtml,
+    /<div class="chat-live-status">/,
+    "visual .chat-live-status renders without role=status",
+  );
+  assert.match(
+    preparingComposerHtml,
+    /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only"[^>]*>Preparing response\.\.\.<\/span>/,
+    "ChatComposer announces Preparing response... via persistent StatusAnnouncer",
+  );
+
+  const readyComposerHtml = renderToStaticMarkup(
+    createElement(ChatComposer, {
+      ...baseComposerProps,
+      busy: false,
+      status: "",
+      streamAnnouncement: "Response ready.",
+    }),
+  );
+  assert.match(
+    readyComposerHtml,
+    /<span[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*class="sr-only"[^>]*>Response ready\.<\/span>/,
+    "ChatComposer announces Response ready. via persistent StatusAnnouncer after visual status clears",
+  );
+
+  assert.match(
+    composer,
+    /<StatusAnnouncer\s+srOnly\s+message=\{props\.streamAnnouncement\}\s*\/>/,
+    "ChatComposer mounts StatusAnnouncer srOnly bound to props.streamAnnouncement",
+  );
+  assert.doesNotMatch(
+    composer,
+    /<div[^>]*role="status"[^>]*className="chat-live-status"/,
+    "ChatComposer visual .chat-live-status does not duplicate role=status",
+  );
+  assert.match(
+    composer,
+    /aria-label="Stop generating"[\s\S]*?onFocus=\{\(\) => \{[\s\S]*?stopButtonFocusedRef\.current = true;[\s\S]*?\}\}[\s\S]*?onBlur=\{\(\) => \{[\s\S]*?stopButtonFocusedRef\.current = false;[\s\S]*?\}\}/,
+    "ChatComposer tracks focus on Stop generating button",
+  );
+  assert.match(
+    composer,
+    /if \(wasBusyRef\.current && !props\.busy && stopButtonFocusedRef\.current\) \{[\s\S]*?textareaRef\.current\?\.focus\(\);/,
+    "ChatComposer restores focus to textarea when Stop generating unmounts while focused",
+  );
+
+  assert.match(
+    desk,
+    /const \[streamAnnouncement, setStreamAnnouncement\] = useState\(""\);/,
+    "ChatDesk tracks dedicated streamAnnouncement state",
+  );
+  assert.match(
+    desk,
+    /streamAnnouncement=\{streamAnnouncement\}/,
+    "ChatDesk passes streamAnnouncement to ChatComposer",
+  );
+  assert.match(
+    desk,
+    /setStreamAnnouncement\("Preparing response\.\.\."\);/,
+    "ChatDesk announces Preparing response... at request start",
+  );
+  assert.match(
+    desk,
+    /setStreamAnnouncement\("Response ready\."\);/,
+    "ChatDesk announces Response ready. when streaming completes",
+  );
+  assert.match(
+    desk,
+    /setStreamAnnouncement\("Response interrupted\."\);/,
+    "ChatDesk announces Response interrupted. on stream error or early end",
+  );
+  const stopStart = desk.indexOf("const stop = () => {");
+  const stopEnd = desk.indexOf("const togglePin =", stopStart);
+  assert.ok(stopStart > 0 && stopEnd > stopStart, "ChatDesk defines stop()");
+  const stopBody = desk.slice(stopStart, stopEnd);
+  assert.match(
+    stopBody,
+    /setStreamAnnouncement\("Response stopped\."\);/,
+    "ChatDesk stop() announces Response stopped.",
+  );
+  assert.match(
+    stopBody,
+    /setFocusSignal\(\(n\) => n \+ 1\);/,
+    "ChatDesk stop() increments focusSignal to restore composer focus",
+  );
+
+  assert.match(
+    messageList,
+    /<article\s+className="chat-turn is-assistant"\s+aria-busy=\{isStreamingThis \|\| undefined\}\s*>/,
+    "ChatMessageList marks streaming assistant turns with aria-busy",
+  );
+}
 
 console.log(
   "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",

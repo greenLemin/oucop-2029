@@ -321,7 +321,10 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   const answers = quizAnswers ?? {};
 
   return (
-    <article className="chat-turn is-assistant">
+    <article
+      className="chat-turn is-assistant"
+      aria-busy={isStreamingThis || undefined}
+    >
       {msgCheckpoints?.map((c) => (
         <div className="chat-checkpoint-divider" key={c.id}>
           <button type="button" onClick={() => onOpenCheckpoint(c)}>
