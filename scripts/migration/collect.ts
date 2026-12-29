@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { edition, editionPages } from "../../lib/finals/editions";
+import { edition, editionPages } from "../lib/editions";
 
 export function compareLexicographical(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
