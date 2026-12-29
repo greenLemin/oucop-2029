@@ -1,7 +1,9 @@
+import { STUDY_DB_NAME } from "./study-db";
+
 export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
-export const STUDY_DB_NAME = "finals-study-v1";
+export { STUDY_DB_NAME };
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
 export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
@@ -152,22 +154,12 @@ export class PermanentMergeError extends Error {
   }
 }
 
-export function classifyMergeError(error: unknown): MergeErrorKind {
-  return error instanceof PermanentMergeError ? "permanent" : "transient";
-}
-
 export function nowMs(): number {
   return Date.now();
 }
 
 export function isPermanentHttpStatus(status: number): boolean {
   return PERMANENT_HTTP_STATUSES.has(status);
-}
-
-export function isTransientHttpStatus(status: number): boolean {
-  if (status === 408 || status === 429) return true;
-  if (status >= 500 && status <= 599) return true;
-  return status >= 400 && !PERMANENT_HTTP_STATUSES.has(status);
 }
 
 export function parseRetryAfterMs(

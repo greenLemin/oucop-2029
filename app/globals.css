@@ -1096,6 +1096,18 @@
     border-color: var(--accent-line);
   }
 
+  .button.tinted {
+    color: var(--accent-ink);
+    background: var(--accent-tint);
+    border-color: color-mix(in srgb, var(--accent-line) 55%, var(--control-line));
+  }
+
+  .button.tinted:hover:not(:disabled) {
+    color: var(--accent-ink);
+    background: color-mix(in srgb, var(--accent-tint) 70%, var(--paper-raised));
+    border-color: var(--accent-line);
+  }
+
   .button.ghost {
     color: var(--muted);
     background: transparent;
@@ -3224,6 +3236,11 @@
   .builder-mix-summary {
     font-size: var(--type-label-md);
     font-variant-numeric: tabular-nums;
+  }
+
+  .builder-calculation-note {
+    font-size: var(--type-label-md);
+    line-height: 1.45;
   }
 
   .builder-options {

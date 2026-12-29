@@ -65,6 +65,30 @@ export function cancelEditDraft(editStash?: EditDraftStash): {
   };
 }
 
+export function applySuggestedPromptDraft(
+  current: {
+    editing: string | null;
+    editStash?: EditDraftStash;
+    studyContext?: Message["studyContext"];
+  },
+  prompt: string,
+): {
+  editing: null;
+  editStash: undefined;
+  text: string;
+  studyContext?: Message["studyContext"];
+} {
+  return {
+    editing: null,
+    editStash: undefined,
+    text: prompt,
+    studyContext:
+      current.editing !== null
+        ? current.editStash?.studyContext
+        : current.studyContext,
+  };
+}
+
 export function draftKey(id?: string | null) {
   return id || "new";
 }
