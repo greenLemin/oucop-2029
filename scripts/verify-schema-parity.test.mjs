@@ -317,8 +317,7 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
         message_id text PRIMARY KEY,
         thread_id text NOT NULL,
         model text NOT NULL,
-        "values" jsonb NOT NULL DEFAULT '[]'::jsonb,
-        values_bin bytea
+        "values" jsonb DEFAULT '[]'::jsonb
       );
 
       CREATE TABLE study.finals_question_corrections (
@@ -468,9 +467,9 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
   }
 });
 
-test("migration 202612180032 backfills legacy jsonb chat_history_vectors into lossless 1,024-byte bytea", async () => {
+test("migration 202612180033 clears legacy jsonb values on backfilled pgvector rows and adds report GC index", async () => {
   const migrationSql = await readFile(
-    new URL("../supabase/migrations/202612180032_compact_chat_history_vectors.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180033_compact_chat_history_vectors.sql", import.meta.url),
     "utf8",
   );
   const pg = new PGlite();
@@ -481,7 +480,8 @@ test("migration 202612180032 backfills legacy jsonb chat_history_vectors into lo
         message_id TEXT PRIMARY KEY NOT NULL,
         thread_id TEXT NOT NULL,
         model TEXT NOT NULL,
-        "values" jsonb NOT NULL
+        "values" jsonb DEFAULT '[]'::jsonb,
+        embedding text
       );
       CREATE TABLE study.finals_question_reports (
         id TEXT PRIMARY KEY NOT NULL,
@@ -495,41 +495,37 @@ test("migration 202612180032 backfills legacy jsonb chat_history_vectors into lo
     const legacyArray = Array.from(rawBytes);
 
     await pg.query(
-      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values") VALUES ($1, $2, $3, $4::jsonb)`,
-      ["msg-legacy", "thread-1", "embed-model", JSON.stringify(legacyArray)],
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values", embedding) VALUES ($1, $2, $3, $4::jsonb, $5)`,
+      ["msg-backfilled", "thread-1", "embed-model", JSON.stringify(legacyArray), JSON.stringify(Array.from(expected))],
+    );
+    await pg.query(
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values", embedding) VALUES ($1, $2, $3, $4::jsonb, NULL)`,
+      ["msg-unbackfilled", "thread-1", "embed-model", JSON.stringify(legacyArray)],
     );
 
     const beforeSize = await pg.query(
-      `SELECT pg_column_size("values") AS col_bytes FROM study.chat_history_vectors WHERE message_id = 'msg-legacy'`,
+      `SELECT pg_column_size("values") AS col_bytes FROM study.chat_history_vectors WHERE message_id = 'msg-backfilled'`,
     );
 
     await pg.exec(migrationSql);
 
     const after = await pg.query(
-      `SELECT octet_length(values_bin) AS bin_len, encode(values_bin, 'base64') AS b64, "values" AS legacy_val
-       FROM study.chat_history_vectors WHERE message_id = 'msg-legacy'`,
+      `SELECT message_id, "values" AS legacy_val, pg_column_size("values") AS col_bytes
+       FROM study.chat_history_vectors ORDER BY message_id`,
     );
-    assert.equal(after.rows.length, 1);
-    assert.equal(Number(after.rows[0].bin_len), 1024, "backfilled values_bin must be exactly 1,024 bytes");
+    assert.equal(after.rows.length, 2);
+    assert.equal(after.rows[0].message_id, "msg-backfilled");
     assert.deepEqual(after.rows[0].legacy_val, [], "backfilled row must clear legacy jsonb array to []");
-    const decodedBytes = Uint8Array.from(Buffer.from(after.rows[0].b64, "base64"));
-    const decodedFloats = new Float32Array(decodedBytes.buffer);
-    assert.deepEqual(Array.from(decodedFloats), Array.from(expected), "backfilled Float32Array must be bit-for-bit identical");
     assert.ok(Number(beforeSize.rows[0].col_bytes) > 1024, "legacy jsonb column must have been larger than 1,024 bytes");
+    assert.ok(Number(after.rows[0].col_bytes) < 64, "cleared jsonb column must be tiny");
 
-    // Verify new compact write via decode(($1->>3),'base64') stores exact 1,024 bytes
-    const base64Input = Buffer.from(rawBytes).toString("base64");
-    await pg.query(
-      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, values_bin, "values")
-       VALUES ($1, $2, $3, decode($4, 'base64'), '[]'::jsonb)`,
-      ["msg-compact", "thread-1", "embed-model", base64Input],
+    assert.equal(after.rows[1].message_id, "msg-unbackfilled");
+    assert.equal(after.rows[1].legacy_val.length, 1024, "unbackfilled row without embedding must preserve legacy jsonb values");
+
+    const idxRes = await pg.query(
+      `SELECT indexname FROM pg_indexes WHERE schemaname = 'study' AND tablename = 'finals_question_reports' AND indexname = 'finals_question_reports_status_updated'`,
     );
-    const compactRow = await pg.query(
-      `SELECT octet_length(values_bin) AS bin_len, encode(values_bin, 'base64') AS b64
-       FROM study.chat_history_vectors WHERE message_id = 'msg-compact'`,
-    );
-    assert.equal(Number(compactRow.rows[0].bin_len), 1024);
-    assert.equal(compactRow.rows[0].b64.replace(/\s+/g, ""), base64Input);
+    assert.equal(idxRes.rows.length, 1, "finals_question_reports_status_updated index must exist");
   } finally {
     await pg.close();
   }

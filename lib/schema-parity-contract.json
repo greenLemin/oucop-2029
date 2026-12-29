@@ -31,7 +31,8 @@
     { "version": "202612180029", "filename": "202612180029_search_course_pages_semantic_similarity.sql" },
     { "version": "202612180030", "filename": "202612180030_schema_parity_status_rpc.sql" },
     { "version": "202612180031", "filename": "202612180031_incremental_replace_corpus.sql" },
-    { "version": "202612180032", "filename": "202612180032_compact_chat_history_vectors.sql" }
+    { "version": "202612180032", "filename": "202612180032_chat_history_vectors_pgvector.sql" },
+    { "version": "202612180033", "filename": "202612180033_compact_chat_history_vectors.sql" }
   ],
   "expectedOutOfBandRemoteMigrations": {
     "20261218075810": "chat_passages",
@@ -133,13 +134,6 @@
       "table": "finals_custom_exams",
       "column": "summary_json",
       "description": "materialized custom exam library summary (202612180017)"
-    },
-    {
-      "schema": "study",
-      "table": "chat_history_vectors",
-      "column": "values_bin",
-      "dataType": "bytea",
-      "description": "compact binary Float32Array vector storage (202612180032)"
     }
   ],
   "requiredIndexes": [

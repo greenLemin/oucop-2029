@@ -383,7 +383,7 @@ function transcriptCharsSql(
   args.push(...ownerValues);
   const excludeVector = excludeMessageId ? " AND v.message_id<>?" : "";
   const vectors =
-    `(SELECT COALESCE(SUM(COALESCE(octet_length(v.values_bin),1024)),0) ` +
+    `(SELECT COALESCE(SUM(1024),0) ` +
     `FROM chat_history_vectors v JOIN chat_threads t ON t.id=v.thread_id WHERE ${predicate}${excludeVector})`;
   args.push(...ownerValues);
   if (excludeMessageId) args.push(excludeMessageId);

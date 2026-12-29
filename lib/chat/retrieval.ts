@@ -299,6 +299,22 @@ function vector(values: number[]) {
   return result;
 }
 
+export function formatHistoryVectorLiteral(values: readonly number[]): string {
+  const result = new Float32Array(vectorWidth);
+  const limit = Math.min(values.length, vectorWidth);
+  for (let i = 0; i < limit; i++) {
+    const value = values[i];
+    if (Number.isFinite(value)) result[i] = value;
+  }
+  const norm = Math.hypot(...result) || 1;
+  const parts = new Array<string>(vectorWidth);
+  for (let i = 0; i < vectorWidth; i++) {
+    result[i] /= norm;
+    parts[i] = String(result[i]);
+  }
+  return "[" + parts.join(",") + "]";
+}
+
 export async function indexAttachment(
   owner: string,
   thread: string,
@@ -493,10 +509,11 @@ async function privateSearch(
       }),
     );
     for (const { id, values } of records.flat()) {
-      const similarity = values.reduce(
-        (sum, value, index) => sum + value * (query[index] ?? 0),
-        0,
-      );
+      const len = Math.min(values.length, query.length);
+      let similarity = 0;
+      for (let j = 0; j < len; j++) {
+        similarity += values[j] * query[j];
+      }
       if (similarity > 0.3)
         hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
@@ -514,100 +531,14 @@ async function privateSearch(
   return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
-export const MAX_THREAD_HISTORY_VECTORS = 700;
-
-export type HistoryVectorPayload =
-  | number[]
-  | string
-  | Uint8Array
-  | ArrayBuffer
-  | null
-  | undefined;
-
-export type HistoryVectorRow = {
-  id: string;
-  binary_data?: HistoryVectorPayload;
-  data?: HistoryVectorPayload;
-};
-
-function decodeBinaryPayload(payload: HistoryVectorPayload): Uint8Array | null {
-  if (payload == null) return null;
-  if (payload instanceof Uint8Array) return payload.byteLength ? payload : null;
-  if (payload instanceof ArrayBuffer) {
-    return payload.byteLength ? new Uint8Array(payload) : null;
-  }
-  if (Array.isArray(payload)) {
-    return payload.length ? Uint8Array.from(payload) : null;
-  }
-  if (typeof payload === "string") {
-    const trimmed = payload.trim();
-    if (!trimmed) return null;
-    if (trimmed.startsWith("\\x") || trimmed.startsWith("\\X")) {
-      const hex = trimmed.slice(2);
-      if (hex.length < 2 || hex.length % 2 !== 0) return null;
-      const bytes = new Uint8Array(hex.length / 2);
-      for (let i = 0; i < bytes.length; i += 1) {
-        const parsed = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-        if (Number.isNaN(parsed)) return null;
-        bytes[i] = parsed;
-      }
-      return bytes;
-    }
-    try {
-      const binary = atob(trimmed.replace(/\s+/g, ""));
-      if (!binary.length) return null;
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      return bytes;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export function decodeHistoryVector(row: Pick<HistoryVectorRow, "binary_data" | "data">): Float32Array {
-  const bytes =
-    decodeBinaryPayload(row.binary_data) ?? decodeBinaryPayload(row.data);
-  if (!bytes || bytes.byteLength < 4) return new Float32Array(0);
-  const floatCount = Math.floor(bytes.byteLength / 4);
-  if (bytes.byteOffset % 4 === 0) {
-    return new Float32Array(bytes.buffer, bytes.byteOffset, floatCount);
-  }
-  const aligned = bytes.slice(0, floatCount * 4);
-  return new Float32Array(aligned.buffer);
-}
-
-export function searchHistoryFromRows(
+export function selectHistoryFromMatches(
   history: Turn[],
   lexical: { id: string }[],
-  vectorRows: HistoryVectorRow[],
-  semantic: { alias: string; values: number[] } | undefined,
+  semanticMatches: { id: string }[],
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const semanticMatches: string[] = [];
-  if (semantic && vectorRows.length) {
-    const query = vector(semantic.values);
-    semanticMatches.push(
-      ...vectorRows
-        .filter(({ id }) => ancestorIds.has(id))
-        .map((row) => {
-          const embedding = decodeHistoryVector(row);
-          let similarity = 0;
-          for (let i = 0; i < embedding.length; i++)
-            similarity += embedding[i] * (query[i] ?? 0);
-          return { id: row.id, similarity };
-        })
-        .filter(({ similarity }) => similarity > 0.31)
-        .sort((left, right) => right.similarity - left.similarity)
-        .slice(0, 5)
-        .map(({ id }) => id),
-    );
-  }
   const selected = new Set(
-    [...semanticMatches, ...lexical.map(({ id }) => id)]
+    [...semanticMatches.map(({ id }) => id), ...lexical.map(({ id }) => id)]
       .filter((id) => ancestorIds.has(id))
       .slice(0, 5),
   );
@@ -615,6 +546,8 @@ export function searchHistoryFromRows(
     .filter(({ id }) => selected.has(id))
     .map(({ text }) => text.slice(0, 1100));
 }
+
+export const MAX_THREAD_HISTORY_VECTORS = 700;
 
 export async function indexHistory(input: {
   thread: string;
@@ -635,15 +568,15 @@ export async function indexHistory(input: {
     ...turns.map(({ id }, i) =>
       db()
         .prepare(
-          `INSERT INTO chat_history_vectors(message_id,thread_id,model,values_bin,"values")
-    SELECT ?,?,?,?,'[]'::jsonb WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
-    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,values_bin=excluded.values_bin,"values"='[]'::jsonb`,
+          `INSERT INTO chat_history_vectors(message_id,thread_id,model,embedding)
+    SELECT ?,?,?,?::extensions.vector(256) WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
+    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,embedding=excluded.embedding,"values"='[]'::jsonb`,
         )
         .bind(
           id,
           input.thread,
           input.alias,
-          vector(embeddings[i]).buffer,
+          formatHistoryVectorLiteral(embeddings[i]),
           id,
           input.thread,
         ),
@@ -784,10 +717,24 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT v.message_id AS id,encode(v.values_bin,'base64') AS binary_data,v."values" AS data FROM chat_history_vectors v
-            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT ${MAX_THREAD_HISTORY_VECTORS}`,
+              `SELECT ranked.id FROM (
+              SELECT v.message_id AS id,
+                m.created_at AS created_at,
+                (COALESCE(v.embedding, study.decode_history_vector_jsonb(v."values")) OPERATOR(extensions.<=>) (?)::extensions.vector(256)) AS distance
+              FROM chat_history_vectors v
+              JOIN chat_messages m ON m.id=v.message_id
+              WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?))
+            ) ranked
+            WHERE ranked.distance IS NOT NULL AND NOT (ranked.distance = 'NaN'::double precision) AND (1 - ranked.distance) > 0.31
+            ORDER BY ranked.distance ASC, ranked.created_at DESC, ranked.id ASC
+            LIMIT 5`,
             )
-            .bind(thread, semantic.alias, historyAncestorIds),
+            .bind(
+              formatHistoryVectorLiteral(semantic.values),
+              thread,
+              semantic.alias,
+              historyAncestorIds,
+            ),
         ) - 1
       : -1;
 
@@ -895,9 +842,9 @@ export async function retrieveContext(input: {
       historyLexicalIdx >= 0
         ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
         : [];
-    const historyVectors =
+    const historySemanticMatches =
       historySemanticIdx >= 0
-        ? (sqlResults[historySemanticIdx]?.results as HistoryVectorRow[])
+        ? (sqlResults[historySemanticIdx]?.results as { id: string }[])
         : [];
     const privateResult = await privateSearch(
       files,
@@ -936,11 +883,13 @@ export async function retrieveContext(input: {
         }
       }
     }
-    return { privateResult, forcedResults, historyLexical, historyVectors };
+    return { privateResult, forcedResults, historyLexical, historySemanticMatches };
   })();
 
-  const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
-    await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+  const [
+    courseResults,
+    { privateResult, forcedResults, historyLexical, historySemanticMatches },
+  ] = await Promise.all([coursesPromise, sqlAndPrivatePromise]);
   signal.throwIfAborted();
 
   for (const result of courseResults) {
@@ -1156,11 +1105,10 @@ export async function retrieveContext(input: {
     },
   );
   const history = !input.evidenceOnly
-    ? searchHistoryFromRows(
+    ? selectHistoryFromMatches(
         input.history,
         historyLexical,
-        historyVectors,
-        semantic,
+        historySemanticMatches,
       )
     : [];
   return {
