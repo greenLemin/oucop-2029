@@ -5568,6 +5568,13 @@
     border: 1px solid color-mix(in srgb, var(--caution) 32%, var(--line));
     color: var(--ink);
   }
+  .import-notice-banner {
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
+  }
+  .import-notice-banner .import-remove-link:hover:not(:disabled) {
+    background: var(--paper-raised);
+  }
 .import-error-copy { display: grid; gap: 0.25rem; flex: 1 1 22rem; max-width: 42rem; min-width: 0; }
 .import-error-title {
   margin: 0;
