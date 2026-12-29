@@ -62,21 +62,23 @@ try {
   assert.doesNotMatch(gracePage, /Resume exam/);
   let denied = await call("", { action: "save", id, revision: exam.revision, qid: written.id, answer });
   assert.equal(denied.answers[written.id], undefined, "ordinary edits close at deadline");
-  exam = await call("", { action: "save", id, revision: exam.revision, finalSync: true, qid: written.id, answer });
-  assert.deepEqual(exam.answers[written.id], answer, "written final sync accepted");
+  const finalSyncAck = await call("", { action: "save", id, revision: exam.revision, finalSync: true, qid: written.id, answer });
+  assert.equal(finalSyncAck.kind, "ack");
+  assert.equal(finalSyncAck.qid, written.id);
+  assert.deepEqual(finalSyncAck.answer, answer, "written final sync accepted");
   const mc = exam.questions.find((q) => !q.fields?.length);
-  denied = await call("", { action: "save", id, revision: exam.revision, finalSync: true, qid: mc.id, answer: { bogus: "A" } });
+  denied = await call("", { action: "save", id, revision: finalSyncAck.revision, finalSync: true, qid: mc.id, answer: { bogus: "A" } });
   assert.equal(denied.answers[mc.id], undefined, "multiple choice cannot be changed during grace");
   const conflict = await call("", {
     action: "save",
     id,
-    revision: exam.revision - 1,
+    revision: finalSyncAck.revision - 1,
     finalSync: true,
     qid: written.id,
     answer: { [written.fields[0].id]: "456" },
   });
   assert.deepEqual(conflict.answers[written.id], answer, "conflict returns latest revision");
-  exam = await call("", {
+  const updatedAck = await call("", {
     action: "save",
     id,
     revision: conflict.revision,
@@ -84,7 +86,8 @@ try {
     qid: written.id,
     answer: { [written.fields[0].id]: "456" },
   });
-  assert.equal(exam.answers[written.id][written.fields[0].id], "456");
+  assert.equal(updatedAck.kind, "ack");
+  assert.equal(updatedAck.answer[written.fields[0].id], "456");
 
   sqlite.prepare("UPDATE finals_attempts SET deadline=? WHERE id=?").run(Date.now() - 3000, id);
   // Place the expired attempt behind more than one page of open history.
@@ -131,7 +134,7 @@ try {
   assert.deepEqual((await call("?view=attempt&id=" + calculations.id)).questions, calculations.questions);
   const keyRow = sqlite.prepare("SELECT state FROM finals_attempts WHERE id=?").get(calculations.id);
   const [problem] = JSON.parse(keyRow.state).snapshot;
-  calculations = await call("", {
+  const checkedAck = await call("", {
     action: "save",
     id: calculations.id,
     revision: calculations.revision,
@@ -139,9 +142,10 @@ try {
     answer: { result: problem.fields[0].expected + " " + problem.fields[0].unit },
     check: true,
   });
-  assert.equal(calculations.feedback[problem.id].correct, true);
-  assert.ok(calculations.feedback[problem.id].sources.length > 0);
-  await call("", { action: "submit", id: calculations.id, revision: calculations.revision });
+  assert.equal(checkedAck.kind, "ack");
+  assert.equal(checkedAck.feedback.correct, true);
+  assert.ok(checkedAck.feedback.sources.length > 0);
+  await call("", { action: "submit", id: calculations.id, revision: checkedAck.revision });
   const retry = await call("", {
     action: "start",
     id: crypto.randomUUID(),
