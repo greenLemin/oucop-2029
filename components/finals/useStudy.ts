@@ -16,9 +16,14 @@ import {
   toAttemptIdMap,
   TransientMergeError,
 } from "@/lib/finals/guest-merge";
-type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
+import {
+  openStudyDb,
+  STUDY_GUEST_OWNER,
+  STUDY_SCOPE_INDEX,
+  STUDY_STORE_NAME,
+  type StudyEntry,
+} from "@/lib/finals/study-db";
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
-const guest="guest";
 const MAX_STUDY_BATCH_ITEMS=20;
 const MAX_STUDY_BATCH_BYTES=500_000;
 const EMPTY_ATTEMPT_ID_MAP:ReadonlyMap<string,string>=new Map();
@@ -78,18 +83,6 @@ export function applyStudyPatchQueue(
   return results;
 }
 
-function openStudyDb():Promise<IDBDatabase>{
-  return new Promise((resolve,reject)=>{
-    const open=indexedDB.open("finals-study-v1",1);
-    open.onupgradeneeded=()=>{
-      const db=open.result;
-      if(!db.objectStoreNames.contains("items"))
-        db.createObjectStore("items",{keyPath:"key"}).createIndex("scope",["owner","course"]);
-    };
-    open.onerror=()=>reject(open.error);
-    open.onsuccess=()=>resolve(open.result);
-  });
-}
 async function withStudyDb<T>(fn:(db:IDBDatabase)=>Promise<T>):Promise<T>{
   const db=await openStudyDb();
   try{
@@ -100,7 +93,7 @@ async function withStudyDb<T>(fn:(db:IDBDatabase)=>Promise<T>):Promise<T>{
 }
 function storeOn<T>(db:IDBDatabase,mode:IDBTransactionMode,fn:(s:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
   return new Promise<T>((resolve,reject)=>{
-    const tx=db.transaction("items",mode),r=fn(tx.objectStore("items"));
+    const tx=db.transaction(STUDY_STORE_NAME,mode),r=fn(tx.objectStore(STUDY_STORE_NAME));
     tx.oncomplete=()=>resolve(r.result);
     tx.onerror=()=>reject(tx.error);
     tx.onabort=()=>reject(tx.error);
@@ -109,59 +102,39 @@ function storeOn<T>(db:IDBDatabase,mode:IDBTransactionMode,fn:(s:IDBObjectStore)
 async function store<T>(mode:IDBTransactionMode, fn:(s:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
   return withStudyDb(db=>storeOn(db,mode,fn));
 }
-function listCourseScopesOn(db:IDBDatabase,owner:string,course:string):Promise<{local:Entry[];imports:Entry[]}>{
+function listCourseScopesOn(db:IDBDatabase,owner:string,course:string):Promise<{local:StudyEntry[];imports:StudyEntry[]}>{
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction("items","readonly"),scopeIndex=tx.objectStore("items").index("scope");
-    let local:Entry[]=[],imports:Entry[]=[];
+    const tx=db.transaction(STUDY_STORE_NAME,"readonly"),scopeIndex=tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
+    let local:StudyEntry[]=[],imports:StudyEntry[]=[];
     const localReq=scopeIndex.getAll([owner,course]);
-    localReq.onsuccess=()=>{local=(localReq.result as Entry[]|undefined)??[]};
-    const importsReq=scopeIndex.getAll([guest,course]);
-    importsReq.onsuccess=()=>{imports=(importsReq.result as Entry[]|undefined)??[]};
+    localReq.onsuccess=()=>{local=(localReq.result as StudyEntry[]|undefined)??[]};
+    const importsReq=scopeIndex.getAll([STUDY_GUEST_OWNER,course]);
+    importsReq.onsuccess=()=>{imports=(importsReq.result as StudyEntry[]|undefined)??[]};
     tx.oncomplete=()=>resolve({local,imports});
     tx.onerror=()=>reject(tx.error);
     tx.onabort=()=>reject(tx.error);
   });
 }
-function putManyOn(db:IDBDatabase,entries:Entry[]):Promise<void>{
+function putManyOn(db:IDBDatabase,entries:StudyEntry[]):Promise<void>{
   if(!entries.length)return Promise.resolve();
   return new Promise<void>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     for(const entry of entries)itemsStore.put(entry);
     tx.oncomplete=()=>resolve();
     tx.onerror=()=>reject(tx.error);
     tx.onabort=()=>reject(tx.error);
   });
 }
-function deleteGuestEntriesIfUnchangedOn(db:IDBDatabase,entries:Entry[]):Promise<number>{
-  if(!entries.length)return Promise.resolve(0);
-  return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
-    let deleted=0;
-    for(const entry of entries){
-      const r=itemsStore.get(entry.key);
-      r.onsuccess=()=>{
-        const current=r.result as Entry|undefined;
-        if(current&&current.item.updatedAt===entry.item.updatedAt){
-          itemsStore.delete(entry.key);
-          deleted++;
-        }
-      };
-    }
-    tx.oncomplete=()=>resolve(deleted);
-    tx.onerror=()=>reject(tx.error);
-    tx.onabort=()=>reject(tx.error);
-  });
-}
-function commitSavedBatchOn(db:IDBDatabase,upserts:Entry[],guestDeletes:Entry[]):Promise<number>{
+function commitSavedBatchOn(db:IDBDatabase,upserts:StudyEntry[],guestDeletes:StudyEntry[]):Promise<number>{
   if(!upserts.length&&!guestDeletes.length)return Promise.resolve(0);
   return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     let deleted=0;
     for(const entry of upserts)itemsStore.put(entry);
     for(const entry of guestDeletes){
       const r=itemsStore.get(entry.key);
       r.onsuccess=()=>{
-        const current=r.result as Entry|undefined;
+        const current=r.result as StudyEntry|undefined;
         if(current&&current.item.updatedAt===entry.item.updatedAt){
           itemsStore.delete(entry.key);
           deleted++;
@@ -173,8 +146,8 @@ function commitSavedBatchOn(db:IDBDatabase,upserts:Entry[],guestDeletes:Entry[])
     tx.onabort=()=>reject(tx.error);
   });
 }
-const listOn=(db:IDBDatabase,owner:string,course:string):Promise<Entry[]>=>storeOn(db,"readonly",s=>s.index("scope").getAll([owner,course]));
-const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
+const listOn=(db:IDBDatabase,owner:string,course:string):Promise<StudyEntry[]>=>storeOn(db,"readonly",s=>s.index(STUDY_SCOPE_INDEX).getAll([owner,course]));
+const list=(owner:string,course:string):Promise<StudyEntry[]>=>store("readonly",s=>s.index(STUDY_SCOPE_INDEX).getAll([owner,course]));
 
 export async function readGuestStudySummary(
   courseIds: readonly string[],
@@ -183,13 +156,13 @@ export async function readGuestStudySummary(
   if (typeof indexedDB === "undefined" || !courseIds.length) return {};
   const db = await openStudyDb();
   return new Promise<Record<string, CourseStudySummary>>((resolve, reject) => {
-    const tx = db.transaction("items", "readonly");
-    const scopeIndex = tx.objectStore("items").index("scope");
+    const tx = db.transaction(STUDY_STORE_NAME, "readonly");
+    const scopeIndex = tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
     const summary: Record<string, CourseStudySummary> = {};
     for (const courseId of courseIds) {
-      const req = scopeIndex.getAll([guest, courseId]);
+      const req = scopeIndex.getAll([STUDY_GUEST_OWNER, courseId]);
       req.onsuccess = () => {
-        const entries = (req.result as Entry[] | undefined) ?? [];
+        const entries = (req.result as StudyEntry[] | undefined) ?? [];
         let examDate: string | null = null;
         let minutes: number | null = null;
         let dueCards = 0;
@@ -216,10 +189,10 @@ export async function readGuestStudySummary(
   });
 }
 const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
-  if(owner===guest)markLocalGuestDataPresent();
+  if(owner===STUDY_GUEST_OWNER)markLocalGuestDataPresent();
   return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
 };
-const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
+const visible=(entries:StudyEntry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
 function canonicalStudyItem(item:StudyItem):string{
   const rest:Record<string,unknown>={...item};
   delete rest.updatedAt;
@@ -256,7 +229,7 @@ type CourseSyncResult={
   transientErrors:string[];
 };
 
-type PendingUpload={id:string;item:StudyItem;fromGuest:boolean;guestEntry:Entry|undefined};
+type PendingUpload={id:string;item:StudyItem;fromGuest:boolean;guestEntry:StudyEntry|undefined};
 
 function remapStudyItemHref(item:StudyItem,attemptIdMap:ReadonlyMap<string,string>):StudyItem{
   if(!attemptIdMap.size||!item.href)return item;
@@ -271,13 +244,13 @@ export async function remapGuestStudyHrefs(
   if(!idMap.size)return 0;
   const db=await openStudyDb();
   return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     let updated=0;
     const req=itemsStore.getAll();
     req.onsuccess=()=>{
-      const rows=(req.result as Entry[]|undefined)??[];
+      const rows=(req.result as StudyEntry[]|undefined)??[];
       for(const entry of rows){
-        if(entry.owner!==guest||!entry.item.href)continue;
+        if(entry.owner!==STUDY_GUEST_OWNER||!entry.item.href)continue;
         const nextHref=remapAttemptHref(entry.item.href,idMap);
         if(nextHref===entry.item.href)continue;
         itemsStore.put({...entry,item:{...entry.item,href:nextHref}});
@@ -292,7 +265,7 @@ export async function remapGuestStudyHrefs(
 }
 
 const interruptedMessage="Guest study sync was interrupted. Remaining items are safe in this browser.";
-const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
+const conflictMessage=(fromGuest:boolean,guestEntry:StudyEntry|undefined)=>fromGuest||guestEntry
   ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
   : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
 
@@ -375,8 +348,8 @@ async function uploadPendingBatches({
         transientErrors.push("Study sync returned an unexpected response. Remaining items are safe in this browser.");
         return;
       }
-      const upserts:Entry[]=[];
-      const guestDeletes:Entry[]=[];
+      const upserts:StudyEntry[]=[];
+      const guestDeletes:StudyEntry[]=[];
       const batchUploadedIds:string[]=[];
       let batchImported=0,batchUploaded=0;
       for(let i=0;i<batch.length;i++){
@@ -458,7 +431,7 @@ async function sync(
       throw new TransientMergeError(interruptedMessage);
     }
     if(r.status===404){
-      const guestEntries=await list(guest,course);
+      const guestEntries=await list(STUDY_GUEST_OWNER,course);
       if(!ready)return {status:"Sync delayed",account:null,imported:0,uploaded:0,uploadedIds:[],rejected:guestEntries.length,conflicts:0,deferred:0,errors:[],transientErrors:[]};
       throw new PermanentMergeError("Study sync is unavailable for this course.",404);
     }
@@ -476,7 +449,7 @@ async function sync(
       throw new TransientMergeError("Study sync could not be confirmed. Remaining items are safe in this browser.");
     }
     if(!page.account){
-      if(ready)ready(guest,visible(await list(guest,course)));
+      if(ready)ready(STUDY_GUEST_OWNER,visible(await list(STUDY_GUEST_OWNER,course)));
       return {status:"Saved on this device",account:null,imported:0,uploaded:0,uploadedIds:[],rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
     }
     if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
@@ -489,14 +462,14 @@ async function sync(
     const {local,imports}=await listCourseScopesOn(db,owner,course);
     const idMap=toAttemptIdMap(options?.attemptIdMap);
     const deferAttemptIds=options?.deferAttemptIds;
-    const guestById=new Map<string,Entry>();
+    const guestById=new Map<string,StudyEntry>();
 
-    const localById=new Map<string,Entry>();
+    const localById=new Map<string,StudyEntry>();
     for(const entry of local)localById.set(entry.item.id,entry);
 
     let rejected=0,conflicts=0,deferred=0,hasFailure=false;
     const errors:string[]=[],transientErrors:string[]=[];
-    const remoteUpserts:Entry[]=[];
+    const remoteUpserts:StudyEntry[]=[];
     const pending=new Map<string,{item:StudyItem;fromGuest:boolean}>();
     for(const item of remote.values()){
       const localEntry=localById.get(item.id);
@@ -544,7 +517,7 @@ async function sync(
         pending.set(entry.item.id,{item:entry.item,fromGuest:false});
       }
     }
-    const duplicateGuestEntries:Entry[]=[];
+    const duplicateGuestEntries:StudyEntry[]=[];
     for(const entry of imports){
       const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
       if(referencedAttemptId&&deferAttemptIds?.has(referencedAttemptId)){
@@ -574,7 +547,7 @@ async function sync(
       }
     }
     if(duplicateGuestEntries.length){
-      const removed=await deleteGuestEntriesIfUnchangedOn(db,duplicateGuestEntries);
+      const removed=await commitSavedBatchOn(db,[],duplicateGuestEntries);
       if(removed>0)onGuestItemRemoved?.(removed);
     }
 
@@ -629,7 +602,7 @@ async function pushPending(
   onGuestItemRemoved?:(count:number)=>void,
   options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
-  if(!expectedOwner||expectedOwner===guest){
+  if(!expectedOwner||expectedOwner===STUDY_GUEST_OWNER){
     return {status:"Saved on this device",account:null,imported:0,uploaded:0,uploadedIds:[],rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
   }
   const path=courseApi(course)+"/study";
@@ -698,8 +671,8 @@ export function pushPendingStudyCourse(course:string,owner:string,onGuestItemRem
   return serialize(course,()=>pushPending(course,owner,undefined,onGuestItemRemoved,options));
 }
 export async function importStudy(onGuestItemRemoved?:(count:number)=>void,options?:StudyImportOptions):Promise<StudyImportResult>{
-  const rows=await store("readonly",s=>s.getAll()) as Entry[];
-  const courses=[...new Set(rows.filter(e=>e.owner===guest).map(e=>e.course))];
+  const rows=await store("readonly",s=>s.getAll()) as StudyEntry[];
+  const courses=[...new Set(rows.filter(e=>e.owner===STUDY_GUEST_OWNER).map(e=>e.course))];
   let imported=0,rejected=0,conflicts=0,deferred=0;
   const errors:string[]=[],transientErrors:string[]=[];
   const importedCourses=new Set<string>();
@@ -768,7 +741,7 @@ export function useStudy(course:string){
   const push=useCallback(()=>{
     timer.current=undefined;
     const account=owner.current;
-    if(!course||!account||account===guest)return;
+    if(!course||!account||account===STUDY_GUEST_OWNER)return;
     const revision=dirty.current;
     void serialize(course,()=>pushPending(course,account,(syncedAccount,values)=>{
       owner.current=syncedAccount;setReady(true);
@@ -811,7 +784,7 @@ export function useStudy(course:string){
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
-      if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(push,450)}
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(push,450)}
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
