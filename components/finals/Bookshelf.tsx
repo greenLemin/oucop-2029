@@ -10,7 +10,12 @@ import {
   parseCourseView,
   type CourseView,
 } from "@/lib/finals/course-view";
-import { buildTodayStudySummary, formatExamCountdownBadge, localIsoDate } from "@/lib/finals/today-study";
+import {
+  buildTodayStudySummary,
+  formatExamCountdownBadge,
+  localIsoDate,
+  todayStudyChipsLabel,
+} from "@/lib/finals/today-study";
 import type { AttemptSummary, CourseReadiness, CourseStudySummary } from "@/lib/finals/types";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { TimeRemaining } from "./TimeRemaining";
@@ -47,22 +52,29 @@ function ReadinessLine({
   courseId,
   courseTitle,
   entry,
+  dueCards = 0,
   examDays,
   readinessKnown = true,
+  studyKnown = true,
   inline = false,
 }: {
   courseId: string;
   courseTitle: string;
   entry?: CourseReadiness;
+  dueCards?: number;
   examDays?: number | null;
   readinessKnown?: boolean;
+  studyKnown?: boolean;
   inline?: boolean;
 }) {
   const examBadge = formatExamCountdownBadge(examDays);
-  const hasDue = Boolean(entry && entry.due > 0);
+  const dueReviews = Math.max(0, entry?.due ?? 0);
+  const safeDueCards = Math.max(0, dueCards);
+  const hasDue = dueReviews > 0;
+  const hasDueCards = safeDueCards > 0;
   const hasScore = Boolean(entry && entry.latestPercent !== null);
-  if (!examBadge && !hasDue && !hasScore) {
-    if (inline || !readinessKnown) return null;
+  if (!examBadge && !hasDue && !hasDueCards && !hasScore) {
+    if (inline || !readinessKnown || !studyKnown) return null;
     return (
       <div className="book-readiness">
         <span className="book-readiness-empty">No reviews due</span>
@@ -74,15 +86,28 @@ function ReadinessLine({
   if (examBadge) {
     parts.push(<span key="exam" className="book-readiness-exam">{examBadge}</span>);
   }
-  if (hasDue && entry) {
+  if (hasDue) {
     parts.push(
       <a
         key="due"
         className="book-readiness-link book-readiness-due"
-        href={baseHref + "?view=review"}
-        aria-label={`${entry.due} due — ${courseTitle} review`}
+        href={baseHref + "?view=review&filter=due"}
+        aria-label={`${dueReviews} due — ${courseTitle} review`}
       >
-        {entry.due} due
+        {dueReviews} due
+      </a>,
+    );
+  }
+  if (hasDueCards) {
+    const cardLabel = `${safeDueCards} ${safeDueCards === 1 ? "card" : "cards"}`;
+    parts.push(
+      <a
+        key="cards"
+        className="book-readiness-link book-readiness-due"
+        href={baseHref + "?view=review&section=desk"}
+        aria-label={`${cardLabel} due — ${courseTitle} study desk`}
+      >
+        {cardLabel}
       </a>,
     );
   }
@@ -265,6 +290,7 @@ export function Bookshelf({
   const activeReadiness = signedIn ? readiness : guestReadiness;
   const activeReadinessKnown = signedIn ? readinessKnown : guestReadinessLoaded;
   const activeStudy = signedIn ? study : guestStudy;
+  const activeStudyKnown = signedIn ? readinessKnown : guestStudyLoaded;
   const todayStudy = useMemo(
     () => buildTodayStudySummary(courses, activeReadiness, activeStudy, todayIso),
     [courses, activeReadiness, activeStudy, todayIso],
@@ -319,9 +345,9 @@ export function Bookshelf({
           </div>
         </div>
         {todayStudy.shortcuts.length > 0 && (
-          <div className="today-study-chips" aria-label="Other upcoming exams">
+          <div className="today-study-chips" aria-label={todayStudyChipsLabel(todayStudy.shortcuts)}>
             {todayStudy.shortcuts.map((shortcut) => (
-              <a key={shortcut.id} className="today-study-chip" href={shortcut.href}>
+              <a key={`${shortcut.kind}:${shortcut.id}`} className="today-study-chip" href={shortcut.href}>
                 {shortcut.label}
               </a>
             ))}
@@ -384,8 +410,10 @@ export function Bookshelf({
               courseId={book.id}
               courseTitle={book.title}
               entry={entry}
+              dueCards={activeStudy[book.id]?.dueCards ?? 0}
               examDays={examDays}
               readinessKnown={activeReadinessKnown}
+              studyKnown={activeStudyKnown}
               inline={list}
             />
             <StudyTools book={book} list={list} />
