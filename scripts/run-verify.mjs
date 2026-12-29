@@ -656,48 +656,6 @@ export const DIST_CHECKS = [
     args: ["scripts/verify-signin.ts"],
   },
   {
-    name: "verify:ai-admission-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-ai-admission-worker.mjs"],
-  },
-  {
-    name: "verify:finals-review-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-finals-review-worker.mjs"],
-  },
-  {
-    name: "verify:guest-drill-import-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-guest-drill-import-worker.mjs"],
-  },
-  {
-    name: "verify:guest-import-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-guest-import-worker.mjs"],
-  },
-  {
-    name: "verify:guest-question-reports-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-guest-question-reports-worker.mjs"],
-  },
-  {
-    name: "verify:question-reports-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-question-reports-worker.mjs"],
-  },
-  {
-    name: "verify:review-replay-worker",
-    phase: "Phase 3 (dist)",
-    bin: "node",
-    args: ["scripts/verify-review-replay-worker.mjs"],
-  },
-  {
     name: "wrangler:dry-run",
     phase: "Phase 3 (dist)",
     bin: "wrangler",

@@ -79,22 +79,12 @@ export class PermanentMergeError extends Error {
   }
 }
 
-export function classifyMergeError(error: unknown): MergeErrorKind {
-  return error instanceof PermanentMergeError ? "permanent" : "transient";
-}
-
 export function nowMs(): number {
   return Date.now();
 }
 
 export function isPermanentHttpStatus(status: number): boolean {
   return PERMANENT_HTTP_STATUSES.has(status);
-}
-
-export function isTransientHttpStatus(status: number): boolean {
-  if (status === 408 || status === 429) return true;
-  if (status >= 500 && status <= 599) return true;
-  return status >= 400 && !PERMANENT_HTTP_STATUSES.has(status);
 }
 
 export function parseRetryAfterMs(

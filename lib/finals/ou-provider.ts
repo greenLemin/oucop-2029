@@ -2,14 +2,13 @@ import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import {
-  MAX_RETRIES,
-  MIN_RETRY_BUDGET_MS,
+  canRetry,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
-  jitteredBackoffMs,
   parseRetryAfterMs,
   readUtf8Lines,
+  retryDelayMs,
   waitForRetry,
 } from "../ai-transport";
 import { remainingSubrequests, trackedFetch } from "../subrequest-budget";
@@ -184,20 +183,6 @@ const completion = z.object({
 
 const streamByteLimit = 1_000_000;
 
-function computeRetryDelay(attempt: number, response?: Response) {
-  // Honor Retry-After in full; canRetry rejects it when it does not fit the
-  // remaining request deadline instead of silently retrying early.
-  const hinted = response ? parseRetryAfterMs(response.headers.get("retry-after")) : undefined;
-  if (hinted !== undefined) return hinted;
-  return jitteredBackoffMs(attempt);
-}
-
-function canRetry(attempt: number, delay: number, deadline: number, signal: AbortSignal) {
-  if (attempt >= MAX_RETRIES || signal.aborted) return false;
-  if (remainingSubrequests(1) <= 0) return false;
-  return delay <= deadline - Date.now() - MIN_RETRY_BUDGET_MS;
-}
-
 function createSseParser(status: number, headers: Headers, correlationId: string) {
   let id: string | undefined;
   let content = "";
@@ -327,8 +312,16 @@ export async function completeWithOu(
         });
       } catch (cause) {
         if (isRetryableTransportError(cause, options.signal, timeout)) {
-          const delay = computeRetryDelay(attempt);
-          if (canRetry(attempt, delay, deadline, signal)) {
+          const delay = retryDelayMs(attempt);
+          if (
+            canRetry({
+              attempt,
+              delayMs: delay,
+              signal,
+              remainingSubrequests: remainingSubrequests(1),
+              deadlineMs: deadline,
+            })
+          ) {
             console.warn("ou_provider_retry", {
               attempt: attempt + 1,
               delayMs: delay,
@@ -348,8 +341,16 @@ export async function completeWithOu(
       }
       if (response.ok) break;
       if (isRetryableStatus(response.status)) {
-        const delay = computeRetryDelay(attempt, response);
-        if (canRetry(attempt, delay, deadline, signal)) {
+        const delay = retryDelayMs(attempt, response);
+        if (
+          canRetry({
+            attempt,
+            delayMs: delay,
+            signal,
+            remainingSubrequests: remainingSubrequests(1),
+            deadlineMs: deadline,
+          })
+        ) {
           console.warn("ou_provider_retry", {
             attempt: attempt + 1,
             delayMs: delay,
