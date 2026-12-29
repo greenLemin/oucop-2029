@@ -10,7 +10,7 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  height: 3.5rem;
+  min-height: 3.5rem;
   flex-shrink: 0;
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border-bottom: 1px solid var(--line);
@@ -19,15 +19,17 @@
 }
 
 .headerInner {
-  height: 100%;
+  min-height: 3.5rem;
   width: 100%;
   max-width: 68rem;
   margin-inline: auto;
   padding-inline: var(--gutter);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  row-gap: 0.25rem;
 }
 
 .brandLink {
@@ -111,6 +113,10 @@
   color: var(--ink);
 }
 
+.heading:focus {
+  outline: none;
+}
+
 .subtitle {
   margin-top: 0.5rem;
   font-size: var(--type-body-sm);
@@ -148,7 +154,8 @@
   color: var(--ink);
 }
 
-.segmentButtonActive {
+.segmentButtonActive,
+.segmentButton[aria-pressed="true"] {
   background: var(--surface);
   color: var(--ink);
   font-weight: 600;
@@ -299,6 +306,25 @@
 }
 
 @media (max-width: 30rem) {
+  .header {
+    position: static;
+  }
+
+  .headerInner {
+    padding-inline: 0.75rem;
+    padding-block: 0.25rem;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .brandLink {
+    min-width: 0;
+  }
+
+  .brandTitle,
+  .headerGuestLink {
+    white-space: normal;
+  }
+
   .card {
     padding: 1.25rem;
   }

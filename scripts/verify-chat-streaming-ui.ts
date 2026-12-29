@@ -24,6 +24,7 @@ import {
   __setHighlightPluginsLoaderForTests,
   __setMathPluginsLoaderForTests,
   hasFencedCodeBlock,
+  hasHighlightableCodeBlock,
   hasMathSyntax,
   loadHighlightPlugins,
   loadMathPlugins,
@@ -105,6 +106,7 @@ import {
   sanitizeThreadId,
 } from "../lib/chat/thread-return";
 import {
+  applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
   hasDraftContent,
@@ -855,7 +857,7 @@ assert.doesNotMatch(
 assert.match(markdown, /remarkGfm/);
 assert.match(markdown, /remarkCitationLinks/);
 assert.match(markdown, /useMathPlugins\(hasMathSyntax\(text\)\)/);
-assert.match(markdown, /useHighlightPlugins\(\s*highlight && hasFencedCodeBlock\(text\)/);
+assert.match(markdown, /useHighlightPlugins\(\s*highlight && hasHighlightableCodeBlock\(text\)/);
 assert.doesNotMatch(
   markdown,
   /import\s+["'](?:katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)["']/,
@@ -1202,6 +1204,21 @@ assert.match(
   desk,
   /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
   "onFollow guards unsent drafts and focuses the composer",
+);
+assert.match(
+  desk,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?setStudyContext\(next\.studyContext\)/,
+  "onFollow clears edit mode via applySuggestedPromptDraft",
+);
+assert.match(
+  desk,
+  /onStarterClick(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)\s*===\s*"confirm"[\s\S]*?setPendingFollowPrompt\(prompt\)[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  "onStarterClick guards unsent drafts and clears edit mode via applySuggestedPromptDraft",
+);
+assert.match(
+  desk,
+  /className="chat-follow-confirm"[\s\S]*?editing \?[\s\S]*?applySuggestedPromptDraft\([\s\S]*?setEditing\(next\.editing\)[\s\S]*?setEditStash\(next\.editStash\)[\s\S]*?Replace draft/,
+  "follow-up confirmation bar shows edit-aware copy and clears edit mode when replacing draft",
 );
 assert.match(
   messageList,
@@ -3123,6 +3140,36 @@ async function verifyContentGatedMarkdownPlugins() {
   assert.equal(hasFencedCodeBlock("Example:\n\n~~~sql\nSELECT 1;\n~~~"), true);
   assert.equal(hasFencedCodeBlock("- Step:\n  ```js\n  foo()\n  ```"), true);
 
+  assert.equal(hasHighlightableCodeBlock(""), false);
+  assert.equal(
+    hasHighlightableCodeBlock("```\nDrug | Dose\nVancomycin | 15 mg/kg\n```"),
+    false,
+    "unlabeled fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```plaintext\nDrug | Dose\n```"),
+    false,
+    "plaintext fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```text\nDrug | Dose\n```"),
+    false,
+    "text fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```txt\nDrug | Dose\n```"),
+    false,
+    "txt fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```python\ndef half_life(ke):\n    return 0.693 / ke\n```"),
+    true,
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("Example:\n\n~~~sql\nSELECT 1;\n~~~"),
+    true,
+  );
+
   let mathLoadCalls = 0;
   let highlightLoadCalls = 0;
   try {
@@ -3458,6 +3505,66 @@ await verifyContentGatedMarkdownPlugins();
   assert.equal(restored.editStash, undefined);
   assert.equal(restored.text, "My unsent follow-up question");
   assert.deepEqual(restored.studyContext, originalContext);
+
+  // Applying a suggested prompt during a non-edit handoff preserves attached studyContext.
+  const handoffPrompt = applySuggestedPromptDraft(
+    {
+      editing: null,
+      editStash: undefined,
+      studyContext: originalContext,
+    },
+    "Give me a hint",
+  );
+  assert.equal(handoffPrompt.editing, null);
+  assert.equal(handoffPrompt.editStash, undefined);
+  assert.equal(handoffPrompt.text, "Give me a hint");
+  assert.deepEqual(
+    handoffPrompt.studyContext,
+    originalContext,
+    "applySuggestedPromptDraft preserves studyContext when not editing",
+  );
+
+  // Applying a suggested prompt while editing exits edit mode and restores stashed studyContext.
+  const followDuringEdit = applySuggestedPromptDraft(
+    {
+      editing: editA.editing,
+      editStash: editA.editStash,
+      studyContext: editA.studyContext,
+    },
+    "Show me a worked example using the same concept.",
+  );
+  assert.equal(followDuringEdit.editing, null);
+  assert.equal(followDuringEdit.editStash, undefined);
+  assert.equal(
+    followDuringEdit.text,
+    "Show me a worked example using the same concept.",
+  );
+  assert.deepEqual(
+    followDuringEdit.studyContext,
+    originalContext,
+    "applySuggestedPromptDraft restores editStash studyContext when exiting edit mode",
+  );
+
+  // Applying a suggested prompt while editing with no stashed studyContext drops the edited message context.
+  const followDuringEmptyStashEdit = applySuggestedPromptDraft(
+    {
+      editing: msgA.id,
+      editStash: { text: "", studyContext: undefined },
+      studyContext: msgA.studyContext,
+    },
+    "Check my understanding with 1 quick question.",
+  );
+  assert.equal(followDuringEmptyStashEdit.editing, null);
+  assert.equal(followDuringEmptyStashEdit.editStash, undefined);
+  assert.equal(
+    followDuringEmptyStashEdit.text,
+    "Check my understanding with 1 quick question.",
+  );
+  assert.equal(
+    followDuringEmptyStashEdit.studyContext,
+    undefined,
+    "applySuggestedPromptDraft drops edited message studyContext when stash had none",
+  );
 
   // Serializing during active edit stores the stashed unsent draft, not the edited message text.
   const activeEditDraft: ThreadDraft = {

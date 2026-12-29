@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 export type StatusAnnouncerProps = {
   message?: string | null;
+  politeness?: "polite" | "assertive";
   srOnly?: boolean;
   as?: "span" | "div" | "p" | "small";
   className?: string;
@@ -12,6 +13,7 @@ export type StatusAnnouncerProps = {
 
 export function StatusAnnouncer({
   message,
+  politeness = "polite",
   srOnly = false,
   as = "span",
   className,
@@ -19,12 +21,13 @@ export function StatusAnnouncer({
 }: StatusAnnouncerProps) {
   const hasMessage = Boolean(message?.trim());
   const Tag = as;
+  const role = politeness === "assertive" ? "alert" : "status";
 
   return (
     <Tag
       id={id}
-      role="status"
-      aria-live="polite"
+      role={role}
+      aria-live={politeness}
       aria-atomic="true"
       className={srOnly || !hasMessage ? "sr-only" : className}
     >

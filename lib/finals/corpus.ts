@@ -5,6 +5,7 @@ import { database } from "@/db";
 import { z } from "zod";
 import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
+import { readUtf8Text } from "../ai-transport";
 import { trackedFetch } from "../subrequest-budget";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassageWindows, tokenSpansInCompact } from "./evidence";
 import { ftsQuery } from "../fts-query";
@@ -33,7 +34,8 @@ type RetrievalOptions = {
   materialsGroup?: string;
   documentIds?: string[];
 };
-const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
+export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
+const model = config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
@@ -191,8 +193,16 @@ function parseRequestedPage(query: string) {
   return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
-  return embedding?.alias === model && embedding.values.length >= requestedDimensions
+export function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
+  if (!embedding) return undefined;
+  if (embedding.alias !== model) {
+    console.warn("finals_workspace_embedding_alias_mismatch", {
+      chatAlias: embedding.alias,
+      corpusModel: model,
+    });
+    return undefined;
+  }
+  return embedding.values.length >= requestedDimensions
     ? Array.from(embedding.values.slice(0, requestedDimensions))
     : undefined;
 }
@@ -416,9 +426,34 @@ export async function currentCorpusRevisions(
   return result;
 }
 
-async function currentCorpusRevision(course: string, manifest: string, signal?: AbortSignal) {
+export async function currentCorpusRevision(course: string, manifest: string, signal?: AbortSignal) {
   const revisions = await currentCorpusRevisions([{ course, manifest }], signal);
   return revisions.get(course);
+}
+
+export async function fetchActiveCorpusPageText(
+  scope: Pick<CorpusScope, "course" | "data">,
+  documentId: string,
+  page: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+  const manifest = await manifestDigest(scope.data);
+  const revision = await currentCorpusRevision(scope.course, manifest, signal);
+  if (!revision) {
+    throw new FinalsError("That page is temporarily unavailable.", 503);
+  }
+  let query = database()
+    .from("pages")
+    .select("body")
+    .eq("course", scope.course)
+    .eq("document_id", documentId)
+    .eq("page", page);
+  if (signal) query = query.abortSignal(signal);
+  const { data: row, error } = await query.maybeSingle();
+  signal?.throwIfAborted();
+  if (error) throw new FinalsError("That page is temporarily unavailable.", 503);
+  return row?.body ?? "";
 }
 
 export async function generationCorpusReady(scope: CorpusScope) {
@@ -614,7 +649,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
-class EmbeddingError extends Error {
+export class EmbeddingError extends Error {
   constructor(
     readonly status?: number,
     readonly contentType: string | null = null,
@@ -777,14 +812,15 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const lease=await admitProviderCall(user);
   try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
-async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
+export async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
   if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim()) throw new EmbeddingError();
   const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await trackedFetch(embeddingEndpoint, {
-      method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      method: "POST", signal: requestSignal,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
       body: JSON.stringify({ model, input }),
     });
@@ -797,9 +833,20 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
     const diagnostic = await providerDiagnostic(response);
     throw new EmbeddingError(response.status, diagnostic.contentType, diagnostic.providerCode, diagnostic.messageCategory);
   }
-  const payload = await response.json() as { data?: { index: number; embedding: number[] }[] };
+  let payload: { data?: { index: number; embedding: number[] }[] };
+  try {
+    if (!response.body) throw new Error("empty_embedding_body");
+    const text = await readUtf8Text(response.body, {
+      signal: requestSignal,
+      maxBytes: 1_500_000,
+    });
+    payload = JSON.parse(text) as { data?: { index: number; embedding: number[] }[] };
+  } catch {
+    signal?.throwIfAborted();
+    throw new EmbeddingError(response.status, contentType);
+  }
   signal?.throwIfAborted();
-  const sorted = payload.data?.sort((a, b) => a.index - b.index);
+  const sorted = payload?.data?.sort((a, b) => a.index - b.index);
   if (!sorted || sorted.length !== input.length || sorted.some(({ index, embedding }, i) => index !== i ||
       !Array.isArray(embedding) || embedding.length < 128 || !embedding.slice(0, requestedDimensions).every(Number.isFinite))) {
     throw new EmbeddingError(undefined, contentType);
@@ -971,9 +1018,63 @@ async function practiceQuestion(
   return evidence;
 }
 
+const MAX_LECTURE_RANGE_SPAN = 20;
+const LECTURE_REF_RE = /(?:^|[^\p{L}\p{N}-])((lec(?:tures?)?\.?\s*|l)(\d{1,3})(?:[-–](\d{1,3}))?)\b/giu;
+const PARENTHESIZED_GENE_PAIR_RE = /\([^()]*\b[A-Za-z]\d{1,3}\s*(?:,|\/|&|\band\b)\s*[A-Za-z]\d{1,3}\b[^()]*\)/gi;
+const BIO_CHAIN_BEFORE_RE = /\b(?:light|heavy|kappa|lambda|polypeptide|protein|peptide|antibody|immunoglobulin)[\s-]+chains?(?:\s+genes?)?\s+(?:l\d{1,3}\s+(?:and|or|&)\s+)?$/i;
+const BIO_CLAUSE_CONTEXT_RE = /\b(?:heavy|light|chain|chains|heterodimer\w*|homodimer\w*|mispair\w*|crossmab|bispecific|antibody|igg)\b/i;
+
+function isBiologicalBareLToken(
+  query: string,
+  token: string,
+  tokenStart: number,
+  tokenEnd: number,
+  bioSpans: [number, number][],
+  bioSymbols: Set<string>,
+) {
+  if (bioSpans.some(([start, end]) => tokenStart >= start && tokenEnd <= end)) return true;
+  if (bioSymbols.has(token.toLowerCase())) return true;
+  const beforeSlice = query.slice(Math.max(0, tokenStart - 60), tokenStart);
+  const afterSlice = query.slice(tokenEnd, Math.min(query.length, tokenEnd + 60));
+  const beforeClause = beforeSlice.slice(beforeSlice.search(/[,;.:?!()\n][^,;.:?!()\n]*$/) + 1);
+  const afterBreak = afterSlice.search(/[,;.:?!()\n]/);
+  const afterClause = afterBreak < 0 ? afterSlice : afterSlice.slice(0, afterBreak);
+  if (BIO_CHAIN_BEFORE_RE.test(beforeClause)) return true;
+  const clause = beforeClause + token + afterClause;
+  return /\bH\d{1,2}\b/.test(clause) && BIO_CLAUSE_CONTEXT_RE.test(clause);
+}
+
 export function namedLectures(query: string) {
-  return [...query.matchAll(/(?:^|[^\p{L}\p{N}-])(?:lec(?:tures?)?\.?\s*|l)(\d{1,3})\b/giu)]
-    .map((match) => Number(match[1]));
+  const bioSpans: [number, number][] = [];
+  const bioSymbols = new Set<string>();
+  for (const match of query.matchAll(PARENTHESIZED_GENE_PAIR_RE)) {
+    if (match.index === undefined) continue;
+    const spanText = match[0];
+    bioSpans.push([match.index, match.index + spanText.length]);
+    for (const symbol of spanText.matchAll(/\b(l\d{1,3})\b/gi)) {
+      bioSymbols.add(symbol[1].toLowerCase());
+    }
+  }
+  const lectures = new Set<number>();
+  for (const match of query.matchAll(LECTURE_REF_RE)) {
+    if (match.index === undefined) continue;
+    const token = match[1];
+    const prefix = match[2];
+    const start = Number(match[3]);
+    const end = match[4] ? Number(match[4]) : undefined;
+    const explicitLecture = prefix.length > 1;
+    const tokenStart = match.index + match[0].length - token.length;
+    const tokenEnd = match.index + match[0].length;
+    if (!explicitLecture && end === undefined &&
+        isBiologicalBareLToken(query, token, tokenStart, tokenEnd, bioSpans, bioSymbols)) {
+      continue;
+    }
+    lectures.add(start);
+    if (end !== undefined && end > start && end - start + 1 <= MAX_LECTURE_RANGE_SPAN) {
+      for (let number = start + 1; number <= end; number++) lectures.add(number);
+    }
+  }
+  return [...lectures];
 }
 
 export async function retrieveEvidence(
@@ -1007,8 +1108,12 @@ export async function retrieveEvidence(
   const words = isOrdinaryAsk ? askTerms(query) : tokens(query);
   const extraFtsTerms: string[] = [];
   const lectureNumbers = activeTeaching ? namedLectures(query) : [];
-  const lectureDocs = lectureNumbers.length ? new Set(scope.data.documents.filter((doc) =>
-    namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number))).map(({ id }) => id)) : undefined;
+  const matchedLectureDocs = lectureNumbers.length
+    ? scope.data.documents.filter((doc) =>
+      documentAllowedInFinalScope(scope.data, doc.id) &&
+      namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number)))
+    : [];
+  const lectureDocs = matchedLectureDocs.length ? new Set(matchedLectureDocs.map(({ id }) => id)) : undefined;
   const requestedPage = lectureDocs ? Number(/\b(?:page\s+|p\.\s*)(\d+)\b/i.exec(query)?.[1]) : NaN;
   // Course-specific synonyms bridge common student phrasing to lecture terms.
   if (isOrdinaryAsk) {

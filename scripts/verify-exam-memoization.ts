@@ -761,12 +761,25 @@ try {
     );
   });
 
-  // Initial timer badge at 5:02 (302s) must not be urgent.
+  // Initial timer badge at 5:02 (302s) must not be urgent and must pre-mount empty live regions.
   const initialBadge = optimizedContainer.querySelectorAllByAttr("aria-pressed", "false")[0];
   assert.ok(initialBadge, "ExamClock must render a timer toggle button");
   assert.equal(initialBadge.className, "timer timer-toggle", "ExamClock must use timer toggle class at >= 300s");
   assert.equal(initialBadge.textContent, "5:02", "ExamClock must display 5:02 initially");
   assert.match(initialBadge.getAttribute("aria-label") ?? "", /does not pause the server clock/i);
+
+  const politeRegion = optimizedContainer.querySelectorAllByAttr("role", "status")[0];
+  const assertiveRegion = optimizedContainer.querySelectorAllByAttr("role", "alert")[0];
+  assert.ok(politeRegion, "ExamClock must pre-mount a polite role=status live region");
+  assert.equal(politeRegion.getAttribute("aria-live"), "polite");
+  assert.equal(politeRegion.getAttribute("aria-atomic"), "true");
+  assert.equal(politeRegion.className, "sr-only");
+  assert.equal(politeRegion.textContent, "", "Polite timer live region must start empty at >= 300s");
+  assert.ok(assertiveRegion, "ExamClock must pre-mount an assertive role=alert live region");
+  assert.equal(assertiveRegion.getAttribute("aria-live"), "assertive");
+  assert.equal(assertiveRegion.getAttribute("aria-atomic"), "true");
+  assert.equal(assertiveRegion.className, "sr-only");
+  assert.equal(assertiveRegion.textContent, "", "Assertive timer live region must start empty before expiry");
 
   trackingOptimizedTicks = true;
   const optimizedStart = realPerfNow();
@@ -793,6 +806,21 @@ try {
   const after5sBadge = optimizedContainer.querySelectorAllByAttr("aria-pressed", "false")[0];
   assert.equal(after5sBadge?.textContent, "4:57", "ExamClock must display 4:57 after 5 seconds");
   assert.equal(after5sBadge?.className, "timer timer-toggle urgent", "ExamClock must apply urgent class below 300s");
+  assert.equal(
+    optimizedContainer.querySelectorAllByAttr("role", "status")[0],
+    politeRegion,
+    "ExamClock must keep the same polite live region DOM node across threshold transition",
+  );
+  assert.equal(
+    politeRegion.textContent,
+    "Under 5 minutes remaining.",
+    "ExamClock must announce the 5-minute threshold in the polite live region",
+  );
+  assert.equal(
+    assertiveRegion.textContent,
+    "",
+    "Assertive live region must remain empty before 0:00",
+  );
 
   // Advance to deadline expiration and verify onExpire fires exactly once.
   act(() => {
@@ -804,12 +832,28 @@ try {
     "0:00",
     "ExamClock must display 0:00 at expiration",
   );
-  // Additional ticks after expiration must not fire onExpire again.
+  assert.equal(
+    optimizedContainer.querySelectorAllByAttr("role", "alert")[0],
+    assertiveRegion,
+    "ExamClock must keep the same assertive live region DOM node across expiry",
+  );
+  assert.equal(
+    politeRegion.textContent,
+    "",
+    "Polite 5-minute warning must clear at expiration",
+  );
+  assert.equal(
+    assertiveRegion.textContent,
+    "Time ended.",
+    "ExamClock must announce expiry in the assertive live region",
+  );
+  // Additional ticks after expiration must not fire onExpire again or mutate announcements.
   act(() => {
     env.advance(250);
     env.advance(250);
   });
   assert.equal(expireCalls, 1, "ExamClock must not fire onExpire more than once");
+  assert.equal(assertiveRegion.textContent, "Time ended.");
 
   act(() => {
     optimizedRoot.unmount();
@@ -836,6 +880,16 @@ try {
     expiredContainer.querySelectorAllByAttr("aria-pressed", "false")[0]?.textContent,
     "0:00",
     "Initially expired ExamClock must display 0:00",
+  );
+  assert.equal(
+    expiredContainer.querySelectorAllByAttr("role", "status")[0]?.textContent,
+    "",
+    "Initially expired ExamClock must leave polite warning empty",
+  );
+  assert.equal(
+    expiredContainer.querySelectorAllByAttr("role", "alert")[0]?.textContent,
+    "Time ended.",
+    "Initially expired ExamClock must announce Time ended. assertively",
   );
   assert.equal(env.intervals.size, 0, "Initially expired ExamClock must not schedule a ticking interval");
   act(() => {

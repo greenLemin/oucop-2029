@@ -5,7 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 
-const HYBRID_SEARCH_MEAN_MS = 387; // Matches 386.65 ms pg_stat_statements mean.
+type Deferred = {
+  promise: Promise<void>;
+  resolve: () => void;
+};
+
+function createDeferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 type CourseFixture = {
   id: string;
@@ -60,19 +71,20 @@ type FixtureState = {
   r2Gets: string[];
   sqlStatements: string[];
   sqlCalls: { sql: string; args: unknown[] }[];
-  delays: {
-    attachmentsMs: number;
-    embedMs: number;
-    studyBatchMs: number;
-    courseRevisionMs: number;
-    r2GetMs: (key: string) => number;
-    hybridSearchMs: (courseId: string) => number;
+  gates: {
+    attachments: () => Promise<void> | null;
+    embed: () => Promise<void> | null;
+    studyBatch: () => Promise<void> | null;
+    courseRevision: () => Promise<void> | null;
+    r2Get: (key: string) => Promise<void> | null;
+    hybridSearch: (courseId: string) => Promise<void> | null;
   };
   failEmbed: boolean;
   embedInputs: string[][];
   failCourses: Set<string>;
   hybridSearchScores: Map<string, { document_id: string; page: number; score: number }[]>;
-  events: { kind: string; id: string; at: number }[];
+  eventSeq: number;
+  events: { kind: string; id: string; seq: number }[];
   activeHybridSearches: number;
   maxActiveHybridSearches: number;
 };
@@ -89,18 +101,19 @@ const state: FixtureState = {
   r2Gets: [],
   sqlStatements: [],
   sqlCalls: [],
-  delays: {
-    attachmentsMs: 0,
-    embedMs: 0,
-    studyBatchMs: 0,
-    courseRevisionMs: 0,
-    r2GetMs: () => 0,
-    hybridSearchMs: () => 0,
+  gates: {
+    attachments: () => null,
+    embed: () => null,
+    studyBatch: () => null,
+    courseRevision: () => null,
+    r2Get: () => null,
+    hybridSearch: () => null,
   },
   failEmbed: false,
   embedInputs: [],
   failCourses: new Set(),
   hybridSearchScores: new Map(),
+  eventSeq: 0,
   events: [],
   activeHybridSearches: 0,
   maxActiveHybridSearches: 0,
@@ -238,19 +251,23 @@ const bundled = await build({
         builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
-            const wait = (ms, signal) => {
+            const waitGate = (gate, signal) => {
               if (signal?.aborted) return Promise.reject(signal.reason);
-              if (ms <= 0) return Promise.resolve();
+              if (!gate) return Promise.resolve();
+              if (!signal) return gate;
               return new Promise((resolve, reject) => {
-                const onAbort = () => {
-                  clearTimeout(timer);
-                  reject(signal.reason);
-                };
-                const timer = setTimeout(() => {
-                  signal?.removeEventListener("abort", onAbort);
-                  resolve();
-                }, ms);
-                signal?.addEventListener("abort", onAbort, { once: true });
+                const onAbort = () => reject(signal.reason);
+                signal.addEventListener("abort", onAbort, { once: true });
+                gate.then(
+                  () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                  },
+                  (err) => {
+                    signal.removeEventListener("abort", onAbort);
+                    reject(err);
+                  },
+                );
               });
             };
             const extractSignal = (options) => (options instanceof AbortSignal ? options : options?.signal);
@@ -271,9 +288,12 @@ const bundled = await build({
               async get(key) {
                 const f = fixture();
                 f.r2Gets.push(key);
-                f.events.push({ kind: "r2_get_start", id: key, at: performance.now() });
-                await wait(f.delays.r2GetMs(key));
-                f.events.push({ kind: "r2_get_end", id: key, at: performance.now() });
+                f.events.push({ kind: "r2_get_start", id: key, seq: ++f.eventSeq });
+                try {
+                  await waitGate(f.gates.r2Get(key), undefined);
+                } finally {
+                  f.events.push({ kind: "r2_get_end", id: key, seq: ++f.eventSeq });
+                }
                 return f.bucket.get(key) ?? null;
               },
               async head(key) {
@@ -349,9 +369,12 @@ const bundled = await build({
                     const signal = extractSignal(options);
                     signal?.throwIfAborted();
                     const f = fixture();
-                    f.events.push({ kind: "attachments_start", id: "attachments", at: performance.now() });
-                    await wait(f.delays.attachmentsMs, signal);
-                    f.events.push({ kind: "attachments_end", id: "attachments", at: performance.now() });
+                    f.events.push({ kind: "attachments_start", id: "attachments", seq: ++f.eventSeq });
+                    try {
+                      await waitGate(f.gates.attachments(), signal);
+                    } finally {
+                      f.events.push({ kind: "attachments_end", id: "attachments", seq: ++f.eventSeq });
+                    }
                     return execSql(sql, bound);
                   },
                   async first(_column, options) {
@@ -368,9 +391,12 @@ const bundled = await build({
                 const signal = extractSignal(options);
                 signal?.throwIfAborted();
                 const f = fixture();
-                f.events.push({ kind: "study_batch_start", id: "batch", at: performance.now() });
-                await wait(f.delays.studyBatchMs, signal);
-                f.events.push({ kind: "study_batch_end", id: "batch", at: performance.now() });
+                f.events.push({ kind: "study_batch_start", id: "batch", seq: ++f.eventSeq });
+                try {
+                  await waitGate(f.gates.studyBatch(), signal);
+                } finally {
+                  f.events.push({ kind: "study_batch_end", id: "batch", seq: ++f.eventSeq });
+                }
                 return statements.map((stmt) => execSql(stmt.sql, stmt.args));
               },
             });
@@ -381,19 +407,23 @@ const bundled = await build({
         builder.onLoad({ filter: /^database$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
-            const wait = (ms, signal) => {
+            const waitGate = (gate, signal) => {
               if (signal?.aborted) return Promise.reject(signal.reason);
-              if (ms <= 0) return Promise.resolve();
+              if (!gate) return Promise.resolve();
+              if (!signal) return gate;
               return new Promise((resolve, reject) => {
-                const onAbort = () => {
-                  clearTimeout(timer);
-                  reject(signal.reason);
-                };
-                const timer = setTimeout(() => {
-                  signal?.removeEventListener("abort", onAbort);
-                  resolve();
-                }, ms);
-                signal?.addEventListener("abort", onAbort, { once: true });
+                const onAbort = () => reject(signal.reason);
+                signal.addEventListener("abort", onAbort, { once: true });
+                gate.then(
+                  () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                  },
+                  (err) => {
+                    signal.removeEventListener("abort", onAbort);
+                    reject(err);
+                  },
+                );
               });
             };
             function query(table) {
@@ -407,16 +437,37 @@ const bundled = await build({
                 abortSignal(nextSignal) { spec.signal = nextSignal; return builder; },
                 async maybeSingle() {
                   const f = fixture();
-                  if (spec.table === "courses" && f.delays.courseRevisionMs > 0) {
-                    f.events.push({ kind: "revision_start", id: "courses", at: performance.now() });
-                    await wait(f.delays.courseRevisionMs, spec.signal);
-                    f.events.push({ kind: "revision_end", id: "courses", at: performance.now() });
+                  if (spec.table === "courses") {
+                    const gate = f.gates.courseRevision();
+                    if (gate) {
+                      f.events.push({ kind: "revision_start", id: "courses", seq: ++f.eventSeq });
+                      try {
+                        await waitGate(gate, spec.signal);
+                      } finally {
+                        f.events.push({ kind: "revision_end", id: "courses", seq: ++f.eventSeq });
+                      }
+                    }
                   }
                   const res = resolve();
                   return { data: res.data?.[0] ?? null, error: null };
                 },
                 then(res, rej) {
-                  return Promise.resolve(resolve()).then(res, rej);
+                  const run = async () => {
+                    const f = fixture();
+                    if (spec.table === "courses") {
+                      const gate = f.gates.courseRevision();
+                      if (gate) {
+                        f.events.push({ kind: "revision_start", id: "courses", seq: ++f.eventSeq });
+                        try {
+                          await waitGate(gate, spec.signal);
+                        } finally {
+                          f.events.push({ kind: "revision_end", id: "courses", seq: ++f.eventSeq });
+                        }
+                      }
+                    }
+                    return resolve();
+                  };
+                  return run().then(res, rej);
                 },
               };
               function resolve() {
@@ -461,12 +512,12 @@ const bundled = await build({
                     const courseId = String(args.course_id);
                     f.activeHybridSearches++;
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
-                    f.events.push({ kind: "hybrid_start", id: courseId, at: performance.now() });
+                    f.events.push({ kind: "hybrid_start", id: courseId, seq: ++f.eventSeq });
                     try {
-                      await wait(f.delays.hybridSearchMs(courseId), signal);
+                      await waitGate(f.gates.hybridSearch(courseId), signal);
                     } finally {
                       f.activeHybridSearches--;
-                      f.events.push({ kind: "hybrid_end", id: courseId, at: performance.now() });
+                      f.events.push({ kind: "hybrid_end", id: courseId, seq: ++f.eventSeq });
                     }
                     const hits = f.hybridSearchScores.get(courseId) ?? [];
                     if (name === "hybrid_search") return { data: hits, error: null };
@@ -490,18 +541,14 @@ const bundled = await build({
                   }
                   if (name === "workspace_hybrid_search") {
                     const courseIds = Array.isArray(args.course_ids) ? args.course_ids.map(String) : [];
-                    const delayMs = courseIds.reduce(
-                      (max, id) => Math.max(max, f.delays.hybridSearchMs(id)),
-                      0,
-                    );
                     f.activeHybridSearches++;
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
-                    f.events.push({ kind: "hybrid_start", id: "workspace", at: performance.now() });
+                    f.events.push({ kind: "hybrid_start", id: "workspace", seq: ++f.eventSeq });
                     try {
-                      await wait(delayMs, signal);
+                      await waitGate(f.gates.hybridSearch("workspace"), signal);
                     } finally {
                       f.activeHybridSearches--;
-                      f.events.push({ kind: "hybrid_end", id: "workspace", at: performance.now() });
+                      f.events.push({ kind: "hybrid_end", id: "workspace", seq: ++f.eventSeq });
                     }
                     const rows = [];
                     for (const courseId of courseIds) {
@@ -548,20 +595,34 @@ const bundled = await build({
         builder.onLoad({ filter: /^provider$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
+            const waitGate = (gate, signal) => {
+              if (signal?.aborted) return Promise.reject(signal.reason);
+              if (!gate) return Promise.resolve();
+              if (!signal) return gate;
+              return new Promise((resolve, reject) => {
+                const onAbort = () => reject(signal.reason);
+                signal.addEventListener("abort", onAbort, { once: true });
+                gate.then(
+                  () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                  },
+                  (err) => {
+                    signal.removeEventListener("abort", onAbort);
+                    reject(err);
+                  },
+                );
+              });
+            };
             export async function embedContent(_credential, _alias, inputs, signal) {
               const f = fixture();
               f.embedInputs.push(inputs);
-              f.events.push({ kind: "embed_start", id: "embed", at: performance.now() });
-              if (f.delays.embedMs > 0) {
-                await new Promise((resolve, reject) => {
-                  const timer = setTimeout(resolve, f.delays.embedMs);
-                  signal?.addEventListener("abort", () => {
-                    clearTimeout(timer);
-                    reject(signal.reason);
-                  }, { once: true });
-                });
+              f.events.push({ kind: "embed_start", id: "embed", seq: ++f.eventSeq });
+              try {
+                await waitGate(f.gates.embed(), signal);
+              } finally {
+                f.events.push({ kind: "embed_end", id: "embed", seq: ++f.eventSeq });
               }
-              f.events.push({ kind: "embed_end", id: "embed", at: performance.now() });
               if (f.failEmbed) throw new Error("Embedding service unavailable");
               return inputs.map(() => Array.from({ length: 256 }, () => 0.0625));
             }
@@ -638,18 +699,19 @@ try {
     state.ftsChunkIds = null;
     state.shards = [];
     state.historyVectors = [];
+    state.eventSeq = 0;
     state.events.length = 0;
     state.activeHybridSearches = 0;
     state.maxActiveHybridSearches = 0;
     state.failEmbed = false;
     state.failCourses.clear();
-    state.delays = {
-      attachmentsMs: 0,
-      embedMs: 0,
-      studyBatchMs: 0,
-      courseRevisionMs: 0,
-      r2GetMs: () => 0,
-      hybridSearchMs: () => 0,
+    state.gates = {
+      attachments: () => null,
+      embed: () => null,
+      studyBatch: () => null,
+      courseRevision: () => null,
+      r2Get: () => null,
+      hybridSearch: () => null,
     };
   }
 
@@ -688,29 +750,52 @@ try {
         locator: JSON.stringify({ page: 2 }),
       },
     ];
-    state.delays.attachmentsMs = 120;
-    state.delays.embedMs = 120;
+    const attachmentsStarted = createDeferred();
+    const embedStarted = createDeferred();
+    const attachmentsGate = createDeferred();
+    const embedGate = createDeferred();
+    state.gates.attachments = () => {
+      attachmentsStarted.resolve();
+      return attachmentsGate.promise;
+    };
+    state.gates.embed = () => {
+      embedStarted.resolve();
+      return embedGate.promise;
+    };
     const statuses: string[] = [];
-    const t0 = performance.now();
-    await retrieveContext({
-      owner: "owner-1",
-      thread: "thread-1",
-      query: "vancomycin renal pharmacokinetics",
-      history: [],
-      attachments: ["att-1"],
-      sourceIds: [],
-      evidenceOnly: false,
-      credential: "cred",
-      embedding: baseEmbedding,
-      model: baseModel,
-      models: [baseModel],
-      signal: new AbortController().signal,
-      onStatus: (s: string) => statuses.push(s),
-    });
-    const elapsed = performance.now() - t0;
+    try {
+      const pending = retrieveContext({
+        owner: "owner-1",
+        thread: "thread-1",
+        query: "vancomycin renal pharmacokinetics",
+        history: [],
+        attachments: ["att-1"],
+        sourceIds: [],
+        evidenceOnly: false,
+        credential: "cred",
+        embedding: baseEmbedding,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: (s: string) => statuses.push(s),
+      });
+      await Promise.all([attachmentsStarted.promise, embedStarted.promise]);
+      attachmentsGate.resolve();
+      embedGate.resolve();
+      await pending;
+    } finally {
+      attachmentsGate.resolve();
+      embedGate.resolve();
+      state.gates.attachments = () => null;
+      state.gates.embed = () => null;
+    }
+    const attStartSeq = state.events.find((e) => e.kind === "attachments_start")?.seq ?? Infinity;
+    const embStartSeq = state.events.find((e) => e.kind === "embed_start")?.seq ?? Infinity;
+    const attEndSeq = state.events.find((e) => e.kind === "attachments_end")?.seq ?? -1;
+    const embEndSeq = state.events.find((e) => e.kind === "embed_end")?.seq ?? -1;
     assert.ok(
-      elapsed < 200,
-      `attachmentRows (120ms) and embedContent (120ms) must run concurrently, took ${elapsed.toFixed(1)}ms`,
+      attStartSeq < embEndSeq && embStartSeq < attEndSeq,
+      "attachmentRows and embedContent must both start before either finishes",
     );
 
     // Missing selected attachment throws 404 FinalsError.
@@ -758,8 +843,8 @@ try {
     assert.ok(fallbackStatuses.includes("Full-text retrieval"), "embed failure must emit Full-text retrieval");
   }
 
-  // 2. 6-course benchmark at 387ms hybrid_search mean + 120ms R2 load + 120ms private/history batch.
-  //    Verifies >=60% wall-clock latency drop vs serial baseline, hybrid_search <-> R2 overlap, and 6-course cache retention.
+  // 2. 6-course concurrency overlap: course hybrid search and private/history study_batch
+  //    must both enter in flight concurrently before either resolves, with zero R2 snapshot reads.
   {
     await seedCourses("bench", 6);
     resetRunState();
@@ -787,61 +872,67 @@ try {
     const historyTurns = [
       { id: "msg-1", role: "user", text: "Earlier discussion of vancomycin renal pharmacokinetics." },
     ];
-    state.delays.r2GetMs = () => 120;
-    state.delays.hybridSearchMs = () => HYBRID_SEARCH_MEAN_MS;
-    state.delays.studyBatchMs = 120;
+    const hybridStarted = createDeferred();
+    const studyBatchStarted = createDeferred();
+    const hybridGate = createDeferred();
+    const studyBatchGate = createDeferred();
+    state.gates.hybridSearch = () => {
+      hybridStarted.resolve();
+      return hybridGate.promise;
+    };
+    state.gates.studyBatch = () => {
+      studyBatchStarted.resolve();
+      return studyBatchGate.promise;
+    };
 
-    // Serial baseline for 6 courses (each doing 120ms R2 + 387ms hybrid_search) + 120ms private/history SQL:
-    const serialBaselineMs = 6 * (120 + HYBRID_SEARCH_MEAN_MS) + 120;
+    let res: Awaited<ReturnType<typeof retrieveContext>>;
+    try {
+      const pending = retrieveContext({
+        owner: "owner-bench",
+        thread: "thread-bench",
+        query: "vancomycin renal pharmacokinetics",
+        history: historyTurns,
+        attachments: ["att-bench"],
+        sourceIds: [],
+        evidenceOnly: false,
+        credential: "cred",
+        embedding: baseEmbedding,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+      await Promise.all([hybridStarted.promise, studyBatchStarted.promise]);
+      hybridGate.resolve();
+      studyBatchGate.resolve();
+      res = await pending;
+    } finally {
+      hybridGate.resolve();
+      studyBatchGate.resolve();
+      state.gates.hybridSearch = () => null;
+      state.gates.studyBatch = () => null;
+    }
 
-    const start = performance.now();
-    const res = await retrieveContext({
-      owner: "owner-bench",
-      thread: "thread-bench",
-      query: "vancomycin renal pharmacokinetics",
-      history: historyTurns,
-      attachments: ["att-bench"],
-      sourceIds: [],
-      evidenceOnly: false,
-      credential: "cred",
-      embedding: baseEmbedding,
-      model: baseModel,
-      models: [baseModel],
-      signal: new AbortController().signal,
-      onStatus: () => {},
-    });
-    const concurrentMs = performance.now() - start;
-    const reductionPct = ((serialBaselineMs - concurrentMs) / serialBaselineMs) * 100;
-
-    console.log(
-      `6-course benchmark: serial=${serialBaselineMs}ms, concurrent=${concurrentMs.toFixed(1)}ms, reduction=${reductionPct.toFixed(1)}%`,
-    );
-    assert.ok(
-      reductionPct >= 60,
-      `expected >=60% wall-clock latency reduction vs serial (${serialBaselineMs}ms), got ${concurrentMs.toFixed(1)}ms (${reductionPct.toFixed(1)}%)`,
-    );
-    assert.ok(
-      concurrentMs < HYBRID_SEARCH_MEAN_MS * 2,
-      `concurrent 6-course retrieval should scale with slowest branch (${HYBRID_SEARCH_MEAN_MS}ms), took ${concurrentMs.toFixed(1)}ms`,
-    );
     assert.equal(state.r2Gets.length, 0, "narrow Postgres retrieval performs zero R2 snapshot reads on cold turns");
     assert.equal(res.history.length, 1, "history search returned matching turn");
     assert.ok(res.evidence.length >= 6, "returned evidence from courses and attachment");
 
     // Verify private/history SQL batch ran concurrently with course retrieval.
-    const batchStart = state.events.find((e) => e.kind === "study_batch_start")?.at ?? Infinity;
+    const batchStart = state.events.find((e) => e.kind === "study_batch_start")?.seq ?? Infinity;
+    const batchEnd = state.events.find((e) => e.kind === "study_batch_end")?.seq ?? -1;
+    const firstHybridStart = Math.min(
+      ...state.events.filter((e) => e.kind === "hybrid_start").map((e) => e.seq),
+    );
     const firstHybridEnd = Math.min(
-      ...state.events.filter((e) => e.kind === "hybrid_end").map((e) => e.at),
+      ...state.events.filter((e) => e.kind === "hybrid_end").map((e) => e.seq),
     );
     assert.ok(
-      batchStart < firstHybridEnd,
-      "private attachment and history batch must start concurrently with course searches",
+      batchStart < firstHybridEnd && firstHybridStart < batchEnd,
+      "private attachment and history batch must overlap concurrently with course searches",
     );
 
     // Warm second turn across the same 6 courses: still zero R2 snapshot reads.
     state.r2Gets.length = 0;
-    state.delays.hybridSearchMs = () => 10;
-    state.delays.studyBatchMs = 0;
     await retrieveContext({
       owner: "owner-bench",
       thread: "thread-bench",
@@ -875,43 +966,56 @@ try {
     state.chunks = [];
     state.historyLexicalIds = [];
 
-    // Forward delays: tie-0 finishes first (5ms), tie-5 finishes last (55ms).
-    resetRunState();
-    state.delays.hybridSearchMs = (id) => (Number(id.split("-").at(-1)) + 1) * 10;
-    const forward = await retrieveContext({
-      owner: "owner-tie",
-      thread: "thread-tie",
-      query: "vancomycin renal pharmacokinetics",
-      history: [],
-      attachments: [],
-      sourceIds: [],
-      evidenceOnly: true,
-      credential: "cred",
-      embedding: baseEmbedding,
-      model: baseModel,
-      models: [baseModel],
-      signal: new AbortController().signal,
-      onStatus: () => {},
-    });
+    const runWithCompletionOrder = async (order: string[]) => {
+      resetRunState();
+      const gates = new Map<string, Deferred>(order.map((id) => [id, createDeferred()]));
+      const started = new Map<string, Deferred>(order.map((id) => [id, createDeferred()]));
+      const workspaceStarted = createDeferred();
+      let usedWorkspaceRpc = false;
+      state.gates.hybridSearch = (id) => {
+        if (id === "workspace") {
+          usedWorkspaceRpc = true;
+          workspaceStarted.resolve();
+          return null;
+        }
+        started.get(id)?.resolve();
+        return gates.get(id)?.promise ?? null;
+      };
+      try {
+        const pending = retrieveContext({
+          owner: "owner-tie",
+          thread: "thread-tie",
+          query: "vancomycin renal pharmacokinetics",
+          history: [],
+          attachments: [],
+          sourceIds: [],
+          evidenceOnly: true,
+          credential: "cred",
+          embedding: baseEmbedding,
+          model: baseModel,
+          models: [baseModel],
+          signal: new AbortController().signal,
+          onStatus: () => {},
+        });
+        await Promise.race([
+          workspaceStarted.promise,
+          Promise.all([...started.values()].map((d) => d.promise)),
+        ]);
+        if (!usedWorkspaceRpc) {
+          for (const id of order) {
+            gates.get(id)?.resolve();
+            await Promise.resolve();
+          }
+        }
+        return await pending;
+      } finally {
+        for (const gate of gates.values()) gate.resolve();
+        state.gates.hybridSearch = () => null;
+      }
+    };
 
-    // Reversed delays: tie-5 finishes first (10ms), tie-0 finishes last (60ms).
-    resetRunState();
-    state.delays.hybridSearchMs = (id) => (6 - Number(id.split("-").at(-1))) * 10;
-    const reversed = await retrieveContext({
-      owner: "owner-tie",
-      thread: "thread-tie",
-      query: "vancomycin renal pharmacokinetics",
-      history: [],
-      attachments: [],
-      sourceIds: [],
-      evidenceOnly: true,
-      credential: "cred",
-      embedding: baseEmbedding,
-      model: baseModel,
-      models: [baseModel],
-      signal: new AbortController().signal,
-      onStatus: () => {},
-    });
+    const forward = await runWithCompletionOrder(["tie-0", "tie-1", "tie-2", "tie-3", "tie-4", "tie-5"]);
+    const reversed = await runWithCompletionOrder(["tie-5", "tie-4", "tie-3", "tie-2", "tie-1", "tie-0"]);
 
     assert.deepEqual(
       reversed.evidence,
@@ -1003,36 +1107,43 @@ try {
     resetRunState();
     state.attachments = [];
     state.chunks = [];
-    state.delays.hybridSearchMs = () => 500;
     const controller = new AbortController();
     const statuses: string[] = [];
-    const abortStart = performance.now();
-    setTimeout(() => controller.abort(new DOMException("Cancelled by user", "AbortError")), 40);
-    await assert.rejects(
-      () =>
-        retrieveContext({
-          owner: "owner-abort",
-          thread: "thread-abort",
-          query: "vancomycin renal pharmacokinetics",
-          history: [],
-          attachments: [],
-          sourceIds: [],
-          evidenceOnly: true,
-          credential: "cred",
-          embedding: baseEmbedding,
-          model: baseModel,
-          models: [baseModel],
-          signal: controller.signal,
-          onStatus: (s: string) => statuses.push(s),
-        }),
-      (err: unknown) => err instanceof Error && err.name === "AbortError",
-      "aborted retrieveContext must reject with AbortError",
-    );
-    const abortElapsed = performance.now() - abortStart;
-    assert.ok(
-      abortElapsed < 250,
-      `abort must reject immediately instead of waiting for 500ms hybrid_search (took ${abortElapsed.toFixed(1)}ms)`,
-    );
+    const abortGate = createDeferred();
+    let hybridEntered = false;
+    state.gates.hybridSearch = () => {
+      hybridEntered = true;
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Cancelled by user", "AbortError"));
+      }
+      return abortGate.promise;
+    };
+    try {
+      await assert.rejects(
+        () =>
+          retrieveContext({
+            owner: "owner-abort",
+            thread: "thread-abort",
+            query: "vancomycin renal pharmacokinetics",
+            history: [],
+            attachments: [],
+            sourceIds: [],
+            evidenceOnly: true,
+            credential: "cred",
+            embedding: baseEmbedding,
+            model: baseModel,
+            models: [baseModel],
+            signal: controller.signal,
+            onStatus: (s: string) => statuses.push(s),
+          }),
+        (err: unknown) => err instanceof Error && err.name === "AbortError",
+        "aborted retrieveContext must reject with AbortError",
+      );
+    } finally {
+      abortGate.resolve();
+      state.gates.hybridSearch = () => null;
+    }
+    assert.equal(hybridEntered, true, "abort must trigger during in-flight hybrid search");
     assert.equal(
       statuses.filter((s) => s === "Some course materials are temporarily unavailable.").length,
       0,
@@ -1046,22 +1157,41 @@ try {
     resetRunState();
     state.attachments = [];
     state.chunks = [];
-    state.delays.hybridSearchMs = () => 60;
-    await retrieveContext({
-      owner: "owner-cap",
-      thread: "thread-cap",
-      query: "vancomycin renal pharmacokinetics",
-      history: [],
-      attachments: [],
-      sourceIds: state.courses.map((c) => `${c.id}:${c.id}-doc`),
-      evidenceOnly: true,
-      credential: "cred",
-      embedding: baseEmbedding,
-      model: baseModel,
-      models: [baseModel],
-      signal: new AbortController().signal,
-      onStatus: () => {},
-    });
+    const waitingGates: Deferred[] = [];
+    let releaseScheduled = false;
+    state.gates.hybridSearch = () => {
+      const gate = createDeferred();
+      waitingGates.push(gate);
+      if (!releaseScheduled) {
+        releaseScheduled = true;
+        setImmediate(() => {
+          releaseScheduled = false;
+          const batch = waitingGates.splice(0, waitingGates.length);
+          for (const entry of batch) entry.resolve();
+        });
+      }
+      return gate.promise;
+    };
+    try {
+      await retrieveContext({
+        owner: "owner-cap",
+        thread: "thread-cap",
+        query: "vancomycin renal pharmacokinetics",
+        history: [],
+        attachments: [],
+        sourceIds: state.courses.map((c) => `${c.id}:${c.id}-doc`),
+        evidenceOnly: true,
+        credential: "cred",
+        embedding: baseEmbedding,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+    } finally {
+      for (const gate of waitingGates.splice(0, waitingGates.length)) gate.resolve();
+      state.gates.hybridSearch = () => null;
+    }
     assert.ok(
       state.maxActiveHybridSearches <= 6 && state.maxActiveHybridSearches >= 2,
       `expected bounded course concurrency in [2, 6] across 10 courses, got peak=${state.maxActiveHybridSearches}`,
@@ -1072,23 +1202,47 @@ try {
   {
     await seedCourses("direct", 1);
     resetRunState();
-    state.delays.courseRevisionMs = 120;
-    state.delays.hybridSearchMs = () => 120;
+    const revisionStarted = createDeferred();
+    const hybridStarted = createDeferred();
+    const revisionGate = createDeferred();
+    const hybridGate = createDeferred();
+    state.gates.courseRevision = () => {
+      revisionStarted.resolve();
+      return revisionGate.promise;
+    };
+    state.gates.hybridSearch = () => {
+      hybridStarted.resolve();
+      return hybridGate.promise;
+    };
     const course = state.courses[0];
-    const t0 = performance.now();
-    const matches = await retrieveWorkspaceCourseEvidence(
-      { course: course.id, data: course.data },
-      "vancomycin renal pharmacokinetics",
-      undefined,
-      undefined,
-      new AbortController().signal,
-    );
-    const elapsed = performance.now() - t0;
+    let matches: Awaited<ReturnType<typeof retrieveWorkspaceCourseEvidence>>;
+    try {
+      const pending = retrieveWorkspaceCourseEvidence(
+        { course: course.id, data: course.data },
+        "vancomycin renal pharmacokinetics",
+        undefined,
+        undefined,
+        new AbortController().signal,
+      );
+      await Promise.all([revisionStarted.promise, hybridStarted.promise]);
+      revisionGate.resolve();
+      hybridGate.resolve();
+      matches = await pending;
+    } finally {
+      revisionGate.resolve();
+      hybridGate.resolve();
+      state.gates.courseRevision = () => null;
+      state.gates.hybridSearch = () => null;
+    }
     assert.ok(matches.length > 0, "direct retrieveWorkspaceCourseEvidence returned matches");
     assert.equal(state.r2Gets.length, 0, "direct retrieveWorkspaceCourseEvidence performs zero R2 reads");
+    const revStartSeq = state.events.find((e) => e.kind === "revision_start")?.seq ?? Infinity;
+    const revEndSeq = state.events.find((e) => e.kind === "revision_end")?.seq ?? -1;
+    const hybStartSeq = state.events.find((e) => e.kind === "hybrid_start")?.seq ?? Infinity;
+    const hybEndSeq = state.events.find((e) => e.kind === "hybrid_end")?.seq ?? -1;
     assert.ok(
-      elapsed < 200,
-      `retrieveWorkspaceCourseEvidence must overlap search_course_pages (120ms) with revision lookup (120ms), took ${elapsed.toFixed(1)}ms`,
+      revStartSeq < hybEndSeq && hybStartSeq < revEndSeq,
+      "retrieveWorkspaceCourseEvidence must overlap search_course_pages with revision lookup",
     );
   }
 
