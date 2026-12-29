@@ -2,11 +2,12 @@ import {
   GUEST_MERGE_BLOCKED_STORAGE_KEY,
   guestMergeBlockedKey,
 } from "@/lib/client-storage";
+import { STUDY_DB_NAME } from "./study-db";
 
 export const BLOCKED_STORAGE_KEY = GUEST_MERGE_BLOCKED_STORAGE_KEY;
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
-export const STUDY_DB_NAME = "finals-study-v1";
+export { STUDY_DB_NAME };
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
 export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
