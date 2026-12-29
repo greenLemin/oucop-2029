@@ -59,6 +59,7 @@ let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").Nat
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
 let LabValuesDrawer: typeof import("../components/finals/LabValuesDrawer").LabValuesDrawer;
 let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
+let SignInForm: typeof import("../components/auth/SignInForm").SignInForm;
 
 try {
   const [
@@ -78,6 +79,7 @@ try {
     citationDrawerMod,
     labValuesDrawerMod,
     chatMarkdownMod,
+    signInFormMod,
   ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
     importFromRoot("components/finals/StudyDesk.tsx"),
@@ -95,6 +97,7 @@ try {
     importFromRoot("components/finals/CitationDrawer.tsx"),
     importFromRoot("components/finals/LabValuesDrawer.tsx"),
     importFromRoot("components/chat/ChatMarkdown.tsx"),
+    importFromRoot("components/auth/SignInForm.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
   StudyDesk = studyDeskMod.default;
@@ -113,6 +116,7 @@ try {
   CitationDrawer = citationDrawerMod.default;
   LabValuesDrawer = labValuesDrawerMod.LabValuesDrawer;
   ChatMarkdown = chatMarkdownMod.ChatMarkdown;
+  SignInForm = signInFormMod.SignInForm;
 } finally {
   styleStubHook.deregister();
 }
@@ -1290,6 +1294,11 @@ assert.match(
   /safeRelativeReturnPath\(/,
   "app/signin/page.tsx must validate return_to with safeRelativeReturnPath",
 );
+assert.match(
+  signInPageSource,
+  /guestReturnPath\(/,
+  "app/signin/page.tsx must filter guest escape links with guestReturnPath",
+);
 
 const signInFormSource = read("components/auth/SignInForm.tsx");
 assert.match(
@@ -1299,13 +1308,83 @@ assert.match(
 );
 assert.match(
   signInFormSource,
-  /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
-  "SignInForm.tsx must bind the guest return link to validated returnTo",
+  /<SiteHeader\s+signedIn=\{null\}\s*\/>/,
+  "SignInForm.tsx must reuse SiteHeader with signedIn={null}",
 );
+assert.match(
+  signInFormSource,
+  /href=\{guestHref\}[^>]*className=\{styles\.guestLink\}/,
+  "SignInForm.tsx must bind the guest return link to guestHref",
+);
+assert.doesNotMatch(
+  signInFormSource,
+  /role="tablist"|role="tab"|aria-selected=/,
+  "SignInForm.tsx must not render incomplete tablist/tab ARIA roles on the mode switcher (WCAG 4.1.2)",
+);
+assert.match(
+  signInFormSource,
+  /pendingFocusHeadingRef[\s\S]*?headingRef\.current\?\.focus\(\)/,
+  "SignInForm.tsx must transfer focus to the mode heading on unmounting mode transitions (WCAG 2.4.3)",
+);
+
+// SSR checks for SignInForm toggle semantics and heading tabindex (WCAG 4.1.2 / 2.4.3)
+for (const mode of ["signin", "create", "reset", "recovery"] as const) {
+  const signInHtml = renderToStaticMarkup(
+    React.createElement(SignInForm, {
+      initialMode: mode,
+      initialEmail: "",
+      initialError: null,
+      initialStatus: null,
+      initialTokenHash: "",
+      returnTo: "/courses/phar3",
+      guestHref: "/courses/phar3",
+      guestLabel: "Continue as guest",
+    }),
+  );
+  assert.doesNotMatch(
+    signInHtml,
+    /role="tablist"|role="tab"|aria-selected="/,
+    `SignInForm (${mode}) SSR must not emit role="tablist", role="tab", or aria-selected`,
+  );
+  const headingMatch = /<h1\b[^>]*>/.exec(signInHtml);
+  assert.ok(headingMatch, `SignInForm (${mode}) must render an <h1> heading`);
+  assert.equal(
+    getAttr(headingMatch[0], "tabindex"),
+    "-1",
+    `SignInForm (${mode}) <h1> must carry tabindex="-1" for programmatic focus`,
+  );
+
+  if (mode === "signin" || mode === "create") {
+    const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(signInHtml);
+    assert.ok(mainMatch, `SignInForm (${mode}) must render a <main> landmark`);
+    const mainHtml = mainMatch[1];
+    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(mainHtml);
+    assert.ok(
+      groupMatch,
+      `SignInForm (${mode}) must render mode switcher with role="group"`,
+    );
+    assert.equal(
+      getAttr(groupMatch[0], "aria-label"),
+      "Authentication mode",
+      `SignInForm (${mode}) mode switcher group must keep aria-label="Authentication mode"`,
+    );
+    const toggleButtons = Array.from(
+      mainHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
+    );
+    assert.equal(
+      toggleButtons.length,
+      2,
+      `SignInForm (${mode}) must render two native toggle buttons with aria-pressed`,
+    );
+    assert.equal(toggleButtons[0][2], "Sign in");
+    assert.equal(toggleButtons[0][1], mode === "signin" ? "true" : "false");
+    assert.equal(toggleButtons[1][2], "Create account");
+    assert.equal(toggleButtons[1][1], mode === "create" ? "true" : "false");
+  }
+}
 
 const signInCss = read("components/auth/SignInForm.module.css");
 for (const selector of [
-  ".headerGuestLink",
   ".segmentButton",
   ".inlineLink",
   ".input",
@@ -1321,6 +1400,17 @@ for (const selector of [
     `SignInForm.module.css ${selector} must enforce min-height: var(--target-min) (44px)`,
   );
 }
+
+assert.match(
+  signInCss,
+  /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
+  'SignInForm.module.css must style .segmentButton[aria-pressed="true"] with border-color: var(--control-active-border) (WCAG 1.4.11)',
+);
+assert.match(
+  signInCss,
+  /\.heading:focus\s*\{[^}]*outline:\s*none/,
+  "SignInForm.module.css must suppress default outline on programmatic .heading:focus",
+);
 
 console.log(
   "All finals disclosure ARIA, popover trigger, heading order, live region, exam badge, and 44px target size checks passed.",
