@@ -65,7 +65,7 @@ const dedupJsonMigration = await readFile(
   "utf8",
 );
 const reviewSummaryMigration = await readFile(
-  path.join(root, "supabase/migrations/202612180032_finals_attempts_review_summary.sql"),
+  path.join(root, "supabase/migrations/202612180033_finals_attempts_review_summary.sql"),
   "utf8",
 );
 await pg.exec(`

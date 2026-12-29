@@ -862,6 +862,7 @@ try {
   );
 
   // 11. Guest AI questions remain non-publishable even with a proposal.
+  const firstProposalCreatedAt = Date.now();
   sqlite
     .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
     .run(
@@ -872,10 +873,26 @@ try {
         proofs: [],
         basedOn: "original",
       }),
-      Date.now(),
+      firstProposalCreatedAt,
     );
+  const firstRowForApprove = sqlite
+    .prepare("SELECT updated_at FROM finals_question_reports WHERE id=?")
+    .get(firstBody.id);
+  const staleGuestAi = await mf.dispatchFetch(
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${firstBody.id}&expectedUpdatedAt=${firstRowForApprove.updated_at - 1}&proposalCreatedAt=${firstProposalCreatedAt}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        Cookie: "oucop_access=owner-token",
+      },
+      body: "{}",
+    },
+  );
+  assert.equal(staleGuestAi.status, 409, "Stale expectedUpdatedAt on guest AI approve must return 409");
   const publishGuestAi = await mf.dispatchFetch(
-    "http://localhost/api/finals-admin?action=approve-question-report&id=" + firstBody.id,
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${firstBody.id}&expectedUpdatedAt=${firstRowForApprove.updated_at}&proposalCreatedAt=${firstProposalCreatedAt}`,
     {
       method: "POST",
       headers: {
@@ -994,6 +1011,7 @@ try {
   assert.equal(queuedPrivate.private_guest, 0, "Signed-in private report keeps private_guest=0");
 
   // Guest calculation reports remain non-publishable even with a proposal.
+  const calcProposalCreatedAt = Date.now();
   sqlite
     .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
     .run(
@@ -1004,10 +1022,13 @@ try {
         proofs: [],
         basedOn: "original",
       }),
-      Date.now(),
+      calcProposalCreatedAt,
     );
+  const calcRowForApprove = sqlite
+    .prepare("SELECT updated_at FROM finals_question_reports WHERE id=?")
+    .get(calcBody.id);
   const publishGuestCalc = await mf.dispatchFetch(
-    "http://localhost/api/finals-admin?action=approve-question-report&id=" + calcBody.id,
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${calcBody.id}&expectedUpdatedAt=${calcRowForApprove.updated_at}&proposalCreatedAt=${calcProposalCreatedAt}`,
     {
       method: "POST",
       headers: {

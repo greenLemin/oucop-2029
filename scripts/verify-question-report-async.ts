@@ -457,10 +457,20 @@ function makeCoursePost(user: string, body: unknown) {
   });
 }
 
-function makeAdminPost(action: string, id?: string) {
+function makeAdminPost(
+  action: string,
+  id?: string,
+  tokens?: { expectedUpdatedAt?: number | string; proposalCreatedAt?: number | string },
+) {
   (globalThis as { __testCookie?: string }).__testCookie = "oucop_access=owner";
   const params = new URLSearchParams({ action });
   if (id) params.set("id", id);
+  if (tokens?.expectedUpdatedAt !== undefined) {
+    params.set("expectedUpdatedAt", String(tokens.expectedUpdatedAt));
+  }
+  if (tokens?.proposalCreatedAt !== undefined) {
+    params.set("proposalCreatedAt", String(tokens.proposalCreatedAt));
+  }
   return new Request(`http://localhost/api/finals-admin?${params.toString()}`, {
     method: "POST",
     headers: {
@@ -505,11 +515,14 @@ async function runBenchmark() {
     sqlite
       .prepare("UPDATE finals_question_reports SET status='needs_owner',detail='Seeded for retry benchmark.' WHERE id=?")
       .run(reportBody.id);
+    const benchRow = sqlite
+      .prepare("SELECT updated_at FROM finals_question_reports WHERE id=?")
+      .get(reportBody.id) as { updated_at: number };
     const retryTasks: Promise<unknown>[] = [];
     const startRetry = performance.now();
     const retryRes = await runWithWaitUntil(
       (p) => retryTasks.push(p),
-      () => adminRoute.POST(makeAdminPost("retry-question-report", reportBody.id)),
+      () => adminRoute.POST(makeAdminPost("retry-question-report", reportBody.id, { expectedUpdatedAt: benchRow.updated_at })),
     );
     const retryElapsedMs = performance.now() - startRetry;
     assert.equal(retryRes.status, 200);
@@ -644,9 +657,150 @@ async function runBenchmark() {
   assert.equal(sharedBody.status, "pending");
   await Promise.all(sharedTasks);
   const afterInitial = sqlite
-    .prepare("SELECT status FROM finals_question_reports WHERE id=?")
-    .get(sharedBody.id) as { status: string };
+    .prepare("SELECT status, updated_at FROM finals_question_reports WHERE id=?")
+    .get(sharedBody.id) as { status: string; updated_at: number };
   assert.equal(afterInitial.status, "needs_owner", "shared report settles to needs_owner");
+  const initialProposal = sqlite
+    .prepare("SELECT created_at FROM finals_report_proposals WHERE report_id=?")
+    .get(sharedBody.id) as { created_at: number } | undefined;
+  assert.ok(initialProposal, "shared report has initial proposal");
+
+  // Concurrency token validation: missing/invalid parameters must return HTTP 400.
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id))).status,
+    400,
+    "retry-question-report without expectedUpdatedAt must return 400",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: "bad" }))).status,
+    400,
+    "retry-question-report with non-numeric expectedUpdatedAt must return 400",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("approve-question-report", sharedBody.id, { expectedUpdatedAt: afterInitial.updated_at }))).status,
+    400,
+    "approve-question-report without proposalCreatedAt must return 400",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", sharedBody.id))).status,
+    400,
+    "reject-question-report without expectedUpdatedAt must return 400",
+  );
+
+  // Concurrency conflict guards: stale tokens and dismiss-when-proposal-exists must return HTTP 409.
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: afterInitial.updated_at - 1 }))).status,
+    409,
+    "retry-question-report with stale expectedUpdatedAt must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("approve-question-report", sharedBody.id, {
+      expectedUpdatedAt: afterInitial.updated_at - 1,
+      proposalCreatedAt: initialProposal.created_at,
+    }))).status,
+    409,
+    "approve-question-report with stale expectedUpdatedAt must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("approve-question-report", sharedBody.id, {
+      expectedUpdatedAt: afterInitial.updated_at,
+      proposalCreatedAt: initialProposal.created_at - 1,
+    }))).status,
+    409,
+    "approve-question-report with stale proposalCreatedAt must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", sharedBody.id, {
+      expectedUpdatedAt: afterInitial.updated_at - 1,
+      proposalCreatedAt: initialProposal.created_at,
+    }))).status,
+    409,
+    "reject-question-report with stale expectedUpdatedAt must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", sharedBody.id, {
+      expectedUpdatedAt: afterInitial.updated_at,
+      proposalCreatedAt: initialProposal.created_at - 1,
+    }))).status,
+    409,
+    "reject-question-report with stale proposalCreatedAt must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", sharedBody.id, {
+      expectedUpdatedAt: afterInitial.updated_at,
+    }))).status,
+    409,
+    "dismissing a report without proposalCreatedAt when a proposal exists must return 409",
+  );
+
+  // Inspect returns updatedAt and proposalCreatedAt; retrying to a regenerated proposal advances both monotonically,
+  // invalidating v1 tokens for approve/reject/retry while accepting v2 tokens.
+  const inspectV1Res = await adminRoute.GET(
+    new Request(`http://localhost/api/finals-admin?view=question-report&id=${sharedBody.id}`, {
+      headers: { Cookie: "oucop_access=owner" },
+    }),
+  );
+  assert.equal(inspectV1Res.status, 200);
+  const inspectV1 = (await inspectV1Res.json()) as { updatedAt: number; proposalCreatedAt?: number };
+  assert.equal(inspectV1.updatedAt, afterInitial.updated_at, "inspect must return report updatedAt");
+  assert.equal(inspectV1.proposalCreatedAt, initialProposal.created_at, "inspect must return proposalCreatedAt");
+
+  const regenTasks: Promise<unknown>[] = [];
+  const regenRes = await runWithWaitUntil(
+    (p) => regenTasks.push(p),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: inspectV1.updatedAt })),
+  );
+  assert.equal(regenRes.status, 200);
+  await Promise.all(regenTasks);
+
+  const inspectV2Res = await adminRoute.GET(
+    new Request(`http://localhost/api/finals-admin?view=question-report&id=${sharedBody.id}`, {
+      headers: { Cookie: "oucop_access=owner" },
+    }),
+  );
+  assert.equal(inspectV2Res.status, 200);
+  const inspectV2 = (await inspectV2Res.json()) as { updatedAt: number; proposalCreatedAt?: number };
+  assert.ok(inspectV2.updatedAt > inspectV1.updatedAt, "retry must advance updatedAt monotonically");
+  assert.ok(
+    typeof inspectV2.proposalCreatedAt === "number" && inspectV2.proposalCreatedAt > inspectV1.proposalCreatedAt!,
+    "retry must advance proposalCreatedAt monotonically",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("approve-question-report", sharedBody.id, {
+      expectedUpdatedAt: inspectV1.updatedAt,
+      proposalCreatedAt: inspectV1.proposalCreatedAt,
+    }))).status,
+    409,
+    "stale v1 approve after retry must return 409",
+  );
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", sharedBody.id, {
+      expectedUpdatedAt: inspectV1.updatedAt,
+      proposalCreatedAt: inspectV1.proposalCreatedAt,
+    }))).status,
+    409,
+    "stale v1 reject after retry must return 409",
+  );
+
+  // Dismissing a needs_owner report without a proposal succeeds when expectedUpdatedAt matches.
+  const dismissableId = crypto.randomUUID();
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+       (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+       VALUES (?,'pharmacy-practice-iii','',?,'learner-1',?,'orig-dismiss','wording','needs_owner',NULL,0,'Needs review',10,10)`,
+    )
+    .run(dismissableId, sharedQ1.id, sharedAttempt);
+  assert.equal(
+    (await adminRoute.POST(makeAdminPost("reject-question-report", dismissableId, { expectedUpdatedAt: 9 }))).status,
+    409,
+    "stale dismiss must return 409",
+  );
+  const dismissRes = await adminRoute.POST(
+    makeAdminPost("reject-question-report", dismissableId, { expectedUpdatedAt: 10 }),
+  );
+  assert.equal(dismissRes.status, 200, "dismiss without proposal must succeed with matching expectedUpdatedAt");
+  assert.equal(((await dismissRes.json()) as { status: string }).status, "no_change");
 
   // Now retry the needs_owner row and verify immediate pending response + waitUntil settlement.
   ouStub.expectedChoice = sharedQ2.answer ?? "A";
@@ -658,7 +812,7 @@ async function runBenchmark() {
   try {
     const retryRes = await runWithWaitUntil(
       (p) => retryTasks.push(p),
-      () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id)),
+      () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id, { expectedUpdatedAt: inspectV2.updatedAt })),
     );
     const retryBody = (await retryRes.json()) as { id: string; status: string; detail: string | null };
     assert.equal(retryRes.status, 200);
@@ -701,10 +855,18 @@ async function runBenchmark() {
     )
     .run(liveLeaseId, sharedQ3.id, sharedAttempt, Date.now() + 45_000);
   ouStub.calls = 0;
+  const staleLiveLeaseTasks: Promise<unknown>[] = [];
+  const staleLiveLeaseRes = await runWithWaitUntil(
+    (p) => staleLiveLeaseTasks.push(p),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", liveLeaseId, { expectedUpdatedAt: 999 })),
+  );
+  assert.equal(staleLiveLeaseRes.status, 409, "stale expectedUpdatedAt on live-lease reviewing row must return 409");
+  assert.equal(staleLiveLeaseTasks.length, 0, "stale live-lease retry must not schedule processReport");
+
   const liveLeaseTasks: Promise<unknown>[] = [];
   const liveLeaseRes = await runWithWaitUntil(
     (p) => liveLeaseTasks.push(p),
-    () => adminRoute.POST(makeAdminPost("retry-question-report", liveLeaseId)),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", liveLeaseId, { expectedUpdatedAt: 1 })),
   );
   const liveLeaseBody = (await liveLeaseRes.json()) as { id: string; status: string; detail: string | null };
   assert.equal(liveLeaseRes.status, 200);
@@ -728,7 +890,7 @@ async function runBenchmark() {
   const expiredTasks: Promise<unknown>[] = [];
   const expiredRes = await runWithWaitUntil(
     (p) => expiredTasks.push(p),
-    () => adminRoute.POST(makeAdminPost("retry-question-report", expiredLeaseId)),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", expiredLeaseId, { expectedUpdatedAt: 1 })),
   );
   const expiredBody = (await expiredRes.json()) as { id: string; status: string; detail: string | null };
   assert.equal(expiredRes.status, 200);

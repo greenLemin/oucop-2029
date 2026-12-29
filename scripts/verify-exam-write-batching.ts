@@ -5,7 +5,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
-import type { Answer, Attempt, CourseData, Question } from "../lib/finals/types";
+import type { Answer, Attempt, CourseData, Question, SaveAttemptAck, SaveAttemptResponse } from "../lib/finals/types";
 
 const benchmarkOnly = process.argv.includes("--benchmark-only");
 const root = process.cwd();
@@ -26,7 +26,7 @@ const migrations = [
   "supabase/migrations/202612180002_study.sql",
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
-  "supabase/migrations/202612180032_finals_attempts_review_summary.sql",
+  "supabase/migrations/202612180033_finals_attempts_review_summary.sql",
 ];
 
 await pg.exec(`
@@ -159,6 +159,16 @@ const bundled = await build({
           `,
           loader: "js",
         }));
+        builder.onLoad({ filter: /lib\/finals\/question-review\.ts$/ }, async (args) => {
+          const source = await readFile(args.path, "utf8");
+          const instrumented = source.replace(
+            "export function reviewQuestion(question: Question, state: AttemptState): QuestionReview {",
+            `export function reviewQuestion(question: Question, state: AttemptState): QuestionReview {
+              const log = (globalThis as { __reviewQuestionLog?: string[] }).__reviewQuestionLog;
+              if (log) log.push(question.id);`,
+          );
+          return { contents: instrumented, loader: "ts" };
+        });
       },
     },
   ],
@@ -181,10 +191,23 @@ type SaveInput = {
 };
 
 type BundleApi = {
-  saveAttempt: (scope: Scope, input: SaveInput) => Promise<Attempt>;
+  saveAttempt: (scope: Scope, input: SaveInput) => Promise<SaveAttemptResponse>;
   submitAttempt: (scope: Scope, id: string, revision: number) => Promise<Attempt>;
   getAttempt: (scope: Scope, id: string) => Promise<Attempt>;
 };
+
+function assertAck(response: SaveAttemptResponse, label: string): SaveAttemptAck {
+  assert.equal(response.kind, "ack", `${label}: expected SaveAttemptAck with kind === "ack"`);
+  assert.equal("questions" in response, false, `${label}: SaveAttemptAck must not include questions`);
+  assert.equal(response.submittedAt, null, `${label}: SaveAttemptAck must have submittedAt === null`);
+  return response as SaveAttemptAck;
+}
+
+function assertFullAttempt(response: SaveAttemptResponse, label: string): Attempt {
+  assert.notEqual(response.kind, "ack", `${label}: expected full Attempt snapshot, got SaveAttemptAck`);
+  assert.ok("questions" in response && Array.isArray(response.questions), `${label}: full Attempt must include questions`);
+  return response as Attempt;
+}
 
 const api = (await import(bundlePath)) as BundleApi;
 
@@ -579,27 +602,46 @@ try {
     }
 
     // Functional equivalence assertions
-    assert.equal(premadeAnswer.result.answers[v1[0].id], correctedAnswer);
-    assert.equal(premadeAnswer.result.revision, 1);
-    assert.equal(premadeCheck.result.feedback[v1[0].id]?.correct, true, "active correction applied during study-mode check");
-    assert.equal(premadeCheck.result.feedback[v1[0].id]?.answer, correctedAnswer);
-    assert.ok(premadeFlag.result.flags.includes(v1[1].id), "flag toggle persisted");
+    const premadeAnswerAck = assertAck(premadeAnswer.result, "premadeAnswer");
+    assert.equal(premadeAnswerAck.qid, v1[0].id);
+    assert.equal(premadeAnswerAck.answer, correctedAnswer);
+    assert.equal(premadeAnswerAck.answered, 1);
+    assert.equal(premadeAnswerAck.revision, 1);
+
+    const premadeCheckAck = assertAck(premadeCheck.result, "premadeCheck");
+    assert.equal(premadeCheckAck.qid, v1[0].id);
+    assert.equal(premadeCheckAck.feedback?.id, v1[0].id);
+    assert.equal(premadeCheckAck.feedback?.correct, true, "active correction applied during study-mode check");
+    assert.equal(premadeCheckAck.feedback?.answer, correctedAnswer);
+
+    const premadeFlagAck = assertAck(premadeFlag.result, "premadeFlag");
+    assert.equal(premadeFlagAck.qid, v1[1].id);
+    assert.equal(premadeFlagAck.answer, undefined, "flag-only ack omits answer");
+    assert.ok(premadeFlagAck.flags.includes(v1[1].id), "flag toggle persisted");
+
     assert.notEqual(premadeSubmit.result.submittedAt, null, "premade submit sets submittedAt");
     assert.equal(premadeSubmit.result.score, 1, "premade submit grades using active correction");
 
-    assert.equal(snapshotCheck.result.feedback[v1[1].id]?.correct, true);
+    assertAck(snapshotAnswer.result, "snapshotAnswer");
+    const snapshotCheckAck = assertAck(snapshotCheck.result, "snapshotCheck");
+    assert.equal(snapshotCheckAck.feedback?.id, v1[1].id);
+    assert.equal(snapshotCheckAck.feedback?.correct, true);
     assert.notEqual(snapshotSubmit.result.submittedAt, null);
     assert.equal(snapshotSubmit.result.score, 1);
 
-    assert.equal(customAnswer.result.answers[customQuestions[0].id], customQuestions[0].answer);
-    assert.equal(customCheck.result.feedback[customQuestions[0].id]?.correct, true);
+    const customAnswerAck = assertAck(customAnswer.result, "customAnswer");
+    assert.equal(customAnswerAck.answer, customQuestions[0].answer);
+    const customCheckAck = assertAck(customCheck.result, "customCheck");
+    assert.equal(customCheckAck.feedback?.id, customQuestions[0].id);
+    assert.equal(customCheckAck.feedback?.correct, true);
     assert.notEqual(customSubmit.result.submittedAt, null);
     assert.equal(customSubmit.result.score, 1);
 
-    // Stale revision does not overwrite answers and returns latest state
-    assert.equal(staleSave.result.revision, 3);
-    assert.equal(staleSave.result.answers[v1[1].id], undefined, "stale saveAttempt must not mutate state");
-    assert.equal(staleSave.result.answers[v1[0].id], correctedAnswer);
+    // Stale revision does not overwrite answers and returns full Attempt snapshot
+    const staleAttempt = assertFullAttempt(staleSave.result, "staleSave");
+    assert.equal(staleAttempt.revision, 3);
+    assert.equal(staleAttempt.answers[v1[1].id], undefined, "stale saveAttempt must not mutate state");
+    assert.equal(staleAttempt.answers[v1[0].id], correctedAnswer);
 
     // Stale revision on submitAttempt still throws 409
     await assert.rejects(
@@ -610,19 +652,102 @@ try {
         (err as { status?: number }).status === 409,
     );
 
-    // Expired saveAttempt finalizes attempt and returns review view
-    assert.notEqual(expiredSave.result.submittedAt, null, "expired saveAttempt finalizes attempt");
-    assert.equal(expiredSave.result.score, 1);
-    assert.equal(expiredSave.result.answers[customQuestions[1].id], undefined, "expired saveAttempt does not apply new answer");
+    // Expired saveAttempt finalizes attempt and returns full Attempt review view
+    const expiredAttempt = assertFullAttempt(expiredSave.result, "expiredSave");
+    assert.notEqual(expiredAttempt.submittedAt, null, "expired saveAttempt finalizes attempt");
+    assert.equal(expiredAttempt.score, 1);
+    assert.equal(expiredAttempt.answers[customQuestions[1].id], undefined, "expired saveAttempt does not apply new answer");
 
-    // Grace-window finalSync saves written response
-    assert.equal(graceFinalSync.result.submittedAt, null, "grace-window finalSync saves without premature finalization");
-    assert.deepEqual(graceFinalSync.result.answers[writtenQuestion.id], fieldAnswer);
-    assert.equal(graceFinalSync.result.revision, 1);
+    // Grace-window finalSync saves written response via compact ack
+    const graceFinalSyncAck = assertAck(graceFinalSync.result, "graceFinalSync");
+    assert.deepEqual(graceFinalSyncAck.answer, fieldAnswer);
+    assert.equal(graceFinalSyncAck.revision, 1);
 
-    // Raced saveAttempt returns the latest revision without applying stale write
-    assert.equal(racedSave.result.revision, 1);
-    assert.equal(racedSave.result.answers[customQuestions[0].id], undefined);
+    // Raced saveAttempt returns full Attempt with latest revision without applying stale write
+    const racedAttempt = assertFullAttempt(racedSave.result, "racedSave");
+    assert.equal(racedAttempt.revision, 1);
+    assert.equal(racedAttempt.answers[customQuestions[0].id], undefined);
+
+    // 7b. Regression test: active saveAttempt never returns questions and never re-grades previously checked items
+    const noRegradeId = crypto.randomUUID();
+    await seedAttempt({
+      id: noRegradeId,
+      user,
+      version: "V1",
+      mode: "study",
+      questions: v1.slice(0, 3),
+      answers: { [v1[0].id]: correctedAnswer },
+      checked: [v1[0].id],
+    });
+    const reviewLog: string[] = [];
+    (globalThis as { __reviewQuestionLog?: string[] }).__reviewQuestionLog = reviewLog;
+    try {
+      // Non-check save must not return questions or grade any item
+      const nonCheckRes = await api.saveAttempt(scope, {
+        id: noRegradeId,
+        revision: 0,
+        qid: v1[1].id,
+        answer: v1[1].answer!,
+      });
+      assertAck(nonCheckRes, "regression non-check save");
+      assert.deepEqual(reviewLog, [], "non-check saveAttempt must not grade previously checked items");
+
+      // Single-question check must grade ONLY v1[1] and never re-grade v1[0]
+      const singleCheckRes = await api.saveAttempt(scope, {
+        id: noRegradeId,
+        revision: nonCheckRes.revision,
+        qid: v1[1].id,
+        check: true,
+      });
+      const singleCheckAck = assertAck(singleCheckRes, "regression single check");
+      assert.equal(singleCheckAck.feedback?.id, v1[1].id);
+      assert.deepEqual(reviewLog, [v1[1].id], "single-question check must grade only the newly checked item");
+
+      // Flag + cursor save must not grade any item
+      reviewLog.length = 0;
+      const flagCursorRes = await api.saveAttempt(scope, {
+        id: noRegradeId,
+        revision: singleCheckAck.revision,
+        qid: v1[2].id,
+        flagged: true,
+        cursor: 2,
+      });
+      assertAck(flagCursorRes, "regression flag+cursor save");
+      assert.deepEqual(reviewLog, [], "flag/cursor saveAttempt must not grade any items");
+
+      // Defensive already-checked check: true returns full Attempt with feedback[qid]
+      const alreadyCheckedRes = await api.saveAttempt(scope, {
+        id: noRegradeId,
+        revision: flagCursorRes.revision,
+        qid: v1[0].id,
+        check: true,
+      });
+      const alreadyCheckedAttempt = assertFullAttempt(alreadyCheckedRes, "already-checked check fallback");
+      assert.ok(alreadyCheckedAttempt.feedback[v1[0].id], "already-checked fallback includes feedback[qid]");
+    } finally {
+      delete (globalThis as { __reviewQuestionLog?: string[] }).__reviewQuestionLog;
+    }
+
+    // 7c. Clearing a written answer returns SaveAttemptAck with answer: null and decremented answered count
+    const clearWrittenId = crypto.randomUUID();
+    await seedAttempt({
+      id: clearWrittenId,
+      user,
+      version: null,
+      mode: "exam",
+      questions: [writtenQuestion],
+      snapshot: true,
+      answers: { [writtenQuestion.id]: fieldAnswer },
+    });
+    const clearedWritten = await api.saveAttempt(scope, {
+      id: clearWrittenId,
+      revision: 0,
+      qid: writtenQuestion.id,
+      answer: Object.fromEntries(writtenQuestion.fields!.map((f) => [f.id, ""])),
+    });
+    const clearedWrittenAck = assertAck(clearedWritten, "cleared written response");
+    assert.equal(clearedWrittenAck.answer, null, "cleared written response acks with answer: null");
+    assert.equal(clearedWrittenAck.answered, 0);
 
     // Missing attempt still throws 404 on both saveAttempt and submitAttempt
     await assert.rejects(

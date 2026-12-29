@@ -28,7 +28,7 @@ const migrations = [
   "supabase/migrations/202612180022_study_indexes.sql",
   "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
   "supabase/migrations/202612180027_finals_question_reports_note.sql",
-  "supabase/migrations/202612180032_finals_attempts_review_summary.sql",
+  "supabase/migrations/202612180033_finals_attempts_review_summary.sql",
 ];
 
 await pg.exec(`
@@ -156,12 +156,19 @@ type BundleApi = {
     status: "ready" | "paused" | "building",
   ) => Promise<{ row: SavedRow; committed: boolean }>;
   claimSaved: (scope: { user: string; course: string }, id: string, token: string) => Promise<SavedRow | null>;
-  decideQuestionReport: (id: string, approve: boolean) => Promise<{ id: string; status: string; detail: string | null }>;
+  decideQuestionReport: (
+    id: string,
+    approve: boolean,
+    expectedUpdatedAt: number,
+    expectedProposalCreatedAt?: number,
+  ) => Promise<{ id: string; status: string; detail: string | null }>;
   rollbackQuestionReport: (id: string) => Promise<{ id: string; status: string; detail: string | null }>;
   inspectQuestionReport: (id: string) => Promise<{
     question: unknown;
     answer?: string;
+    updatedAt: number;
     proposal?: unknown;
+    proposalCreatedAt?: number;
     proof?: unknown;
   }>;
   reportQuestion: (
@@ -406,14 +413,18 @@ try {
   const inspected = await measure(() => api.inspectQuestionReport("rep-1"));
   assert.equal(inspected.studyBatches.length, 1, "inspectQuestionReport with snapshot must execute 1 study_batch RPC");
   assert.ok(inspected.result.proposal, "inspectQuestionReport must return proposal");
+  assert.equal(inspected.result.updatedAt, now, "inspectQuestionReport must return updatedAt");
+  assert.equal(inspected.result.proposalCreatedAt, now, "inspectQuestionReport must return proposalCreatedAt");
 
-  const approved = await measure(() => api.decideQuestionReport("rep-1", true));
+  const approved = await measure(() =>
+    api.decideQuestionReport("rep-1", true, inspected.result.updatedAt, inspected.result.proposalCreatedAt),
+  );
   assert.equal(approved.studyBatches.length, 2, "decideQuestionReport(approve) must execute 2 study_batch RPCs");
   assert.equal(approved.result.status, "corrected");
 
   // Re-deciding an already corrected report throws 409
   await assert.rejects(
-    () => api.decideQuestionReport("rep-1", true),
+    () => api.decideQuestionReport("rep-1", true, inspected.result.updatedAt, inspected.result.proposalCreatedAt),
     (err: { status?: number }) => err?.status === 409,
     "decideQuestionReport must throw 409 when report is no longer needs_owner",
   );
@@ -430,7 +441,7 @@ try {
      VALUES ('rep-2', $1, '', $2, $3, 'att-sub-1', 'original', 'rationale', 'needs_owner', $4, $4)`,
     [course, sampleQuestions[1].id, user, now],
   );
-  const rejected = await measure(() => api.decideQuestionReport("rep-2", false));
+  const rejected = await measure(() => api.decideQuestionReport("rep-2", false, now));
   assert.equal(rejected.studyBatches.length, 2, "decideQuestionReport(reject) must execute 2 study_batch RPCs");
   assert.equal(rejected.result.status, "no_change");
 

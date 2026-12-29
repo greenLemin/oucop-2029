@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 export type StatusAnnouncerProps = {
   message?: string | null;
+  politeness?: "polite" | "assertive";
   srOnly?: boolean;
   as?: "span" | "div" | "p" | "small";
   className?: string;
@@ -12,6 +13,7 @@ export type StatusAnnouncerProps = {
 
 export function StatusAnnouncer({
   message,
+  politeness = "polite",
   srOnly = false,
   as = "span",
   className,
@@ -19,12 +21,13 @@ export function StatusAnnouncer({
 }: StatusAnnouncerProps) {
   const hasMessage = Boolean(message?.trim());
   const Tag = as;
+  const role = politeness === "assertive" ? "alert" : "status";
 
   return (
     <Tag
       id={id}
-      role="status"
-      aria-live="polite"
+      role={role}
+      aria-live={politeness}
       aria-atomic="true"
       className={srOnly || !hasMessage ? "sr-only" : className}
     >
@@ -35,6 +38,7 @@ export function StatusAnnouncer({
 
 export type FilterStatusMessageOptions = {
   count: number;
+  totalCount?: number;
   singular: string;
   plural?: string;
   emptyMessage?: string;
@@ -42,12 +46,16 @@ export type FilterStatusMessageOptions = {
 
 export function formatFilterStatusMessage({
   count,
+  totalCount,
   singular,
   plural = `${singular}s`,
   emptyMessage,
 }: FilterStatusMessageOptions): string {
   if (count <= 0) {
     return emptyMessage ?? `No matching ${plural}.`;
+  }
+  if (typeof totalCount === "number" && Number.isFinite(totalCount) && totalCount > 0) {
+    return `Showing ${count} of ${totalCount} ${totalCount === 1 ? singular : plural}.`;
   }
   return `Showing ${count} ${count === 1 ? singular : plural}.`;
 }
@@ -91,6 +99,7 @@ type FilterAnnouncementSnapshot = {
 
 export function useFilterStatusAnnouncement({
   count,
+  totalCount,
   singular,
   plural,
   emptyMessage,
@@ -109,6 +118,7 @@ export function useFilterStatusAnnouncement({
 
   const nextMessage = formatFilterStatusMessage({
     count,
+    totalCount,
     singular,
     plural,
     emptyMessage,
