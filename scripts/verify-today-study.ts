@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   buildTodayStudySummary,
   daysBetweenIsoDates,
   formatExamCountdownBadge,
   isValidExamDate,
   shortCourseTitle,
+  todayStudyChipsLabel,
   type TodayStudyCourse,
 } from "../lib/finals/today-study";
+import { Bookshelf } from "../components/finals/Bookshelf";
 import { readGuestStudySummary } from "../components/finals/useStudy";
 import type { StudyItem } from "../lib/finals/study-items";
 
@@ -52,7 +56,7 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(summary.headline, "Pharmacokinetics exam in 4 days");
   assert.equal(summary.subtitle, "9 due reviews · 5 due cards · 20 min plan · 6 due in other courses");
   assert.equal(summary.primaryCourseId, "pharmacokinetics");
-  assert.equal(summary.primaryHref, "/courses/pharmacokinetics?view=review");
+  assert.equal(summary.primaryHref, "/courses/pharmacokinetics?view=review&filter=due");
   assert.equal(summary.primaryLabel, "Start Pharmacokinetics review");
   assert.equal(summary.shortcuts.length, 3, "At most 3 course exam shortcuts");
   assert.deepEqual(
@@ -60,13 +64,18 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
     ["Pharmacy Practice III · 7d · 6 due", "Biotech · 11d", "Pharm Care I · 14d"],
   );
   assert.deepEqual(
+    summary.shortcuts.map((s) => s.kind),
+    ["upcoming", "upcoming", "upcoming"],
+  );
+  assert.deepEqual(
     summary.shortcuts.map((s) => s.href),
     [
-      "/courses/pharmacy-practice-iii?view=review",
+      "/courses/pharmacy-practice-iii?view=review&filter=due",
       "/courses/pharmaceutical-biotechnology?view=review&section=plan",
       "/courses/pharmaceutical-care-i-health-module?view=review&section=plan",
     ],
   );
+  assert.equal(todayStudyChipsLabel(summary.shortcuts), "Other upcoming exams");
   assert.equal(summary.examDaysByCourse.pharmacokinetics, 4);
   assert.equal(summary.examDaysByCourse["pharmacy-practice-iii"], 7);
 }
@@ -143,6 +152,59 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
     "/courses/pharmacokinetics?view=review&section=plan",
   );
   assert.equal(zeroDuePrimaryWithOtherDue.primaryLabel, "Open Pharmacokinetics study plan");
+  assert.deepEqual(zeroDuePrimaryWithOtherDue.shortcuts, [
+    {
+      id: "pharmacy-practice-iii",
+      title: "Pharmacy Practice III",
+      shortTitle: "Pharmacy Practice III",
+      kind: "due",
+      examDays: null,
+      due: 4,
+      href: "/courses/pharmacy-practice-iii?view=review&filter=due",
+      label: "Pharmacy Practice III · 4 due",
+    },
+  ]);
+  assert.equal(todayStudyChipsLabel(zeroDuePrimaryWithOtherDue.shortcuts), "Other courses with due items");
+
+  // 3b. Upcoming mode with 3+ secondary exams AND undated due courses still links undated due course within 3-chip cap
+  const mixedUpcomingAndUndatedDue = buildTodayStudySummary(
+    courses,
+    { "principles-of-drug-action-ii": { due: 0, latestPercent: null } },
+    {
+      pharmacokinetics: { examDate: "2026-12-29", minutes: 20, dueCards: 0 },
+      "pharmacy-practice-iii": { examDate: "2027-01-02", minutes: 20, dueCards: 0 },
+      "pharmaceutical-biotechnology": { examDate: "2027-01-05", minutes: 20, dueCards: 0 },
+      "pharmaceutical-care-i-health-module": { examDate: "2027-01-08", minutes: 20, dueCards: 0 },
+      "principles-of-drug-action-ii": { examDate: null, minutes: null, dueCards: 5 },
+    },
+    "2026-12-27",
+  );
+  assert.equal(mixedUpcomingAndUndatedDue.mode, "upcoming");
+  assert.equal(mixedUpcomingAndUndatedDue.shortcuts.length, 3, "At most 3 shortcuts in mixed upcoming mode");
+  assert.deepEqual(
+    mixedUpcomingAndUndatedDue.shortcuts.map((s) => ({ kind: s.kind, examDays: s.examDays, label: s.label, href: s.href })),
+    [
+      {
+        kind: "upcoming",
+        examDays: 6,
+        label: "Pharmacy Practice III · 6d",
+        href: "/courses/pharmacy-practice-iii?view=review&section=plan",
+      },
+      {
+        kind: "upcoming",
+        examDays: 9,
+        label: "Biotech · 9d",
+        href: "/courses/pharmaceutical-biotechnology?view=review&section=plan",
+      },
+      {
+        kind: "due",
+        examDays: null,
+        label: "Drug Action II · 5 due",
+        href: "/courses/principles-of-drug-action-ii?view=review&section=desk",
+      },
+    ],
+  );
+  assert.equal(todayStudyChipsLabel(mixedUpcomingAndUndatedDue.shortcuts), "Other course study shortcuts");
 }
 
 // 4. Past exam dates show calm prompt and never negative day counts
@@ -172,8 +234,9 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(dueOnly.mode, "due-only");
   assert.equal(dueOnly.headline, "6 items due for review");
   assert.equal(dueOnly.subtitle, "4 due reviews · 2 due cards");
-  assert.equal(dueOnly.primaryHref, "/courses/pharmacy-practice-iii?view=review");
+  assert.equal(dueOnly.primaryHref, "/courses/pharmacy-practice-iii?view=review&filter=due");
   assert.equal(dueOnly.primaryLabel, "Start Pharmacy Practice III review");
+  assert.equal(dueOnly.shortcuts.length, 0);
 
   const cardsOnly = buildTodayStudySummary(
     courses,
@@ -186,6 +249,78 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   assert.equal(cardsOnly.subtitle, "3 due cards · 15 min plan");
   assert.equal(cardsOnly.primaryHref, "/courses/pharmacokinetics?view=review&section=desk");
   assert.equal(cardsOnly.primaryLabel, "Review Pharmacokinetics cards");
+  assert.equal(cardsOnly.shortcuts.length, 0);
+
+  // 5b. Due-only mode with secondary due courses and a past exam date links both instead of unlinked text
+  const dueWithPastExam = buildTodayStudySummary(
+    courses,
+    {
+      "pharmacy-practice-iii": { due: 5, latestPercent: 78 },
+      "pharmaceutical-biotechnology": { due: 0, latestPercent: null },
+    },
+    {
+      "pharmacy-practice-iii": { examDate: null, minutes: 20, dueCards: 1 },
+      "pharmaceutical-biotechnology": { examDate: null, minutes: null, dueCards: 4 },
+      pharmacokinetics: { examDate: "2026-12-20", minutes: 15, dueCards: 0 },
+    },
+    "2026-12-27",
+  );
+  assert.equal(dueWithPastExam.mode, "due-only");
+  assert.equal(dueWithPastExam.primaryCourseId, "pharmacy-practice-iii");
+  assert.equal(dueWithPastExam.primaryHref, "/courses/pharmacy-practice-iii?view=review&filter=due");
+  assert.equal(dueWithPastExam.subtitle.includes("Choose a new exam date"), false);
+  assert.deepEqual(
+    dueWithPastExam.shortcuts.map((s) => ({ kind: s.kind, examDays: s.examDays, label: s.label, href: s.href })),
+    [
+      {
+        kind: "due",
+        examDays: null,
+        label: "Biotech · 4 due",
+        href: "/courses/pharmaceutical-biotechnology?view=review&section=desk",
+      },
+      {
+        kind: "past-exam",
+        examDays: -7,
+        label: "Pharmacokinetics · Update exam date",
+        href: "/courses/pharmacokinetics?view=review&section=plan",
+      },
+    ],
+  );
+  assert.equal(todayStudyChipsLabel(dueWithPastExam.shortcuts), "Other course study shortcuts");
+
+  // 5c. Due-only mode caps shortcuts at 3 even with 4+ secondary due courses plus a past exam
+  const crowdedDueOnly = buildTodayStudySummary(
+    courses,
+    {
+      "pharmacy-practice-iii": { due: 8, latestPercent: null },
+      pharmacokinetics: { due: 6, latestPercent: null },
+      "pharmaceutical-biotechnology": { due: 4, latestPercent: null },
+      "pharmaceutical-care-i-health-module": { due: 3, latestPercent: null },
+      "principles-of-drug-action-ii": { due: 2, latestPercent: null },
+    },
+    {
+      "principles-of-drug-action-ii": { examDate: "2026-12-21", minutes: null, dueCards: 0 },
+    },
+    "2026-12-27",
+  );
+  assert.equal(crowdedDueOnly.mode, "due-only");
+  assert.equal(crowdedDueOnly.shortcuts.length, 3, "At most 3 shortcuts in due-only mode");
+  assert.deepEqual(
+    crowdedDueOnly.shortcuts.map((s) => s.kind),
+    ["due", "due", "past-exam"],
+  );
+  assert.equal(crowdedDueOnly.shortcuts[2]?.href, "/courses/principles-of-drug-action-ii?view=review&section=plan");
+
+  // 5d. Single due course + past exam uses past-exam-specific chips label
+  const singleDueWithPastExam = buildTodayStudySummary(
+    courses,
+    { "pharmacy-practice-iii": { due: 2, latestPercent: null } },
+    { pharmacokinetics: { examDate: "2026-12-20", minutes: null, dueCards: 0 } },
+    "2026-12-27",
+  );
+  assert.equal(singleDueWithPastExam.shortcuts.length, 1);
+  assert.equal(singleDueWithPastExam.shortcuts[0]?.kind, "past-exam");
+  assert.equal(todayStudyChipsLabel(singleDueWithPastExam.shortcuts), "Update past exam date");
 }
 
 // 6. First-time student with no exam dates or due items
@@ -327,6 +462,68 @@ assert.equal(shortCourseTitle(courses[2]!), "Biotech");
   } finally {
     delete (globalThis as { indexedDB?: unknown }).indexedDB;
   }
+}
+
+// 8. Bookshelf SSR: due filter links, due flashcard badges, no false "No reviews due", and chips aria-label
+{
+  const books = [
+    { id: "pharmacy-practice-iii", title: "Pharmacy Practice III", exams: 4, documents: 12, objectives: 20 },
+    { id: "pharmacokinetics", title: "Pharmacokinetics", exams: 3, documents: 9, objectives: 18 },
+    { id: "pharmaceutical-biotechnology", title: "Pharmaceutical Biotechnology", exams: 2, documents: 8, objectives: 15 },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(Bookshelf, {
+      courses: books,
+      signedIn: true,
+      resume: null,
+      recent: null,
+      readiness: {
+        "pharmacy-practice-iii": { due: 5, latestPercent: 84 },
+        pharmacokinetics: { due: 0, latestPercent: null },
+      },
+      study: {
+        pharmacokinetics: { examDate: null, minutes: null, dueCards: 4 },
+        "pharmaceutical-biotechnology": { examDate: "2026-12-20", minutes: null, dueCards: 0 },
+      },
+      initialToday: "2026-12-27",
+      initialView: "books",
+    }),
+  );
+
+  // Due review link in ReadinessLine and Today's study CTA includes &filter=due
+  assert.ok(
+    html.includes('href="/courses/pharmacy-practice-iii?view=review&amp;filter=due"'),
+    "due review links must include &filter=due",
+  );
+  // Generic Review link in Study Tools still omits &filter=due
+  assert.ok(
+    html.includes('href="/courses/pharmacy-practice-iii?view=review"'),
+    "Study Tools generic Review link must stay ?view=review",
+  );
+  // Due flashcards course shows "4 cards" link to ?view=review&section=desk
+  assert.ok(
+    html.includes('href="/courses/pharmacokinetics?view=review&amp;section=desk"'),
+    "due flashcard count in ReadinessLine must link to ?view=review&section=desk",
+  );
+  assert.ok(
+    html.includes(">4 cards</a>"),
+    "due flashcard count in ReadinessLine must display '4 cards'",
+  );
+  // Only the inactive 3rd course (0 due reviews, 0 due cards, expired exam, no score) shows "No reviews due"
+  assert.equal(
+    Array.from(html.matchAll(/No reviews due/g)).length,
+    1,
+    "course with due flashcards must not show 'No reviews due'",
+  );
+  // Mixed due + past-exam chips container uses accurate aria-label
+  assert.ok(
+    html.includes('class="today-study-chips" aria-label="Other course study shortcuts"'),
+    ".today-study-chips must use an accurate aria-label for mixed shortcuts",
+  );
+  assert.ok(
+    html.includes('href="/courses/pharmaceutical-biotechnology?view=review&amp;section=plan"'),
+    "due-only mode must render clickable past-exam shortcut chip",
+  );
 }
 
 console.log("Today's Study verification passed.");
