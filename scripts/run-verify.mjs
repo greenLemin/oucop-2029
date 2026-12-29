@@ -224,6 +224,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-memoization.ts"],
   },
   {
+    name: "verify:studydesk-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-studydesk-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -576,6 +582,18 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embedding-isolation.ts"],
+  },
+  {
+    name: "verify:corpus-retrieval-perf",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-corpus-retrieval-perf.ts"],
+  },
+  {
+    name: "verify:disconnect-cleanup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-disconnect-cleanup.ts"],
   },
   {
     name: "verify:run-verify",

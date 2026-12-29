@@ -1612,6 +1612,7 @@ export function ChatDesk({
               const snapshotFiles = new Set(
                 pending.uploads.map((upload) => upload.file),
               );
+              const snapshotSkills = new Set(pending.skillIds);
               setText((prev) => (prev === pending.prompt ? "" : prev));
               setEditing((prev) =>
                 prev === pending.editing ? null : prev,
@@ -1626,6 +1627,9 @@ export function ChatDesk({
               );
               setFiles((prev) =>
                 prev.filter((file) => !snapshotFiles.has(file)),
+              );
+              setSkillIds((prev) =>
+                prev.filter((id) => !snapshotSkills.has(id)),
               );
               setMessages((m) => {
                 let next = m;

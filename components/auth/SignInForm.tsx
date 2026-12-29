@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { SiteHeader } from "@/components/finals/Shell";
 import {
   buildSignInRedirectPath,
   getSignInFeedback,
@@ -19,6 +20,7 @@ type Props = {
   initialStatus: SignInStatusCode | null;
   initialTokenHash: string;
   returnTo: string;
+  guestHref: string;
   guestLabel: string;
 };
 
@@ -57,6 +59,7 @@ export function SignInForm({
   initialStatus,
   initialTokenHash,
   returnTo,
+  guestHref,
   guestLabel,
 }: Props) {
   const [mode, setMode] = useState<SignInMode>(initialMode);
@@ -89,6 +92,19 @@ export function SignInForm({
     const cleanUrl = `${window.location.pathname}${window.location.search}`;
     if (hashType === "recovery" && accessToken) {
       window.history.replaceState(null, "", cleanUrl);
+      void fetch("/signin", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          action: "stash_recovery",
+          recovery_access_token: accessToken,
+        }).toString(),
+      }).catch(() => {
+        // React state retains recoveryAccessToken for immediate submission if stashing fails.
+      });
       queueMicrotask(() => {
         pendingFocusHeadingRef.current = true;
         setRecoveryAccessToken(accessToken);
@@ -160,20 +176,7 @@ export function SignInForm({
 
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerInner}>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
-          <a href="/" className={styles.brandLink}>
-            <span className={styles.brandTitle}>P2 Finals Launcher</span>
-            <span className={styles.brandSub}>OUCOP 2029</span>
-          </a>
-          <nav aria-label="Secondary navigation">
-            <a href={returnTo} className={styles.headerGuestLink}>
-              Continue as guest
-            </a>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader signedIn={null} />
 
       <main id="main-content" className={styles.main}>
         <div className={styles.card}>
@@ -366,7 +369,7 @@ export function SignInForm({
           )}
         </div>
 
-        <a href={returnTo} className={styles.guestLink}>
+        <a href={guestHref} className={styles.guestLink}>
           {guestLabel}
         </a>
       </main>

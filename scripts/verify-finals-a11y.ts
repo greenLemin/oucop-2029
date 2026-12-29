@@ -52,6 +52,7 @@ let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCou
 let Materials: typeof import("../components/finals/Materials").Materials;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
 let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
+let QuestionReportAdmin: typeof import("../components/finals/QuestionReportAdmin").QuestionReportAdmin;
 let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
 
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
@@ -72,6 +73,7 @@ try {
     materialsMod,
     examBuilderMod,
     quickDrillsMod,
+    questionReportAdminMod,
     statusAnnouncerMod,
 
     scrollRegionMod,
@@ -90,6 +92,7 @@ try {
     importFromRoot("components/finals/Materials.tsx"),
     importFromRoot("components/finals/ExamBuilderControls.tsx"),
     importFromRoot("components/finals/QuickDrillsPanel.tsx"),
+    importFromRoot("components/finals/QuestionReportAdmin.tsx"),
     importFromRoot("components/ui/status-announcer.tsx"),
 
     importFromRoot("components/ui/scroll-region.tsx"),
@@ -109,6 +112,7 @@ try {
   Materials = materialsMod.Materials;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
   QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
+  QuestionReportAdmin = questionReportAdminMod.QuestionReportAdmin;
   formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
 
   ScrollRegion = scrollRegionMod.ScrollRegion;
@@ -1108,7 +1112,7 @@ assert.doesNotMatch(
   "Bookshelf.tsx must not render a duplicate <h1>",
 );
 
-// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" or role="status" banners (WCAG 4.1.2)
 const guestMergeSource = read("components/finals/GuestMerge.tsx");
 const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
   guestMergeSource,
@@ -1141,10 +1145,30 @@ assert.match(
   /<p className="import-partial-status">\{status\}<\/p>/,
   "GuestMerge.tsx partial status paragraph inside role=\"alert\" must omit role=\"status\"",
 );
+const noticeBannerMatch = /<div\b[^>]*className="import-error-banner import-notice-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+  importSectionBody,
+);
+assert.ok(noticeBannerMatch, "GuestMerge.tsx must render .import-notice-banner in the actionable notice branch");
+const noticeBannerOpenTag = noticeBannerMatch[0].slice(0, noticeBannerMatch[0].indexOf(">") + 1);
+assert.match(
+  noticeBannerOpenTag,
+  /\brole="status"/,
+  'GuestMerge.tsx .import-notice-banner must expose role="status"',
+);
+assert.doesNotMatch(
+  noticeBannerMatch[1],
+  /\b(?:role="(?:status|alert)"|aria-live=)/,
+  'GuestMerge.tsx role="status" notice banner must not nest role="status", role="alert", or aria-live',
+);
 assert.match(
   importSectionBody,
-  /:\s*status\s*\?\s*<p role="status">\{status\}<\/p>\s*:\s*<p role="status">/,
-  'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
+  /<p role="status">\{status\}<\/p>/,
+  'GuestMerge.tsx plain status branch must keep <p role="status">{status}</p>',
+);
+assert.match(
+  importSectionBody,
+  /<p role="status">Syncing \{pending\} guest/,
+  'GuestMerge.tsx syncing branch must keep <p role="status"> for polite syncing updates',
 );
 
 // 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
@@ -1285,6 +1309,11 @@ assert.match(
   /safeRelativeReturnPath\(/,
   "app/signin/page.tsx must validate return_to with safeRelativeReturnPath",
 );
+assert.match(
+  signInPageSource,
+  /guestReturnPath\(/,
+  "app/signin/page.tsx must filter guest escape links with guestReturnPath",
+);
 
 const signInFormSource = read("components/auth/SignInForm.tsx");
 assert.match(
@@ -1294,8 +1323,13 @@ assert.match(
 );
 assert.match(
   signInFormSource,
-  /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
-  "SignInForm.tsx must bind the guest return link to validated returnTo",
+  /<SiteHeader\s+signedIn=\{null\}\s*\/>/,
+  "SignInForm.tsx must reuse SiteHeader with signedIn={null}",
+);
+assert.match(
+  signInFormSource,
+  /href=\{guestHref\}[^>]*className=\{styles\.guestLink\}/,
+  "SignInForm.tsx must bind the guest return link to guestHref",
 );
 assert.doesNotMatch(
   signInFormSource,
@@ -1318,6 +1352,7 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
       initialStatus: null,
       initialTokenHash: "",
       returnTo: "/courses/phar3",
+      guestHref: "/courses/phar3",
       guestLabel: "Continue as guest",
     }),
   );
@@ -1335,7 +1370,10 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
   );
 
   if (mode === "signin" || mode === "create") {
-    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(signInHtml);
+    const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(signInHtml);
+    assert.ok(mainMatch, `SignInForm (${mode}) must render a <main> landmark`);
+    const mainHtml = mainMatch[1];
+    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(mainHtml);
     assert.ok(
       groupMatch,
       `SignInForm (${mode}) must render mode switcher with role="group"`,
@@ -1346,7 +1384,7 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
       `SignInForm (${mode}) mode switcher group must keep aria-label="Authentication mode"`,
     );
     const toggleButtons = Array.from(
-      signInHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
+      mainHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
     );
     assert.equal(
       toggleButtons.length,
@@ -1362,8 +1400,6 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
 
 const signInCss = read("components/auth/SignInForm.module.css");
 for (const selector of [
-  ".brandLink",
-  ".headerGuestLink",
   ".segmentButton",
   ".inlineLink",
   ".input",
@@ -1380,37 +1416,6 @@ for (const selector of [
   );
 }
 
-const signInHeaderRule = /\.header\s*\{([^}]*)\}/.exec(signInCss);
-assert.ok(signInHeaderRule, "SignInForm.module.css must define .header");
-assert.match(
-  signInHeaderRule[1],
-  /min-height:\s*3\.5rem/,
-  "SignInForm.module.css .header must use min-height: 3.5rem for narrow-viewport reflow (WCAG 1.4.10)",
-);
-assert.doesNotMatch(
-  signInHeaderRule[1],
-  /(^|[;\s])height:\s*3\.5rem/,
-  "SignInForm.module.css .header must not lock height: 3.5rem",
-);
-
-const signInHeaderInnerRule = /\.headerInner\s*\{([^}]*)\}/.exec(signInCss);
-assert.ok(signInHeaderInnerRule, "SignInForm.module.css must define .headerInner");
-assert.match(
-  signInHeaderInnerRule[1],
-  /min-height:\s*3\.5rem/,
-  "SignInForm.module.css .headerInner must set min-height: 3.5rem",
-);
-assert.match(
-  signInHeaderInnerRule[1],
-  /flex-wrap:\s*wrap/,
-  "SignInForm.module.css .headerInner must allow wrapping with flex-wrap: wrap (WCAG 1.4.10)",
-);
-assert.match(
-  signInHeaderInnerRule[1],
-  /row-gap:\s*0\.25rem/,
-  "SignInForm.module.css .headerInner must define row-gap: 0.25rem",
-);
-
 assert.match(
   signInCss,
   /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
@@ -1420,29 +1425,6 @@ assert.match(
   signInCss,
   /\.heading:focus\s*\{[^}]*outline:\s*none/,
   "SignInForm.module.css must suppress default outline on programmatic .heading:focus",
-);
-
-const signInNarrowMediaMatch = /@media\s*\(max-width:\s*30rem\)\s*\{([\s\S]*)\}\s*$/.exec(
-  signInCss,
-);
-assert.ok(
-  signInNarrowMediaMatch,
-  "SignInForm.module.css must define @media (max-width: 30rem) narrow-viewport reflow rules",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.header\s*\{[^}]*position:\s*static/,
-  "SignInForm.module.css narrow viewport must set position: static on .header",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.brandLink\s*\{[^}]*min-width:\s*0/,
-  "SignInForm.module.css narrow viewport must set min-width: 0 on .brandLink",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.brandTitle,\s*\.headerGuestLink\s*\{[^}]*white-space:\s*normal/,
-  "SignInForm.module.css narrow viewport must allow wrapping on .brandTitle and .headerGuestLink",
 );
 
 console.log(
@@ -1482,6 +1464,34 @@ assert.equal(
     emptyMessage: "No matching PDFs.",
   }),
   "No matching PDFs.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 1,
+    totalCount: 1,
+    singular: "report",
+    plural: "reports",
+  }),
+  "Showing 1 of 1 report.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 2,
+    totalCount: 5,
+    singular: "report",
+    plural: "reports",
+  }),
+  "Showing 2 of 5 reports.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 0,
+    totalCount: 0,
+    singular: "report",
+    plural: "reports",
+    emptyMessage: "No question reports match the current filters.",
+  }),
+  "No question reports match the current filters.",
 );
 
 // 10b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
@@ -1766,6 +1776,38 @@ assert.match(
     globalsCss,
     /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     "app/globals.css must collapse .segmented-control.drill-mode-toggle to minmax(0, 1fr) below 24rem",
+  );
+}
+
+// 10g. QuestionReportAdmin pre-mounts an empty FilterStatusRegion and wires async loading/enabled/totalCount
+{
+  const questionReportAdminHtml = renderToStaticMarkup(
+    React.createElement(QuestionReportAdmin),
+  );
+  const reportAdminStatusRegions = extractStatusRegions(questionReportAdminHtml);
+  assert.equal(
+    reportAdminStatusRegions.length,
+    1,
+    "QuestionReportAdmin must pre-mount one FilterStatusRegion",
+  );
+  assert.equal(reportAdminStatusRegions[0].role, "status");
+  assert.equal(reportAdminStatusRegions[0].ariaLive, "polite");
+  assert.equal(reportAdminStatusRegions[0].ariaAtomic, "true");
+  assert.equal(reportAdminStatusRegions[0].className, "sr-only");
+  assert.equal(
+    reportAdminStatusRegions[0].text,
+    "",
+    "QuestionReportAdmin FilterStatusRegion must be empty on initial mount",
+  );
+  assert.match(
+    reportAdminSource,
+    /useFilterStatusAnnouncement\(\{[\s\S]*totalCount:\s*queue\?\.totalCount[\s\S]*loading:[\s\S]*enabled:\s*!error[\s\S]*\}\)/,
+    "QuestionReportAdmin must wire useFilterStatusAnnouncement with totalCount, loading, and enabled guards",
+  );
+  assert.match(
+    reportAdminSource,
+    /<FilterStatusRegion\s+message=\{reportFilterStatus\}\s*\/>/,
+    "QuestionReportAdmin must render a persistent FilterStatusRegion bound to reportFilterStatus",
   );
 }
 
