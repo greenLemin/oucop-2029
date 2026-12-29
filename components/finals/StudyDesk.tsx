@@ -1309,6 +1309,88 @@ export default function StudyDesk({
   const activeOcclusionDocTitle = activeCard?.occlusion
     ? documentsById.get(activeCard.occlusion.documentId)?.title
     : undefined;
+  const renderQueueRow = ({
+    card,
+    index,
+    idPrefixSegment,
+    showDueDate,
+    toggleLabel,
+    onToggle,
+  }: {
+    card: StudyItem;
+    index: number;
+    idPrefixSegment: 'upcoming' | 'suspended';
+    showDueDate: boolean;
+    toggleLabel: string;
+    onToggle: () => void;
+  }) => {
+    const cardSources = sources(card);
+    return (
+      <div key={card.id} className={styles.queueRow}>
+        <div className={styles.queueRowHeader}>
+          <div className={styles.queueRowInfo}>
+            <span className={styles.queueRowTitle}>
+              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
+            </span>
+            {showDueDate && card.dueAt != null && (
+              <span className={styles.queueRowMeta}>
+                {new Date(card.dueAt).toLocaleDateString()}
+              </span>
+            )}
+            {cardSources && cardSources.length > 0 && (
+              <span className={styles.links}>{cardSources}</span>
+            )}
+          </div>
+          <div className={styles.queueRowActions}>
+            <button
+              ref={(node) => {
+                if (node) editButtonRefs.current[card.id] = node;
+                else delete editButtonRefs.current[card.id];
+              }}
+              type="button"
+              className={styles.toolbarBtn}
+              aria-expanded={editing === card.id}
+              disabled={!study.ready}
+              onClick={() => startEdit(card)}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className={styles.toolbarBtn}
+              disabled={!study.ready}
+              onClick={onToggle}
+            >
+              {toggleLabel}
+            </button>
+            <button
+              type="button"
+              className={styles.toolbarBtnDanger}
+              disabled={!study.ready}
+              onClick={() => requestDeleteCard(card)}
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+        {editing === card.id && (
+          <CardInlineEditor
+            idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
+            front={editFront}
+            back={editBack}
+            maskLabel={card.occlusion ? editMaskLabel : undefined}
+            onFrontChange={setEditFront}
+            onBackChange={setEditBack}
+            onMaskLabelChange={card.occlusion ? setEditMaskLabel : undefined}
+            onSave={() => saveEdit(card)}
+            onCancel={() => cancelEdit(card.id)}
+            saveDisabled={!study.ready}
+            allowEmptyBack={Boolean(card.occlusion)}
+          />
+        )}
+      </div>
+    );
+  };
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1839,72 +1921,16 @@ export default function StudyDesk({
               <summary>Upcoming cards · {future.length}</summary>
               {future.length > 0 && (
                 <div className={styles.queueList}>
-                  {future.map((card, index) => {
-                    const cardSources = sources(card);
-                    return (
-                      <div key={card.id} className={styles.queueRow}>
-                        <div className={styles.queueRowHeader}>
-                          <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>
-                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-                            </span>
-                            <span className={styles.queueRowMeta}>
-                              {new Date(card.dueAt!).toLocaleDateString()}
-                            </span>
-                            {cardSources && cardSources.length > 0 && (
-                              <span className={styles.links}>{cardSources}</span>
-                            )}
-                          </div>
-                          <div className={styles.queueRowActions}>
-                            <button
-                              ref={(node) => {
-                                if (node) editButtonRefs.current[card.id] = node;
-                                else delete editButtonRefs.current[card.id];
-                              }}
-                              type="button"
-                              className={styles.toolbarBtn}
-                              aria-expanded={editing === card.id}
-                              disabled={!study.ready}
-                              onClick={() => startEdit(card)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtn}
-                              disabled={!study.ready}
-                              onClick={() => suspendCard(card, false)}
-                            >
-                              Suspend
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtnDanger}
-                              disabled={!study.ready}
-                              onClick={() => requestDeleteCard(card)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        {editing === card.id && (
-                          <CardInlineEditor
-                            idPrefix={`${cardEditorIdPrefix}-upcoming-${index}`}
-                            front={editFront}
-                            back={editBack}
-                            maskLabel={card.occlusion ? editMaskLabel : undefined}
-                            onFrontChange={setEditFront}
-                            onBackChange={setEditBack}
-                            onMaskLabelChange={card.occlusion ? setEditMaskLabel : undefined}
-                            onSave={() => saveEdit(card)}
-                            onCancel={() => cancelEdit(card.id)}
-                            saveDisabled={!study.ready}
-                            allowEmptyBack={Boolean(card.occlusion)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                  {future.map((card, index) =>
+                    renderQueueRow({
+                      card,
+                      index,
+                      idPrefixSegment: 'upcoming',
+                      showDueDate: true,
+                      toggleLabel: 'Suspend',
+                      onToggle: () => suspendCard(card, false),
+                    }),
+                  )}
                 </div>
               )}
             </details>
@@ -1912,69 +1938,16 @@ export default function StudyDesk({
               <summary>Suspended cards · {suspended.length}</summary>
               {suspended.length > 0 && (
                 <div className={styles.queueList}>
-                  {suspended.map((card, index) => {
-                    const cardSources = sources(card);
-                    return (
-                      <div key={card.id} className={styles.queueRow}>
-                        <div className={styles.queueRowHeader}>
-                          <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>
-                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-                            </span>
-                            {cardSources && cardSources.length > 0 && (
-                              <span className={styles.links}>{cardSources}</span>
-                            )}
-                          </div>
-                          <div className={styles.queueRowActions}>
-                            <button
-                              ref={(node) => {
-                                if (node) editButtonRefs.current[card.id] = node;
-                                else delete editButtonRefs.current[card.id];
-                              }}
-                              type="button"
-                              className={styles.toolbarBtn}
-                              aria-expanded={editing === card.id}
-                              disabled={!study.ready}
-                              onClick={() => startEdit(card)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtn}
-                              disabled={!study.ready}
-                              onClick={() => resumeCard(card)}
-                            >
-                              Resume
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtnDanger}
-                              disabled={!study.ready}
-                              onClick={() => requestDeleteCard(card)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        {editing === card.id && (
-                          <CardInlineEditor
-                            idPrefix={`${cardEditorIdPrefix}-suspended-${index}`}
-                            front={editFront}
-                            back={editBack}
-                            maskLabel={card.occlusion ? editMaskLabel : undefined}
-                            onFrontChange={setEditFront}
-                            onBackChange={setEditBack}
-                            onMaskLabelChange={card.occlusion ? setEditMaskLabel : undefined}
-                            onSave={() => saveEdit(card)}
-                            onCancel={() => cancelEdit(card.id)}
-                            saveDisabled={!study.ready}
-                            allowEmptyBack={Boolean(card.occlusion)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                  {suspended.map((card, index) =>
+                    renderQueueRow({
+                      card,
+                      index,
+                      idPrefixSegment: 'suspended',
+                      showDueDate: false,
+                      toggleLabel: 'Resume',
+                      onToggle: () => resumeCard(card),
+                    }),
+                  )}
                 </div>
               )}
             </details>
