@@ -13,6 +13,7 @@ import { LabValuesDrawer } from "@/components/finals/LabValuesDrawer";
 import { Materials } from "@/components/finals/Materials";
 import { ObjectivesMatrix } from "@/components/finals/ObjectivesMatrix";
 import { PremadePicker } from "@/components/finals/PremadePicker";
+import { QuickDrillsPanel } from "@/components/finals/QuickDrillsPanel";
 import { QuestionReportAdmin } from "@/components/finals/QuestionReportAdmin";
 import StudyDesk from "@/components/finals/StudyDesk";
 import { NativeModalDialog } from "@/components/ui/native-modal-dialog";
@@ -1110,5 +1111,75 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
 
     const signInPageSource = readSource("app/signin/page.tsx");
     expect(signInPageSource).toMatch(/safeRelativeReturnPath\(/);
+  });
+
+  it("enforces QuickDrillsPanel direct-child fieldset legends, pre-mounted polite status regions, and mobile reflow CSS", () => {
+    const { container } = render(
+      <QuickDrillsPanel
+        hasCatalogDrills={true}
+        objectives={[
+          { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+          { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+        ]}
+        drillableObjectiveIds={["obj-1", "obj-2"]}
+        calculationTopics={["Clearance"]}
+        drillItems={[
+          { objectiveIds: ["obj-1"], answered: false, missed: false, flagged: false },
+          { objectiveIds: ["obj-2"], answered: true, missed: true, flagged: true },
+        ]}
+        drillPoolLoading={false}
+        calculationFocus="mixed"
+        onCalculationFocusChange={() => {}}
+        busy={false}
+        onStartQuickDrill={() => {}}
+        onStartCalculationDrill={() => {}}
+      />,
+    );
+
+    const drillFieldsets = Array.from(container.querySelectorAll("fieldset.drill-section"));
+    expect(drillFieldsets).toHaveLength(4);
+    const legendTexts = drillFieldsets.map((fieldset) => {
+      const firstChild = fieldset.firstElementChild;
+      expect(firstChild?.tagName).toBe("LEGEND");
+      expect(firstChild?.classList.contains("drill-section-label")).toBe(true);
+      return firstChild?.textContent?.trim();
+    });
+    expect(legendTexts).toEqual([
+      "Question pool",
+      "Topics",
+      "Question count",
+      "Session mode",
+    ]);
+
+    const statusRegions = Array.from(container.querySelectorAll('[role="status"]'));
+    expect(statusRegions).toHaveLength(2);
+    for (const region of statusRegions) {
+      expect(region.getAttribute("aria-live")).toBe("polite");
+      expect(region.getAttribute("aria-atomic")).toBe("true");
+      expect(region.classList.contains("sr-only")).toBe(true);
+      expect(region.textContent).toBe("");
+    }
+
+    const globalsCss = readSource("app/globals.css");
+    const modeToggleRuleMatch = /\.segmented-control\.drill-mode-toggle\s*\{([^}]*)\}/.exec(
+      globalsCss,
+    );
+    expect(modeToggleRuleMatch).not.toBeNull();
+    expect(modeToggleRuleMatch![1]).toMatch(/display:\s*grid\b/);
+    expect(modeToggleRuleMatch![1]).toMatch(
+      /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+    );
+    expect(modeToggleRuleMatch![1]).toMatch(/width:\s*100%/);
+    expect(modeToggleRuleMatch![1]).toMatch(/min-width:\s*0\b/);
+
+    const modeToggleButtonMatch =
+      /\.segmented-control\.drill-mode-toggle\s+button\s*\{([^}]*)\}/.exec(globalsCss);
+    expect(modeToggleButtonMatch).not.toBeNull();
+    expect(modeToggleButtonMatch![1]).toMatch(/white-space:\s*normal\b/);
+    expect(modeToggleButtonMatch![1]).toMatch(/min-height:\s*var\(--target-min\)/);
+
+    expect(globalsCss).toMatch(
+      /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
   });
 });
