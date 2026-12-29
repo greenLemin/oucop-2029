@@ -1,4 +1,5 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
+import { logInfo, logWarn } from "../observability/logger";
 import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
 
@@ -172,7 +173,7 @@ function parseRequestedPage(query: string) {
 export function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
   if (!embedding) return undefined;
   if (embedding.alias !== model) {
-    console.warn("finals_workspace_embedding_alias_mismatch", {
+    logWarn("finals_workspace_embedding_alias_mismatch", {
       chatAlias: embedding.alias,
       corpusModel: model,
     });
@@ -1006,7 +1007,7 @@ export async function retrieveEvidence(
   const started = Date.now();
   signal?.throwIfAborted();
   function result(strategy: "lexical" | "hybrid" | "exact" | "empty", evidence: Evidence[]) {
-    console.info("finals_retrieval", {
+    logInfo("finals_retrieval", {
       course: scope.course, purpose, objectiveId: topic, strategy, count: evidence.length, elapsedMs: Date.now() - started,
     });
     return evidence;
@@ -1056,7 +1057,7 @@ export async function retrieveEvidence(
   signal?.throwIfAborted();
   if (!currentRevision) {
     if (courseAsk) {
-      console.warn("finals_retrieval_unavailable", { course: scope.course, purpose, elapsedMs: Date.now() - started });
+      logWarn("finals_retrieval_unavailable", { course: scope.course, purpose, elapsedMs: Date.now() - started });
       throw new FinalsError("Course materials are still being prepared. You can open your saved exams from Practice.", 503);
     }
     throw new FinalsError("Course materials are still being prepared. Your saved exams are available.", 503);

@@ -12,6 +12,7 @@ import {
   readUtf8Lines,
   waitForRetry,
 } from "../ai-transport";
+import { logWarn } from "../observability/logger";
 import { remainingSubrequests, trackedFetch } from "../subrequest-budget";
 import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
@@ -329,7 +330,7 @@ export async function completeWithOu(
         if (isRetryableTransportError(cause, options.signal, timeout)) {
           const delay = computeRetryDelay(attempt);
           if (canRetry(attempt, delay, deadline, signal)) {
-            console.warn("ou_provider_retry", {
+            logWarn("ou_provider_retry", {
               attempt: attempt + 1,
               delayMs: delay,
               errorKind: connectFailureCode(cause) ?? "transport",
@@ -350,7 +351,7 @@ export async function completeWithOu(
       if (isRetryableStatus(response.status)) {
         const delay = computeRetryDelay(attempt, response);
         if (canRetry(attempt, delay, deadline, signal)) {
-          console.warn("ou_provider_retry", {
+          logWarn("ou_provider_retry", {
             attempt: attempt + 1,
             delayMs: delay,
             status: response.status,

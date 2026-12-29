@@ -7,6 +7,7 @@ import {
   readAuthCookie,
 } from "@/lib/auth-outage";
 import { database } from "@/db";
+import { getErrorName, logError, logWarn } from "@/lib/observability/logger";
 
 export type Account = {
   userId: string;
@@ -28,15 +29,22 @@ export async function getAccountStatus(): Promise<AccountStatus> {
   const refreshOutage = requestHeaders.get(AUTH_OUTAGE_HEADER) === "1";
   const token = readAuthCookie(requestHeaders.get("cookie"), "oucop_access");
   if (!token) {
+    if (refreshOutage) {
+      logWarn("account_auth_outage", {
+        reason: "refresh_header",
+        outage: true,
+      });
+    }
     return { user: null, authUnavailable: refreshOutage };
   }
   try {
     const { data, error } = await database().auth.getUser(token);
     if (error) {
       const outage = isAuthOutageError(error);
-      console.error("account_auth_error", {
+      logError("account_auth_error", {
         code: error.code ?? error.status ?? "unknown",
         outage,
+        refreshOutage,
       });
       return { user: null, authUnavailable: outage || refreshOutage };
     }
@@ -55,8 +63,10 @@ export async function getAccountStatus(): Promise<AccountStatus> {
       authUnavailable: false,
     };
   } catch (error) {
-    console.error("account_auth_exception", {
-      name: error instanceof Error ? error.name : "Unknown",
+    logError("account_auth_exception", {
+      name: getErrorName(error),
+      outage: true,
+      refreshOutage,
     });
     return { user: null, authUnavailable: true };
   }

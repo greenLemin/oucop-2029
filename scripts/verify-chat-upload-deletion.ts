@@ -921,7 +921,20 @@ for (const [idx, err] of missingErrors.entries()) {
 {
   const warnings: unknown[][] = [];
   const origWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args);
+  console.warn = (...args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string") {
+          warnings.push([parsed.event, parsed]);
+          return;
+        }
+      } catch {
+        // Fall through to raw args.
+      }
+    }
+    warnings.push(args);
+  };
   try {
     // 9a. deleteAttachment with multiple vector shards uses a single batched R2 delete call and survives R2 error
     resetBucketState();
@@ -1265,7 +1278,20 @@ for (const [idx, err] of missingErrors.entries()) {
 {
   const warnings: unknown[][] = [];
   const origWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args);
+  console.warn = (...args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string") {
+          warnings.push([parsed.event, parsed]);
+          return;
+        }
+      } catch {
+        // Fall through to raw args.
+      }
+    }
+    warnings.push(args);
+  };
   const logger = {
     log: () => {},
     warn: (...args: unknown[]) => warnings.push(args),
@@ -1627,7 +1653,20 @@ for (const [idx, err] of missingErrors.entries()) {
 {
   const warnings: unknown[][] = [];
   const origWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args);
+  console.warn = (...args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string") {
+          warnings.push([parsed.event, parsed]);
+          return;
+        }
+      } catch {
+        // Fall through to raw args.
+      }
+    }
+    warnings.push(args);
+  };
   const logger = {
     log: () => {},
     warn: (...args: unknown[]) => warnings.push(args),

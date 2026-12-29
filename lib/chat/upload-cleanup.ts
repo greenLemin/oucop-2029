@@ -1,4 +1,5 @@
 import { bucket, db } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   abortMultipartUploadIdempotent,
   isMissingMultipartUploadError,
@@ -36,7 +37,7 @@ export async function cleanupFailedMultipartUpload({
     if (isMissingMultipartUploadError(abortError)) {
       aborted = true;
     } else {
-      console.warn(abortFailedEvent, {
+      logWarn(abortFailedEvent, {
         attachmentId,
         objectKey,
         error:
@@ -62,7 +63,7 @@ export async function cleanupFailedMultipartUpload({
           .run();
       }
     } catch (sessionError) {
-      console.warn(sessionCleanupFailedEvent, {
+      logWarn(sessionCleanupFailedEvent, {
         attachmentId,
         objectKey,
         aborted,
@@ -134,7 +135,7 @@ export async function cleanupAttachmentAfterBatch({
           .bind(attachmentId, leaseToken)
           .run();
       } catch (error) {
-        console.warn(abortFailedEvent, {
+        logWarn(abortFailedEvent, {
           attachmentId,
           objectKey,
           error: error instanceof Error ? error.message : String(error),
@@ -154,7 +155,7 @@ export async function cleanupAttachmentAfterBatch({
     try {
       await bucket().delete(chunk);
     } catch (error) {
-      console.warn(r2DeleteFailedEvent, {
+      logWarn(r2DeleteFailedEvent, {
         attachmentId,
         count: chunk.length,
         error: error instanceof Error ? error.message : String(error),

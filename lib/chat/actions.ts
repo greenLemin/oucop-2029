@@ -7,6 +7,7 @@ import {
   releaseProviderCall,
 } from "@/lib/finals/ai-admission";
 import {settleCleanup} from "@/lib/worker-context";
+import { logInfo } from "../observability/logger";
 import { z } from "zod";
 import { tutorQuotaTier, type ChatQuotaTier, type TutorScope } from "./tutor";
 import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
@@ -165,7 +166,7 @@ export async function chatAction(request: Request, path: string[], owner: string
       throw error;
     } finally {
       await settleCleanup(() => releaseProviderCall(id));
-      console.info("chat_provider", {
+      logInfo("chat_provider", {
         pool,
         kind,
         success,

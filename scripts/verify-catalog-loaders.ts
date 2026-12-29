@@ -1575,7 +1575,20 @@ try {
     // Force cache expiry to test transient R2 error path.
     const origError = console.error;
     const errorLogs: unknown[][] = [];
-    console.error = (...args: unknown[]) => { errorLogs.push(args); };
+    console.error = (...args: unknown[]) => {
+      if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+        try {
+          const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+          if (typeof parsed.event === "string") {
+            errorLogs.push([parsed.event, parsed]);
+            return;
+          }
+        } catch {
+          // Fall through to raw args.
+        }
+      }
+      errorLogs.push(args);
+    };
     try {
       Date.now = () => realNowHealth() + 90_000;
       healthFailList = true;

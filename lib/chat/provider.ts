@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { logWarn } from "../observability/logger";
 import { measured, type MeterReporter } from "./meter";
 import {
   POST_STREAM_RESERVE,
@@ -180,7 +181,7 @@ async function fetchWithRetry(
         if (canRetry(attempt, delay, signal, reserve, deadlineMs)) {
           const retries = attempt + 1;
           telemetry?.onRetry?.(retries);
-          console.warn("chat_provider_retry", {
+          logWarn("chat_provider_retry", {
             attempt: retries,
             delayMs: delay,
             errorKind: connectFailureCode(cause) ?? "transport",
@@ -205,7 +206,7 @@ async function fetchWithRetry(
       if (canRetry(attempt, delay, signal, reserve, deadlineMs)) {
         const retries = attempt + 1;
         telemetry?.onRetry?.(retries);
-        console.warn("chat_provider_retry", {
+        logWarn("chat_provider_retry", {
           attempt: retries,
           delayMs: delay,
           status: response.status,

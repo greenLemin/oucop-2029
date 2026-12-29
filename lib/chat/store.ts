@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   MAIN_TURN_RESERVE,
   remainingSubrequests,
@@ -434,7 +435,7 @@ export async function deleteThread(owner: string, id: string) {
         .bind(attachment_id, lease_token)
         .run();
     } catch (error) {
-      console.warn("chat_thread_multipart_abort_failed", {
+      logWarn("chat_thread_multipart_abort_failed", {
         threadId: id,
         objectKey: object_key,
         error: error instanceof Error ? error.message : String(error),
@@ -449,7 +450,7 @@ export async function deleteThread(owner: string, id: string) {
     try {
       await bucket().delete(chunk);
     } catch (error) {
-      console.warn("chat_thread_r2_delete_failed", {
+      logWarn("chat_thread_r2_delete_failed", {
         threadId: id,
         count: chunk.length,
         error: error instanceof Error ? error.message : String(error),
@@ -1195,7 +1196,7 @@ export async function beginRun(
           .bind(threadId, owner, runId),
       ]);
     } catch (cleanupError) {
-      console.warn("chat_begin_run_pagination_cleanup_failed", {
+      logWarn("chat_begin_run_pagination_cleanup_failed", {
         threadId,
         runId,
         error:
