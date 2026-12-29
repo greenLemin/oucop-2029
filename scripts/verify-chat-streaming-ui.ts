@@ -124,6 +124,26 @@ import {
   decideOlderMessagesPage,
   resolvePrependScrollAnchor,
 } from "../components/chat/scroll-anchor";
+import {
+  ACTIVE_RUN_STORAGE_PREFIX,
+  ACTIVE_RUN_STORAGE_TTL_MS,
+  RUN_LEASE_MS,
+  activeRunStorageKey,
+  buildRunAccountScope,
+  buildRunOwnerScope,
+  clearActiveRun,
+  clearAllActiveRuns,
+  findPendingAssistant,
+  hasLivePendingRun,
+  loadActiveRun,
+  mergeRecoveredMessages,
+  mergeReplayDeltaText,
+  nextRecoveryPollDelayMs,
+  purgeForeignActiveRuns,
+  runBoundedThreadPoll,
+  saveActiveRun,
+  shouldFallbackToPollingAfterReplayStatus,
+} from "../components/chat/run-recovery";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -3905,7 +3925,352 @@ assert.doesNotMatch(
   "ChatMessageList must not strip inline citation markers from graded quiz rationales",
 );
 
-// 16. Direct run start clears sent one-message skillIds without clearing threadSkillIds,
+// 16. Detached run recovery: owner-scoped storage, non-regressing merges, bounded polling, and UI wiring.
+{
+  const createMemoryStorage = () => {
+    const map = new Map<string, string>();
+    return {
+      get length() {
+        return map.size;
+      },
+      key(index: number) {
+        return [...map.keys()][index] ?? null;
+      },
+      getItem(key: string) {
+        return map.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        map.set(key, value);
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      },
+      keys: () => [...map.keys()],
+    };
+  };
+
+  // 16a. Thread.activeRunId cleared by patchThreadAfterDirect when present.
+  const patchedWithActive = patchThreadAfterDirect(
+    { id: "t-active", title: "New chat", updatedAt: "1", activeRunId: "run-1" },
+    "a-1",
+    "Pharmacology",
+  );
+  assert.equal(patchedWithActive.activeRunId, null);
+  assert.equal(patchedWithActive.headId, "a-1");
+  assert.equal(patchedWithActive.title, "Pharmacology");
+
+  // 16b. Owner-scoped sessionStorage isolation across student-a, student-b, and guest.
+  const storage = createMemoryStorage();
+  const studentAScope = buildRunOwnerScope({
+    accountId: "student-a",
+    expectsSignedIn: true,
+  });
+  const studentBScope = buildRunOwnerScope({
+    accountId: "student-b",
+    expectsSignedIn: true,
+  });
+  const guestScope = buildRunOwnerScope({
+    expectsSignedIn: false,
+    tutorId: "pk",
+  });
+  assert.notEqual(studentAScope, studentBScope);
+  assert.notEqual(studentAScope, guestScope);
+
+  saveActiveRun(storage, studentAScope, {
+    threadId: "thread-1",
+    runId: "run-a",
+    assistantId: "asst-a",
+    payload: { id: "run-a", text: "Student A secret question", model: "m1", effort: "low" },
+    savedAt: 1_000,
+  });
+  saveActiveRun(storage, guestScope, {
+    threadId: "thread-1",
+    runId: "run-guest",
+    assistantId: "asst-g",
+    payload: { id: "run-guest", text: "Guest question", model: "m1", effort: "off" },
+    savedAt: 1_000,
+  });
+
+  assert.equal(
+    loadActiveRun(storage, studentBScope, "thread-1", 2_000),
+    null,
+    "student-b must never read student-a active run metadata",
+  );
+  const loadedA = loadActiveRun(storage, studentAScope, "thread-1", 2_000);
+  assert.equal(loadedA?.runId, "run-a");
+  assert.equal(loadedA?.payload.text, "Student A secret question");
+  const loadedGuest = loadActiveRun(storage, guestScope, "thread-1", 2_000);
+  assert.equal(loadedGuest?.runId, "run-guest");
+
+  // TTL expiry prunes stale entries.
+  assert.equal(
+    loadActiveRun(storage, studentAScope, "thread-1", 1_000 + ACTIVE_RUN_STORAGE_TTL_MS + 1),
+    null,
+    "expired active run entry is pruned on read",
+  );
+  assert.equal(storage.getItem(activeRunStorageKey(studentAScope, "thread-1")), null);
+
+  // purgeForeignActiveRuns removes other accounts' entries on user switch.
+  saveActiveRun(storage, studentAScope, {
+    threadId: "thread-2",
+    runId: "run-a2",
+    payload: { id: "run-a2" },
+    savedAt: 5_000,
+  });
+  saveActiveRun(storage, studentBScope, {
+    threadId: "thread-3",
+    runId: "run-b3",
+    payload: { id: "run-b3" },
+    savedAt: 5_000,
+  });
+  purgeForeignActiveRuns(
+    storage,
+    buildRunAccountScope({ accountId: "student-b", expectsSignedIn: true }),
+  );
+  assert.equal(loadActiveRun(storage, studentAScope, "thread-2", 6_000), null);
+  assert.equal(loadActiveRun(storage, guestScope, "thread-1", 6_000), null);
+  assert.equal(loadActiveRun(storage, studentBScope, "thread-3", 6_000)?.runId, "run-b3");
+
+  // clearActiveRun and clearAllActiveRuns (sign-out).
+  storage.setItem("unrelated.key", "keep-me");
+  clearAllActiveRuns(storage);
+  assert.equal(
+    storage.keys().filter((k) => k.startsWith(ACTIVE_RUN_STORAGE_PREFIX)).length,
+    0,
+    "sign-out clears all active run replay entries",
+  );
+  assert.equal(storage.getItem("unrelated.key"), "keep-me");
+  clearActiveRun(storage, studentBScope, "thread-3");
+
+  // 16c. Non-regressing replay delta merge & pending message recovery merge.
+  assert.equal(
+    mergeReplayDeltaText("Already streamed partial text", "Already"),
+    "Already streamed partial text",
+    "shorter replay prefix must not overwrite newer streamed text",
+  );
+  assert.equal(
+    mergeReplayDeltaText(
+      "Already streamed partial text",
+      "Already streamed partial text and more!",
+    ),
+    "Already streamed partial text and more!",
+    "longer replay text resumes seamlessly without duplicating prefix",
+  );
+
+  const localMessages: Message[] = [
+    { id: "u1", role: "user", text: "Explain half-life" },
+    {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      text: "Half-life is the time required for plasma concentration to drop by 50%",
+      status: "pending",
+      reasoning: "Longer local reasoning",
+      citations: [{ id: "S1", label: "PK Lecture", href: "/pk" }],
+      thinkingSeconds: 3,
+    },
+  ];
+  const shorterPendingFromServer: Message[] = [
+    { id: "u1", role: "user", text: "Explain half-life" },
+    { id: "a1", parentId: "u1", role: "assistant", text: "", status: "pending" },
+  ];
+  const mergedPending = mergeRecoveredMessages(localMessages, shorterPendingFromServer);
+  assert.equal(
+    mergedPending[1].text,
+    localMessages[1].text,
+    "GET /threads/:id empty pending row must not wipe already-streamed partial text",
+  );
+  assert.equal(mergedPending[1].reasoning, "Longer local reasoning");
+  assert.deepEqual(mergedPending[1].citations, localMessages[1].citations);
+  assert.equal(mergedPending[1].thinkingSeconds, 3);
+
+  const finalizedFromServer: Message[] = [
+    { id: "u1", role: "user", text: "Explain half-life" },
+    {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      text: "Final concise answer.",
+      status: "complete",
+    },
+  ];
+  const mergedFinal = mergeRecoveredMessages(localMessages, finalizedFromServer);
+  assert.equal(mergedFinal[1].status, "complete");
+  assert.equal(mergedFinal[1].text, "Final concise answer.");
+  assert.equal(mergedFinal[1].thinkingSeconds, 3);
+
+  // 16d. Replay fallback status classification & live pending detection.
+  assert.equal(shouldFallbackToPollingAfterReplayStatus(409), true);
+  assert.equal(shouldFallbackToPollingAfterReplayStatus(429), true);
+  assert.equal(shouldFallbackToPollingAfterReplayStatus(503), true);
+  assert.equal(shouldFallbackToPollingAfterReplayStatus(401), false);
+  assert.equal(hasLivePendingRun({ activeRunId: "run-1" }, []), true);
+  assert.equal(
+    hasLivePendingRun({ activeRunId: null }, [
+      { role: "assistant", status: "pending" },
+    ]),
+    true,
+  );
+  assert.equal(
+    hasLivePendingRun({ activeRunId: null }, [
+      { role: "assistant", status: "complete" },
+    ]),
+    false,
+  );
+  assert.equal(findPendingAssistant(localMessages)?.id, "a1");
+
+  // 16e. Deterministic bounded polling: completes on terminal status, respects 125s lease + 1 final fetch, handles 401, and aborts cleanly.
+  assert.equal(RUN_LEASE_MS, 125_000);
+  assert.equal(nextRecoveryPollDelayMs(0, 0), 1_500);
+  assert.equal(nextRecoveryPollDelayMs(0, RUN_LEASE_MS), null);
+
+  // Case 1: Recovers after transient error and finishes on 3rd poll.
+  {
+    let clock = 0;
+    let calls = 0;
+    const updates: string[] = [];
+    const controller = new AbortController();
+    const res = await runBoundedThreadPoll({
+      signal: controller.signal,
+      now: () => clock,
+      sleep: async (ms, sig) => {
+        if (sig.aborted) return false;
+        clock += ms;
+        return true;
+      },
+      fetchDetail: async () => {
+        calls++;
+        if (calls === 1) throw new Error("network blip");
+        if (calls === 2) {
+          return {
+            thread: { id: "t1", title: "T", updatedAt: "1", activeRunId: "r1" },
+            messages: [{ id: "a1", role: "assistant", text: "Halfway", status: "pending" }],
+          };
+        }
+        return {
+          thread: { id: "t1", title: "T", updatedAt: "2", activeRunId: null },
+          messages: [{ id: "a1", role: "assistant", text: "Completed!", status: "complete" }],
+        };
+      },
+      onUpdate: (detail) => updates.push(detail.messages[0]?.status ?? ""),
+    });
+    assert.equal(res.status, "completed");
+    assert.equal(calls, 3);
+    assert.deepEqual(updates, ["pending", "complete"]);
+  }
+
+  // Case 2: Abandoned run stops after 125s lease window + exactly 1 final reconciliation fetch.
+  {
+    let clock = 0;
+    let calls = 0;
+    const controller = new AbortController();
+    const res = await runBoundedThreadPoll({
+      signal: controller.signal,
+      now: () => clock,
+      sleep: async (ms, sig) => {
+        if (sig.aborted) return false;
+        clock += ms;
+        return true;
+      },
+      fetchDetail: async () => {
+        calls++;
+        return {
+          thread: { id: "t1", title: "T", updatedAt: "1", activeRunId: "r-stalled" },
+          messages: [{ id: "a1", role: "assistant", text: "", status: "pending" }],
+        };
+      },
+    });
+    assert.equal(res.status, "timed-out");
+    assert.ok(clock >= RUN_LEASE_MS, "polling ran through the 125s lease window");
+    assert.ok(calls >= 2 && calls <= 25, `bounded poll count (${calls}) stops cleanly`);
+  }
+
+  // Case 3: HTTP 401 session expiration stops polling immediately without deleting server state.
+  {
+    let clock = 0;
+    let calls = 0;
+    const controller = new AbortController();
+    const res = await runBoundedThreadPoll({
+      signal: controller.signal,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        return true;
+      },
+      fetchDetail: async () => {
+        calls++;
+        throw new ChatRequestError("Your session expired. Sign in to continue.", 401);
+      },
+    });
+    assert.equal(res.status, "auth-expired");
+    assert.equal(calls, 1, "401 stops recovery immediately on first auth failure");
+  }
+
+  // Case 4: Thread switch / unmount aborts polling immediately with zero stale updates.
+  {
+    let clock = 0;
+    let updates = 0;
+    const controller = new AbortController();
+    const res = await runBoundedThreadPoll({
+      signal: controller.signal,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        controller.abort();
+        return false;
+      },
+      fetchDetail: async () => ({
+        thread: { id: "t1", title: "T", updatedAt: "1", activeRunId: null },
+        messages: [{ id: "a1", role: "assistant", text: "Stale", status: "complete" }],
+      }),
+      onUpdate: () => {
+        updates++;
+      },
+    });
+    assert.equal(res.status, "aborted");
+    assert.equal(updates, 0, "aborted poll never emits stale thread updates");
+  }
+
+  // 16f. Source wiring checks for ChatDesk.tsx, ChatMessageList.tsx, and Shell.tsx.
+  const shell = read("components/finals/Shell.tsx");
+  assert.match(
+    desk,
+    /saveActiveRun\(getSessionStorage\(\), runOwnerScope/,
+    "ChatDesk stores owner-scoped active run metadata on event: start",
+  );
+  assert.match(
+    desk,
+    /if \(!ended && activeAssistantId\) \{[\s\S]{0,220}runRecoveryLoop\(/,
+    "ChatDesk reattaches via runRecoveryLoop on mid-stream disconnect before done",
+  );
+  assert.match(
+    desk,
+    /if \(hasLivePendingRun\(d\.thread, d\.messages\)\) \{[\s\S]{0,220}startStandaloneRecoveryRef\.current\(/,
+    "ChatDesk open() automatically enters recovery when thread has activeRunId or pending assistant row",
+  );
+  assert.match(
+    desk,
+    /runRef\.current \?\?\s*currentRef\.current\?\.activeRunId \?\?\s*current\?\.activeRunId/,
+    "ChatDesk stop() binds to thread.activeRunId when runRef.current is empty after reload",
+  );
+  assert.match(
+    shell,
+    /clearAllActiveRuns\(window\.sessionStorage\)/,
+    "Shell.tsx clears active run replay entries from sessionStorage on sign-out",
+  );
+  assert.match(
+    messageList,
+    /const isPendingAssistant = m\.role === "assistant" && m\.status === "pending";/,
+    "ChatMessageList detects pending assistant turns even when streamingMessageId is null",
+  );
+  assert.match(
+    messageList,
+    /const actionsDisabled = busy \|\| isPendingAssistant \|\| hasActiveRun;/,
+    "ChatMessageList disables Regenerate and Quiz me while a run is active",
+  );
+}
+
+// 17. Direct run start clears sent one-message skillIds without clearing threadSkillIds,
 // and ChatComposer distinguishes one-message vs whole-chat skill pills.
 {
   const startEventIdx = desk.indexOf('if (event === "start") {');
@@ -4344,5 +4709,5 @@ assert.doesNotMatch(
 }
 
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, and sidebar search/error recovery assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, edit-stash, thread-skill PATCH, markdown error boundary, content-gated plugin, sidebar search/error recovery, and detached run recovery assertions passed.",
 );

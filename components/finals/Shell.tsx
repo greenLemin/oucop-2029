@@ -16,6 +16,7 @@ import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
+import { clearAllActiveRuns } from "@/components/chat/run-recovery";
 
 type FocusContext = { label: string; href: string };
 type FocusSlotRefs = {
@@ -268,6 +269,13 @@ export function SiteHeader({
                       method="post"
                       action={accountSignOutPath("/")}
                       target="_top"
+                      onSubmit={() => {
+                        try {
+                          clearAllActiveRuns(window.sessionStorage);
+                        } catch {
+                          /* ignore storage errors */
+                        }
+                      }}
                     >
                       <button type="submit" className="header-quiet-link">
                         Sign out
