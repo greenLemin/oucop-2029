@@ -5482,10 +5482,11 @@
   }
   .today-study-title {
     margin: 0;
-    font-family: var(--font-title), serif;
+    font-family: var(--font-sans), sans-serif;
     font-size: var(--type-headline-md);
-    font-weight: 500;
-    line-height: 1.28;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
     color: var(--ink);
     text-wrap: pretty;
   }
@@ -5510,7 +5511,7 @@
     align-items: center;
     min-height: 2rem;
     padding: 0.25rem 0.75rem;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     border: 1px solid var(--line);
     background: var(--surface-subtle);
     color: var(--ink);
@@ -5899,11 +5900,12 @@
   }
   .library-storage svg { flex: none; }
   @media (pointer: coarse) {
-    .book-readiness { min-height: var(--target-min); }
+    .book-readiness:has(.book-readiness-link) { min-height: var(--target-min); }
     .book-readiness-link { min-height: var(--target-min); }
   }
   @media (max-width: 42rem) {
-    .book-readiness { min-height: var(--target-min); margin-top: .2rem; }
+    .book-readiness { margin-top: .2rem; }
+    .book-readiness:has(.book-readiness-link) { min-height: var(--target-min); }
     .book-readiness-link { min-height: var(--target-min); }
     .book-list .shelf-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .5rem; row-gap: 0; }
     .book-list .book-tools { grid-column: 2; grid-row: 1; }

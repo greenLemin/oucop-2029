@@ -19,6 +19,7 @@ import {
   extractPdfLoadError,
   extractHighlightQuery,
   findHighlightRanges,
+  formatHighlightMatchLabel,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
@@ -53,6 +54,11 @@ import {
   type PdfStorageBucket,
   type PdfStoragePutOptions,
 } from "../lib/finals/pdf-serving";
+import {
+  normalizePuaSymbols,
+  PUA_CODEPOINT_RE,
+  sanitizeDisplaySnippet,
+} from "../lib/finals/pua-symbols";
 import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
 
@@ -1758,15 +1764,18 @@ const importFromRoot = (relPath: string) =>
 let CitationDrawerErrorBoundary: typeof import("../components/finals/CitationDrawerErrorBoundary").CitationDrawerErrorBoundary;
 let deriveCitationDrawerErrorBoundaryState: typeof import("../components/finals/CitationDrawerErrorBoundary").deriveCitationDrawerErrorBoundaryState;
 let CitationDrawerShell: typeof import("../components/finals/CitationDrawerShell").CitationDrawerShell;
+let HighlightedPageText: typeof import("../components/finals/CitationDrawer").HighlightedPageText;
 
 try {
-  const [boundaryMod, shellMod] = await Promise.all([
+  const [boundaryMod, shellMod, drawerMod] = await Promise.all([
     importFromRoot("components/finals/CitationDrawerErrorBoundary.tsx"),
     importFromRoot("components/finals/CitationDrawerShell.tsx"),
+    importFromRoot("components/finals/CitationDrawer.tsx"),
   ]);
   CitationDrawerErrorBoundary = boundaryMod.CitationDrawerErrorBoundary;
   deriveCitationDrawerErrorBoundaryState = boundaryMod.deriveCitationDrawerErrorBoundaryState;
   CitationDrawerShell = shellMod.CitationDrawerShell;
+  HighlightedPageText = drawerMod.HighlightedPageText;
 } finally {
   styleStubHook.deregister();
 }
@@ -2015,6 +2024,138 @@ for (const [fileName, source] of [
   );
 }
 
+// 10. Shared PUA normalization, Unicode highlight matching, miss notice, match label, and auto-scroll wiring.
+const rawPuaSlide =
+  "\uF0B7 Hematological malignancies \uF0E9 Vd and \uF0E9 Cl\n\n" +
+  "\uF0A7 Obesity: \uF0AD Cl due to \uF0DD GFR\n" +
+  "\uF0DF Ca2+ influx at \uF062-receptor (\uF044G, \uF06C = 0.693/t1/2)";
+const sanitizedSlide = sanitizeDisplaySnippet(rawPuaSlide);
+assert.equal(
+  PUA_CODEPOINT_RE.test(sanitizedSlide),
+  false,
+  "sanitizeDisplaySnippet removes all PUA codepoints",
+);
+assert.equal(
+  sanitizedSlide,
+  "• Hematological malignancies ↑ Vd and ↑ Cl\n\n" +
+    "• Obesity: ↑ Cl due to ↑ GFR\n" +
+    "↓ Ca2+ influx at β-receptor (ΔG, λ = 0.693/t1/2)",
+  "sanitizeDisplaySnippet maps Symbol/Wingdings glyphs and preserves line breaks and paragraph breaks",
+);
+assert.equal(
+  normalizePuaSymbols("\uF0E9 Vd \uF0E0 \uF0EA Cl \uF062 \uF06C \uF044"),
+  "↑ Vd → ↓ Cl β λ Δ",
+  "normalizePuaSymbols maps PUA arrows and Greek letters to standard Unicode",
+);
+
+// Standard Unicode queries match both raw PUA text and sanitized text accurately.
+const pkClaimQuery = "Hematological malignancies ↑ Vd and ↑ Cl";
+const rawPuaRanges = findHighlightRanges(rawPuaSlide, pkClaimQuery);
+assert.equal(rawPuaRanges.length, 1, "findHighlightRanges matches standard Unicode query against raw PUA text");
+assert.equal(
+  normalizePuaSymbols(rawPuaSlide.slice(rawPuaRanges[0].start, rawPuaRanges[0].end)),
+  pkClaimQuery,
+  "raw PUA highlight range wraps the exact clinical phrase",
+);
+const sanitizedRanges = findHighlightRanges(sanitizedSlide, pkClaimQuery);
+assert.equal(sanitizedRanges.length, 1, "findHighlightRanges matches standard Unicode query against sanitized text");
+assert.equal(
+  sanitizedSlide.slice(sanitizedRanges[0].start, sanitizedRanges[0].end),
+  pkClaimQuery,
+  "sanitized highlight range wraps the exact clinical phrase",
+);
+const greekRanges = findHighlightRanges(rawPuaSlide, "↓ Ca2+ influx at β-receptor (ΔG, λ = 0.693/t1/2)");
+assert.equal(greekRanges.length, 1, "findHighlightRanges matches Greek and arrow Unicode symbols against raw PUA text");
+assert.equal(
+  extractHighlightQuery("\uF0B7 Hematological malignancies \uF0E9 Vd and \uF0E9 Cl"),
+  pkClaimQuery,
+  "extractHighlightQuery normalizes PUA bullets and arrows",
+);
+
+// Real course data regression check: pharmacokinetics l1-handout pages 13 and 15
+const pkData = JSON.parse(
+  readFileSync(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"),
+) as { pages?: Array<{ documentId?: string; page?: number; text?: string }> };
+const l1Page13 = pkData.pages?.find((p) => p.documentId === "l1-handout" && p.page === 13)?.text ?? "";
+const l1Page15 = pkData.pages?.find((p) => p.documentId === "l1-handout" && p.page === 15)?.text ?? "";
+assert.ok(l1Page13.length > 0 && l1Page15.length > 0, "pharmacokinetics l1-handout pages 13 and 15 exist");
+const l1Page13Ranges = findHighlightRanges(sanitizeDisplaySnippet(l1Page13), pkClaimQuery);
+assert.equal(l1Page13Ranges.length, 1, "l1-handout page 13 highlights Hematological malignancies ↑ Vd and ↑ Cl");
+const l1Page15Ranges = findHighlightRanges(
+  sanitizeDisplaySnippet(l1Page15),
+  "Aminoglycosides ↑ risk of nephrotoxicity during vancomycin therapy by >2-fold",
+);
+assert.equal(l1Page15Ranges.length, 1, "l1-handout page 15 highlights Aminoglycosides ↑ risk of nephrotoxicity");
+
+// Match count header label formatting
+assert.equal(formatHighlightMatchLabel(0), "No exact match");
+assert.equal(formatHighlightMatchLabel(1), "1 match");
+assert.equal(formatHighlightMatchLabel(3), "3 matches");
+
+// HighlightedPageText SSR rendering: matched state vs. miss notice state vs. off-cited-page state
+const matchedPageHtml = renderToStaticMarkup(
+  createElement(HighlightedPageText, {
+    text: sanitizedSlide,
+    query: pkClaimQuery,
+    isActive: true,
+    showMissNotice: true,
+  }),
+);
+assert.ok(
+  matchedPageHtml.includes(`<mark>${pkClaimQuery}</mark>`) &&
+    !matchedPageHtml.includes('role="status"'),
+  "HighlightedPageText wraps matched Unicode text in <mark> and omits miss notice on match",
+);
+
+const missedPageHtml = renderToStaticMarkup(
+  createElement(HighlightedPageText, {
+    text: sanitizedSlide,
+    query: "Passage not present on this slide",
+    isActive: true,
+    showMissNotice: true,
+  }),
+);
+assert.ok(
+  missedPageHtml.includes('role="status"') &&
+    missedPageHtml.includes('class="highlightMissNotice"') &&
+    missedPageHtml.includes("<pre") &&
+    missedPageHtml.indexOf('role="status"') < missedPageHtml.indexOf("<pre"),
+  "HighlightedPageText renders accessible role=status miss notice above <pre> when query misses on cited page",
+);
+
+const offPageMissHtml = renderToStaticMarkup(
+  createElement(HighlightedPageText, {
+    text: sanitizedSlide,
+    query: undefined,
+    isActive: true,
+    showMissNotice: false,
+  }),
+);
+assert.ok(
+  !offPageMissHtml.includes('role="status"') && offPageMissHtml.includes("<pre"),
+  "HighlightedPageText omits miss notice when not on cited page or query is empty",
+);
+
+// CitationDrawer PUA sanitization, auto-scroll with prefers-reduced-motion, and Clarity Desk tokens
+assert.ok(
+  citationDrawerSource.includes("sanitizeDisplaySnippet(activePageText.data.text)") &&
+    citationDrawerSource.includes("formatHighlightMatchLabel(highlightMatchCount)") &&
+    citationDrawerSource.includes("firstMarkRef") &&
+    citationDrawerSource.includes("scrollIntoView({") &&
+    citationDrawerSource.includes("(prefers-reduced-motion: reduce)") &&
+    citationDrawerSource.includes('behavior: prefersReducedMotion ? "instant" : "smooth"') &&
+    citationDrawerSource.includes('block: "center"'),
+  "CitationDrawer sanitizes page text, formats match count, and auto-scrolls first <mark> honoring prefers-reduced-motion",
+);
+assert.ok(
+  citationDrawerCss.includes(".highlightMissNotice") &&
+    citationDrawerCss.includes("var(--caution-bg)") &&
+    citationDrawerCss.includes("var(--caution)") &&
+    citationDrawerCss.includes(".matchCountHit") &&
+    citationDrawerCss.includes(".matchCountMiss"),
+  "CitationDrawer.module.css styles highlight miss notice and match counts with Clarity Desk tokens",
+);
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, page-input reset, error boundary isolation, retry recovery, and loading shell.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, page-input reset, error boundary isolation, retry recovery, loading shell, PUA normalization, miss notice, and auto-scroll.",
 );

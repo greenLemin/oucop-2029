@@ -9,6 +9,7 @@ import { ChatMarkdown } from "@/components/chat/ChatMarkdown";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import CitationDrawer from "@/components/finals/CitationDrawer";
 import { ExamBuilderControls } from "@/components/finals/ExamBuilderControls";
+import { LabValuesDrawer } from "@/components/finals/LabValuesDrawer";
 import { Materials } from "@/components/finals/Materials";
 import { ObjectivesMatrix } from "@/components/finals/ObjectivesMatrix";
 import { PremadePicker } from "@/components/finals/PremadePicker";
@@ -446,6 +447,60 @@ describe("Bookshelf course views, links, and cookies", () => {
 
     expect(container.querySelectorAll(".book-readiness")).toHaveLength(sampleCourses.length);
     expect(container.textContent).toContain("No reviews due");
+
+    const todayStudyLabel = container.querySelector<HTMLParagraphElement>("p.today-study-label");
+    expect(todayStudyLabel?.textContent).toBe("Today's study");
+    expect(container.querySelector(".button.primary.today-study-action")).not.toBeNull();
+  });
+
+  it("omits empty readiness rows and stray em-dash placeholders on guest SSR when readinessKnown=false", () => {
+    const { container } = render(
+      <Bookshelf
+        courses={sampleCourses}
+        signedIn={false}
+        resume={null}
+        recent={null}
+        readiness={{}}
+        readinessKnown={false}
+        initialView="books"
+      />,
+    );
+
+    expect(container.querySelectorAll(".book-readiness")).toHaveLength(0);
+    expect(container.textContent).not.toContain("—");
+  });
+
+  it("renders primary Resume CTA and demotes Today's study CTA when an unfinished attempt exists", () => {
+    const { container } = render(
+      <Bookshelf
+        courses={sampleCourses}
+        signedIn={true}
+        resume={{
+          course: "pharmacy-practice-iii",
+          attempt: {
+            id: "att-resume",
+            version: null,
+            kind: "drill",
+            title: "Calculation drill",
+            mode: "study",
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
+            deadline: null,
+            submittedAt: null,
+            score: null,
+            answered: 1,
+            total: 5,
+          },
+          serverTime: 1_700_000_000_000,
+        }}
+        recent={null}
+        readiness={sampleReadiness}
+        initialView="books"
+      />,
+    );
+
+    expect(container.querySelector(".button.primary.resume-action")).not.toBeNull();
+    expect(container.querySelector(".button.secondary.today-study-action")).not.toBeNull();
   });
 
   it("renders list view with initialView='list' and no nested anchors", () => {
@@ -552,6 +607,19 @@ describe("ScrollRegion primitive and scrollable containers (WCAG 2.1.1 / 2.4.7 /
     expect(stage?.getAttribute("role")).toBe("region");
     expect(stage?.getAttribute("aria-label")).toBe("Document viewer");
     expect(stage?.hasAttribute("data-scroll-region")).toBe(true);
+  });
+
+  it("mounts LabValuesDrawer .body as a keyboard-scrollable Lab reference values region", () => {
+    const { container } = render(
+      <LabValuesDrawer open={true} drawerId="lab-drawer-a11y" onClose={() => {}} />,
+    );
+
+    const body = container.querySelector<HTMLElement>(".body");
+    expect(body).not.toBeNull();
+    expect(body?.getAttribute("tabindex")).toBe("0");
+    expect(body?.getAttribute("role")).toBe("region");
+    expect(body?.getAttribute("aria-label")).toBe("Lab reference values");
+    expect(body?.hasAttribute("data-scroll-region")).toBe(true);
   });
 
   it("renders ChatMarkdown code blocks and tables inside keyboard-scrollable ScrollRegions", () => {
@@ -682,6 +750,37 @@ describe("Polite status live regions (WCAG 4.1.3)", () => {
       expect(region.className).toBe("sr-only");
       expect(region.textContent?.trim()).toBe("");
     }
+  });
+
+  it("pre-mounts an empty FilterStatusRegion in LabValuesDrawer and avoids duplicate role='status' on emptyState", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <LabValuesDrawer open={true} drawerId="lab-drawer-status" onClose={() => {}} />,
+    );
+
+    const statusRegions = screen.getAllByRole("status");
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0].getAttribute("aria-live")).toBe("polite");
+    expect(statusRegions[0].getAttribute("aria-atomic")).toBe("true");
+    expect(statusRegions[0].className).toBe("sr-only");
+    expect(statusRegions[0].textContent?.trim()).toBe("");
+
+    // Switching unit system must not trigger a category filter announcement
+    await user.click(screen.getByRole("button", { name: "SI" }));
+    expect(statusRegions[0].textContent?.trim()).toBe("");
+
+    // Filtering to a non-matching query renders .emptyState without a duplicate role="status"
+    const searchInput = screen.getByRole("textbox", { name: "Search lab values" });
+    await user.type(searchInput, "zzzznonexistent");
+    const emptyState = container.querySelector<HTMLElement>(".emptyState");
+    expect(emptyState).not.toBeNull();
+    expect(emptyState?.getAttribute("role")).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+
+    // Guardrail: useFilterStatusAnnouncement stays bound to category and enabled: open
+    const labValuesDrawerSource = readSource("components/finals/LabValuesDrawer.tsx");
+    expect(labValuesDrawerSource).toMatch(/filterKey:\s*category/);
+    expect(labValuesDrawerSource).toMatch(/enabled:\s*open/);
   });
 });
 
