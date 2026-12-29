@@ -1,4 +1,5 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
+import { scorePercent } from "./decimal-compare";
 import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { DrillQuestionProgress } from "./drill-pool";
@@ -1515,7 +1516,7 @@ export function computeGuestCourseReadiness(
   let latestPercent: number | null = null;
   if (latest && latest.questions.length > 0) {
     const score = latest.questions.filter(({ correct }) => correct).length;
-    latestPercent = Math.round((score / latest.questions.length) * 100);
+    latestPercent = scorePercent(score, latest.questions.length);
   }
   if (due === 0 && latestPercent === null) return undefined;
   return { due, latestPercent };
