@@ -4,8 +4,11 @@ import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db"
 import { safeRelativeReturnPath } from "../lib/account-links";
 import {
   buildSignInRedirectPath,
+  clearRecoveryCookie,
   clearSignInEmailCookie,
+  formatRecoveryCookie,
   formatSignInEmailCookie,
+  readRecoveryCookie,
   SIGNIN_EMAIL_COOKIE,
   type SignInErrorCode,
   type SignInMode,
@@ -117,6 +120,8 @@ function signInRedirect(options: {
   status?: SignInStatusCode | null;
   email?: string;
   clearEmail?: boolean;
+  recoveryToken?: string;
+  clearRecovery?: boolean;
 }) {
   const headers = new Headers({
     Location: buildSignInRedirectPath({
@@ -132,6 +137,12 @@ function signInRedirect(options: {
   } else if (options.email) {
     const emailCookie = formatSignInEmailCookie(options.email);
     if (emailCookie) headers.append("Set-Cookie", emailCookie);
+  }
+  if (options.clearRecovery) {
+    headers.append("Set-Cookie", clearRecoveryCookie());
+  } else if (options.recoveryToken) {
+    const recoveryCookie = formatRecoveryCookie(options.recoveryToken);
+    if (recoveryCookie) headers.append("Set-Cookie", recoveryCookie);
   }
   return new Response(null, { status: 303, headers });
 }
@@ -266,6 +277,7 @@ const worker = {
           }
         }
         sessionCookies(headers);
+        headers.append("Set-Cookie", clearRecoveryCookie());
       } else {
         const method = request.method.toUpperCase();
         if (method === "GET" || method === "HEAD") {
@@ -315,6 +327,23 @@ const worker = {
         );
         headers.set("Location", returnTo);
         const action = form.get("action") ?? "login";
+        if (action === "stash_recovery") {
+          const recoveryToken = (
+            form.get("recovery_access_token") ?? ""
+          ).trim();
+          const recoveryCookie = formatRecoveryCookie(recoveryToken);
+          if (!recoveryCookie) {
+            return new Response(null, {
+              status: 400,
+              headers: { "Cache-Control": "no-store" },
+            });
+          }
+          const stashHeaders = new Headers({
+            "Cache-Control": "no-store",
+          });
+          stashHeaders.append("Set-Cookie", recoveryCookie);
+          return new Response(null, { status: 204, headers: stashHeaders });
+        }
         const email = (form.get("email") ?? "").trim();
         const password = form.get("password") ?? "";
         const client = auth();
@@ -329,7 +358,10 @@ const worker = {
           }
           try {
             const { error } = await client.resetPasswordForEmail(email, {
-              redirectTo: `${url.origin}/signin?mode=recovery`,
+              redirectTo: `${url.origin}${buildSignInRedirectPath({
+                returnTo,
+                mode: "recovery",
+              })}`,
             });
             if (error) {
               if (error.status === 429) {
@@ -372,12 +404,18 @@ const worker = {
         }
 
         if (action === "update_password") {
+          const submittedRecoveryToken = (
+            form.get("recovery_access_token") ?? ""
+          ).trim();
           const confirmPassword = form.get("confirm_password");
           if (password.length < 8) {
             return signInRedirect({
               returnTo,
               mode: "recovery",
               error: "password_too_short",
+              ...(submittedRecoveryToken
+                ? { recoveryToken: submittedRecoveryToken }
+                : {}),
             });
           }
           if (confirmPassword !== null && password !== confirmPassword) {
@@ -385,11 +423,13 @@ const worker = {
               returnTo,
               mode: "recovery",
               error: "password_mismatch",
+              ...(submittedRecoveryToken
+                ? { recoveryToken: submittedRecoveryToken }
+                : {}),
             });
           }
-          let recoveryAccessToken = (
-            form.get("recovery_access_token") ?? ""
-          ).trim();
+          let recoveryAccessToken = submittedRecoveryToken;
+          let tokenFromRecovery = Boolean(submittedRecoveryToken);
           const tokenHash = (form.get("token_hash") ?? "").trim();
           if (tokenHash) {
             try {
@@ -398,16 +438,18 @@ const worker = {
                 type: "recovery",
               });
               if (verified.error || !verified.data.session?.access_token) {
+                const outage = Boolean(
+                  verified.error && isAuthOutageError(verified.error),
+                );
                 return signInRedirect({
                   returnTo,
                   mode: "reset",
-                  error:
-                    verified.error && isAuthOutageError(verified.error)
-                      ? "unavailable"
-                      : "invalid_recovery",
+                  error: outage ? "unavailable" : "invalid_recovery",
+                  clearRecovery: !outage,
                 });
               }
               recoveryAccessToken = verified.data.session.access_token;
+              tokenFromRecovery = true;
             } catch (authError) {
               logError("worker_recovery_verify_exception", {
                 route,
@@ -422,13 +464,20 @@ const worker = {
               });
             }
           } else if (!recoveryAccessToken) {
-            recoveryAccessToken = readAuthCookie(cookie, "oucop_access") ?? "";
+            const cookieRecoveryToken = readRecoveryCookie(cookie);
+            if (cookieRecoveryToken) {
+              recoveryAccessToken = cookieRecoveryToken;
+              tokenFromRecovery = true;
+            } else {
+              recoveryAccessToken = readAuthCookie(cookie, "oucop_access") ?? "";
+            }
           }
           if (!recoveryAccessToken) {
             return signInRedirect({
               returnTo,
               mode: "reset",
               error: "invalid_recovery",
+              clearRecovery: true,
             });
           }
           try {
@@ -465,6 +514,11 @@ const worker = {
                 mode:
                   errorCode === "invalid_recovery" ? "reset" : "recovery",
                 error: errorCode,
+                ...(errorCode === "invalid_recovery"
+                  ? { clearRecovery: true }
+                  : tokenFromRecovery
+                    ? { recoveryToken: recoveryAccessToken }
+                    : {}),
               });
             }
           } catch (authError) {
@@ -478,6 +532,9 @@ const worker = {
               returnTo,
               mode: "recovery",
               error: "unavailable",
+              ...(tokenFromRecovery
+                ? { recoveryToken: recoveryAccessToken }
+                : {}),
             });
           }
           return signInRedirect({
@@ -485,6 +542,7 @@ const worker = {
             mode: "signin",
             status: "password_updated",
             clearEmail: true,
+            clearRecovery: true,
           });
         }
 
@@ -560,6 +618,7 @@ const worker = {
           });
         }
         headers.append("Set-Cookie", clearSignInEmailCookie());
+        headers.append("Set-Cookie", clearRecoveryCookie());
         sessionCookies(headers, data.session);
       }
       return new Response(null, { status: 303, headers });
