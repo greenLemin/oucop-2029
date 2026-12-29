@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import {
   buildSignInRedirectPath,
@@ -131,7 +131,7 @@ export function SignInForm({
     setFeedback(null);
   }
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     if (mode === "recovery") {
       if (password.length < 8) {
         event.preventDefault();
