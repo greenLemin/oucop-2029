@@ -1,7 +1,8 @@
 'use client';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
-import type { StudyItem } from '@/lib/finals/study-items';
+import type { StudyItem, StudySource } from '@/lib/finals/study-items';
+import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
@@ -65,12 +66,12 @@ const useIsomorphicLayoutEffect =
 
 const itemCitationsCache = new WeakMap<
   NonNullable<StudyItem['sources']>,
-  { id: string; label: string; href: string }[] | undefined
+  { id: string; label: string; href: string; excerpt?: string }[] | undefined
 >();
 
 export function itemCitations(
   item: StudyItem,
-): { id: string; label: string; href: string }[] | undefined {
+): { id: string; label: string; href: string; excerpt?: string }[] | undefined {
   const rawSources = item.sources;
   if (!rawSources?.length) return undefined;
   if (itemCitationsCache.has(rawSources)) {
@@ -83,13 +84,34 @@ export function itemCitations(
   }
   const withIds = safe
     .filter(
-      (source): source is { id: string; label: string; href: string } =>
+      (source): source is StudySource & { id: string } =>
         Boolean(source.id),
     )
-    .map(({ id, label, href }) => ({ id, label, href }));
+    .map(({ id, label, href, excerpt }) =>
+      excerpt ? { id, label, href, excerpt } : { id, label, href },
+    );
   const result = withIds.length ? withIds : undefined;
   itemCitationsCache.set(rawSources, result);
   return result;
+}
+
+export function buildStudyCitationRequest(
+  href: string,
+  rawLabel: string,
+  rawExcerpt?: string,
+) {
+  const parsed = parseCoursePdfHref(href);
+  if (!parsed) return null;
+  const label = formatCitationLabel(rawLabel, parsed.page);
+  const excerpt = rawExcerpt?.trim() || undefined;
+  return {
+    course: parsed.course,
+    documentId: parsed.documentId,
+    page: parsed.page,
+    label: cleanSourceLabel(rawLabel) || label,
+    excerpt,
+    highlightQuery: extractHighlightQuery(excerpt),
+  };
 }
 
 function renderSourceLinkWith(
@@ -97,26 +119,18 @@ function renderSourceLinkWith(
   rawLabel: string,
   onOpenCitation: CitationDrawerContextValue['openCitation'],
   key?: number,
+  rawExcerpt?: string,
 ) {
   const parsed = parseCoursePdfHref(href);
   const label = formatCitationLabel(rawLabel, parsed?.page);
-  if (parsed) {
+  const request = buildStudyCitationRequest(href, rawLabel, rawExcerpt);
+  if (request) {
     return (
       <button
         key={key}
         type="button"
         className="citation-pill"
-        onClick={(event) =>
-          onOpenCitation(
-            {
-              course: parsed.course,
-              documentId: parsed.documentId,
-              page: parsed.page,
-              label: cleanSourceLabel(rawLabel) || label,
-            },
-            event.currentTarget,
-          )
-        }
+        onClick={(event) => onOpenCitation(request, event.currentTarget)}
       >
         {label}
       </button>
@@ -138,7 +152,9 @@ function renderStudyItemSources(
       seenHrefs.add(source.href);
       return true;
     })
-    .map((source, index) => renderSourceLinkWith(source.href, source.label, onOpenCitation, index));
+    .map((source, index) =>
+      renderSourceLinkWith(source.href, source.label, onOpenCitation, index, source.excerpt),
+    );
 }
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -1425,8 +1441,12 @@ export default function StudyDesk({
     },
     [],
   );
-  const renderSourceLink = (href: string, rawLabel: string, key?: number) =>
-    renderSourceLinkWith(href, rawLabel, openCitation, key);
+  const renderSourceLink = (
+    href: string,
+    rawLabel: string,
+    key?: number,
+    rawExcerpt?: string,
+  ) => renderSourceLinkWith(href, rawLabel, openCitation, key, rawExcerpt);
   const sources = (item: StudyItem) => renderStudyItemSources(item, openCitation);
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
@@ -2194,7 +2214,12 @@ export default function StudyDesk({
                             {entrySources.length > 0 && (
                               <div className={styles.links}>
                                 {entrySources.map((source, index) =>
-                                  renderSourceLink(source.href, source.label, index),
+                                  renderSourceLink(
+                                    source.href,
+                                    source.label,
+                                    index,
+                                    source.excerpt,
+                                  ),
                                 )}
                               </div>
                             )}

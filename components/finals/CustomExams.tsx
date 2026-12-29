@@ -6,6 +6,7 @@ import { courseApi } from "@/lib/finals/links";
 import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/calculation-selection";
+import { resolveCalculationAvailability } from "@/lib/finals/exam-builder-state";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
@@ -89,14 +90,20 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
   const selection = selectedObjectives(objectives, focus);
   const selectedIds = selection.map(({ id }) => id);
-  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, library);
-  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, library, extras.documentIds);
   const rawTotal = Math.max(1, Number(form.total) || 1);
   const { questionLimit: limit } = buildLimits(selection, customOnly);
   const total = Math.max(1, Math.min(rawTotal, limit));
-  const requestedCalculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
-  const calculations = canCalculate ? requestedCalculations : 0;
-  const multipleChoice = Math.max(0, total - calculations);
+  const calculationAvailability = resolveCalculationAvailability({
+    total,
+    requestedCalculations: Number(form.calculations) || 0,
+    focusCanCalculate: canCalculateForSelection(selectedIds, library),
+    selectionCanCalculate: canCalculateForSelection(selectedIds, library, extras.documentIds),
+    hasDocumentFilters: Boolean(extras.documentIds?.length),
+    hasSelection: selection.length > 0,
+    capabilitiesLoaded: Boolean(library),
+    customOnly,
+  });
+  const { calculations, multipleChoice } = calculationAvailability;
   const typesMatch = multipleChoice + calculations === total;
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
 
@@ -432,7 +439,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           calculations={calculations}
           difficulty={extras.difficulty ?? "mixed"}
           limit={limit}
-          showCalculations={!customOnly && canCalculate}
+          showCalculations={calculationAvailability.showCalculations}
+          calculationAvailability={calculationAvailability}
           onScopeChange={(nextScope) => {
             markCustomPreset();
             setForm((current) => ({ ...current, scope: nextScope, ids: [] }));
@@ -485,17 +493,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             formId.current = undefined;
           }}
         />
-        {library && !canCalculate && selection.length > 0 && (
-          extras.documentIds?.length && canCalculateWithoutDocuments ? (
-            <p className="muted" style={{ fontSize: ".86rem" }}>
-              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
-            </p>
-          ) : requestedCalculations > 0 ? (
-            <p className="muted" style={{ fontSize: ".86rem" }}>
-              This focus has no calculation problems yet. Adjust your selection or mix.
-            </p>
-          ) : null
-        )}
         <ExamSettingsDisclosure
           title={form.title}
           mode={form.mode}
