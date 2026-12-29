@@ -1,3 +1,4 @@
+import { scorePercent } from "./decimal-compare";
 import type { AttemptTrend, AttemptTrendPoint } from "./types";
 
 export const ATTEMPT_TREND_MAX_POINTS = 20;
@@ -25,7 +26,7 @@ export type AttemptTrendModeTotal = {
 
 function weightedPercent(correct: number, total: number): number | null {
   if (!Number.isFinite(correct) || !Number.isFinite(total) || total <= 0) return null;
-  return Math.round((correct / total) * 100);
+  return scorePercent(correct, total);
 }
 
 function resolveKind(item: Pick<AttemptTrendInput, "kind" | "version" | "customExamId">): "premade" | "drill" | "ai" {
@@ -50,7 +51,7 @@ function toPoint(item: AttemptTrendInput): AttemptTrendPoint | null {
     kind: resolveKind(item),
     score,
     total: item.total,
-    percent: Math.round((score / item.total) * 100),
+    percent: scorePercent(score, item.total),
   };
 }
 

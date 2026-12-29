@@ -15,6 +15,7 @@ import {
   AUTH_OUTAGE_HEADER,
   isAuthOutageError,
   readAuthCookie,
+  resolveAuthErrorStatus,
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
@@ -513,7 +514,7 @@ const worker = {
             action,
             route,
             method,
-            status: typeof error.status === "number" ? error.status : null,
+            status: resolveAuthErrorStatus(error),
             responseStatus: 303,
             code: error.code ?? error.status ?? "unknown",
             rateLimited,
@@ -553,10 +554,7 @@ const worker = {
           logError("worker_refresh_error", {
             route,
             method,
-            status:
-              typeof result.error.status === "number"
-                ? result.error.status
-                : 503,
+            status: resolveAuthErrorStatus(result.error) ?? 503,
             code: result.error.code ?? result.error.status ?? "unknown",
             outage,
           });

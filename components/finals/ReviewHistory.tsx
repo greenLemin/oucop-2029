@@ -5,6 +5,7 @@ import {
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { computeAttemptTrend } from "@/lib/finals/attempt-trend";
+import { scorePercent } from "@/lib/finals/decimal-compare";
 import type { AttemptSummary, AttemptTrend } from "@/lib/finals/types";
 import { dateLabel } from "./client";
 import { Notice } from "./Shared";
@@ -53,7 +54,7 @@ export function ReviewHistory({ attempts, trend, action, more, paging, pagingErr
     <FilterStatusRegion message={filterStatus} />
     {loading ? <div className="notice" role="status">Loading saved review history…</div> : shown.length ? <ul className="content-list">{shown.map((entry) => {
       const type = entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill");
-      const pct = entry.submittedAt && entry.total ? Math.round(((entry.score ?? 0) / entry.total) * 100) : null;
+      const pct = entry.submittedAt && entry.total > 0 ? scorePercent(entry.score ?? 0, entry.total) : null;
       return <li className="content-row" key={entry.id}><div><strong>{entry.title}</strong><p>{dateLabel(entry.updatedAt)} · {type === "ai" ? "AI exam" : type === "premade" ? "Premade" : "Drill"} · {entry.mode === "exam" ? "Exam" : "Study"} · {entry.needsRefresh ? "Answer key verification pending" : entry.submittedAt ? `${entry.score ?? 0}/${entry.total} correct` : `${entry.answered}/${entry.total} answered`}</p></div><div className="button-row">{pct !== null && !entry.needsRefresh && <span className="meta-pill">{pct}%</span>}{action(entry)}</div></li>;
     })}</ul> : <div className="empty"><h3>{attempts.length ? "No matching sessions" : "No sessions yet"}</h3><p>{attempts.length ? "Try another search or filter." : "Start practice and your sessions will appear here."}</p></div>}
     {more && <div className={styles.more}>{pagingError && <Notice error>{pagingError}</Notice>}<p className="muted">Search and filters cover loaded sessions. Load older sessions to include them.</p><button className="button secondary small" type="button" disabled={paging} onClick={loadMore}>{paging ? "Loading…" : "Load older sessions"}</button></div>}
