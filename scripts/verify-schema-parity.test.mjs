@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gin as btreeGin } from "@electric-sql/pglite/contrib/btree_gin";
@@ -326,10 +326,10 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
         ON study.finals_attempts (course, id)
         WHERE submitted_at IS NOT NULL;
 
-      CREATE FUNCTION public.study_batch(statements jsonb, lock_keys text[] DEFAULT NULL)
+      CREATE FUNCTION public.study_batch(statements jsonb, lock_keys text[] DEFAULT NULL, gate jsonb DEFAULT NULL)
       RETURNS jsonb LANGUAGE sql AS $$ SELECT '[]'::jsonb $$;
-      REVOKE ALL ON FUNCTION public.study_batch(jsonb, text[]) FROM public, anon, authenticated;
-      GRANT EXECUTE ON FUNCTION public.study_batch(jsonb, text[]) TO service_role;
+      REVOKE ALL ON FUNCTION public.study_batch(jsonb, text[], jsonb) FROM public, anon, authenticated;
+      GRANT EXECUTE ON FUNCTION public.study_batch(jsonb, text[], jsonb) TO service_role;
 
       CREATE FUNCTION public.admit_ai_call(
         text, text, integer, integer, text, integer, integer, integer, integer,
@@ -454,4 +454,221 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
   } finally {
     await pg.close();
   }
+});
+
+const PSQL_VAR_PLACEHOLDER_RE =
+  /(?<![:\w]):(?:'[A-Za-z_][A-Za-z0-9_]*'|"[A-Za-z_][A-Za-z0-9_]*"|[A-Za-z_][A-Za-z0-9_]*)/;
+
+/**
+ * Scans shell/YAML text for `psql` invocations that combine `-c` / `--command`
+ * with psql variable placeholders (`:var`, `:'var'`, or `:"var"`). `psql` does
+ * not expand variable placeholders in `-c` command strings; SQL requiring
+ * variable interpolation must be passed via stdin or `-f`.
+ */
+function findPsqlCommandFlagVarInterpolation(content) {
+  const normalized = content.replace(/\\\r?\n[ \t]*/g, " ");
+  const violations = [];
+  const psqlRe = /(?:^|[\s;&|(])psql(?=\s)/gm;
+
+  let match;
+  while ((match = psqlRe.exec(normalized)) !== null) {
+    const cmdStart = match.index + (match[0].length - 4);
+    const lineStart = normalized.lastIndexOf("\n", cmdStart) + 1;
+    const prefixOnLine = normalized.slice(lineStart, cmdStart);
+    if (/(?:^|\s)#/.test(prefixOnLine)) {
+      continue;
+    }
+
+    const lineNumber = normalized.slice(0, cmdStart).split("\n").length;
+    const tokens = [];
+    let i = cmdStart + 4;
+
+    while (i < normalized.length) {
+      while (i < normalized.length && (normalized[i] === " " || normalized[i] === "\t")) {
+        i += 1;
+      }
+      if (i >= normalized.length) break;
+
+      const ch = normalized[i];
+      if (ch === "\n" || ch === "\r" || ch === ";" || ch === "|" || ch === "&" || ch === "#") {
+        break;
+      }
+
+      let token = "";
+      while (i < normalized.length) {
+        const c = normalized[i];
+        if (c === "'") {
+          i += 1;
+          while (i < normalized.length && normalized[i] !== "'") {
+            token += normalized[i];
+            i += 1;
+          }
+          if (i < normalized.length && normalized[i] === "'") {
+            i += 1;
+          }
+        } else if (c === '"') {
+          i += 1;
+          while (i < normalized.length && normalized[i] !== '"') {
+            if (normalized[i] === "\\" && i + 1 < normalized.length) {
+              token += normalized[i + 1];
+              i += 2;
+            } else {
+              token += normalized[i];
+              i += 1;
+            }
+          }
+          if (i < normalized.length && normalized[i] === '"') {
+            i += 1;
+          }
+        } else if (
+          c === " " ||
+          c === "\t" ||
+          c === "\n" ||
+          c === "\r" ||
+          c === ";" ||
+          c === "|" ||
+          c === "&"
+        ) {
+          break;
+        } else {
+          token += c;
+          i += 1;
+        }
+      }
+
+      if (token.length > 0) {
+        tokens.push(token);
+      }
+    }
+
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t];
+      let commandSql = null;
+      if ((tok === "-c" || tok === "--command") && t + 1 < tokens.length) {
+        commandSql = tokens[t + 1];
+        t += 1;
+      } else if (tok.startsWith("--command=")) {
+        commandSql = tok.slice("--command=".length);
+      } else if (tok.startsWith("-c") && tok.length > 2) {
+        commandSql = tok.slice(2);
+      }
+
+      if (commandSql !== null && PSQL_VAR_PLACEHOLDER_RE.test(commandSql)) {
+        violations.push({ line: lineNumber, commandSql });
+      }
+    }
+  }
+
+  return violations;
+}
+
+test("findPsqlCommandFlagVarInterpolation detects psql -c with :var placeholders and allows stdin heredocs or literal -c", () => {
+  const brokenSingleLine = `
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -v version="$version" -v name="$base" -c "INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES (:'version', :'name') ON CONFLICT (version) DO NOTHING;"
+  `;
+  assert.equal(findPsqlCommandFlagVarInterpolation(brokenSingleLine).length, 1);
+
+  const brokenMultilineContinuation = `
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X \\
+      -v version="$version" -v name="$base" \\
+      --command="INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES (:version, :\\"name\\");"
+  `;
+  assert.equal(
+    findPsqlCommandFlagVarInterpolation(brokenMultilineContinuation).length,
+    1,
+  );
+
+  const brokenMultilineQuoted = `
+    psql "$DATABASE_URL" -v version="$version" -c "
+      INSERT INTO supabase_migrations.schema_migrations(version, name)
+      VALUES (:'version', :'name');
+    "
+  `;
+  assert.equal(findPsqlCommandFlagVarInterpolation(brokenMultilineQuoted).length, 1);
+
+  const validScripts = `
+    # psql "$DATABASE_URL" -c "SELECT :'ignored_comment';"
+    psql "$DB_URL" -v ON_ERROR_STOP=1 -X -c "NOTIFY pgrst, 'reload schema';"
+    psql "$DB_URL" -v ON_ERROR_STOP=1 -X -c "SELECT 'ok'::text, 'postgresql://localhost:5432/postgres';"
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -v version="$version" -v name="$base" <<'SQL'
+    INSERT INTO supabase_migrations.schema_migrations(version, name)
+    VALUES (:'version', :'name')
+    ON CONFLICT (version) DO NOTHING;
+    SQL
+  `;
+  assert.deepEqual(findPsqlCommandFlagVarInterpolation(validScripts), []);
+});
+
+test("GitHub workflows and shell scripts never combine psql -c with :var placeholders", async () => {
+  const workflowsDir = new URL("../.github/workflows/", import.meta.url);
+  const scriptsDir = new URL("../scripts/", import.meta.url);
+
+  const workflowFiles = (await readdir(workflowsDir))
+    .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
+    .sort()
+    .map((f) => ({
+      label: `.github/workflows/${f}`,
+      url: new URL(f, workflowsDir),
+    }));
+  const shellScripts = (await readdir(scriptsDir))
+    .filter((f) => f.endsWith(".sh"))
+    .sort()
+    .map((f) => ({
+      label: `scripts/${f}`,
+      url: new URL(f, scriptsDir),
+    }));
+
+  const targets = [...workflowFiles, ...shellScripts];
+  assert.ok(
+    targets.some((t) => t.label === ".github/workflows/production-deploy.yml"),
+    "Expected .github/workflows/production-deploy.yml to be scanned",
+  );
+  assert.ok(
+    targets.some((t) => t.label === "scripts/verify-replayed-schema-parity.sh"),
+    "Expected scripts/verify-replayed-schema-parity.sh to be scanned",
+  );
+
+  const allViolations = [];
+  for (const target of targets) {
+    const content = await readFile(target.url, "utf8");
+    for (const violation of findPsqlCommandFlagVarInterpolation(content)) {
+      allViolations.push(
+        `${target.label}:${violation.line} combines psql -c/--command with :var placeholder: ${violation.commandSql}`,
+      );
+    }
+  }
+
+  assert.deepEqual(
+    allViolations,
+    [],
+    `Found psql -c invocations with :var placeholders (psql does not interpolate variables in -c strings; pipe SQL via stdin or -f instead):\n${allViolations.join("\n")}`,
+  );
+
+  // Confirm production-deploy.yml delegates to verify-replayed-schema-parity.sh
+  // and that the seeding script pipes :'version' and :'name' to psql via stdin
+  // with ON_ERROR_STOP=1 and -X.
+  const prodDeploy = await readFile(
+    new URL("../.github/workflows/production-deploy.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    prodDeploy,
+    /bash scripts\/verify-replayed-schema-parity\.sh/,
+    "Expected production-deploy.yml validate-migrations job to run scripts/verify-replayed-schema-parity.sh",
+  );
+
+  const seedScript = await readFile(
+    new URL("../scripts/verify-replayed-schema-parity.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    seedScript,
+    /psql\s+"\$\{DATABASE_URL\}"\s+-v\s+ON_ERROR_STOP=1\s+-X\s+-v\s+version="\$\{version\}"\s+-v\s+name="\$\{base\}"\s+<<'SQL'/,
+    "Expected verify-replayed-schema-parity.sh to pipe schema_migrations seed SQL via stdin heredoc with -v ON_ERROR_STOP=1 -X",
+  );
+  assert.match(
+    seedScript,
+    /VALUES\s*\(:'version',\s*:'name'\)/,
+    "Expected verify-replayed-schema-parity.sh to use safely quoted :'version' and :'name' psql placeholders",
+  );
 });
