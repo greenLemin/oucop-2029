@@ -804,15 +804,53 @@
 
 .textCardHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   padding-bottom: 0.75rem;
-  margin-bottom: 0.85rem;
+  margin-bottom: 0.75rem;
   border-bottom: 1px solid var(--line);
   font-size: var(--type-label-sm);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.textCardMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.matchCountHit {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.matchCountMiss {
+  color: var(--caution);
+  font-weight: 600;
+}
+
+.highlightMissNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--caution) 35%, var(--line));
+  background: var(--caution-bg);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  line-height: 1.45;
+}
+
+.highlightMissIcon {
+  color: var(--caution);
+  flex-shrink: 0;
+  margin-top: 0.125rem;
 }
 
 .textBody {

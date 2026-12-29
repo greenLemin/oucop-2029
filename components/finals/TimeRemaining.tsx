@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CircleAlert, Clock3, EyeOff } from "lucide-react";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 
 export const EXAM_TIMER_HIDDEN_STORAGE_KEY = "p2-finals-exam-timer-hidden";
 export const EXAM_TIMER_HIDDEN_CHANGE_EVENT = "p2-finals-exam-timer-hidden-change";
@@ -55,6 +56,31 @@ export function getDefaultTimerHiddenPreference(): boolean {
   return false;
 }
 
+export type TimerMilestoneAnnouncements = {
+  warningMessage: string;
+  expiredMessage: string;
+};
+
+export function getTimerMilestoneAnnouncements(seconds: number): TimerMilestoneAnnouncements {
+  const safeSeconds = Math.max(0, Math.floor(seconds));
+  if (safeSeconds === 0) {
+    return {
+      warningMessage: "",
+      expiredMessage: "Time ended.",
+    };
+  }
+  if (safeSeconds < EXAM_TIMER_URGENT_SECONDS) {
+    return {
+      warningMessage: "Under 5 minutes remaining.",
+      expiredMessage: "",
+    };
+  }
+  return {
+    warningMessage: "",
+    expiredMessage: "",
+  };
+}
+
 export function getTimerPresentation(seconds: number, timerHidden: boolean) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
   const formattedTime = `${Math.floor(safeSeconds / 60)}:${String(safeSeconds % 60).padStart(2, "0")}`;
@@ -67,7 +93,7 @@ export function getTimerPresentation(seconds: number, timerHidden: boolean) {
         : "Timer hidden · <5 min"
       : "Timer hidden";
     const ariaLabel = isUrgent
-      ? `Timer hidden — ${safeSeconds === 0 ? "time ended" : "under 5 minutes remaining"}. Show timer (hiding does not pause the server clock)`
+      ? `${visibleLabel} — ${safeSeconds === 0 ? "time ended" : "under 5 minutes remaining"}. Show timer (hiding does not pause the server clock)`
       : "Timer hidden. Show timer (hiding does not pause the server clock)";
     return { formattedTime, isUrgent, visibleLabel, ariaLabel };
   }
@@ -107,32 +133,47 @@ export function TimeRemaining({
   }, [deadline, serverTime]);
 
   const seconds = Math.max(0, Math.ceil((deadline - time) / 1000));
-  if (!hideable) {
-    if (seconds === 0) return <span>Time ended</span>;
-    return <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} remaining</span>;
-  }
+  const milestones = getTimerMilestoneAnnouncements(seconds);
 
-  if (seconds === 0) {
-    return <span className="timer urgent">Time ended</span>;
+  if (!hideable) {
+    return (
+      <>
+        <span>
+          {seconds === 0
+            ? "Time ended"
+            : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} remaining`}
+        </span>
+        <StatusAnnouncer srOnly politeness="polite" message={milestones.warningMessage} />
+        <StatusAnnouncer srOnly politeness="assertive" message={milestones.expiredMessage} />
+      </>
+    );
   }
 
   const presentation = getTimerPresentation(seconds, timerHidden);
   const TimerIcon = timerHidden ? (presentation.isUrgent ? CircleAlert : EyeOff) : Clock3;
 
   return (
-    <button
-      type="button"
-      className={
-        "timer timer-toggle" +
-        (presentation.isUrgent ? " urgent" : "") +
-        (timerHidden ? " is-hidden" : "")
-      }
-      aria-pressed={timerHidden}
-      aria-label={presentation.ariaLabel}
-      onClick={() => writeTimerHiddenPreference(!timerHidden)}
-    >
-      <TimerIcon size={14} aria-hidden="true" />
-      <span>{presentation.visibleLabel}</span>
-    </button>
+    <>
+      {seconds === 0 ? (
+        <span className="timer urgent">Time ended</span>
+      ) : (
+        <button
+          type="button"
+          className={
+            "timer timer-toggle" +
+            (presentation.isUrgent ? " urgent" : "") +
+            (timerHidden ? " is-hidden" : "")
+          }
+          aria-pressed={timerHidden}
+          aria-label={presentation.ariaLabel}
+          onClick={() => writeTimerHiddenPreference(!timerHidden)}
+        >
+          <TimerIcon size={14} aria-hidden="true" />
+          <span>{presentation.visibleLabel}</span>
+        </button>
+      )}
+      <StatusAnnouncer srOnly politeness="polite" message={milestones.warningMessage} />
+      <StatusAnnouncer srOnly politeness="assertive" message={milestones.expiredMessage} />
+    </>
   );
 }
