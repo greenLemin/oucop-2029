@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { DrillPoolItem } from "@/lib/finals/drill-pool";
 import { courseApi, courseLink } from "@/lib/finals/links";
-import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
+import { resolveDrillFocus, resolveDrillFocusStatus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import type { VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat } from "@/lib/finals/types";
 import { attemptLink, readData } from "./client";
 import { Notice, PracticeChoices } from "./Shared";
@@ -29,13 +29,16 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [initialObjectiveId, setInitialObjectiveId] = useState<string | undefined>(undefined);
+  const [unavailableObjective, setUnavailableObjective] = useState<Objective | undefined>(undefined);
   const [drillItems, setDrillItems] = useState<DrillPoolItem[] | undefined>(undefined);
   const [drillPoolLoading, setDrillPoolLoading] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const id = new URLSearchParams(window.location.search).get("objective");
       const resolved = resolveDrillFocus(id, objectives, drillableObjectiveIds);
+      const status = resolveDrillFocusStatus(id, objectives, drillableObjectiveIds);
       setInitialObjectiveId(resolved === "mixed" ? undefined : resolved);
+      setUnavailableObjective(status.kind === "unavailable" ? status.objective : undefined);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [objectives, drillableObjectiveIds]);
@@ -81,14 +84,34 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 
   useEffect(() => {
     const restore = () => {
-      const requested = new URLSearchParams(location.search).get("tool");
+      const params = new URLSearchParams(location.search);
+      const requested = params.get("tool");
       const resolved = resolvePracticeTool(requested, { hasPremade: hasPreset, hasDrills });
+      const id = params.get("objective");
+      const focus = resolveDrillFocus(id, objectives, drillableObjectiveIds);
+      const status = resolveDrillFocusStatus(id, objectives, drillableObjectiveIds);
+      setInitialObjectiveId(focus === "mixed" ? undefined : focus);
+      setUnavailableObjective(status.kind === "unavailable" ? status.objective : undefined);
       if (resolved === "ai") setAiActivated(true);
       setTool(resolved);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasDrills, hasPreset]);
+  }, [drillableObjectiveIds, hasDrills, hasPreset, objectives]);
+
+  function openAiForObjective(objectiveId: string) {
+    const url = new URL(location.href);
+    url.searchParams.set("tool", "ai");
+    url.searchParams.set("objective", objectiveId);
+    if (aiActivated) {
+      location.assign(url);
+      return;
+    }
+    window.history.pushState(window.history.state, "", url);
+    setUnavailableObjective(undefined);
+    setAiActivated(true);
+    setTool("ai");
+  }
 
   function selectTool(next: PracticeTool) {
     const resolved = resolvePracticeTool(next, { hasPremade: hasPreset, hasDrills });
@@ -146,6 +169,9 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         drillPoolLoading={drillPoolLoading}
         initialObjectiveId={initialObjectiveId}
         onClearInitialObjective={() => setInitialObjectiveId(undefined)}
+        unavailableObjective={unavailableObjective}
+        onOpenAiForObjective={openAiForObjective}
+        onDismissUnavailableObjective={() => setUnavailableObjective(undefined)}
         calculationFocus={calculationFocus}
         onCalculationFocusChange={setCalculationFocus}
         busy={busy}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { daysUntilExam } from "../lib/finals/study-plan";
+import { daysUntilExam, planSteps, studyPriorities, type Coverage } from "../lib/finals/study-plan";
 
 function localTime(
   year: number,
@@ -158,6 +158,112 @@ assert.doesNotMatch(
   studyDeskSource,
   /T23:59:59/,
   "StudyDesk must not compute examDays with a T23:59:59 offset",
+);
+
+// 8. planSteps deduplication, view=review review links, and time allocation across durations
+for (const minutes of [10, 20, 30, 60] as const) {
+  for (const hasDrills of [true, false] as const) {
+    for (const withMiss of [true, false] as const) {
+      const steps = planSteps(
+        minutes,
+        "Clearance calculations",
+        "L2-LO3",
+        withMiss ? "att-1" : undefined,
+        withMiss ? "q-42" : undefined,
+        { hasDrills },
+      );
+      const hrefs = steps.map((step) => step.href);
+      assert.equal(
+        new Set(hrefs).size,
+        hrefs.length,
+        `planSteps(${minutes}, hasDrills=${hasDrills}, withMiss=${withMiss}) must have unique hrefs: ${JSON.stringify(hrefs)}`,
+      );
+      const totalMinutes = steps.reduce((sum, step) => sum + step.minutes, 0);
+      assert.equal(
+        totalMinutes,
+        minutes,
+        `planSteps(${minutes}, hasDrills=${hasDrills}, withMiss=${withMiss}) must sum to ${minutes} minutes`,
+      );
+      if (withMiss) {
+        assert.equal(
+          steps[0]?.href,
+          "?view=review&attempt=att-1&question=q-42",
+          "missed-question review step must include view=review alongside attempt and question",
+        );
+      } else {
+        assert.ok(
+          steps.every((step) => !step.href.includes("attempt=")),
+          "planSteps without a missed question must omit the missed-question review step",
+        );
+      }
+      if (!hasDrills) {
+        const aiLinks = hrefs.filter((href) => href === "?tool=ai&objective=L2-LO3");
+        assert.equal(
+          aiLinks.length,
+          1,
+          `AI-only ${minutes}-minute plan must emit ?tool=ai&objective=L2-LO3 at most once`,
+        );
+      }
+    }
+  }
+}
+
+// 10-minute plan without a missed question promotes focused practice + Tutor teach mode
+const tenMinUnpracticed = planSteps(10, "Beta-lactams", "L4-LO1", undefined, undefined, {
+  hasDrills: true,
+});
+assert.equal(tenMinUnpracticed.length, 2, "10-minute plan with no missed question has 2 steps");
+assert.deepEqual(
+  tenMinUnpracticed.map((step) => step.href),
+  ["?tool=drills&objective=L4-LO1", "?view=tutor&objective=L4-LO1&mode=teach"],
+  "10-minute unpracticed plan pairs focused practice with Tutor concept learning",
+);
+assert.deepEqual(
+  tenMinUnpracticed.map((step) => step.minutes),
+  [5, 5],
+  "10-minute unpracticed plan balances time evenly",
+);
+
+const customOnlyPlan = planSteps(10, "Monoclonal antibodies", "L28-LO4", undefined, undefined, {
+  hasDrills: false,
+  customOnly: true,
+});
+assert.deepEqual(
+  customOnlyPlan.map((step) => step.href),
+  ["?tool=ai&objective=L28-LO4", "?view=ask&objective=L28-LO4&mode=teach"],
+  "customOnly AI-only 10-minute plan uses tool=ai and view=ask",
+);
+
+// Review link with view=review prevents Exam focus flash on app/courses/[course]/page.tsx
+const coursePageSource = readFileSync(
+  path.join(process.cwd(), "app/courses/[course]/page.tsx"),
+  "utf8",
+);
+assert.match(
+  coursePageSource,
+  /const inExamFocus = Boolean\(attemptId\) && !isTutor && current !== "review";/,
+  "CoursePage keeps inExamFocus false when view=review is present",
+);
+
+// 9. Coverage preserves per-objective drillAvailable through studyPriorities
+const prioritized = studyPriorities([
+  { id: "OBJ-1", title: "Covered objective", topic: "Topic 1", answered: 2, correct: 2, drillAvailable: true },
+  { id: "OBJ-2", title: "Uncovered objective", topic: "Topic 2", answered: 2, correct: 0, drillAvailable: false },
+] satisfies Coverage[]);
+assert.equal(prioritized[0]?.id, "OBJ-2", "lower accuracy objective ranks first");
+assert.equal(prioritized[0]?.drillAvailable, false, "studyPriorities preserves drillAvailable=false");
+assert.equal(prioritized[1]?.drillAvailable, true, "studyPriorities preserves drillAvailable=true");
+
+// 10. Structural guardrails: NextFocusRibbon & StudyDesk gate drills on per-objective drillAvailable
+assert.match(
+  studyDeskSource,
+  /const practiceTool = hasDrills && focus\?\.drillAvailable \? 'drills' : 'ai';/,
+  "NextFocusRibbon must check both hasDrills and focus?.drillAvailable",
+);
+assert.match(
+  studyDeskSource,
+  /const focusHasDrills = Boolean\(hasDrills && focus\?\.drillAvailable\);[\s\S]{0,200}hasDrills:\s*focusHasDrills/,
+  "StudyDesk must pass per-objective focusHasDrills to planSteps",
 );
 
 console.log("Study plan verification passed.");
