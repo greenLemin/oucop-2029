@@ -440,6 +440,46 @@ assert.ok(suspendedSlice.includes(">Edit<"), "Suspended row renders Edit button"
 assert.ok(suspendedSlice.includes(">Resume<"), "Suspended row renders Resume button");
 assert.ok(suspendedSlice.includes(">Delete<"), "Suspended row renders Delete button");
 
+// Separate Due practice questions section when 0 due flashcards and 12 due questions
+const dueQuestionsDeskHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    dueQuestionCount: 12,
+    onStartSpacedReview: () => {},
+    study: {
+      items: [futureCard],
+      itemsById: new Map([[futureCard.id, futureCard]]),
+      ready: true,
+      retryableError: false,
+      status: "",
+      syncRevision: 0,
+      save: () => true,
+      patch: () => true,
+      remove: () => true,
+      retry: () => {},
+    },
+  }),
+);
+const dueSectionStart = dueQuestionsDeskHtml.indexOf("Due practice questions");
+const flashcardsSummaryStart = dueQuestionsDeskHtml.indexOf("Review flashcards · 0 due");
+const cardWorkspaceStart = dueQuestionsDeskHtml.indexOf("cardWorkspace");
+assert.ok(dueSectionStart > 0, "StudyDesk renders Due practice questions section when dueQuestionCount > 0");
+assert.ok(flashcardsSummaryStart > dueSectionStart, "Due practice questions section renders outside Review flashcards disclosure");
+assert.ok(
+  dueQuestionsDeskHtml.includes("No flashcards due right now."),
+  "Flashcard disclosure shows No flashcards due right now. when 0 flashcards are due",
+);
+assert.ok(
+  dueQuestionsDeskHtml.includes("Start due questions (5 of 12)"),
+  "Due practice questions section renders Start due questions button with batch size",
+);
+assert.ok(
+  cardWorkspaceStart > 0 && !dueQuestionsDeskHtml.slice(cardWorkspaceStart).includes("Start due questions"),
+  "cardWorkspace does not embed any due-question launcher",
+);
+
 const studyDeskSource = fs.readFileSync(path.join(root, "components/finals/StudyDesk.tsx"), "utf8");
 assert.match(
   studyDeskSource,
