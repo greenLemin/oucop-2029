@@ -6,15 +6,13 @@ import {
   trackedFetch,
 } from "@/lib/subrequest-budget";
 import {
-  MAX_RETRIES,
-  MIN_RETRY_BUDGET_MS,
+  canRetry,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
-  jitteredBackoffMs,
-  parseRetryAfterMs,
   readUtf8Lines,
   readUtf8Text,
+  retryDelayMs,
   waitForRetry,
 } from "../ai-transport";
 export type MediaKind = "image" | "video";
@@ -121,35 +119,30 @@ export class ProviderError extends Error {
   }
 }
 
-const MAX_IN_REQUEST_RETRY_AFTER_MS = 5_000;
+function attachProviderErrorMetadata(
+  cause: unknown,
+  requestId: string,
+  retries: number,
+): never {
+  if (
+    cause instanceof ProviderError &&
+    (cause.requestId === undefined || cause.retries === undefined)
+  ) {
+    throw new ProviderError(
+      cause.code,
+      cause.status,
+      cause.responseFormat,
+      cause.requestId ?? requestId,
+      cause.retries ?? retries,
+    );
+  }
+  throw cause;
+}
 
 function resolveDeadlineMs(timeoutMs?: number, deadlineMs?: number): number | undefined {
   if (deadlineMs !== undefined) return deadlineMs;
   if (timeoutMs !== undefined) return Date.now() + timeoutMs;
   return undefined;
-}
-
-function retryDelayMs(attempt: number, response?: Response) {
-  // Honor Retry-After in full; canRetry rejects it when it exceeds the
-  // remaining request budget instead of clamping or retrying early.
-  const hinted = response ? parseRetryAfterMs(response.headers.get("retry-after")) : undefined;
-  if (hinted !== undefined) return hinted;
-  return jitteredBackoffMs(attempt);
-}
-
-function canRetry(
-  attempt: number,
-  delay: number,
-  signal: AbortSignal,
-  reserve: number,
-  deadlineMs?: number,
-): boolean {
-  if (attempt >= MAX_RETRIES || signal.aborted) return false;
-  if (remainingSubrequests(reserve) <= 0) return false;
-  if (deadlineMs !== undefined) {
-    return delay <= deadlineMs - Date.now() - MIN_RETRY_BUDGET_MS;
-  }
-  return delay <= MAX_IN_REQUEST_RETRY_AFTER_MS;
 }
 
 async function fetchWithRetry(
@@ -177,7 +170,15 @@ async function fetchWithRetry(
     } catch (cause) {
       if (isRetryableTransportError(cause, signal)) {
         const delay = retryDelayMs(attempt);
-        if (canRetry(attempt, delay, signal, reserve, deadlineMs)) {
+        if (
+          canRetry({
+            attempt,
+            delayMs: delay,
+            signal,
+            remainingSubrequests: remainingSubrequests(reserve),
+            deadlineMs,
+          })
+        ) {
           const retries = attempt + 1;
           telemetry?.onRetry?.(retries);
           console.warn("chat_provider_retry", {
@@ -202,7 +203,15 @@ async function fetchWithRetry(
     }
     if (isRetryableStatus(response.status)) {
       const delay = retryDelayMs(attempt, response);
-      if (canRetry(attempt, delay, signal, reserve, deadlineMs)) {
+      if (
+        canRetry({
+          attempt,
+          delayMs: delay,
+          signal,
+          remainingSubrequests: remainingSubrequests(reserve),
+          deadlineMs,
+        })
+      ) {
         const retries = attempt + 1;
         telemetry?.onRetry?.(retries);
         console.warn("chat_provider_retry", {
@@ -627,19 +636,7 @@ async function streamCompletionRaw(
       requestId,
     };
   } catch (cause) {
-    if (
-      cause instanceof ProviderError &&
-      (cause.requestId === undefined || cause.retries === undefined)
-    ) {
-      throw new ProviderError(
-        cause.code,
-        cause.status,
-        cause.responseFormat,
-        cause.requestId ?? requestId,
-        cause.retries ?? retries,
-      );
-    }
-    throw cause;
+    attachProviderErrorMetadata(cause, requestId, retries);
   }
 }
 
@@ -762,18 +759,6 @@ async function embedContentRaw(
     }
     return vectors.map((row) => row.embedding);
   } catch (cause) {
-    if (
-      cause instanceof ProviderError &&
-      (cause.requestId === undefined || cause.retries === undefined)
-    ) {
-      throw new ProviderError(
-        cause.code,
-        cause.status,
-        cause.responseFormat,
-        cause.requestId ?? requestId,
-        cause.retries ?? retries,
-      );
-    }
-    throw cause;
+    attachProviderErrorMetadata(cause, requestId, retries);
   }
 }
