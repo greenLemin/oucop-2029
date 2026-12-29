@@ -38,6 +38,7 @@ export function StatusAnnouncer({
 
 export type FilterStatusMessageOptions = {
   count: number;
+  totalCount?: number;
   singular: string;
   plural?: string;
   emptyMessage?: string;
@@ -45,12 +46,16 @@ export type FilterStatusMessageOptions = {
 
 export function formatFilterStatusMessage({
   count,
+  totalCount,
   singular,
   plural = `${singular}s`,
   emptyMessage,
 }: FilterStatusMessageOptions): string {
   if (count <= 0) {
     return emptyMessage ?? `No matching ${plural}.`;
+  }
+  if (typeof totalCount === "number" && Number.isFinite(totalCount) && totalCount > 0) {
+    return `Showing ${count} of ${totalCount} ${totalCount === 1 ? singular : plural}.`;
   }
   return `Showing ${count} ${count === 1 ? singular : plural}.`;
 }
@@ -94,6 +99,7 @@ type FilterAnnouncementSnapshot = {
 
 export function useFilterStatusAnnouncement({
   count,
+  totalCount,
   singular,
   plural,
   emptyMessage,
@@ -112,6 +118,7 @@ export function useFilterStatusAnnouncement({
 
   const nextMessage = formatFilterStatusMessage({
     count,
+    totalCount,
     singular,
     plural,
     emptyMessage,
