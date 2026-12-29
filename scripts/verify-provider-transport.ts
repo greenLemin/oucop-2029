@@ -23,10 +23,12 @@ registerHooks({
 });
 
 const {
+  MAX_IN_REQUEST_RETRY_AFTER_MS,
   MAX_RETRIES,
   MIN_RETRY_BUDGET_MS,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
+  canRetry,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
@@ -34,6 +36,7 @@ const {
   parseRetryAfterMs,
   readUtf8Lines,
   readUtf8Text,
+  retryDelayMs,
   waitForRetry,
 } = await import("../lib/ai-transport");
 const { ProviderError, embedContent, ssePackets, streamCompletion } = await import("../lib/chat/provider");
@@ -113,6 +116,150 @@ function testJitteredBackoffMs() {
       `attempt ${attempt} delay ${value} out of expected range [${Math.floor(ceiling * 0.5)}, ${ceiling}]`,
     );
   }
+}
+
+function testRetryDelayMs() {
+  const originalRandom = Math.random;
+  try {
+    Math.random = () => 0;
+
+    // 1. Numeric Retry-After header is honored in full (including 0 and values > RETRY_MAX_MS).
+    assert.equal(
+      retryDelayMs(0, new Response(null, { status: 429, headers: { "Retry-After": "0" } })),
+      0,
+    );
+    assert.equal(
+      retryDelayMs(1, new Response(null, { status: 429, headers: { "Retry-After": "12" } })),
+      12_000,
+    );
+
+    // 2. HTTP-date Retry-After uses the provided `now` timestamp.
+    const now = Date.UTC(2026, 11, 28, 12, 0, 0);
+    const futureDate = new Date(now + 4_000).toUTCString();
+    assert.equal(
+      retryDelayMs(0, new Response(null, { status: 429, headers: { "Retry-After": futureDate } }), now),
+      4_000,
+    );
+    const pastDate = new Date(now - 1_000).toUTCString();
+    assert.equal(
+      retryDelayMs(0, new Response(null, { status: 429, headers: { "Retry-After": pastDate } }), now),
+      0,
+    );
+
+    // 3. Missing, negative, or unparseable Retry-After falls back to jitteredBackoffMs(attempt).
+    assert.equal(retryDelayMs(0), 125);
+    assert.equal(retryDelayMs(2), 500);
+    assert.equal(retryDelayMs(1, new Response(null, { status: 429 })), 250);
+    assert.equal(
+      retryDelayMs(1, new Response(null, { status: 429, headers: { "Retry-After": "-5" } })),
+      250,
+    );
+    assert.equal(
+      retryDelayMs(2, new Response(null, { status: 429, headers: { "Retry-After": "not-a-date" } })),
+      500,
+    );
+  } finally {
+    Math.random = originalRandom;
+  }
+}
+
+function testCanRetry() {
+  assert.equal(MAX_IN_REQUEST_RETRY_AFTER_MS, 5_000);
+  const active = new AbortController().signal;
+  const aborted = AbortSignal.abort();
+  const now = 10_000;
+
+  // 1. Attempt limit: allowed below MAX_RETRIES, denied at and above MAX_RETRIES.
+  assert.equal(
+    canRetry({ attempt: MAX_RETRIES - 1, delayMs: 100, signal: active, remainingSubrequests: 1, now }),
+    true,
+  );
+  assert.equal(
+    canRetry({ attempt: MAX_RETRIES, delayMs: 100, signal: active, remainingSubrequests: 1, now }),
+    false,
+  );
+
+  // 2. Aborted signal is always denied.
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: 0, signal: aborted, remainingSubrequests: 10, now }),
+    false,
+  );
+
+  // 3. Subrequest budget: zero or negative remaining subrequests are denied; positive/Infinity allowed.
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: 0, signal: active, remainingSubrequests: 0, now }),
+    false,
+  );
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: 0, signal: active, remainingSubrequests: -1, now }),
+    false,
+  );
+  assert.equal(
+    canRetry({
+      attempt: 0,
+      delayMs: 100,
+      signal: active,
+      remainingSubrequests: Number.POSITIVE_INFINITY,
+      now,
+    }),
+    true,
+  );
+
+  // 4. Deadline margin: exact boundary (deadlineMs - now - MIN_RETRY_BUDGET_MS) is allowed; +1ms is denied.
+  const deadlineMs = now + 1_000;
+  const maxFittingDelay = deadlineMs - now - MIN_RETRY_BUDGET_MS;
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: maxFittingDelay, signal: active, remainingSubrequests: 1, deadlineMs, now }),
+    true,
+  );
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: maxFittingDelay + 1, signal: active, remainingSubrequests: 1, deadlineMs, now }),
+    false,
+  );
+  // When a deadline is supplied, delays above MAX_IN_REQUEST_RETRY_AFTER_MS are still allowed if they fit the deadline.
+  assert.equal(
+    canRetry({
+      attempt: 0,
+      delayMs: MAX_IN_REQUEST_RETRY_AFTER_MS + 2_000,
+      signal: active,
+      remainingSubrequests: 1,
+      deadlineMs: now + MAX_IN_REQUEST_RETRY_AFTER_MS + 2_000 + MIN_RETRY_BUDGET_MS,
+      now,
+    }),
+    true,
+  );
+
+  // 5. No-deadline ceiling defaults to MAX_IN_REQUEST_RETRY_AFTER_MS and supports custom override.
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: MAX_IN_REQUEST_RETRY_AFTER_MS, signal: active, remainingSubrequests: 1, now }),
+    true,
+  );
+  assert.equal(
+    canRetry({ attempt: 0, delayMs: MAX_IN_REQUEST_RETRY_AFTER_MS + 1, signal: active, remainingSubrequests: 1, now }),
+    false,
+  );
+  assert.equal(
+    canRetry({
+      attempt: 0,
+      delayMs: 1_000,
+      signal: active,
+      remainingSubrequests: 1,
+      maxDelayWithoutDeadlineMs: 1_000,
+      now,
+    }),
+    true,
+  );
+  assert.equal(
+    canRetry({
+      attempt: 0,
+      delayMs: 1_001,
+      signal: active,
+      remainingSubrequests: 1,
+      maxDelayWithoutDeadlineMs: 1_000,
+      now,
+    }),
+    false,
+  );
 }
 
 async function testWaitForRetry() {
@@ -793,6 +940,8 @@ await testOuErrorClassification();
 testRetryClassifiers();
 testParseRetryAfterMs();
 testJitteredBackoffMs();
+testRetryDelayMs();
+testCanRetry();
 await testWaitForRetry();
 await testChatProviderRetryBudgetsAndRequestId();
 await testReadUtf8Lines();

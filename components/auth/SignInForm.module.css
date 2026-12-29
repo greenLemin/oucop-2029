@@ -34,6 +34,10 @@
   color: var(--ink);
 }
 
+.heading:focus {
+  outline: none;
+}
+
 .subtitle {
   margin-top: 0.5rem;
   font-size: var(--type-body-sm);
@@ -71,7 +75,8 @@
   color: var(--ink);
 }
 
-.segmentButtonActive {
+.segmentButtonActive,
+.segmentButton[aria-pressed="true"] {
   background: var(--surface);
   color: var(--ink);
   font-weight: 600;
