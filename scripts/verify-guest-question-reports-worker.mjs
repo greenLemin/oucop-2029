@@ -3,7 +3,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
@@ -160,7 +160,7 @@ function runStudyBatch(statements) {
 }
 
 function createWorker(extraBindings = {}) {
-  return new Miniflare(convertV4MiniflareOptions({
+  return new Miniflare({
     modules: ["index.js", ...chunks].map((file) => ({
       type: "ESModule",
       path: fileURLToPath(new URL(file, server)),
@@ -247,22 +247,6 @@ function createWorker(extraBindings = {}) {
         courseQuestionBankCalls++;
         return Response.json(await courseQuestionBank(course, version));
       }
-      if (url.pathname === "/rest/v1/rpc/course_is_shared_question") {
-        const { course_id: course, question_id: questionId, active_objective_ids: activeObjectiveIds } = await request.json();
-        const bank = await courseQuestionBank(course, null);
-        const inExams = Object.values(bank.exams ?? {}).some((questions) =>
-          questions.some((q) => q.id === questionId),
-        );
-        if (inExams) return Response.json(true);
-        const activeSet = Array.isArray(activeObjectiveIds) ? new Set(activeObjectiveIds) : null;
-        const inDrills = (bank.drills ?? []).some((q) => {
-          if (q.id !== questionId || q.archived) return false;
-          if (!activeSet) return true;
-          if (!Array.isArray(q.objectiveIds) || q.objectiveIds.length === 0) return true;
-          return q.objectiveIds.some((id) => activeSet.has(id));
-        });
-        return Response.json(inDrills);
-      }
       if (url.pathname === "/auth/v1/user") {
         const auth = request.headers.get("authorization") ?? "";
         if (auth === "Bearer owner-token") {
@@ -285,7 +269,7 @@ function createWorker(extraBindings = {}) {
       }
       throw new Error("Unexpected outbound request: " + request.url);
     },
-  }));
+  });
 }
 
 const pk = JSON.parse(
@@ -640,7 +624,7 @@ try {
   );
   assert.equal(adminRes.status, 200);
   const adminBody = await adminRes.json();
-  assert.equal(adminBody.reports.length, 50);
+  assert.equal(adminBody.reports.length, 100);
   assert.equal(
     adminBody.reports[0].id,
     sharedReportId,
@@ -876,6 +860,7 @@ try {
   );
 
   // 11. Guest AI questions remain non-publishable even with a proposal.
+  const firstProposalCreatedAt = Date.now();
   sqlite
     .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
     .run(
@@ -886,10 +871,26 @@ try {
         proofs: [],
         basedOn: "original",
       }),
-      Date.now(),
+      firstProposalCreatedAt,
     );
+  const firstRowForApprove = sqlite
+    .prepare("SELECT updated_at FROM finals_question_reports WHERE id=?")
+    .get(firstBody.id);
+  const staleGuestAi = await mf.dispatchFetch(
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${firstBody.id}&expectedUpdatedAt=${firstRowForApprove.updated_at - 1}&proposalCreatedAt=${firstProposalCreatedAt}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        Cookie: "oucop_access=owner-token",
+      },
+      body: "{}",
+    },
+  );
+  assert.equal(staleGuestAi.status, 409, "Stale expectedUpdatedAt on guest AI approve must return 409");
   const publishGuestAi = await mf.dispatchFetch(
-    "http://localhost/api/finals-admin?action=approve-question-report&id=" + firstBody.id,
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${firstBody.id}&expectedUpdatedAt=${firstRowForApprove.updated_at}&proposalCreatedAt=${firstProposalCreatedAt}`,
     {
       method: "POST",
       headers: {
@@ -1008,6 +1009,7 @@ try {
   assert.equal(queuedPrivate.private_guest, 0, "Signed-in private report keeps private_guest=0");
 
   // Guest calculation reports remain non-publishable even with a proposal.
+  const calcProposalCreatedAt = Date.now();
   sqlite
     .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
     .run(
@@ -1018,10 +1020,13 @@ try {
         proofs: [],
         basedOn: "original",
       }),
-      Date.now(),
+      calcProposalCreatedAt,
     );
+  const calcRowForApprove = sqlite
+    .prepare("SELECT updated_at FROM finals_question_reports WHERE id=?")
+    .get(calcBody.id);
   const publishGuestCalc = await mf.dispatchFetch(
-    "http://localhost/api/finals-admin?action=approve-question-report&id=" + calcBody.id,
+    `http://localhost/api/finals-admin?action=approve-question-report&id=${calcBody.id}&expectedUpdatedAt=${calcRowForApprove.updated_at}&proposalCreatedAt=${calcProposalCreatedAt}`,
     {
       method: "POST",
       headers: {

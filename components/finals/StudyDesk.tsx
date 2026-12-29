@@ -1,7 +1,8 @@
 'use client';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
-import type { StudyItem } from '@/lib/finals/study-items';
+import type { StudyItem, StudySource } from '@/lib/finals/study-items';
+import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
@@ -60,18 +61,39 @@ function formatNoteDate(ms: number) {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function itemCitations(
+export function itemCitations(
   item: StudyItem,
-): { id: string; label: string; href: string }[] | undefined {
+): { id: string; label: string; href: string; excerpt?: string }[] | undefined {
   const safe = sanitizeStudySources(item.sources);
   if (!safe?.length) return undefined;
   const withIds = safe
     .filter(
-      (source): source is { id: string; label: string; href: string } =>
+      (source): source is StudySource & { id: string } =>
         Boolean(source.id),
     )
-    .map(({ id, label, href }) => ({ id, label, href }));
+    .map(({ id, label, href, excerpt }) =>
+      excerpt ? { id, label, href, excerpt } : { id, label, href },
+    );
   return withIds.length ? withIds : undefined;
+}
+
+export function buildStudyCitationRequest(
+  href: string,
+  rawLabel: string,
+  rawExcerpt?: string,
+) {
+  const parsed = parseCoursePdfHref(href);
+  if (!parsed) return null;
+  const label = formatCitationLabel(rawLabel, parsed.page);
+  const excerpt = rawExcerpt?.trim() || undefined;
+  return {
+    course: parsed.course,
+    documentId: parsed.documentId,
+    page: parsed.page,
+    label: cleanSourceLabel(rawLabel) || label,
+    excerpt,
+    highlightQuery: extractHighlightQuery(excerpt),
+  };
 }
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -254,19 +276,38 @@ export function MistakeNoteDrawer({
     }
   }, [study.ready]);
 
+  const flushPendingSync = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return false;
+    if (pending.timer) clearTimeout(pending.timer);
+    pendingRef.current = null;
+    if (!saveRef.current(pending.item)) {
+      pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      return false;
+    }
+    for (const legacyId of pending.legacyIds) {
+      if (legacyId !== pending.item.id) removeRef.current(legacyId);
+    }
+    return true;
+  }, []);
+
   useEffect(() => {
-    return () => {
-      const pending = pendingRef.current;
-      if (!pending) return;
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (saveRef.current(pending.item)) {
-        for (const legacyId of pending.legacyIds) {
-          if (legacyId !== pending.item.id) removeRef.current(legacyId);
-        }
+    const handlePageHide = () => {
+      flushPendingSync();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSync();
       }
     };
-  }, []);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingSync();
+    };
+  }, [flushPendingSync]);
 
   const buildNextItem = (body: string, category: string | undefined): StudyItem => {
     const resolvedSources = sanitizeStudySources(
@@ -297,14 +338,12 @@ export function MistakeNoteDrawer({
   const flush = (clearDraft: boolean) => {
     const pending = pendingRef.current;
     if (pending) {
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (!persist(pending.item, pending.legacyIds)) {
-        pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      const savedBody = pending.item.body;
+      if (!flushPendingSync()) {
         return false;
       }
       if (clearDraft) {
-        setLocalBody(prev => (prev === pending.item.body ? null : prev));
+        setLocalBody(prev => (prev === savedBody ? null : prev));
       }
     } else if (clearDraft) {
       setLocalBody(null);
@@ -614,6 +653,7 @@ export default function StudyDesk({
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
   const [planError, setPlanError] = useState('');
+  const [draftExamDate, setDraftExamDate] = useState<string | null>(null);
   const [cardError, setCardError] = useState('');
   const [noteSaveError, setNoteSaveError] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
@@ -693,19 +733,26 @@ export default function StudyDesk({
     [save],
   );
   const setPlan = (patch: Partial<StudyItem>) => {
-    if (!study.ready) {
+    if (!study.ready && study.retryableError) {
       setPlanError('Study storage is not ready yet. Please wait or retry.');
       return false;
     }
-    const ok = save({
+    if (!study.ready && patch.examDate !== undefined) {
+      setDraftExamDate(patch.examDate);
+    }
+    const ok = study.patch('study-plan', (current) => ({
       id: 'study-plan',
       kind: 'plan',
       title: 'Study plan',
       body: '',
-      ...plan,
+      ...current,
       ...patch,
       updatedAt: timestamp(),
-    });
+    }));
+    if (!study.ready) {
+      setPlanError('');
+      return false;
+    }
     if (!ok) {
       setPlanError('Could not save your study plan. Try again.');
       return false;
@@ -1058,26 +1105,22 @@ export default function StudyDesk({
       `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as CSV.`,
     );
   };
-  const renderSourceLink = (href: string, rawLabel: string, key?: number) => {
+  const renderSourceLink = (
+    href: string,
+    rawLabel: string,
+    key?: number,
+    rawExcerpt?: string,
+  ) => {
     const parsed = parseCoursePdfHref(href);
     const label = formatCitationLabel(rawLabel, parsed?.page);
-    if (parsed) {
+    const request = buildStudyCitationRequest(href, rawLabel, rawExcerpt);
+    if (request) {
       return (
         <button
           key={key}
           type="button"
           className="citation-pill"
-          onClick={(event) =>
-            openCitation(
-              {
-                course: parsed.course,
-                documentId: parsed.documentId,
-                page: parsed.page,
-                label: cleanSourceLabel(rawLabel) || label,
-              },
-              event.currentTarget,
-            )
-          }
+          onClick={(event) => openCitation(request, event.currentTarget)}
         >
           {label}
         </button>
@@ -1095,10 +1138,91 @@ export default function StudyDesk({
         seenHrefs.add(source.href);
         return true;
       })
-      .map((source, index) => renderSourceLink(source.href, source.label, index));
+      .map((source, index) =>
+        renderSourceLink(source.href, source.label, index, source.excerpt),
+      );
   };
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
+  const renderQueueRow = ({
+    card,
+    index,
+    idPrefixSegment,
+    showDueDate,
+    toggleLabel,
+    onToggle,
+  }: {
+    card: StudyItem;
+    index: number;
+    idPrefixSegment: 'upcoming' | 'suspended';
+    showDueDate: boolean;
+    toggleLabel: string;
+    onToggle: () => void;
+  }) => {
+    const cardSources = sources(card);
+    return (
+      <div key={card.id} className={styles.queueRow}>
+        <div className={styles.queueRowHeader}>
+          <div className={styles.queueRowInfo}>
+            <span className={styles.queueRowTitle}>
+              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
+            </span>
+            {showDueDate && card.dueAt != null && (
+              <span className={styles.queueRowMeta}>
+                {new Date(card.dueAt).toLocaleDateString()}
+              </span>
+            )}
+            {cardSources && cardSources.length > 0 && (
+              <span className={styles.links}>{cardSources}</span>
+            )}
+          </div>
+          <div className={styles.queueRowActions}>
+            <button
+              ref={(node) => {
+                if (node) editButtonRefs.current[card.id] = node;
+                else delete editButtonRefs.current[card.id];
+              }}
+              type="button"
+              className={styles.toolbarBtn}
+              aria-expanded={editing === card.id}
+              disabled={!study.ready}
+              onClick={() => startEdit(card)}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className={styles.toolbarBtn}
+              disabled={!study.ready}
+              onClick={onToggle}
+            >
+              {toggleLabel}
+            </button>
+            <button
+              type="button"
+              className={styles.toolbarBtnDanger}
+              disabled={!study.ready}
+              onClick={() => requestDeleteCard(card)}
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+        {editing === card.id && (
+          <CardInlineEditor
+            idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
+            front={editFront}
+            back={editBack}
+            onFrontChange={setEditFront}
+            onBackChange={setEditBack}
+            onSave={() => saveEdit(card)}
+            onCancel={() => cancelEdit(card.id)}
+            saveDisabled={!study.ready}
+          />
+        )}
+      </div>
+    );
+  };
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1139,6 +1263,11 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
+            {!study.ready && !study.retryableError && (
+              <div className={styles.storageLoadingRow} role="status" aria-live="polite">
+                <span>{study.status || 'Loading study plan…'}</span>
+              </div>
+            )}
             {planError && (
               <div className={styles.storageErrorRow} role="alert">
                 <span>{planError}</span>
@@ -1158,8 +1287,8 @@ export default function StudyDesk({
               Exam date
               <input
                 type="date"
-                value={plan?.examDate || ''}
-                disabled={!study.ready}
+                value={!study.ready && draftExamDate !== null ? draftExamDate : (plan?.examDate || '')}
+                disabled={!study.ready && study.retryableError}
                 onChange={e => setPlan({ examDate: e.target.value })}
               />
             </label>
@@ -1543,69 +1672,16 @@ export default function StudyDesk({
               <summary>Upcoming cards · {future.length}</summary>
               {future.length > 0 && (
                 <div className={styles.queueList}>
-                  {future.map((card, index) => {
-                    const cardSources = sources(card);
-                    return (
-                      <div key={card.id} className={styles.queueRow}>
-                        <div className={styles.queueRowHeader}>
-                          <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>
-                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-                            </span>
-                            <span className={styles.queueRowMeta}>
-                              {new Date(card.dueAt!).toLocaleDateString()}
-                            </span>
-                            {cardSources && cardSources.length > 0 && (
-                              <span className={styles.links}>{cardSources}</span>
-                            )}
-                          </div>
-                          <div className={styles.queueRowActions}>
-                            <button
-                              ref={(node) => {
-                                if (node) editButtonRefs.current[card.id] = node;
-                                else delete editButtonRefs.current[card.id];
-                              }}
-                              type="button"
-                              className={styles.toolbarBtn}
-                              aria-expanded={editing === card.id}
-                              disabled={!study.ready}
-                              onClick={() => startEdit(card)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtn}
-                              disabled={!study.ready}
-                              onClick={() => suspendCard(card, false)}
-                            >
-                              Suspend
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtnDanger}
-                              disabled={!study.ready}
-                              onClick={() => requestDeleteCard(card)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        {editing === card.id && (
-                          <CardInlineEditor
-                            idPrefix={`${cardEditorIdPrefix}-upcoming-${index}`}
-                            front={editFront}
-                            back={editBack}
-                            onFrontChange={setEditFront}
-                            onBackChange={setEditBack}
-                            onSave={() => saveEdit(card)}
-                            onCancel={() => cancelEdit(card.id)}
-                            saveDisabled={!study.ready}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                  {future.map((card, index) =>
+                    renderQueueRow({
+                      card,
+                      index,
+                      idPrefixSegment: 'upcoming',
+                      showDueDate: true,
+                      toggleLabel: 'Suspend',
+                      onToggle: () => suspendCard(card, false),
+                    }),
+                  )}
                 </div>
               )}
             </details>
@@ -1613,66 +1689,16 @@ export default function StudyDesk({
               <summary>Suspended cards · {suspended.length}</summary>
               {suspended.length > 0 && (
                 <div className={styles.queueList}>
-                  {suspended.map((card, index) => {
-                    const cardSources = sources(card);
-                    return (
-                      <div key={card.id} className={styles.queueRow}>
-                        <div className={styles.queueRowHeader}>
-                          <div className={styles.queueRowInfo}>
-                            <span className={styles.queueRowTitle}>
-                              <ChatMarkdown text={card.title} citations={itemCitations(card)} inline />
-                            </span>
-                            {cardSources && cardSources.length > 0 && (
-                              <span className={styles.links}>{cardSources}</span>
-                            )}
-                          </div>
-                          <div className={styles.queueRowActions}>
-                            <button
-                              ref={(node) => {
-                                if (node) editButtonRefs.current[card.id] = node;
-                                else delete editButtonRefs.current[card.id];
-                              }}
-                              type="button"
-                              className={styles.toolbarBtn}
-                              aria-expanded={editing === card.id}
-                              disabled={!study.ready}
-                              onClick={() => startEdit(card)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtn}
-                              disabled={!study.ready}
-                              onClick={() => resumeCard(card)}
-                            >
-                              Resume
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.toolbarBtnDanger}
-                              disabled={!study.ready}
-                              onClick={() => requestDeleteCard(card)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        {editing === card.id && (
-                          <CardInlineEditor
-                            idPrefix={`${cardEditorIdPrefix}-suspended-${index}`}
-                            front={editFront}
-                            back={editBack}
-                            onFrontChange={setEditFront}
-                            onBackChange={setEditBack}
-                            onSave={() => saveEdit(card)}
-                            onCancel={() => cancelEdit(card.id)}
-                            saveDisabled={!study.ready}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                  {suspended.map((card, index) =>
+                    renderQueueRow({
+                      card,
+                      index,
+                      idPrefixSegment: 'suspended',
+                      showDueDate: false,
+                      toggleLabel: 'Resume',
+                      onToggle: () => resumeCard(card),
+                    }),
+                  )}
                 </div>
               )}
             </details>
@@ -1945,7 +1971,12 @@ export default function StudyDesk({
                             {entrySources.length > 0 && (
                               <div className={styles.links}>
                                 {entrySources.map((source, index) =>
-                                  renderSourceLink(source.href, source.label, index),
+                                  renderSourceLink(
+                                    source.href,
+                                    source.label,
+                                    index,
+                                    source.excerpt,
+                                  ),
                                 )}
                               </div>
                             )}

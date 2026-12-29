@@ -223,20 +223,55 @@ assert.equal(richTsvLines[1]!.split("\t")[1], "Formula: CL = k_e × V_d<br>Use t
 assert.equal(richTsvLines[2]!.split("\t")[0], "'=SUM(A1:A2)");
 assert.equal(richTsvLines[2]!.split("\t")[1], "'@HYPERLINK(\"x\")");
 
-// 3c. Citation ID round-trip through sanitizeStudySources
+// 3c. Citation ID and excerpt round-trip through sanitizeStudySources
 assert.deepEqual(
   sanitizeStudySources([
-    { id: " S1 ", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { id: "S1", label: "Duplicate S1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+    {
+      id: " S1 ",
+      label: "PK Lecture 1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "  Clearance equals elimination rate divided by plasma concentration.  ",
+    },
+    {
+      id: "S2",
+      label: "PK Lecture 2",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "   ",
+    },
+    {
+      id: "S1",
+      label: "Duplicate S1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "Should be deduplicated",
+    },
+    {
+      label: "Legacy source",
+      href: "/api/finals/pharmacokinetics/file/doc-2#page=3",
+    },
+    {
+      id: "S3",
+      label: "Bounded excerpt",
+      href: "/api/finals/pharmacokinetics/file/doc-3#page=4",
+      excerpt: "x".repeat(1200),
+    },
   ]),
   [
-    { id: "S1", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    {
+      id: "S1",
+      label: "PK Lecture 1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "Clearance equals elimination rate divided by plasma concentration.",
+    },
     { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
     { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+    {
+      id: "S3",
+      label: "Bounded excerpt",
+      href: "/api/finals/pharmacokinetics/file/doc-3#page=4",
+      excerpt: "x".repeat(1000),
+    },
   ],
-  "sanitizeStudySources must preserve optional citation IDs and keep legacy sources without id intact",
+  "sanitizeStudySources must preserve optional citation IDs and bounded excerpts while keeping legacy sources intact",
 );
 
 // 4. Mistake notes exports (CSV & Markdown)
@@ -405,6 +440,7 @@ const studyDeskHtml = renderToStaticMarkup(
       status: "",
       syncRevision: 0,
       save: () => true,
+      patch: () => true,
       remove: () => true,
       retry: () => {},
     },
