@@ -1811,7 +1811,10 @@
 .chat-pill-label-btn {
   position: relative;
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
   min-width: var(--target-min, 2.75rem);
+  max-width: 100%;
   min-height: var(--target-wcag, 1.5rem);
   border: 0;
   padding: 0;
@@ -1833,6 +1836,7 @@
 
 .chat-pill button:last-child {
   position: relative;
+  flex: none;
   display: inline-grid;
   place-items: center;
   min-width: var(--target-wcag, 1.5rem);
@@ -2219,6 +2223,8 @@
 }
 
 .chat-menu-badge {
+  flex: none;
+  white-space: nowrap;
   padding: 0.25rem 0.5rem;
   border-radius: var(--radius-pill);
   background: var(--paper-raised);
