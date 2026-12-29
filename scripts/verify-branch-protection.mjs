@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export const DEFAULT_REPO = "greenLemin/oucop-2029";
 export const DEFAULT_RULESET_ID = 29886711;
 export const GITHUB_ACTIONS_INTEGRATION_ID = 15368;
+export const AUDIT_WORKFLOW_PATH = ".github/workflows/branch-protection-audit.yml";
 
 export const CANONICAL_REQUIRED_CHECKS = Object.freeze([
   Object.freeze({
@@ -226,6 +227,139 @@ export function inspectPullRequestTrigger(yamlContent) {
 }
 
 /**
+ * Inspects `.github/workflows/branch-protection-audit.yml` for required
+ * triggers (`schedule` with cron and `workflow_dispatch`) and fail-closed
+ * behavior (no `exit 0` or `continue-on-error: true` bypass).
+ */
+export function inspectAuditWorkflow(yamlContent) {
+  const lines = yamlContent.replace(/\r\n/g, "\n").split("\n");
+  let inOn = false;
+  let inSchedule = false;
+  let scheduleIndent = null;
+
+  let hasSchedule = false;
+  let hasCron = false;
+  let hasWorkflowDispatch = false;
+  let hasFailOpenExitZero = false;
+  let hasContinueOnError = false;
+  let invokesVerifyScript = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+
+    const indent = getIndent(rawLine);
+    const withoutInlineComment = trimmed.replace(/\s+#.*$/, "");
+
+    if (/\bexit\s+0\b/.test(withoutInlineComment)) {
+      hasFailOpenExitZero = true;
+    }
+
+    if (/^continue-on-error:\s*true\b/.test(withoutInlineComment)) {
+      hasContinueOnError = true;
+    }
+
+    if (/\bscripts\/verify-branch-protection\.mjs\b/.test(withoutInlineComment)) {
+      invokesVerifyScript = true;
+    }
+
+    if (!inOn) {
+      if (indent === 0 && /^on:\s*(?:#.*)?$/.test(trimmed)) {
+        inOn = true;
+      }
+      continue;
+    }
+
+    if (indent === 0) {
+      inOn = false;
+      inSchedule = false;
+      scheduleIndent = null;
+      continue;
+    }
+
+    if (inSchedule && indent <= scheduleIndent) {
+      inSchedule = false;
+      scheduleIndent = null;
+    }
+
+    if (!inSchedule && /^schedule:\s*(?:#.*)?$/.test(trimmed)) {
+      hasSchedule = true;
+      inSchedule = true;
+      scheduleIndent = indent;
+      continue;
+    }
+
+    if (inSchedule && /^-\s*cron:\s*.+$/.test(withoutInlineComment)) {
+      hasCron = true;
+      continue;
+    }
+
+    if (!inSchedule && /^workflow_dispatch:\s*(?:#.*)?$/.test(trimmed)) {
+      hasWorkflowDispatch = true;
+    }
+  }
+
+  return {
+    hasSchedule,
+    hasCron,
+    hasWorkflowDispatch,
+    hasFailOpenExitZero,
+    hasContinueOnError,
+    invokesVerifyScript,
+  };
+}
+
+/**
+ * Validates that `.github/workflows/branch-protection-audit.yml` runs on
+ * `schedule` and `workflow_dispatch` and fails closed when the audit token
+ * is missing.
+ */
+export function validateAuditWorkflow(repoRoot = DEFAULT_REPO_ROOT) {
+  const errors = [];
+  const auditWorkflowPath = path.join(repoRoot, AUDIT_WORKFLOW_PATH);
+  if (!existsSync(auditWorkflowPath)) {
+    return [`Missing audit workflow file: ${AUDIT_WORKFLOW_PATH}`];
+  }
+
+  const content = readFileSync(auditWorkflowPath, "utf8");
+  const inspection = inspectAuditWorkflow(content);
+
+  if (!inspection.hasSchedule || !inspection.hasCron) {
+    errors.push(
+      `${AUDIT_WORKFLOW_PATH} must define an on.schedule trigger with a cron expression.`,
+    );
+  }
+
+  if (!inspection.hasWorkflowDispatch) {
+    errors.push(
+      `${AUDIT_WORKFLOW_PATH} must define an on.workflow_dispatch trigger.`,
+    );
+  }
+
+  if (!inspection.invokesVerifyScript) {
+    errors.push(
+      `${AUDIT_WORKFLOW_PATH} must invoke scripts/verify-branch-protection.mjs.`,
+    );
+  }
+
+  if (inspection.hasFailOpenExitZero) {
+    errors.push(
+      `${AUDIT_WORKFLOW_PATH} must fail closed when BRANCH_PROTECTION_AUDIT_TOKEN is missing (found fail-open "exit 0").`,
+    );
+  }
+
+  if (inspection.hasContinueOnError) {
+    errors.push(
+      `${AUDIT_WORKFLOW_PATH} must not set continue-on-error: true (audit must fail closed).`,
+    );
+  }
+
+  return errors;
+}
+
+/**
  * Validates that every canonical required check exists in its workflow file with
  * the exact job ID, check context name, and pull_request trigger semantics.
  */
@@ -276,6 +410,8 @@ export function validateWorkflows(repoRoot = DEFAULT_REPO_ROOT) {
       );
     }
   }
+
+  errors.push(...validateAuditWorkflow(repoRoot));
 
   return errors;
 }
