@@ -284,6 +284,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-corpus-text-quality.ts"],
   },
   {
+    name: "verify:finals-page-revision",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-page-revision.ts"],
+  },
+  {
     name: "verify:chat-subrequests",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -330,6 +336,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-branch-protection.mjs", "--offline"],
+  },
+  {
+    name: "verify:branch-protection:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-branch-protection.test.mjs"],
   },
   {
     name: "verify:smoke-config",
