@@ -74,7 +74,7 @@ export const StudyOptions = memo(function StudyOptions({value,set,ocr,setOcr,bus
     </div>
   );
 });
-export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"> & {href:string; review:string};
+export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"|"patch"> & {href:string; review:string};
 
 function FlashcardItem({
   title,

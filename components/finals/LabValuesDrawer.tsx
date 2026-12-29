@@ -17,6 +17,11 @@ import {
   type LabCategoryId,
   type LabUnitSystem,
 } from "@/lib/finals/lab-values";
+import { ScrollRegion } from "@/components/ui/scroll-region";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import {
   MobileDrawerDialog,
   useDesktopDrawerEscape,
@@ -71,6 +76,14 @@ export function LabValuesDrawer({
 
   const filtered = useMemo(() => filterLabValues(query, category), [query, category]);
   const hasQuery = query.trim().length > 0;
+  const filterStatus = useFilterStatusAnnouncement({
+    count: filtered.length,
+    singular: "lab value",
+    plural: "lab values",
+    filterKey: category,
+    searchQuery: query,
+    enabled: open,
+  });
 
   if (!open) return null;
 
@@ -164,7 +177,13 @@ export function LabValuesDrawer({
         </div>
       </div>
 
-      <div className={styles.body}>
+      <FilterStatusRegion message={filterStatus} />
+
+      <ScrollRegion
+        className={styles.body}
+        role="region"
+        aria-label="Lab reference values"
+      >
         {filtered.length > 0 ? (
           <table className={styles.table}>
             <thead>
@@ -195,7 +214,7 @@ export function LabValuesDrawer({
             </tbody>
           </table>
         ) : (
-          <div className={styles.emptyState} role="status">
+          <div className={styles.emptyState}>
             <p>No lab values match &ldquo;{query.trim()}&rdquo;.</p>
             <button
               type="button"
@@ -210,7 +229,7 @@ export function LabValuesDrawer({
             </button>
           </div>
         )}
-      </div>
+      </ScrollRegion>
     </div>
   );
 
