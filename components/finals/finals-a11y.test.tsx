@@ -788,7 +788,7 @@ describe("Polite status live regions (WCAG 4.1.3)", () => {
 });
 
 describe("SignInForm accessibility behavior", () => {
-  it("renders error feedback in role='alert' and binds guest return link to returnTo", () => {
+  it("renders error feedback in role='alert' and binds guest return link to guestHref", () => {
     render(
       <SignInForm
         initialMode="signin"
@@ -796,7 +796,8 @@ describe("SignInForm accessibility behavior", () => {
         initialError="invalid_credentials"
         initialStatus={null}
         initialTokenHash=""
-        returnTo="/courses/pharmacokinetics"
+        returnTo="/admin/reports"
+        guestHref="/courses/pharmacokinetics"
         guestLabel="Continue as guest"
       />,
     );
@@ -826,6 +827,7 @@ describe("SignInForm accessibility behavior", () => {
           initialStatus={null}
           initialTokenHash=""
           returnTo="/courses/phar3"
+          guestHref="/courses/phar3"
           guestLabel="Continue as guest"
         />,
       );
@@ -864,6 +866,7 @@ describe("SignInForm accessibility behavior", () => {
         initialStatus={null}
         initialTokenHash=""
         returnTo="/courses/phar3"
+        guestHref="/courses/phar3"
         guestLabel="Continue as guest"
       />,
     );
@@ -1185,6 +1188,7 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
 
     const signInPageSource = readSource("app/signin/page.tsx");
     expect(signInPageSource).toMatch(/safeRelativeReturnPath\(/);
+    expect(signInPageSource).toMatch(/guestReturnPath\(/);
   });
 
   it("enforces QuickDrillsPanel direct-child fieldset legends, pre-mounted polite status regions, and mobile reflow CSS", () => {
