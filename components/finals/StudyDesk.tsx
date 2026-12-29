@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, Pause, Play, Volume2 } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
@@ -19,6 +19,7 @@ import {
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
 import { REVIEW_BATCH_SIZES } from '@/lib/finals/review-batch';
+import { SPEECH_RATES, formatSpeechRate } from '@/lib/finals/speech-text';
 import {
   DEFAULT_CARD_EASE,
   daysUntilExam,
@@ -44,6 +45,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
 import { ChatMarkdown, preloadChatMarkdown } from '../chat/LazyChatMarkdown';
 import { useReviewBatchSize } from './useReviewBatchSize';
+import { useSpeechPlayback } from './useSpeechPlayback';
 import type { useStudy } from './useStudy';
 import {
   FilterStatusRegion,
@@ -764,6 +766,90 @@ export default function StudyDesk({
         ? { plan: false, cards: true, saved: false, notes: false }
         : { plan: true, cards: false, saved: false, notes: false }
   );
+  const speech = useSpeechPlayback();
+  const {
+    supported: speechSupported,
+    activeId: activeSpeechId,
+    autoRead: speechAutoRead,
+    speak: speakSpeech,
+    toggle: toggleSpeech,
+    stop: stopSpeech,
+  } = speech;
+  const activeCardId = activeCard?.id ?? null;
+  const activeCardTitle = activeCard?.title ?? '';
+  const activeCardBody = activeCard?.body ?? '';
+  const activeCardSpeechId = activeCardId ? `card:${activeCardId}` : null;
+  const isActiveCardSpeaking = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'speaking',
+  );
+  const isActiveCardPaused = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'paused',
+  );
+  const toggleActiveCardSpeech = useCallback(() => {
+    if (!speechSupported || !activeCard || !activeCardSpeechId) return;
+    const text = isRevealed ? `${activeCard.title}. ${activeCard.body}` : activeCard.title;
+    toggleSpeech(activeCardSpeechId, text);
+  }, [activeCard, activeCardSpeechId, isRevealed, speechSupported, toggleSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.cards && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.cards, activeSpeechId, stopSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.saved && activeSpeechId?.startsWith('guide:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.saved, activeSpeechId, stopSpeech]);
+
+  const prevSpeechCardIdRef = useRef<string | null>(activeCardId);
+  const prevSpeechRevealedRef = useRef<boolean>(isRevealed);
+  useEffect(() => {
+    const prevCardId = prevSpeechCardIdRef.current;
+    const prevRevealed = prevSpeechRevealedRef.current;
+    prevSpeechCardIdRef.current = activeCardId;
+    prevSpeechRevealedRef.current = isRevealed;
+
+    const cardChanged = prevCardId !== activeCardId;
+    const revealChanged = !cardChanged && prevRevealed !== isRevealed;
+
+    if (cardChanged && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+
+    if (
+      !speechSupported ||
+      !speechAutoRead ||
+      !activeOpenSections.cards ||
+      !activeCardId ||
+      editing !== null ||
+      creatingCard ||
+      deleteTarget !== null
+    ) {
+      return;
+    }
+
+    if (cardChanged) {
+      speakSpeech(`card:${activeCardId}`, isRevealed ? activeCardBody : activeCardTitle);
+    } else if (revealChanged && isRevealed) {
+      speakSpeech(`card:${activeCardId}`, activeCardBody);
+    }
+  }, [
+    activeCardBody,
+    activeCardId,
+    activeCardTitle,
+    activeOpenSections.cards,
+    activeSpeechId,
+    creatingCard,
+    deleteTarget,
+    editing,
+    isRevealed,
+    speakSpeech,
+    speechAutoRead,
+    speechSupported,
+    stopSpeech,
+  ]);
   const gradeActiveCard = useCallback((rating: CardRating) => {
     if (!activeCard || !study.ready) return;
     const now = timestamp();
@@ -870,6 +956,12 @@ export default function StudyDesk({
         return;
       }
       if (event.ctrlKey || event.metaKey) return;
+      if ((key === 'r' || key === 'R') && !event.shiftKey) {
+        if (!speechSupported || !activeCard) return;
+        event.preventDefault();
+        toggleActiveCardSpeech();
+        return;
+      }
       if (key === ' ' || event.code === 'Space') {
         if (!activeCard) return;
         if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
@@ -901,6 +993,8 @@ export default function StudyDesk({
     gradeActiveCard,
     handleUndo,
     isRevealed,
+    speechSupported,
+    toggleActiveCardSpeech,
     undoSnapshot,
   ]);
   const mistakeFilterStatus = useFilterStatusAnnouncement({
@@ -1418,6 +1512,68 @@ export default function StudyDesk({
 
               {activeCard && (
                 <div className={styles.cardStage}>
+                  {speechSupported && (
+                    <div className={styles.speechBar} aria-label="Read aloud controls">
+                      <div className={styles.speechControls}>
+                        <button
+                          type="button"
+                          className={`${styles.speechPlayBtn} ${(isActiveCardSpeaking || isActiveCardPaused) ? styles.speechBtnActive : ''}`}
+                          aria-pressed={isActiveCardSpeaking}
+                          aria-keyshortcuts="r"
+                          onClick={toggleActiveCardSpeech}
+                        >
+                          {isActiveCardSpeaking ? (
+                            <Pause size={16} aria-hidden="true" />
+                          ) : isActiveCardPaused ? (
+                            <Play size={16} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={16} aria-hidden="true" />
+                          )}
+                          <span>
+                            {isActiveCardSpeaking
+                              ? 'Pause reading'
+                              : isActiveCardPaused
+                                ? 'Resume reading'
+                                : 'Read aloud'}
+                          </span>
+                        </button>
+                        <div
+                          className={styles.speechRateGroup}
+                          role="group"
+                          aria-label="Playback speed"
+                        >
+                          {SPEECH_RATES.map((rateOption) => (
+                            <button
+                              key={rateOption}
+                              type="button"
+                              className={styles.speechRateBtn}
+                              aria-pressed={speech.rate === rateOption}
+                              onClick={() => speech.setRate(rateOption)}
+                            >
+                              {formatSpeechRate(rateOption)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`${styles.speechAutoBtn} ${speechAutoRead ? styles.speechBtnActive : ''}`}
+                        aria-pressed={speechAutoRead}
+                        onClick={() => {
+                          const nextAutoRead = !speechAutoRead;
+                          speech.setAutoRead(nextAutoRead);
+                          if (nextAutoRead && activeCardSpeechId) {
+                            speakSpeech(
+                              activeCardSpeechId,
+                              isRevealed ? activeCard.body : activeCard.title,
+                            );
+                          }
+                        }}
+                      >
+                        Auto-read card
+                      </button>
+                    </div>
+                  )}
                   <article className={styles.activeCard}>
                     <p className={styles.cardPrompt}>
                       <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
@@ -1514,7 +1670,9 @@ export default function StudyDesk({
                   ) : null}
 
                   <p className={styles.shortcutHint}>
-                    Space to flip · 1–4 to grade · Z to undo
+                    {speechSupported
+                      ? 'Space to flip · 1–4 to grade · R to read aloud · Z to undo'
+                      : 'Space to flip · 1–4 to grade · Z to undo'}
                   </p>
 
                   {editing === activeCard.id && (
@@ -1741,6 +1899,37 @@ export default function StudyDesk({
                   <div className={styles.links}>{sources(i)}</div>
                   <div className={styles.actions}>
                     {i.href && <a href={i.href}>Open</a>}
+                    {i.kind === 'guide' && speechSupported && (() => {
+                      const guideSpeechId = `guide:${i.id}`;
+                      const isGuideSpeaking =
+                        activeSpeechId === guideSpeechId && speech.status === 'speaking';
+                      const isGuidePaused =
+                        activeSpeechId === guideSpeechId && speech.status === 'paused';
+                      const guideSpeechText = [i.title, i.body].filter(Boolean).join('. ');
+                      return (
+                        <button
+                          type="button"
+                          className={`${styles.guideSpeechBtn} ${(isGuideSpeaking || isGuidePaused) ? styles.speechBtnActive : ''}`}
+                          aria-pressed={isGuideSpeaking}
+                          onClick={() => toggleSpeech(guideSpeechId, guideSpeechText)}
+                        >
+                          {isGuideSpeaking ? (
+                            <Pause size={16} aria-hidden="true" />
+                          ) : isGuidePaused ? (
+                            <Play size={16} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={16} aria-hidden="true" />
+                          )}
+                          <span>
+                            {isGuideSpeaking
+                              ? 'Pause reading'
+                              : isGuidePaused
+                                ? 'Resume reading'
+                                : 'Read aloud'}
+                          </span>
+                        </button>
+                      );
+                    })()}
                     {i.kind === 'guide' && (
                       <button type="button" onClick={() => void printGuide(i.id)}>Print guide</button>
                     )}
@@ -2062,6 +2251,9 @@ export default function StudyDesk({
               throw new Error(`Could not delete this ${deleteItemType}. Your item was kept.`);
             }
             if (deleteTarget.kind === 'card') {
+              if (activeSpeechId === `card:${deleteTarget.id}`) {
+                stopSpeech();
+              }
               if (editing === deleteTarget.id) {
                 clearEditDraft();
               }
@@ -2074,6 +2266,8 @@ export default function StudyDesk({
                 return next;
               });
               setCardAnnouncement(`Deleted flashcard: ${deleteTarget.title.slice(0, 80)}.`);
+            } else if (deleteTarget.kind === 'guide' && activeSpeechId === `guide:${deleteTarget.id}`) {
+              stopSpeech();
             }
           }
         }}

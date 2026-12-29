@@ -102,6 +102,7 @@
     "verify:study-export-clip": "npx tsx scripts/verify-study-export-clip.ts",
     "verify:study-mutation-readiness": "npx tsx scripts/verify-study-mutation-readiness.ts",
     "verify:study-plan": "npx tsx scripts/verify-study-plan.ts",
+    "verify:speech-playback": "npx tsx scripts/verify-speech-playback.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:lazy-ai-builders": "npx tsx scripts/verify-lazy-ai-builders.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts",
