@@ -224,6 +224,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-memoization.ts"],
   },
   {
+    name: "verify:studydesk-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-studydesk-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
