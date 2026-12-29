@@ -1294,6 +1294,11 @@ assert.match(
 );
 assert.match(
   signInFormSource,
+  /<SiteHeader\s+signedIn=\{null\}\s*\/>/,
+  "SignInForm.tsx must reuse SiteHeader with signedIn={null}",
+);
+assert.match(
+  signInFormSource,
   /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
   "SignInForm.tsx must bind the guest return link to validated returnTo",
 );
@@ -1335,7 +1340,10 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
   );
 
   if (mode === "signin" || mode === "create") {
-    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(signInHtml);
+    const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(signInHtml);
+    assert.ok(mainMatch, `SignInForm (${mode}) must render a <main> landmark`);
+    const mainHtml = mainMatch[1];
+    const groupMatch = /<div\b[^>]*role="group"[^>]*>/.exec(mainHtml);
     assert.ok(
       groupMatch,
       `SignInForm (${mode}) must render mode switcher with role="group"`,
@@ -1346,7 +1354,7 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
       `SignInForm (${mode}) mode switcher group must keep aria-label="Authentication mode"`,
     );
     const toggleButtons = Array.from(
-      signInHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
+      mainHtml.matchAll(/<button\b[^>]*aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g),
     );
     assert.equal(
       toggleButtons.length,
@@ -1362,8 +1370,6 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
 
 const signInCss = read("components/auth/SignInForm.module.css");
 for (const selector of [
-  ".brandLink",
-  ".headerGuestLink",
   ".segmentButton",
   ".inlineLink",
   ".input",
@@ -1380,37 +1386,6 @@ for (const selector of [
   );
 }
 
-const signInHeaderRule = /\.header\s*\{([^}]*)\}/.exec(signInCss);
-assert.ok(signInHeaderRule, "SignInForm.module.css must define .header");
-assert.match(
-  signInHeaderRule[1],
-  /min-height:\s*3\.5rem/,
-  "SignInForm.module.css .header must use min-height: 3.5rem for narrow-viewport reflow (WCAG 1.4.10)",
-);
-assert.doesNotMatch(
-  signInHeaderRule[1],
-  /(^|[;\s])height:\s*3\.5rem/,
-  "SignInForm.module.css .header must not lock height: 3.5rem",
-);
-
-const signInHeaderInnerRule = /\.headerInner\s*\{([^}]*)\}/.exec(signInCss);
-assert.ok(signInHeaderInnerRule, "SignInForm.module.css must define .headerInner");
-assert.match(
-  signInHeaderInnerRule[1],
-  /min-height:\s*3\.5rem/,
-  "SignInForm.module.css .headerInner must set min-height: 3.5rem",
-);
-assert.match(
-  signInHeaderInnerRule[1],
-  /flex-wrap:\s*wrap/,
-  "SignInForm.module.css .headerInner must allow wrapping with flex-wrap: wrap (WCAG 1.4.10)",
-);
-assert.match(
-  signInHeaderInnerRule[1],
-  /row-gap:\s*0\.25rem/,
-  "SignInForm.module.css .headerInner must define row-gap: 0.25rem",
-);
-
 assert.match(
   signInCss,
   /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
@@ -1420,29 +1395,6 @@ assert.match(
   signInCss,
   /\.heading:focus\s*\{[^}]*outline:\s*none/,
   "SignInForm.module.css must suppress default outline on programmatic .heading:focus",
-);
-
-const signInNarrowMediaMatch = /@media\s*\(max-width:\s*30rem\)\s*\{([\s\S]*)\}\s*$/.exec(
-  signInCss,
-);
-assert.ok(
-  signInNarrowMediaMatch,
-  "SignInForm.module.css must define @media (max-width: 30rem) narrow-viewport reflow rules",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.header\s*\{[^}]*position:\s*static/,
-  "SignInForm.module.css narrow viewport must set position: static on .header",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.brandLink\s*\{[^}]*min-width:\s*0/,
-  "SignInForm.module.css narrow viewport must set min-width: 0 on .brandLink",
-);
-assert.match(
-  signInNarrowMediaMatch[1],
-  /\.brandTitle,\s*\.headerGuestLink\s*\{[^}]*white-space:\s*normal/,
-  "SignInForm.module.css narrow viewport must allow wrapping on .brandTitle and .headerGuestLink",
 );
 
 console.log(
