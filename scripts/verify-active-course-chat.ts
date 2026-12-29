@@ -177,7 +177,10 @@ async function buildBundle(mode: RuntimeMode, tempDir: string): Promise<BundledM
           }));
 
           builder.onLoad({ filter: /^account$/, namespace: "fixture" }, () => ({
-            contents: `export const getAccount = async () => ({ userId: "user-1", email: "student@example.edu" });`,
+            contents: `
+              export const getAccount = async () => ({ userId: "user-1", email: "student@example.edu" });
+              export const getApiAccount = getAccount;
+            `,
             loader: "js",
           }));
 
@@ -302,6 +305,7 @@ async function buildBundle(mode: RuntimeMode, tempDir: string): Promise<BundledM
 
           builder.onLoad({ filter: /^corpus$/, namespace: "fixture" }, () => ({
             contents: `
+              export const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
               const h = () => globalThis.__activeCourseChatHarness;
               export async function manifestDigest(data) {
                 const firstDocId = data?.documents?.[0]?.id ?? "empty";

@@ -103,7 +103,7 @@ const bundled = await build({
           loader: "js",
         }));
         builder.onLoad({ filter: /^account$/, namespace: "fixture" }, () => ({
-          contents: `export const getAccount = async () => null;`,
+          contents: `export const getAccount = async () => null; export const getApiAccount = getAccount;`,
           loader: "js",
         }));
       },
@@ -339,25 +339,58 @@ try {
     };
   }
 
-  // Benchmark: 75-message branch with attachments and ?before= pagination.
+  // Benchmark: 75-message and 85-message branches with attachments and ?before= pagination.
   {
     await clearTables();
     const owner = "bench-owner";
-    const threadId = crypto.randomUUID();
-    const ids = await seedBranch({
+    const thread75 = crypto.randomUUID();
+    const ids75 = await seedBranch({
       owner,
-      threadId,
+      threadId: thread75,
       count: 75,
       attachmentCount: 3,
       withMetadata: true,
     });
-    const initial = await callThreadGet(owner, threadId);
-    const paged = await callThreadGet(owner, threadId, ids[69]);
-    console.log(
-      `BENCHMARK initial(75 msgs + 3 attachments): rpcs=${initial.rpcCount}, subrequests=${initial.subrequests}, ms=${initial.elapsedMs.toFixed(2)}, messages=${(initial.body.messages as unknown[]).length}`,
+    const initial75 = await callThreadGet(owner, thread75);
+    const paged75 = await callThreadGet(owner, thread75, ids75[69]);
+    const initial75Stmts = initial75.batches.reduce(
+      (sum, b) => sum + b.statements.length,
+      0,
+    );
+    const paged75Stmts = paged75.batches.reduce(
+      (sum, b) => sum + b.statements.length,
+      0,
     );
     console.log(
-      `BENCHMARK before(ids[69], 69 older msgs): rpcs=${paged.rpcCount}, subrequests=${paged.subrequests}, ms=${paged.elapsedMs.toFixed(2)}, messages=${(paged.body.messages as unknown[]).length}`,
+      `BENCHMARK initial(75 msgs + 3 attachments): rpcs=${initial75.rpcCount}, stmts=${initial75Stmts}, subrequests=${initial75.subrequests}, ms=${initial75.elapsedMs.toFixed(2)}, messages=${(initial75.body.messages as unknown[]).length}`,
+    );
+    console.log(
+      `BENCHMARK before(75-branch ids[69], 69 older msgs): rpcs=${paged75.rpcCount}, stmts=${paged75Stmts}, subrequests=${paged75.subrequests}, ms=${paged75.elapsedMs.toFixed(2)}, messages=${(paged75.body.messages as unknown[]).length}`,
+    );
+
+    const thread85 = crypto.randomUUID();
+    const ids85 = await seedBranch({
+      owner,
+      threadId: thread85,
+      count: 85,
+      attachmentCount: 3,
+      withMetadata: true,
+    });
+    const initial85 = await callThreadGet(owner, thread85);
+    const paged85 = await callThreadGet(owner, thread85, ids85[5]);
+    const initial85Stmts = initial85.batches.reduce(
+      (sum, b) => sum + b.statements.length,
+      0,
+    );
+    const paged85Stmts = paged85.batches.reduce(
+      (sum, b) => sum + b.statements.length,
+      0,
+    );
+    console.log(
+      `BENCHMARK initial(85 msgs + 3 attachments): rpcs=${initial85.rpcCount}, stmts=${initial85Stmts}, subrequests=${initial85.subrequests}, ms=${initial85.elapsedMs.toFixed(2)}, messages=${(initial85.body.messages as unknown[]).length}`,
+    );
+    console.log(
+      `BENCHMARK before(85-branch ids[5], 5 older msgs): rpcs=${paged85.rpcCount}, stmts=${paged85Stmts}, subrequests=${paged85.subrequests}, ms=${paged85.elapsedMs.toFixed(2)}, messages=${(paged85.body.messages as unknown[]).length}`,
     );
     if (benchmarkOnly) {
       await pg.close();
@@ -383,7 +416,7 @@ try {
   }
 
   // 2. Active 75-message branch with attachments, reasoning, quiz, checkpoint:
-  //    2 study_batch RPCs, no chat_messages in RPC 2, no duplicate owned(), no extracted_text.
+  //    1 study_batch RPC, reasoning/quiz joined in CTE, no duplicate owned(), no extracted_text.
   {
     await clearTables();
     const owner = "owner-75";
@@ -397,8 +430,8 @@ try {
     });
     const res = await callThreadGet(owner, threadId);
     assert.equal(res.status, 200);
-    assert.equal(res.rpcCount, 2, "75-message branch must issue exactly 2 study_batch RPCs");
-    assert.equal(res.subrequests, 2, "75-message branch must use exactly 2 Worker subrequests");
+    assert.equal(res.rpcCount, 1, "75-message branch must issue exactly 1 study_batch RPC");
+    assert.equal(res.subrequests, 1, "75-message branch must use exactly 1 Worker subrequest");
 
     const messages = res.body.messages as {
       id: string;
@@ -424,14 +457,20 @@ try {
       ["createdAt", "id", "mimeType", "name", "size", "status"],
     );
 
-    // Regression: RPC 2 must never re-fetch chat_messages.
-    const rpc2Queries = res.batches[1].statements.map((s) => s.query);
+    // Regression: single RPC contains joined reasoning/quiz CTE and no second batch.
+    assert.equal(res.batches.length, 1, "must complete in a single study_batch RPC");
+    const allQueries = res.batches.flatMap((b) => b.statements.map((s) => s.query));
     assert.ok(
-      rpc2Queries.every((q) => !/\bchat_messages\b/i.test(q)),
-      `RPC 2 must not query chat_messages: ${rpc2Queries.join(" | ")}`,
+      allQueries.some(
+        (q) =>
+          /\bWITH\s+RECURSIVE\s+branch\b/i.test(q) &&
+          /\bLEFT\s+JOIN\s+chat_message_reasoning\b/i.test(q) &&
+          /\bLEFT\s+JOIN\s+chat_quizzes\b/i.test(q) &&
+          /\bLEFT\s+JOIN\s+chat_quiz_attempts\b/i.test(q),
+      ),
+      "branch CTE must LEFT JOIN reasoning, quizzes, and quiz attempts",
     );
     // Regression: no statement selects * or extracted_text from chat_attachments.
-    const allQueries = res.batches.flatMap((b) => b.statements.map((s) => s.query));
     const attQueries = allQueries.filter((q) => /\bchat_attachments\b/i.test(q));
     assert.equal(attQueries.length, 1, "exactly one chat_attachments query");
     assert.ok(
@@ -446,17 +485,68 @@ try {
   }
 
   // 3. ?before= pagination on an 85-message branch:
-  //    initial returns 80 msgs with older=true in 2 RPCs;
-  //    ?before=<ids[5]> returns 5 older msgs with older=false in 2 RPCs;
-  //    ?before=<ids[0]> (root) returns 0 msgs with older=false in 1 RPC.
+  //    initial returns 80 msgs with older=true in 1 RPC;
+  //    ?before=<ids[5]> returns 5 older msgs (with metadata) and older=false in 1 RPC (3 statements, no UPDATE/branch-tree/checkpoints/attachments);
+  //    ?before=<ids[0]> (root) returns 0 msgs with older=false in 1 RPC (3 statements).
   {
     await clearTables();
     const owner = "owner-85";
     const threadId = crypto.randomUUID();
-    const ids = await seedBranch({ owner, threadId, count: 85, attachmentCount: 1 });
+    const ids = await seedBranch({
+      owner,
+      threadId,
+      count: 85,
+      attachmentCount: 1,
+      withMetadata: true,
+    });
+    // Attach reasoning + quiz + attempt to an older assistant message (ids[1]) to verify joined metadata on ?before= pages.
+    const olderAssistantId = ids[1];
+    await pg.query(
+      `INSERT INTO chat_message_reasoning (message_id, content, summary)
+       VALUES ($1, 'Older reasoning', 'Older summary')`,
+      [olderAssistantId],
+    );
+    const olderQuizId = crypto.randomUUID();
+    await pg.query(
+      `INSERT INTO chat_quizzes (id, owner_id, thread_id, message_id, payload, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        olderQuizId,
+        owner,
+        threadId,
+        olderAssistantId,
+        JSON.stringify({
+          id: olderQuizId,
+          title: "Older Quiz",
+          questions: [
+            {
+              id: crypto.randomUUID(),
+              prompt: "Older prompt?",
+              choices: ["A", "B"],
+              answer: 0,
+              rationale: "A is right.",
+            },
+          ],
+          citations: [],
+        }),
+        Date.now(),
+      ],
+    );
+    await pg.query(
+      `INSERT INTO chat_quiz_attempts (id, quiz_id, owner_id, payload, created_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        crypto.randomUUID(),
+        olderQuizId,
+        owner,
+        JSON.stringify({ score: 1, total: 1 }),
+        Date.now(),
+      ],
+    );
 
     const initial = await callThreadGet(owner, threadId);
-    assert.equal(initial.rpcCount, 2);
+    assert.equal(initial.rpcCount, 1);
+    assert.equal(initial.subrequests, 1);
     const initialMsgs = initial.body.messages as { id: string }[];
     assert.equal(initialMsgs.length, 80, "CTE depth<79 caps page at 80 messages");
     assert.equal(initialMsgs[0].id, ids[5]);
@@ -464,15 +554,56 @@ try {
     assert.equal(initial.body.older, true, "older=true when parent exists before page");
 
     const olderPage = await callThreadGet(owner, threadId, ids[5]);
-    assert.equal(olderPage.rpcCount, 2);
-    const olderMsgs = olderPage.body.messages as { id: string }[];
+    assert.equal(olderPage.rpcCount, 1, "before pagination must issue exactly 1 study_batch RPC");
+    assert.equal(olderPage.subrequests, 1, "before pagination must use exactly 1 Worker subrequest");
+    const olderQueries = olderPage.batches[0].statements.map((s) => s.query);
+    assert.equal(
+      olderQueries.length,
+      3,
+      `before pagination must execute exactly 3 SQL statements, got ${olderQueries.length}`,
+    );
+    assert.ok(
+      olderQueries.every((q) => !/^\s*UPDATE\b/i.test(q)),
+      `before pagination must not run UPDATE reconciliation queries: ${olderQueries.join(" | ")}`,
+    );
+    assert.ok(
+      olderQueries.every((q) => !/\bLIMIT\s+1000\b/i.test(q)),
+      `before pagination must not run 1,000-row branch-tree query: ${olderQueries.join(" | ")}`,
+    );
+    assert.ok(
+      olderQueries.every((q) => !/\bchat_checkpoints\b/i.test(q)),
+      `before pagination must not query chat_checkpoints: ${olderQueries.join(" | ")}`,
+    );
+    assert.ok(
+      olderQueries.every((q) => !/\bchat_attachments\b/i.test(q)),
+      `before pagination must not query chat_attachments: ${olderQueries.join(" | ")}`,
+    );
+    const olderMsgs = olderPage.body.messages as {
+      id: string;
+      reasoning?: string;
+      reasoningSummary?: string;
+      quiz?: { title: string; attempt: { score: number } };
+    }[];
     assert.equal(olderMsgs.length, 5);
     assert.equal(olderMsgs[0].id, ids[0]);
+    assert.equal(olderMsgs[1].id, olderAssistantId);
+    assert.equal(olderMsgs[1].reasoning, "Older reasoning");
+    assert.equal(olderMsgs[1].reasoningSummary, "Older summary");
+    assert.equal(olderMsgs[1].quiz?.title, "Older Quiz");
+    assert.equal(olderMsgs[1].quiz?.attempt?.score, 1);
     assert.equal(olderMsgs[4].id, ids[4]);
     assert.equal(olderPage.body.older, false, "older=false when page starts at root");
+    assert.deepEqual(olderPage.body.branches, []);
+    assert.deepEqual(olderPage.body.checkpoints, []);
+    assert.deepEqual(olderPage.body.attachments, []);
 
     const beforeRoot = await callThreadGet(owner, threadId, ids[0]);
-    assert.equal(beforeRoot.rpcCount, 1, "before=root has 0 older messages so skips RPC 2");
+    assert.equal(beforeRoot.rpcCount, 1, "before=root completes in 1 RPC");
+    assert.equal(
+      beforeRoot.batches[0].statements.length,
+      3,
+      "before=root executes 3 statements",
+    );
     assert.equal((beforeRoot.body.messages as unknown[]).length, 0);
     assert.equal(beforeRoot.body.older, false);
   }
@@ -565,7 +696,7 @@ try {
           : "{}",
     });
     const res = await callThreadGet(owner, threadId);
-    assert.equal(res.rpcCount, 2);
+    assert.equal(res.rpcCount, 1);
     const msgs = res.body.messages as {
       id: string;
       text: string;
@@ -587,7 +718,7 @@ try {
       messageText: (i) => (i === 1 ? "z".repeat(800_000) : "small"),
     });
     const oversizedRes = await callThreadGet(owner, oversizedThread);
-    assert.equal(oversizedRes.rpcCount, 2);
+    assert.equal(oversizedRes.rpcCount, 1);
     const oversizedMsgs = oversizedRes.body.messages as { id: string }[];
     assert.equal(oversizedMsgs.length, 1, "always keeps at least one message even if > 1_500_000 bytes");
     assert.equal(oversizedMsgs[0].id, oversizedIds[1]);
@@ -618,7 +749,7 @@ try {
     );
 
     const res = await callThreadGet(owner, threadId);
-    assert.equal(res.rpcCount, 2);
+    assert.equal(res.rpcCount, 1);
     const thread = res.body.thread as { activeRunId: string | null };
     const msgs = res.body.messages as { id: string; status: string }[];
     assert.equal(thread.activeRunId, null, "stale activeRunId must be reconciled to null in RPC 1");
@@ -831,7 +962,7 @@ try {
     );
   }
 
-  console.log("All threadDetail 2-RPC, ownership, pagination, byte-cap, reconciliation, PATCH threadSkillIds, and attachment checks passed.");
+  console.log("All threadDetail 1-RPC, ownership, pagination, byte-cap, reconciliation, PATCH threadSkillIds, and attachment checks passed.");
 } finally {
   globalThis.fetch = realFetch;
   await pg.close();

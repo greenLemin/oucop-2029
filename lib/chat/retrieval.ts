@@ -34,6 +34,7 @@ import {
   type AttachmentRow,
   type Turn,
 } from "./store";
+import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
 
 export type Attachment = AttachmentRow;
 type Chunk = {
@@ -54,6 +55,8 @@ type Candidate = {
   label: string;
   href: string;
   text: string;
+  nativeMedia?: MediaKind;
+  mediaPart?: ChatContent;
 };
 export const NATIVE_MEDIA_BUDGET = 4 * 1024 * 1024;
 const nativeBudget = NATIVE_MEDIA_BUDGET;
@@ -298,6 +301,22 @@ function vector(values: number[]) {
   return result;
 }
 
+export function formatHistoryVectorLiteral(values: readonly number[]): string {
+  const result = new Float32Array(vectorWidth);
+  const limit = Math.min(values.length, vectorWidth);
+  for (let i = 0; i < limit; i++) {
+    const value = values[i];
+    if (Number.isFinite(value)) result[i] = value;
+  }
+  const norm = Math.hypot(...result) || 1;
+  const parts = new Array<string>(vectorWidth);
+  for (let i = 0; i < vectorWidth; i++) {
+    result[i] /= norm;
+    parts[i] = String(result[i]);
+  }
+  return "[" + parts.join(",") + "]";
+}
+
 export async function indexAttachment(
   owner: string,
   thread: string,
@@ -480,8 +499,11 @@ async function privateSearch(
   const cappedShards = selectDeterministicVectorShards(shards, maxVectorShardReads);
   for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
+    const available = remainingSubrequests(MAIN_TURN_RESERVE);
+    if (available <= 0) break;
+    const batch = cappedShards.slice(i, i + Math.min(4, available));
     const records = await Promise.all(
-      cappedShards.slice(i, i + 4).map(async (shard) => {
+      batch.map(async (shard) => {
         const stored = await bucket().get(shardKey(shard));
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
@@ -489,13 +511,15 @@ async function privateSearch(
       }),
     );
     for (const { id, values } of records.flat()) {
-      const similarity = values.reduce(
-        (sum, value, index) => sum + value * (query[index] ?? 0),
-        0,
-      );
+      const len = Math.min(values.length, query.length);
+      let similarity = 0;
+      for (let j = 0; j < len; j++) {
+        similarity += values[j] * query[j];
+      }
       if (similarity > 0.3)
         hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
+    if (batch.length < 4) break;
   }
   const matchedMedia = files
     .filter(({ id }) => hits.has(id))
@@ -509,34 +533,14 @@ async function privateSearch(
   return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
-function searchHistoryFromRows(
+export function selectHistoryFromMatches(
   history: Turn[],
   lexical: { id: string }[],
-  vectorRows: { id: string; data: number[] }[],
-  semantic: { alias: string; values: number[] } | undefined,
+  semanticMatches: { id: string }[],
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const semanticMatches: string[] = [];
-  if (semantic && vectorRows.length) {
-    const query = vector(semantic.values);
-    semanticMatches.push(
-      ...vectorRows
-        .filter(({ id }) => ancestorIds.has(id))
-        .map(({ id, data }) => {
-          const embedding = new Float32Array(Uint8Array.from(data).buffer);
-          let similarity = 0;
-          for (let i = 0; i < embedding.length; i++)
-            similarity += embedding[i] * (query[i] ?? 0);
-          return { id, similarity };
-        })
-        .filter(({ similarity }) => similarity > 0.31)
-        .sort((left, right) => right.similarity - left.similarity)
-        .slice(0, 5)
-        .map(({ id }) => id),
-    );
-  }
   const selected = new Set(
-    [...semanticMatches, ...lexical.map(({ id }) => id)]
+    [...semanticMatches.map(({ id }) => id), ...lexical.map(({ id }) => id)]
       .filter((id) => ancestorIds.has(id))
       .slice(0, 5),
   );
@@ -564,15 +568,15 @@ export async function indexHistory(input: {
     turns.map(({ id }, i) =>
       db()
         .prepare(
-          `INSERT INTO chat_history_vectors(message_id,thread_id,model,"values")
-    SELECT ?,?,?,? WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
-    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,"values"=excluded."values"`,
+          `INSERT INTO chat_history_vectors(message_id,thread_id,model,embedding)
+    SELECT ?,?,?,?::extensions.vector(256) WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
+    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,embedding=excluded.embedding,"values"='[]'::jsonb`,
         )
         .bind(
           id,
           input.thread,
           input.alias,
-          vector(embeddings[i]).buffer,
+          formatHistoryVectorLiteral(embeddings[i]),
           id,
           input.thread,
         ),
@@ -701,10 +705,24 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
-            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT 700`,
+              `SELECT ranked.id FROM (
+              SELECT v.message_id AS id,
+                m.created_at AS created_at,
+                (COALESCE(v.embedding, study.decode_history_vector_jsonb(v."values")) OPERATOR(extensions.<=>) (?)::extensions.vector(256)) AS distance
+              FROM chat_history_vectors v
+              JOIN chat_messages m ON m.id=v.message_id
+              WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?))
+            ) ranked
+            WHERE ranked.distance IS NOT NULL AND NOT (ranked.distance = 'NaN'::double precision) AND (1 - ranked.distance) > 0.31
+            ORDER BY ranked.distance ASC, ranked.created_at DESC, ranked.id ASC
+            LIMIT 5`,
             )
-            .bind(thread, semantic.alias, historyAncestorIds),
+            .bind(
+              formatHistoryVectorLiteral(semantic.values),
+              thread,
+              semantic.alias,
+              historyAncestorIds,
+            ),
         ) - 1
       : -1;
 
@@ -812,12 +830,9 @@ export async function retrieveContext(input: {
       historyLexicalIdx >= 0
         ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
         : [];
-    const historyVectors =
+    const historySemanticMatches =
       historySemanticIdx >= 0
-        ? (sqlResults[historySemanticIdx]?.results as {
-            id: string;
-            data: number[];
-          }[])
+        ? (sqlResults[historySemanticIdx]?.results as { id: string }[])
         : [];
     const privateResult = await privateSearch(
       files,
@@ -856,11 +871,13 @@ export async function retrieveContext(input: {
         }
       }
     }
-    return { privateResult, forcedResults, historyLexical, historyVectors };
+    return { privateResult, forcedResults, historyLexical, historySemanticMatches };
   })();
 
-  const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
-    await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+  const [
+    courseResults,
+    { privateResult, forcedResults, historyLexical, historySemanticMatches },
+  ] = await Promise.all([coursesPromise, sqlAndPrivatePromise]);
   signal.throwIfAborted();
 
   for (const result of courseResults) {
@@ -898,7 +915,6 @@ export async function retrieveContext(input: {
       chosen.has(file.id) ||
       matchedMedia.includes(file.id),
   );
-  const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
   for (const attachment of referenced) {
@@ -953,16 +969,14 @@ export async function retrieveContext(input: {
     mediaBytes += attachment.size;
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (native) {
-      mediaParts.push(
-        { type: "text", text: "Attached source: " + attachment.name },
-        part,
-      );
       candidates.push({
         score: 20,
         label: attachment.name,
         sourceId: attachment.id,
         href,
-        text: "Native attachment supplied in this request.",
+        text: NATIVE_MEDIA_PLACEHOLDER,
+        nativeMedia: kind,
+        mediaPart: part,
       });
       continue;
     }
@@ -1043,7 +1057,7 @@ export async function retrieveContext(input: {
   const maxPerSource =
     scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
   const diverse = new Map<string, number>();
-  const evidence = candidates
+  const selectedCandidates = candidates
     .map((candidate, index) => ({ candidate, index }))
     .sort((a, b) => b.candidate.score - a.candidate.score || a.index - b.index)
     .map(({ candidate }) => candidate)
@@ -1052,19 +1066,37 @@ export async function retrieveContext(input: {
       diverse.set(sourceId, n + 1);
       return n < maxPerSource;
     })
-    .slice(0, 14)
-    .map(({ label, href, text }, i) => ({
-      id: "S" + (i + 1),
-      label,
-      href,
-      text,
-    }));
+    .slice(0, 14);
+  const mediaParts: ChatContent[] = [];
+  const evidence = selectedCandidates.map(
+    ({ label, href, text, nativeMedia, mediaPart }, i) => {
+      const id = "S" + (i + 1);
+      if (nativeMedia && mediaPart) {
+        mediaParts.push(
+          { type: "text", text: `Attached source [${id}]: ${label}` },
+          mediaPart,
+        );
+        return {
+          id,
+          label,
+          href,
+          text,
+          nativeMedia,
+        };
+      }
+      return {
+        id,
+        label,
+        href,
+        text,
+      };
+    },
+  );
   const history = !input.evidenceOnly
-    ? searchHistoryFromRows(
+    ? selectHistoryFromMatches(
         input.history,
         historyLexical,
-        historyVectors,
-        semantic,
+        historySemanticMatches,
       )
     : [];
   return {

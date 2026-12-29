@@ -1,4 +1,4 @@
-import { getAccount } from "@/app/account";
+import { getApiAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
 import { expectsSignedInChat } from "@/lib/chat/auth";
 import { tutorOwner } from "@/lib/chat/tutor";
@@ -14,7 +14,7 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const { course, path } = await context.params;
     const catalog = findActiveCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
-    const account = await getAccount();
+    const account = await getApiAccount();
     if (!account && expectsSignedInChat(request)) {
       throw new FinalsError("Your session expired. Sign in to continue.", 401);
     }

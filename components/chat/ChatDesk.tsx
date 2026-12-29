@@ -16,7 +16,9 @@ import {
   chatErrorFromResponse,
   isAbortError,
   isAuthExpiredError,
+  isTransientAuthOutageError,
   parseChatResponse,
+  shouldClearPendingSend,
 } from "./chat-errors";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
@@ -74,6 +76,7 @@ import {
   upsertThread,
 } from "./reconciliation";
 import {
+  applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
   draftKey,
@@ -85,6 +88,20 @@ import {
 } from "./drafts";
 import { createThreadSkillSync } from "./thread-skills";
 import { decideOlderMessagesPage } from "./scroll-anchor";
+import {
+  buildRunAccountScope,
+  buildRunOwnerScope,
+  clearActiveRun,
+  findPendingAssistant,
+  hasLivePendingRun,
+  loadActiveRun,
+  mergeRecoveredMessages,
+  mergeReplayDeltaText,
+  purgeForeignActiveRuns,
+  runBoundedThreadPoll,
+  saveActiveRun,
+  shouldFallbackToPollingAfterReplayStatus,
+} from "./run-recovery";
 import "./chat.css";
 
 const useIsomorphicLayoutEffect =
@@ -210,12 +227,14 @@ function sameStudyContext(
 
 export function ChatDesk({
   owner,
+  accountId,
   tutor,
   initialThread,
   embedded = false,
   returnTo,
 }: {
   owner: boolean;
+  accountId?: string;
   tutor?: TutorCourse;
   initialThread?: string;
   embedded?: boolean;
@@ -223,6 +242,14 @@ export function ChatDesk({
 }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const expectsSignedIn = !tutor || tutor.signedIn;
+  const runAccountScope = buildRunAccountScope({ accountId, expectsSignedIn });
+  const runOwnerScope = buildRunOwnerScope({
+    accountId,
+    expectsSignedIn,
+    tutorId: tutor?.id,
+  });
+  const getSessionStorage = () =>
+    typeof window !== "undefined" ? window.sessionStorage : null;
   const chatAuthHeaders = expectsSignedIn
     ? { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN }
     : undefined;
@@ -319,6 +346,7 @@ export function ChatDesk({
     useState<Checkpoint | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const recoveryAbortRef = useRef<AbortController | null>(null);
   const threadsLoadedRef = useRef(false);
   const threadsAbortRef = useRef<AbortController | null>(null);
   const threadsSeqRef = useRef(0);
@@ -417,19 +445,36 @@ export function ChatDesk({
   const searchRef = useRef(search);
   const modelRef = useRef(model);
   const currentRef = useRef(current);
+  const messagesRef = useRef(messages);
   const sendRef = useRef<(extra?: Record<string, unknown>) => Promise<void>>(async () => {});
   const executeSendRef = useRef<(pending: PendingSend) => Promise<void>>(async () => {});
   const retryInitialRef = useRef<() => Promise<void>>(async () => {});
   const applyModelsRef = useRef<(data: ModelsResponse, preferKey?: string) => void>(() => {});
   const openRef = useRef<(id: string, switching?: boolean, keepSelection?: boolean) => Promise<Message[] | undefined>>(async () => undefined);
+  const startStandaloneRecoveryRef = useRef<
+    (
+      threadId: string,
+      opts?: { expectedRunId?: string; assistantId?: string },
+    ) => Promise<void>
+  >(async () => {});
   const saveCurrentDraftRef = useRef<() => void>(() => {});
   const mountedRef = useRef(true);
+
+  const abortRecovery = () => {
+    recoveryAbortRef.current?.abort();
+    recoveryAbortRef.current = null;
+  };
+
+  useEffect(() => {
+    purgeForeignActiveRuns(getSessionStorage(), runAccountScope);
+  }, [runAccountScope]);
 
   useEffect(() => {
     searchRef.current = search;
     modelRef.current = model;
     currentRef.current = current;
-  }, [search, model, current]);
+    messagesRef.current = messages;
+  }, [search, model, current, messages]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -437,6 +482,7 @@ export function ChatDesk({
     return () => {
       mountedRef.current = false;
       pendingSendRef.current = null;
+      abortRecovery();
       abortRef.current?.abort();
       abortRef.current = null;
       if (threadsDebounceRef.current !== null) {
@@ -461,17 +507,36 @@ export function ChatDesk({
     retry?: Omit<RetryAction, "id">,
     tag?: RetryTag,
     authExpired = false,
+    preservePendingSend = false,
   ) => {
     if (!mountedRef.current) return;
-    if (authExpired || !retry || retry.tag !== "send") pendingSendRef.current = null;
-    setErrorState({
-      message,
-      tag: authExpired ? undefined : (retry?.tag ?? tag),
-      retry:
-        authExpired || !retry
-          ? undefined
-          : { ...retry, id: ++retrySeqRef.current },
-      authExpired,
+    if (
+      shouldClearPendingSend({
+        authExpired,
+        retryTag: retry?.tag,
+        preservePendingSend,
+      })
+    ) {
+      pendingSendRef.current = null;
+    }
+    setErrorState((prev) => {
+      if (
+        !authExpired &&
+        preservePendingSend &&
+        pendingSendRef.current &&
+        prev?.retry?.tag === "send"
+      ) {
+        return prev;
+      }
+      return {
+        message,
+        tag: authExpired ? undefined : (retry?.tag ?? tag),
+        retry:
+          authExpired || !retry
+            ? undefined
+            : { ...retry, id: ++retrySeqRef.current },
+        authExpired,
+      };
     });
   };
 
@@ -499,7 +564,7 @@ export function ChatDesk({
       markSessionExpired(message);
       return;
     }
-    reportError(message, retry, tag);
+    reportError(message, retry, tag, false, isTransientAuthOutageError(caught));
   };
 
   const clearError = (keepPending = false) => {
@@ -964,6 +1029,9 @@ export function ChatDesk({
     switching = false,
     keepSelection = false,
   ) => {
+    if (switching || (currentRef.current?.id && currentRef.current.id !== id)) {
+      abortRecovery();
+    }
     if (switching && draftDirtyRef.current) {
       saveDraftFor(draftKey(currentRef.current?.id));
       draftDirtyRef.current = false;
@@ -1026,6 +1094,16 @@ export function ChatDesk({
         clearErrorFor("open");
       }
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
+      if (hasLivePendingRun(d.thread, d.messages)) {
+        if (!sessionExpired && !busyRef.current) {
+          void startStandaloneRecoveryRef.current(d.thread.id, {
+            expectedRunId: d.thread.activeRunId ?? undefined,
+            assistantId: findPendingAssistant(d.messages)?.id,
+          });
+        }
+      } else {
+        clearActiveRun(getSessionStorage(), runOwnerScope, d.thread.id);
+      }
       return d.messages as Message[];
     } catch (e) {
       if (
@@ -1281,6 +1359,7 @@ export function ChatDesk({
 
   const create = (archived?: string) => {
     if (busy) return;
+    abortRecovery();
     const wasLoadingThread = Boolean(threadLoadTargetRef.current);
     invalidateThreadLoad();
     if (current) {
@@ -1345,6 +1424,294 @@ export function ChatDesk({
       }
     })();
   };
+
+  const applyRecoveredThreadDetail = (d: ThreadDetailResponse) => {
+    if (!mountedRef.current || currentRef.current?.id !== d.thread.id) return;
+    currentRef.current = d.thread;
+    setCurrent(d.thread);
+    setMessages((prev) =>
+      applyThinkingSeconds(mergeRecoveredMessages(prev, d.messages)),
+    );
+    if (d.branches) setBranches(d.branches);
+    if (d.checkpoints) setCheckpoints(d.checkpoints);
+    if (typeof d.older === "boolean") setOlder(d.older);
+    if (d.attachments) setAttachments(d.attachments);
+  };
+
+  const runRecoveryLoop = async (
+    threadId: string,
+    controller: AbortController,
+    opts?: {
+      assistantId?: string;
+      expectedRunId?: string;
+      inMemoryPayload?: Record<string, unknown>;
+      checkImmediatelyOnPoll?: boolean;
+    },
+  ): Promise<void> => {
+    const signal = controller.signal;
+    const isStillTargetThread = () =>
+      mountedRef.current &&
+      !signal.aborted &&
+      currentRef.current?.id === threadId;
+
+    if (!isStillTargetThread()) return;
+
+    let targetAssistantId = opts?.assistantId ?? "";
+    const cached = loadActiveRun(getSessionStorage(), runOwnerScope, threadId);
+    const replayPayload =
+      cached && (!opts?.expectedRunId || cached.runId === opts.expectedRunId)
+        ? cached.payload
+        : opts?.inMemoryPayload;
+
+    if (replayPayload) {
+      setStatus("Reconnecting…");
+      try {
+        const r = await fetch(apiBase + "/threads/" + threadId + "/runs", {
+          ...jsonReq(replayPayload),
+          headers: withChatAuthHeaders({ "Content-Type": "application/json" }),
+          signal,
+        });
+        if (!isStillTargetThread()) return;
+        if (r.status === 401) {
+          const authErr = await chatErrorFromResponse(
+            r,
+            "Your session expired. Sign in to continue.",
+          );
+          markSessionExpired(authErr.message);
+          return;
+        }
+        if (r.ok && r.body) {
+          const reader = r.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let replayText = "";
+          let replayAssistantId = targetAssistantId || cached?.assistantId || "";
+          while (true) {
+            const packet = await reader.read().catch((err) => {
+              if (signal.aborted) throw err;
+              return { value: undefined, done: true };
+            });
+            if (packet.done) break;
+            if (!isStillTargetThread()) return;
+            buffer = (
+              buffer + decoder.decode(packet.value, { stream: true })
+            ).replace(/\r\n/g, "\n");
+            let idx: number;
+            while ((idx = buffer.indexOf("\n\n")) >= 0) {
+              const block = buffer.slice(0, idx);
+              buffer = buffer.slice(idx + 2);
+              const event = block.match(/^event: (.+)$/m)?.[1];
+              const raw = block.match(/^data: (.+)$/m)?.[1];
+              if (!raw) continue;
+              const d = JSON.parse(raw);
+              if (event === "start") {
+                runRef.current = d.runId;
+                replayAssistantId = d.assistantId;
+                targetAssistantId = d.assistantId;
+                activeAssistantIdRef.current = d.assistantId;
+                setStreamingAssistantId(d.assistantId);
+                setMessages((m) =>
+                  m.some((x) => x.id === d.assistantId)
+                    ? m
+                    : [
+                        ...m,
+                        {
+                          id: d.assistantId,
+                          parentId: d.userId,
+                          role: "assistant",
+                          text: "",
+                          status: "pending",
+                        },
+                      ],
+                );
+              }
+              if (event === "delta" && typeof d.text === "string") {
+                setStatus((s) => (s ? "" : s));
+                replayText += d.text;
+                const mergedId = replayAssistantId;
+                const accumulated = replayText;
+                if (mergedId) {
+                  setMessages((m) =>
+                    m.map((x) =>
+                      x.id === mergedId
+                        ? {
+                            ...x,
+                            text: mergeReplayDeltaText(x.text, accumulated),
+                          }
+                        : x,
+                    ),
+                  );
+                }
+              }
+              if (event === "done") {
+                setStreamingAssistantId(null);
+                clearActiveRun(getSessionStorage(), runOwnerScope, threadId);
+                const completed = d.message as Message;
+                const secs = thinkingSecondsMap.current.get(completed.id);
+                setMessages((m) => mergeFinalizedMessage(m, completed, secs));
+                if (currentRef.current?.id === threadId) {
+                  const updatedThread: Thread = {
+                    ...currentRef.current,
+                    headId: completed.id,
+                    activeRunId: null,
+                  };
+                  currentRef.current = updatedThread;
+                  setCurrent((prev) =>
+                    prev && prev.id === threadId ? updatedThread : prev,
+                  );
+                }
+                setThreads((prev) =>
+                  prev.map((t) =>
+                    t.id === threadId
+                      ? { ...t, headId: completed.id, activeRunId: null }
+                      : t,
+                  ),
+                );
+                clearErrorFor("regenerate");
+                if (shouldPollQuizEligibility(completed)) {
+                  void pollQuizEligibility(threadId, completed.id);
+                }
+                if (isStillTargetThread()) await refresh();
+                return;
+              }
+              if (event === "error") {
+                setStreamingAssistantId(null);
+                break;
+              }
+            }
+          }
+          setStreamingAssistantId(null);
+        } else if (!r.ok && !shouldFallbackToPollingAfterReplayStatus(r.status)) {
+          /* fall through to read-only polling reconciliation */
+        }
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
+        if (isAuthExpiredError(err)) {
+          markSessionExpired((err as Error).message);
+          return;
+        }
+        /* transient replay failure: fall back to bounded polling */
+      }
+    }
+
+    if (!isStillTargetThread()) return;
+    setStreamingAssistantId(null);
+    setStatus("Finishing response…");
+
+    const fetchDetail = (sig: AbortSignal) =>
+      api<ThreadDetailResponse>("/threads/" + threadId, { signal: sig });
+
+    if (opts?.checkImmediatelyOnPoll) {
+      try {
+        const immediate = await fetchDetail(signal);
+        if (!isStillTargetThread()) return;
+        applyRecoveredThreadDetail(immediate);
+        if (!hasLivePendingRun(immediate.thread, immediate.messages)) {
+          clearActiveRun(getSessionStorage(), runOwnerScope, threadId);
+          clearErrorFor("regenerate");
+          const finalAssistant =
+            immediate.messages.find((m) => m.id === targetAssistantId) ??
+            immediate.messages.findLast((m) => m.role === "assistant");
+          if (finalAssistant && shouldPollQuizEligibility(finalAssistant)) {
+            void pollQuizEligibility(threadId, finalAssistant.id);
+          }
+          if (
+            finalAssistant &&
+            (finalAssistant.status === "interrupted" ||
+              finalAssistant.status === "error")
+          ) {
+            reportError("The response was interrupted. Regenerate to try again.", {
+              tag: "regenerate",
+              run: () =>
+                void sendRef.current({ regenerateId: finalAssistant.id }),
+            });
+          }
+          await refresh();
+          return;
+        }
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
+        if (isAuthExpiredError(err)) return;
+      }
+    }
+
+    const result = await runBoundedThreadPoll({
+      signal,
+      fetchDetail,
+      onUpdate: (detail) => {
+        if (!isStillTargetThread()) return;
+        if (detail.thread.activeRunId && !runRef.current) {
+          runRef.current = detail.thread.activeRunId;
+        }
+        applyRecoveredThreadDetail(detail);
+      },
+    });
+
+    if (!isStillTargetThread()) return;
+    if (result.status === "auth-expired" || result.status === "aborted") {
+      return;
+    }
+
+    clearActiveRun(getSessionStorage(), runOwnerScope, threadId);
+
+    if (result.status === "completed") {
+      clearErrorFor("regenerate");
+      const finalAssistant =
+        result.detail.messages.find((m) => m.id === targetAssistantId) ??
+        result.detail.messages.findLast((m) => m.role === "assistant");
+      if (finalAssistant && shouldPollQuizEligibility(finalAssistant)) {
+        void pollQuizEligibility(threadId, finalAssistant.id);
+      }
+      if (
+        finalAssistant &&
+        (finalAssistant.status === "interrupted" ||
+          finalAssistant.status === "error")
+      ) {
+        reportError("The response was interrupted. Regenerate to try again.", {
+          tag: "regenerate",
+          run: () => void sendRef.current({ regenerateId: finalAssistant.id }),
+        });
+      }
+      await refresh();
+      return;
+    }
+
+    await refresh();
+  };
+
+  const startStandaloneRecovery = async (
+    threadId: string,
+    opts?: { expectedRunId?: string; assistantId?: string },
+  ) => {
+    if (busyRef.current || !mountedRef.current) return;
+    abortRecovery();
+    busyRef.current = true;
+    setBusy(true);
+    const controller = new AbortController();
+    recoveryAbortRef.current = controller;
+    abortRef.current = controller;
+    if (opts?.expectedRunId) runRef.current = opts.expectedRunId;
+    if (opts?.assistantId) activeAssistantIdRef.current = opts.assistantId;
+    try {
+      await runRecoveryLoop(threadId, controller, opts);
+    } finally {
+      activeAssistantIdRef.current = "";
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+        setStreamingAssistantId(null);
+        setStatus("");
+      }
+      if (recoveryAbortRef.current === controller) {
+        recoveryAbortRef.current = null;
+      }
+      if (abortRef.current === controller) abortRef.current = null;
+      runRef.current = null;
+    }
+  };
+  useEffect(() => {
+    startStandaloneRecoveryRef.current = startStandaloneRecovery;
+  });
 
   const executeSend = async (pending: PendingSend) => {
     if (busyRef.current) return;
@@ -1519,23 +1886,24 @@ export function ChatDesk({
 
       ensureActive();
       setStatus("Preparing response…");
+      const runPayload: Record<string, unknown> = {
+        id: pending.runId,
+        text: pending.direct ? pending.prompt || undefined : undefined,
+        studyContext: pending.direct ? pending.studyContext : undefined,
+        model: pending.model,
+        effort: pending.effort,
+        study: pending.study,
+        quiz: pending.quiz,
+        preferences: pending.preferences,
+        skillIds: pending.skillIds,
+        threadSkillIds: pending.threadSkillIds,
+        sourceIds: pending.sourceIds,
+        attachmentIds: pending.selectedAttachmentIds,
+        evidenceOnly: pending.evidenceOnly,
+        ...pending.extra,
+      };
       const r = await fetch(apiBase + "/threads/" + threadId + "/runs", {
-        ...jsonReq({
-          id: pending.runId,
-          text: pending.direct ? pending.prompt || undefined : undefined,
-          studyContext: pending.direct ? pending.studyContext : undefined,
-          model: pending.model,
-          effort: pending.effort,
-          study: pending.study,
-          quiz: pending.quiz,
-          preferences: pending.preferences,
-          skillIds: pending.skillIds,
-          threadSkillIds: pending.threadSkillIds,
-          sourceIds: pending.sourceIds,
-          attachmentIds: pending.selectedAttachmentIds,
-          evidenceOnly: pending.evidenceOnly,
-          ...pending.extra,
-        }),
+        ...jsonReq(runPayload),
         headers: withChatAuthHeaders({ "Content-Type": "application/json" }),
         signal: controller.signal,
       });
@@ -1579,6 +1947,23 @@ export function ChatDesk({
             activeAssistantIdRef.current = d.assistantId;
             setStreamingAssistantId(d.assistantId);
             pendingSendRef.current = null;
+            saveActiveRun(getSessionStorage(), runOwnerScope, {
+              threadId,
+              runId: d.runId,
+              assistantId: d.assistantId,
+              payload: runPayload,
+              savedAt: nowMs(),
+            });
+            if (currentRef.current?.id === threadId) {
+              const withActiveRun: Thread = {
+                ...currentRef.current,
+                activeRunId: d.runId,
+              };
+              currentRef.current = withActiveRun;
+              setCurrent((prev) =>
+                prev && prev.id === threadId ? withActiveRun : prev,
+              );
+            }
             const snapshotAttachments = new Set(
               pending.selectedAttachmentIds,
             );
@@ -1590,6 +1975,7 @@ export function ChatDesk({
               const snapshotFiles = new Set(
                 pending.uploads.map((upload) => upload.file),
               );
+              const snapshotSkills = new Set(pending.skillIds);
               setText((prev) => (prev === pending.prompt ? "" : prev));
               setEditing((prev) =>
                 prev === pending.editing ? null : prev,
@@ -1604,6 +1990,9 @@ export function ChatDesk({
               );
               setFiles((prev) =>
                 prev.filter((file) => !snapshotFiles.has(file)),
+              );
+              setSkillIds((prev) =>
+                prev.filter((id) => !snapshotSkills.has(id)),
               );
               setMessages((m) => {
                 let next = m;
@@ -1727,6 +2116,7 @@ export function ChatDesk({
             flushStreamBuffers();
             ended = true;
             setStreamingAssistantId(null);
+            clearActiveRun(getSessionStorage(), runOwnerScope, threadId);
           }
           if (event === "error") {
             const message = String(d.error || "Response failed");
@@ -1811,6 +2201,19 @@ export function ChatDesk({
       }
       flushStreamBuffers();
       if (controller.signal.aborted || !mountedRef.current) return;
+      if (!ended && activeAssistantId) {
+        recoveryAbortRef.current = controller;
+        await runRecoveryLoop(threadId, controller, {
+          assistantId: activeAssistantId,
+          expectedRunId: runRef.current ?? pending.runId,
+          inMemoryPayload: runPayload,
+          checkImmediatelyOnPoll: true,
+        });
+        if (recoveryAbortRef.current === controller) {
+          recoveryAbortRef.current = null;
+        }
+        return;
+      }
       // Direct sends with a delivered done event reconcile locally. Edit,
       // regenerate, quiz-from/drill, and interrupted streams reload the thread
       // detail so branches, canonical message path, title, and attachments agree.
@@ -1980,9 +2383,19 @@ export function ChatDesk({
   const stop = () => {
     pendingSendRef.current = null;
     flushStreamBuffers();
-    const assistantId = activeAssistantIdRef.current;
     const threadId = currentRef.current?.id ?? current?.id;
-    const runId = runRef.current;
+    const runId =
+      runRef.current ??
+      currentRef.current?.activeRunId ??
+      current?.activeRunId ??
+      null;
+    const assistantId =
+      activeAssistantIdRef.current ||
+      findPendingAssistant(messagesRef.current)?.id ||
+      "";
+    if (threadId) {
+      clearActiveRun(getSessionStorage(), runOwnerScope, threadId);
+    }
     if (assistantId) {
       setMessages((m) =>
         m.map((x) => {
@@ -1997,10 +2410,23 @@ export function ChatDesk({
         }),
       );
     }
+    if (
+      threadId &&
+      currentRef.current?.id === threadId &&
+      currentRef.current.activeRunId
+    ) {
+      const cleared: Thread = { ...currentRef.current, activeRunId: null };
+      currentRef.current = cleared;
+      setCurrent((prev) =>
+        prev && prev.id === threadId ? { ...prev, activeRunId: null } : prev,
+      );
+    }
     setLiveReasoning("");
     setLiveSummary("");
     setLiveUsage(null);
+    abortRecovery();
     abortRef.current?.abort();
+    runRef.current = null;
     if (threadId && runId) {
       void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
@@ -2143,6 +2569,8 @@ export function ChatDesk({
             retryableError: isStudyRetryableError(deskStatus),
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
               deskRef.current.save(item),
+            saveMany: (batch: Parameters<typeof deskRef.current.saveMany>[0]) =>
+              deskRef.current.saveMany(batch),
             remove: (id: string) => deskRef.current.remove(id),
             retry: () => deskRef.current.retry(),
             href:
@@ -2187,7 +2615,14 @@ export function ChatDesk({
         }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onAnswerChange: (questionId, choice) =>
@@ -2253,9 +2688,20 @@ export function ChatDesk({
         }
       },
       onStarterClick: (prompt) => {
+        if (resolveFollowUpAction(text, prompt) === "confirm") {
+          setPendingFollowPrompt(prompt);
+          return;
+        }
         setPendingFollowPrompt(null);
         markDraftEdited();
-        setText(prompt);
+        const next = applySuggestedPromptDraft(
+          { editing, editStash, studyContext },
+          prompt,
+        );
+        setEditing(next.editing);
+        setEditStash(next.editStash);
+        setStudyContext(next.studyContext);
+        setText(next.text);
         setFocusSignal((n) => n + 1);
       },
       onEdit: (m) => {
@@ -2516,6 +2962,7 @@ export function ChatDesk({
           checkpoints={checkpoints}
           older={older}
           busy={busy}
+          hasActiveRun={Boolean(current?.activeRunId)}
           streamingMessageId={streamingAssistantId}
           loadingThread={Boolean(loadingThreadId)}
           liveReasoning={liveReasoning}
@@ -2578,7 +3025,17 @@ export function ChatDesk({
         {pendingFollowPrompt && text.trim() && (
           <div className="chat-follow-confirm" role="status">
             <span className="chat-follow-confirm-text">
-              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+              {editing ? (
+                <>
+                  Stop editing this message and use &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              ) : (
+                <>
+                  Replace your unsent draft with &ldquo;{pendingFollowPrompt}
+                  &rdquo;?
+                </>
+              )}
             </span>
             <div className="chat-follow-confirm-actions">
               <button
@@ -2588,7 +3045,14 @@ export function ChatDesk({
                   const nextPrompt = pendingFollowPrompt;
                   setPendingFollowPrompt(null);
                   markDraftEdited();
-                  setText(nextPrompt);
+                  const next = applySuggestedPromptDraft(
+                    { editing, editStash, studyContext },
+                    nextPrompt,
+                  );
+                  setEditing(next.editing);
+                  setEditStash(next.editStash);
+                  setStudyContext(next.studyContext);
+                  setText(next.text);
                   setFocusSignal((n) => n + 1);
                 }}
               >
@@ -2759,11 +3223,13 @@ export function ChatDesk({
               clearErrorFor("send");
             }
             clearDraftFor(id);
+            clearActiveRun(getSessionStorage(), runOwnerScope, id);
             threadSkillSyncRef.current.clear(id);
             if (wasLoadingTarget) {
               clearErrorFor("open");
             }
             if (currentRef.current?.id === id) {
+              abortRecovery();
               clearErrorFor("regenerate", "open", "refresh", "thread-skills");
               currentRef.current = null;
               draftBaselineRef.current = "new";
