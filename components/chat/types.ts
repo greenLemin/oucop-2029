@@ -7,6 +7,7 @@ export type Thread = {
   id: string;
   title: string;
   headId?: string;
+  activeRunId?: string | null;
   updatedAt: string;
   threadSkillIds?: string[];
 };
