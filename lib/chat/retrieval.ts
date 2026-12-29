@@ -498,8 +498,11 @@ async function privateSearch(
   const cappedShards = selectDeterministicVectorShards(shards, maxVectorShardReads);
   for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
+    const available = remainingSubrequests(MAIN_TURN_RESERVE);
+    if (available <= 0) break;
+    const batch = cappedShards.slice(i, i + Math.min(4, available));
     const records = await Promise.all(
-      cappedShards.slice(i, i + 4).map(async (shard) => {
+      batch.map(async (shard) => {
         const stored = await bucket().get(shardKey(shard));
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
@@ -514,6 +517,7 @@ async function privateSearch(
       if (similarity > 0.3)
         hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
+    if (batch.length < 4) break;
   }
   const matchedMedia = files
     .filter(({ id }) => hits.has(id))

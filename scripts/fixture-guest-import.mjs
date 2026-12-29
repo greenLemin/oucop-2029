@@ -94,6 +94,15 @@ export async function createGuestStudyFixture() {
       sqlite.exec(statement);
     }
   }
+  const customExamCols = new Set(
+    sqlite.prepare("PRAGMA table_info(finals_custom_exams)").all().map((col) => col.name),
+  );
+  if (!customExamCols.has("summary_json")) {
+    sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN summary_json TEXT");
+  }
+  if (!customExamCols.has("dedup_json")) {
+    sqlite.exec("ALTER TABLE finals_custom_exams ADD COLUMN dedup_json TEXT");
+  }
   return {
     sqlite,
     database,
