@@ -3,10 +3,12 @@ import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import {
   MAX_RETRIES,
+  MIN_RETRY_BUDGET_MS,
   connectFailureCode,
   isRetryableStatus,
   isRetryableTransportError,
   jitteredBackoffMs,
+  parseRetryAfterMs,
   readUtf8Lines,
   waitForRetry,
 } from "../ai-transport";
@@ -97,12 +99,6 @@ function upstreamId(headers: Headers) {
   return safeId(headers.get("x-litellm-call-id")) ?? safeId(headers.get("x-request-id")) ?? safeId(headers.get("cf-ray"));
 }
 
-function retryDelay(value: string | null) {
-  if (!value) return;
-  const delay = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
-}
-
 function parameterName(error: Record<string, unknown> | undefined, detail: string) {
   return ["response_format", "chat_template_kwargs", "max_tokens", "max_completion_tokens"].find(
     (key): key is NonNullable<OuError["parameter"]> =>
@@ -138,7 +134,7 @@ function classifiedError(
     ? /cloudflare/i.test(detail) ? "html_cloudflare" : /rate.?limit|too many requests/i.test(detail) ? "html_rate_limit" : "html_denied"
     : undefined;
   return new OuError(kind, status, requestId, code ?? htmlCode,
-    headers ? retryDelay(headers.get("retry-after")) : undefined, parameter, correlationId);
+    headers ? parseRetryAfterMs(headers.get("retry-after")) : undefined, parameter, correlationId);
 }
 
 async function readLimited(response: Response, limit: number) {
@@ -186,21 +182,20 @@ const completion = z.object({
   })).min(1),
 });
 
-const minRetryBudgetMs = 150;
 const streamByteLimit = 1_000_000;
 
 function computeRetryDelay(attempt: number, response?: Response) {
   // Honor Retry-After in full; canRetry rejects it when it does not fit the
   // remaining request deadline instead of silently retrying early.
-  const hinted = response ? retryDelay(response.headers.get("retry-after")) : undefined;
-  if (hinted !== undefined) return Math.round(hinted);
+  const hinted = response ? parseRetryAfterMs(response.headers.get("retry-after")) : undefined;
+  if (hinted !== undefined) return hinted;
   return jitteredBackoffMs(attempt);
 }
 
 function canRetry(attempt: number, delay: number, deadline: number, signal: AbortSignal) {
   if (attempt >= MAX_RETRIES || signal.aborted) return false;
   if (remainingSubrequests(1) <= 0) return false;
-  return delay <= deadline - Date.now() - minRetryBudgetMs;
+  return delay <= deadline - Date.now() - MIN_RETRY_BUDGET_MS;
 }
 
 function createSseParser(status: number, headers: Headers, correlationId: string) {
