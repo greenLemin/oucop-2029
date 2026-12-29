@@ -309,6 +309,23 @@ async function runWorkerTests() {
         false,
         "GET /signin without error/status must not render empty role=\"alert\"",
       );
+      assert.ok(
+        html.includes('role="group"') &&
+          html.includes('aria-label="Authentication mode"') &&
+          html.includes('aria-pressed="true"') &&
+          html.includes('aria-pressed="false"'),
+        "GET /signin must render mode switcher with role=\"group\" and aria-pressed toggle buttons",
+      );
+      assert.equal(
+        /role="tablist"|role="tab"|aria-selected="/.test(html),
+        false,
+        "GET /signin must not emit incomplete tablist/tab ARIA roles",
+      );
+      assert.match(
+        html,
+        /<h1\b[^>]*tabindex="-1"[^>]*>/i,
+        "GET /signin heading must include tabindex=\"-1\" for focus transfer",
+      );
     }
 
     // 2. GET /signin with unsafe return_to falls back to /
