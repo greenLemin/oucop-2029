@@ -53,6 +53,20 @@ type Props = {
   focusSignal: number;
 };
 
+export function formatSourcePillLabel(
+  sourceCount: number,
+  evidenceOnly: boolean,
+): string | null {
+  const countLabel =
+    sourceCount > 0
+      ? `${sourceCount} source${sourceCount === 1 ? "" : "s"}`
+      : "";
+  if (countLabel && evidenceOnly) return `${countLabel} · Sources only`;
+  if (countLabel) return countLabel;
+  if (evidenceOnly) return "Sources only";
+  return null;
+}
+
 function fileIcon(name: string) {
   if (/\.(png|jpe?g|webp|gif)$/i.test(name))
     return <ImageIcon size={13} aria-hidden="true" />;
@@ -189,11 +203,14 @@ export function ChatComposer(props: Props) {
   const selectedSavedFiles = props.attachments.filter((a) =>
     props.selectedAttachments.includes(a.id),
   );
+  const sourcePillLabel = formatSourcePillLabel(
+    props.sourceIds.length,
+    props.evidenceOnly,
+  );
   const hasPills =
     props.editing ||
     activeSkills.length > 0 ||
-    props.sourceIds.length > 0 ||
-    props.evidenceOnly ||
+    sourcePillLabel !== null ||
     props.files.length > 0 ||
     selectedSavedFiles.length > 0;
 
@@ -302,16 +319,14 @@ export function ChatComposer(props: Props) {
                 </span>
               );
             })}
-            {(props.sourceIds.length > 0 || props.evidenceOnly) && (
+            {sourcePillLabel && (
               <span className="chat-pill is-source">
                 <button
                   type="button"
                   className="chat-pill-label-btn"
                   onClick={props.onOpenSources}
                 >
-                  {props.sourceIds.length > 0
-                    ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
-                    : "Sources only"}
+                  <span className="chat-pill-name">{sourcePillLabel}</span>
                 </button>
                 <button
                   type="button"
