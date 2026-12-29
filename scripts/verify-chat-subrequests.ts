@@ -462,7 +462,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok(state.chunks);
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
-  if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
+  if (sql.includes("FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) {
     state.branchQueries++;
     if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
