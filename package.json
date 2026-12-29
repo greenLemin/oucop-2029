@@ -26,6 +26,7 @@
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",
     "verify:chat-memoization": "vitest run components/chat/chat-memoization.test.tsx",
     "verify:exam-memoization": "vitest run components/finals/exam-memoization.test.tsx",
+    "verify:studydesk-memoization": "tsx scripts/verify-studydesk-memoization.ts",
     "verify:chat-security-headers": "npx tsx scripts/verify-chat-security-headers.ts",
     "verify:guest-chat-quotas": "node scripts/verify-guest-chat-quotas.mjs",
     "verify:chat-quota-scope": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-chat-quota-scope.ts",
@@ -114,7 +115,8 @@
     "verify:request-observability": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-request-observability.ts",
     "verify:worker-observability": "npx tsx scripts/verify-worker-observability.ts",
     "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
-    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts"
+    "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts",
+    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",

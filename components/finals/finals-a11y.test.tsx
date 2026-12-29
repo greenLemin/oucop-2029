@@ -675,6 +675,31 @@ describe("Polite status live regions (WCAG 4.1.3)", () => {
         emptyMessage: "No matching PDFs.",
       }),
     ).toBe("No matching PDFs.");
+    expect(
+      formatFilterStatusMessage({
+        count: 1,
+        totalCount: 1,
+        singular: "report",
+        plural: "reports",
+      }),
+    ).toBe("Showing 1 of 1 report.");
+    expect(
+      formatFilterStatusMessage({
+        count: 2,
+        totalCount: 5,
+        singular: "report",
+        plural: "reports",
+      }),
+    ).toBe("Showing 2 of 5 reports.");
+    expect(
+      formatFilterStatusMessage({
+        count: 0,
+        totalCount: 0,
+        singular: "report",
+        plural: "reports",
+        emptyMessage: "No question reports match the current filters.",
+      }),
+    ).toBe("No question reports match the current filters.");
   });
 
   it("pre-mounts two empty polite status regions in Materials", () => {
@@ -784,6 +809,28 @@ describe("Polite status live regions (WCAG 4.1.3)", () => {
     const labValuesDrawerSource = readSource("components/finals/LabValuesDrawer.tsx");
     expect(labValuesDrawerSource).toMatch(/filterKey:\s*category/);
     expect(labValuesDrawerSource).toMatch(/enabled:\s*open/);
+  });
+
+  it("pre-mounts an empty FilterStatusRegion in QuestionReportAdmin and wires async loading/enabled/totalCount", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise<Response>(() => {}),
+    );
+    render(<QuestionReportAdmin />);
+
+    const statusRegions = screen.getAllByRole("status");
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0].getAttribute("aria-live")).toBe("polite");
+    expect(statusRegions[0].getAttribute("aria-atomic")).toBe("true");
+    expect(statusRegions[0].className).toBe("sr-only");
+    expect(statusRegions[0].textContent?.trim()).toBe("");
+
+    const reportAdminSource = readSource("components/finals/QuestionReportAdmin.tsx");
+    expect(reportAdminSource).toMatch(
+      /useFilterStatusAnnouncement\(\{[\s\S]*totalCount:\s*queue\?\.totalCount[\s\S]*loading:[\s\S]*enabled:\s*!error[\s\S]*\}\)/,
+    );
+    expect(reportAdminSource).toMatch(
+      /<FilterStatusRegion\s+message=\{reportFilterStatus\}\s*\/>/,
+    );
   });
 });
 
