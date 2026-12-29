@@ -994,9 +994,63 @@ async function practiceQuestion(
   return evidence;
 }
 
+const MAX_LECTURE_RANGE_SPAN = 20;
+const LECTURE_REF_RE = /(?:^|[^\p{L}\p{N}-])((lec(?:tures?)?\.?\s*|l)(\d{1,3})(?:[-–](\d{1,3}))?)\b/giu;
+const PARENTHESIZED_GENE_PAIR_RE = /\([^()]*\b[A-Za-z]\d{1,3}\s*(?:,|\/|&|\band\b)\s*[A-Za-z]\d{1,3}\b[^()]*\)/gi;
+const BIO_CHAIN_BEFORE_RE = /\b(?:light|heavy|kappa|lambda|polypeptide|protein|peptide|antibody|immunoglobulin)[\s-]+chains?(?:\s+genes?)?\s+(?:l\d{1,3}\s+(?:and|or|&)\s+)?$/i;
+const BIO_CLAUSE_CONTEXT_RE = /\b(?:heavy|light|chain|chains|heterodimer\w*|homodimer\w*|mispair\w*|crossmab|bispecific|antibody|igg)\b/i;
+
+function isBiologicalBareLToken(
+  query: string,
+  token: string,
+  tokenStart: number,
+  tokenEnd: number,
+  bioSpans: [number, number][],
+  bioSymbols: Set<string>,
+) {
+  if (bioSpans.some(([start, end]) => tokenStart >= start && tokenEnd <= end)) return true;
+  if (bioSymbols.has(token.toLowerCase())) return true;
+  const beforeSlice = query.slice(Math.max(0, tokenStart - 60), tokenStart);
+  const afterSlice = query.slice(tokenEnd, Math.min(query.length, tokenEnd + 60));
+  const beforeClause = beforeSlice.slice(beforeSlice.search(/[,;.:?!()\n][^,;.:?!()\n]*$/) + 1);
+  const afterBreak = afterSlice.search(/[,;.:?!()\n]/);
+  const afterClause = afterBreak < 0 ? afterSlice : afterSlice.slice(0, afterBreak);
+  if (BIO_CHAIN_BEFORE_RE.test(beforeClause)) return true;
+  const clause = beforeClause + token + afterClause;
+  return /\bH\d{1,2}\b/.test(clause) && BIO_CLAUSE_CONTEXT_RE.test(clause);
+}
+
 export function namedLectures(query: string) {
-  return [...query.matchAll(/(?:^|[^\p{L}\p{N}-])(?:lec(?:tures?)?\.?\s*|l)(\d{1,3})\b/giu)]
-    .map((match) => Number(match[1]));
+  const bioSpans: [number, number][] = [];
+  const bioSymbols = new Set<string>();
+  for (const match of query.matchAll(PARENTHESIZED_GENE_PAIR_RE)) {
+    if (match.index === undefined) continue;
+    const spanText = match[0];
+    bioSpans.push([match.index, match.index + spanText.length]);
+    for (const symbol of spanText.matchAll(/\b(l\d{1,3})\b/gi)) {
+      bioSymbols.add(symbol[1].toLowerCase());
+    }
+  }
+  const lectures = new Set<number>();
+  for (const match of query.matchAll(LECTURE_REF_RE)) {
+    if (match.index === undefined) continue;
+    const token = match[1];
+    const prefix = match[2];
+    const start = Number(match[3]);
+    const end = match[4] ? Number(match[4]) : undefined;
+    const explicitLecture = prefix.length > 1;
+    const tokenStart = match.index + match[0].length - token.length;
+    const tokenEnd = match.index + match[0].length;
+    if (!explicitLecture && end === undefined &&
+        isBiologicalBareLToken(query, token, tokenStart, tokenEnd, bioSpans, bioSymbols)) {
+      continue;
+    }
+    lectures.add(start);
+    if (end !== undefined && end > start && end - start + 1 <= MAX_LECTURE_RANGE_SPAN) {
+      for (let number = start + 1; number <= end; number++) lectures.add(number);
+    }
+  }
+  return [...lectures];
 }
 
 export async function retrieveEvidence(
@@ -1030,8 +1084,12 @@ export async function retrieveEvidence(
   const words = isOrdinaryAsk ? askTerms(query) : tokens(query);
   const extraFtsTerms: string[] = [];
   const lectureNumbers = activeTeaching ? namedLectures(query) : [];
-  const lectureDocs = lectureNumbers.length ? new Set(scope.data.documents.filter((doc) =>
-    namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number))).map(({ id }) => id)) : undefined;
+  const matchedLectureDocs = lectureNumbers.length
+    ? scope.data.documents.filter((doc) =>
+      documentAllowedInFinalScope(scope.data, doc.id) &&
+      namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number)))
+    : [];
+  const lectureDocs = matchedLectureDocs.length ? new Set(matchedLectureDocs.map(({ id }) => id)) : undefined;
   const requestedPage = lectureDocs ? Number(/\b(?:page\s+|p\.\s*)(\d+)\b/i.exec(query)?.[1]) : NaN;
   // Course-specific synonyms bridge common student phrasing to lecture terms.
   if (isOrdinaryAsk) {
