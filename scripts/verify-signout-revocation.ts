@@ -36,13 +36,15 @@ interface RefreshCall {
 function assertClearedSessionCookies(setCookies: string[], context: string) {
   assert.equal(
     setCookies.length,
-    2,
-    `${context}: expected exactly 2 Set-Cookie headers, got ${setCookies.length}`,
+    3,
+    `${context}: expected exactly 3 Set-Cookie headers, got ${setCookies.length}`,
   );
   const accessCookie = setCookies.find((c) => c.startsWith("oucop_access="));
   const refreshCookie = setCookies.find((c) => c.startsWith("oucop_refresh="));
+  const recoveryCookie = setCookies.find((c) => c.startsWith("oucop_recovery="));
   assert.ok(accessCookie, `${context}: missing oucop_access Set-Cookie`);
   assert.ok(refreshCookie, `${context}: missing oucop_refresh Set-Cookie`);
+  assert.ok(recoveryCookie, `${context}: missing oucop_recovery Set-Cookie`);
   assert.ok(
     accessCookie.startsWith("oucop_access=;") && accessCookie.includes("Max-Age=0"),
     `${context}: oucop_access must be cleared with Max-Age=0, got: ${accessCookie}`,
@@ -50,6 +52,12 @@ function assertClearedSessionCookies(setCookies: string[], context: string) {
   assert.ok(
     refreshCookie.startsWith("oucop_refresh=;") && refreshCookie.includes("Max-Age=0"),
     `${context}: oucop_refresh must be cleared with Max-Age=0, got: ${refreshCookie}`,
+  );
+  assert.ok(
+    recoveryCookie.startsWith("oucop_recovery=;") &&
+      recoveryCookie.includes("Path=/signin") &&
+      recoveryCookie.includes("Max-Age=0"),
+    `${context}: oucop_recovery must be cleared with Path=/signin and Max-Age=0, got: ${recoveryCookie}`,
   );
 }
 
