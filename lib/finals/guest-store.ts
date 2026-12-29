@@ -1,4 +1,5 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
+import { scorePercent } from "./decimal-compare";
 import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { DrillQuestionProgress } from "./drill-pool";
@@ -9,6 +10,7 @@ import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { objectiveScores, publicQuestion, reviewAnswer } from "./question-review";
 import { dueDrillTitle } from "./review-constants";
+import { openStudyDb, STUDY_GUEST_OWNER, STUDY_STORE_NAME, type StudyEntry } from "./study-db";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -1073,7 +1075,7 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   if (!saved || saved.course !== course) return;
   const current = await currentRecord(saved, banks);
   const item = current ?? saved;
-  if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
+  if (current && item.submittedAt === null && item.deadline !== null && item.deadline + writtenSyncGraceMs <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   const overrides = item.submittedAt !== null ? await readReviewFlags(course) : undefined;
   return toAttempt(overrides ? overlayAttemptFlags(item, overrides) : item, objectives, !current);
@@ -1258,26 +1260,43 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       }
       const now = Date.now();
       const gradingDeferred = correctionsUnavailable && preset(item);
-      if (gradingDeferred && item.deadline !== null && item.deadline <= now &&
-          !(changes.finalSync && changes.qid && typeof changes.answer === "object" &&
-            now - item.deadline < writtenSyncGraceMs && item.questions.some((q) => q.id === changes.qid && q.fields?.length))) {
-        result = toAttempt(item, objectives, true);
+      const pastDeadline = item.deadline !== null && item.deadline <= now;
+      const graceExpired = item.deadline !== null && item.deadline + writtenSyncGraceMs <= now;
+      const isWrittenFinalSync = Boolean(
+        changes.finalSync &&
+        changes.qid &&
+        typeof changes.answer === "object" &&
+        changes.answer !== null &&
+        changes.cursor === undefined &&
+        changes.flagged === undefined &&
+        !changes.check &&
+        !changes.submit &&
+        !graceExpired &&
+        item.questions.some((q) => q.id === changes.qid && q.fields?.length),
+      );
+      const shouldSubmit = !gradingDeferred && (Boolean(changes.submit) || graceExpired);
+      if (pastDeadline && !isWrittenFinalSync && !shouldSubmit) {
+        result = toAttempt(item, objectives, gradingDeferred);
         return;
       }
       const next: GuestRecord = { ...item, answers: { ...item.answers }, flags: [...item.flags], checked: [...item.checked], updatedAt: now };
-      if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
-          !(next.mode === "study" && next.checked.includes(changes.qid))) {
-        const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
-        const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
-        if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+      if (!pastDeadline || isWrittenFinalSync) {
+        if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+            !(next.mode === "study" && next.checked.includes(changes.qid))) {
+          const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
+          const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
+          if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+        }
+        if (!pastDeadline) {
+          if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
+          if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
+            const question = next.questions.find(({ id: qid }) => qid === changes.qid);
+            if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+          }
+          if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
+        }
       }
-      if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-      if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
-        const question = next.questions.find(({ id: qid }) => qid === changes.qid);
-        if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
-      }
-      if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
-      if (!gradingDeferred && (changes.submit || (next.deadline !== null && next.deadline <= now))) next.submittedAt = now;
+      if (shouldSubmit) next.submittedAt = now;
       store.put(next);
       syncReadiness(readinessStore, next);
       if (next.submittedAt !== null) {
@@ -1498,7 +1517,7 @@ export function computeGuestCourseReadiness(
   let latestPercent: number | null = null;
   if (latest && latest.questions.length > 0) {
     const score = latest.questions.filter(({ correct }) => correct).length;
-    latestPercent = Math.round((score / latest.questions.length) * 100);
+    latestPercent = scorePercent(score, latest.questions.length);
   }
   if (due === 0 && latestPercent === null) return undefined;
   return { due, latestPercent };
@@ -1990,32 +2009,7 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   });
 }
 
-const studyDbName = "finals-study-v1";
-const studyStoreName = "items";
-const studyGuestOwner = "guest";
-
-export type GuestStudyEntry = {
-  key: string;
-  owner: string;
-  course: string;
-  item: import("./study-items").StudyItem;
-  pending: boolean;
-};
-
-function openStudyDb(): Promise<IDBDatabase> {
-  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(studyDbName, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(studyStoreName)) {
-        db.createObjectStore(studyStoreName, { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
-  });
-}
+export type GuestStudyEntry = StudyEntry;
 
 export type GuestMergeSnapshot = {
   attempts: GuestExportRecord[];
@@ -2096,12 +2090,12 @@ export async function exportGuestMergeSnapshot(now = Date.now()): Promise<GuestM
 export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
   const database = await openStudyDb();
   return new Promise((resolve, reject) => {
-    const tx = database.transaction(studyStoreName, "readonly");
-    const request = tx.objectStore(studyStoreName).getAll();
+    const tx = database.transaction(STUDY_STORE_NAME, "readonly");
+    const request = tx.objectStore(STUDY_STORE_NAME).getAll();
     tx.oncomplete = () => {
       database.close();
       const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
-      resolve(rows.filter((entry) => entry.owner === studyGuestOwner));
+      resolve(rows.filter((entry) => entry.owner === STUDY_GUEST_OWNER));
     };
     tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
     tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
@@ -2111,13 +2105,13 @@ export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
 async function clearGuestStudyEntries(): Promise<void> {
   const database = await openStudyDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction(studyStoreName, "readwrite");
-    const store = tx.objectStore(studyStoreName);
+    const tx = database.transaction(STUDY_STORE_NAME, "readwrite");
+    const store = tx.objectStore(STUDY_STORE_NAME);
     const request = store.getAll();
     request.onsuccess = () => {
       const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
       for (const entry of rows) {
-        if (entry.owner === studyGuestOwner) {
+        if (entry.owner === STUDY_GUEST_OWNER) {
           store.delete(entry.key);
         }
       }

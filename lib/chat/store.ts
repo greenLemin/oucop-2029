@@ -1,5 +1,9 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
+  MAIN_TURN_RESERVE,
+  remainingSubrequests,
+} from "@/lib/subrequest-budget";
+import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
   beginRunQuotaSql,
@@ -467,13 +471,16 @@ export async function deleteThread(owner: string, id: string) {
   }
 }
 
+export const BRANCH_HISTORY_PAGE_SIZE = 512;
+export const HISTORY_PAGINATION_RESERVE = MAIN_TURN_RESERVE + 4;
+
 function branchHistoryStatement(thread: string, cursor: string) {
   return db()
     .prepare(
       `WITH RECURSIVE branch(id,parent_id,depth) AS (
       SELECT id,parent_id,0 FROM chat_messages WHERE thread_id=? AND id=?
       UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
-        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
+        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<${BRANCH_HISTORY_PAGE_SIZE - 1})
       SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
         m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
       JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
@@ -1160,20 +1167,58 @@ export async function beginRun(
   })[];
   const historyMessages: Turn[] = [];
   const state = { bytes: 0 };
-  const done = appendBranchPage(firstPage, historyMessages, state, 3000, 11_000_000);
-  if (!done && firstPage.length === 64) {
-    let cursor = firstPage.at(-1)?.parentId ?? null;
-    while (cursor && historyMessages.length < 3000) {
-      const page = await branchHistoryStatement(threadId, cursor).all<
-        Turn & { studyText?: string }
-      >();
-      if (!page.results.length) break;
-      if (appendBranchPage(page.results, historyMessages, state, 3000, 11_000_000))
-        break;
-      cursor = page.results.at(-1)?.parentId ?? null;
+  try {
+    const done = appendBranchPage(firstPage, historyMessages, state, 3000, 11_000_000);
+    if (!done && firstPage.length === BRANCH_HISTORY_PAGE_SIZE) {
+      let cursor = firstPage.at(-1)?.parentId ?? null;
+      while (
+        cursor &&
+        historyMessages.length < 3000 &&
+        remainingSubrequests(HISTORY_PAGINATION_RESERVE) > 0
+      ) {
+        const page = await branchHistoryStatement(threadId, cursor).all<
+          Turn & { studyText?: string }
+        >();
+        if (!page.results.length) break;
+        if (appendBranchPage(page.results, historyMessages, state, 3000, 11_000_000))
+          break;
+        if (page.results.length < BRANCH_HISTORY_PAGE_SIZE) break;
+        cursor = page.results.at(-1)?.parentId ?? null;
+      }
     }
+    historyMessages.reverse();
+  } catch (error) {
+    const cleanupNow = Date.now();
+    try {
+      await db().batch([
+        db()
+          .prepare(
+            "UPDATE chat_messages SET status='interrupted', quiz_eligible=0 WHERE id=? AND thread_id=? AND status='pending'",
+          )
+          .bind(assistantId, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_runs SET status='interrupted', updated_at=? WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')",
+          )
+          .bind(cleanupNow, runId, owner, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+          )
+          .bind(threadId, owner, runId),
+      ]);
+    } catch (cleanupError) {
+      console.warn("chat_begin_run_pagination_cleanup_failed", {
+        threadId,
+        runId,
+        error:
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError),
+      });
+    }
+    throw error;
   }
-  historyMessages.reverse();
   return {
     replay: false as const,
     assistantId,
@@ -1814,7 +1859,26 @@ export async function checkpoints(owner: string, thread: string) {
   return results.map(presentCheckpoint);
 }
 
+type ThreadDetailMessageRow = MessageRow & {
+  reasoningContent: string | null;
+  reasoningSummary: string | null;
+  quizPayload: string | null;
+  quizAttempt: string | null;
+};
+
 export async function threadDetail(owner: string, id: string, before?: string) {
+  const detailSelect = `SELECT ${qualifiedMessageColumns},
+        r.content AS reasoningContent,
+        r.summary AS reasoningSummary,
+        q.payload AS quizPayload,
+        a.payload AS quizAttempt
+      FROM branch
+      JOIN chat_messages m ON m.id=branch.id
+      LEFT JOIN chat_message_reasoning r ON r.message_id=m.id
+      LEFT JOIN chat_quizzes q ON q.thread_id=m.thread_id AND q.message_id=m.id
+      LEFT JOIN chat_quiz_attempts a ON a.quiz_id=q.id AND a.owner_id=q.owner_id
+      ORDER BY branch.depth`;
+
   const branchStatement = before
     ? db()
         .prepare(
@@ -1825,8 +1889,7 @@ export async function threadDetail(owner: string, id: string, before?: string) {
         WHERE t.id=? AND t.owner_id=?
         UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
           JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<79)
-      SELECT ${qualifiedMessageColumns} FROM branch
-      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
+      ${detailSelect}`,
         )
         .bind(before, id, owner, id)
     : db()
@@ -1837,53 +1900,62 @@ export async function threadDetail(owner: string, id: string, before?: string) {
         WHERE t.id=? AND t.owner_id=?
         UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
           JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<79)
-      SELECT ${qualifiedMessageColumns} FROM branch
-      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
+      ${detailSelect}`,
         )
         .bind(id, owner, id);
 
-  const rpc1 = await db().batch([
-    ...reconcileRunStatements(owner, id),
-    db()
-      .prepare(
-        `SELECT ${threadColumns} FROM chat_threads WHERE id=? AND owner_id=?`,
-      )
-      .bind(id, owner),
-    ...(before
+  const threadStatement = db()
+    .prepare(
+      `SELECT ${threadColumns} FROM chat_threads WHERE id=? AND owner_id=?`,
+    )
+    .bind(id, owner);
+
+  const rpc1 = await db().batch(
+    before
       ? [
+          threadStatement,
           db()
             .prepare(
               `SELECT id FROM chat_messages WHERE thread_id=? AND id=?
             AND EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=?)`,
             )
             .bind(id, before, id, owner),
+          branchStatement,
         ]
-      : []),
-    branchStatement,
-    db()
-      .prepare(
-        `SELECT id,parent_id AS parentId,role,substr(text,1,100) AS text FROM chat_messages
-      WHERE thread_id=? AND EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=?)
-      ORDER BY created_at DESC LIMIT 1000`,
-      )
-      .bind(id, id, owner),
-    checkpointsStatement(owner, id),
-    listAttachmentsStatement(id, owner),
-  ]);
+      : [
+          ...reconcileRunStatements(owner, id),
+          threadStatement,
+          branchStatement,
+          db()
+            .prepare(
+              `SELECT id,parent_id AS parentId,role,substr(text,1,100) AS text FROM chat_messages
+            WHERE thread_id=? AND EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=?)
+            ORDER BY created_at DESC LIMIT 1000`,
+            )
+            .bind(id, id, owner),
+          checkpointsStatement(owner, id),
+          listAttachmentsStatement(id, owner),
+        ],
+  );
 
-  const threadRow = rpc1[3]?.results[0] as ThreadRow | undefined;
+  const threadRow = (before ? rpc1[0] : rpc1[3])?.results[0] as
+    | ThreadRow
+    | undefined;
   if (!threadRow) throw new FinalsError("Chat not found.", 404);
-  if (before && !rpc1[4]?.results[0])
+  if (before && !rpc1[1]?.results[0])
     throw new FinalsError("Message not found.", 404);
 
-  const offset = before ? 5 : 4;
-  const cteRows = (rpc1[offset]?.results as MessageRow[]) ?? [];
-  const branchRows = (rpc1[offset + 1]?.results as Turn[]) ?? [];
-  const checkpointRows = (rpc1[offset + 2]?.results as CheckpointRow[]) ?? [];
-  const attachmentRows =
-    (rpc1[offset + 3]?.results as AttachmentSummaryRow[]) ?? [];
+  const cteRows =
+    ((before ? rpc1[2] : rpc1[4])?.results as ThreadDetailMessageRow[]) ?? [];
+  const branchRows = before ? [] : ((rpc1[5]?.results as Turn[]) ?? []);
+  const checkpointRows = before
+    ? []
+    : ((rpc1[6]?.results as CheckpointRow[]) ?? []);
+  const attachmentRows = before
+    ? []
+    : ((rpc1[7]?.results as AttachmentSummaryRow[]) ?? []);
 
-  const selectedRows: MessageRow[] = [];
+  const selectedRows: ThreadDetailMessageRow[] = [];
   let bytes = 0;
   for (const row of cteRows) {
     const studyText =
@@ -1903,46 +1975,21 @@ export async function threadDetail(owner: string, id: string, before?: string) {
   }
   selectedRows.reverse();
 
-  const ids = selectedRows.map(({ id: messageId }) => messageId);
-  const parameters = ids.map(() => "?").join(",");
-  const queries = ids.length
-    ? await db().batch([
-        db()
-          .prepare(
-            `SELECT message_id,content,summary FROM chat_message_reasoning WHERE message_id IN (${parameters})`,
-          )
-          .bind(...ids),
-        db()
-          .prepare(
-            `SELECT q.message_id,q.payload,a.payload AS attempt FROM chat_quizzes q LEFT JOIN chat_quiz_attempts a
-      ON a.quiz_id=q.id AND a.owner_id=q.owner_id WHERE q.thread_id=? AND q.message_id IN (${parameters})`,
-          )
-          .bind(id, ...ids),
-      ])
-    : [];
-  const reasoning = new Map(
-    (
-      (queries[0]?.results as {
-        message_id: string;
-        content: string;
-        summary: string;
-      }[]) ?? []
-    ).map((row) => [row.message_id, row]),
-  );
-  const quizzes = new Map(
-    (
-      (queries[1]?.results as {
-        message_id: string;
-        payload: string;
-        attempt: string | null;
-      }[]) ?? []
-    ).map((row) => [row.message_id, row]),
-  );
-
   return {
     thread: threadView(threadRow),
     messages: selectedRows.map((row) =>
-      messageView(row, reasoning.get(row.id), quizzes.get(row.id)),
+      messageView(
+        row,
+        row.reasoningContent != null || row.reasoningSummary != null
+          ? {
+              content: row.reasoningContent ?? "",
+              summary: row.reasoningSummary ?? "",
+            }
+          : undefined,
+        row.quizPayload != null
+          ? { payload: row.quizPayload, attempt: row.quizAttempt }
+          : undefined,
+      ),
     ),
     branches: branchRows,
     checkpoints: checkpointRows.map(presentCheckpoint),

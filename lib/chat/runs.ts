@@ -323,10 +323,10 @@ async function startRunWithinBudget(
       409,
     );
   }
-  const timing = AbortSignal.timeout(120_000);
+  const timing = AbortSignal.timeout(TURN_TIMEOUT_MS);
   const timingStartedAt = Date.now();
   const stopper = new AbortController();
-  const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
+  const signal = AbortSignal.any([timing, stopper.signal]);
   const tier = tutorQuotaTier(tutor);
   const policy = quotaPolicyForTier(tier);
   const capped = policy !== null;
@@ -377,7 +377,18 @@ async function startRunWithinBudget(
   let finalizing = false;
   let heartbeatTask: Promise<void> | null = null;
   let heartbeatFailure: FinalsError | undefined;
+  let clientDetached = false;
   let writerClosed = false;
+  const detachClient = () => {
+    clientDetached = true;
+    writerClosed = true;
+  };
+  const onRequestAbort = () => {
+    if (clientDetached) return;
+    clientDetached = true;
+    writerClosed = true;
+    void writer.abort().catch(() => {});
+  };
   const postStreamReserve = POST_STREAM_RESERVE;
   const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== undefined) {
@@ -424,15 +435,30 @@ async function startRunWithinBudget(
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
-    await writer.write(
-      encoder.encode(
-        "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
-      ),
-    );
+    if (clientDetached) return;
+    try {
+      await writer.write(
+        encoder.encode(
+          "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
+        ),
+      );
+    } catch {
+      detachClient();
+    }
   };
   const emitStatus = async () => {
-    while (statusEvents.length)
-      await emit("status", { text: statusEvents.shift() });
+    if (clientDetached) {
+      statusEvents.length = 0;
+      return;
+    }
+    while (statusEvents.length) {
+      const next = statusEvents.shift();
+      if (clientDetached) {
+        statusEvents.length = 0;
+        return;
+      }
+      await emit("status", { text: next });
+    }
   };
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
@@ -535,14 +561,16 @@ async function startRunWithinBudget(
     const task = heartbeatTask;
     if (task) await task.catch(() => {});
   };
-  const isStopped = () =>
-    cancelled || request.signal.aborted || stopper.signal.aborted;
-  void writer.closed.catch(() => {
-    cancelled = true;
-    stopper.abort();
-  });
+  const isStopped = () => cancelled || stopper.signal.aborted;
+  if (request.signal.aborted) {
+    onRequestAbort();
+  } else {
+    request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  }
+  void writer.closed.then(detachClient, detachClient);
 
-  const streamTask = (async () => {
+  const streamTask = runWithDetachedSupabaseContext(() =>
+    (async () => {
     try {
       scheduleHeartbeat();
       await emit("start", {
@@ -567,9 +595,12 @@ async function startRunWithinBudget(
             ? { ...turn, text: stripCitationMarkers(turn.text) }
             : turn,
         );
+      const precursorText = precursor
+        ? stripCitationMarkers(precursor.text)
+        : "";
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
-      let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
+      let query = precursor ? precursorText.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
       if (tutor && run.input.studyContext) {
         // Search for the substance of the question, not generic instructions
         // like "explain this practice question" or the exam title.
@@ -635,7 +666,7 @@ async function startRunWithinBudget(
         earlier: context.history.map(stripCitationMarkers),
         focus: precursor
           ? "Make a quiz based on this finished answer:\n" +
-            precursor.text.slice(0, 12_000)
+            precursorText.slice(0, 12_000)
           : missed
             ? "Tutor the user on these missed items, without giving all answers immediately:\n" +
               JSON.stringify(missed)
@@ -758,6 +789,7 @@ async function startRunWithinBudget(
               includeUsage: model.includeUsage,
               maxTokens: 5200,
             }),
+          context.mediaParts,
         );
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
@@ -866,7 +898,7 @@ async function startRunWithinBudget(
       }
       const finalStatus =
         completed.status === "cancelled" ? "cancelled" : "complete";
-      if (!signal.aborted) {
+      if (!signal.aborted && !clientDetached) {
         const message = {
           id: run.assistantId,
           parentId: run.userId,
@@ -883,10 +915,12 @@ async function startRunWithinBudget(
         };
         await emit("done", { message }).catch(() => {});
       }
-      await settleCleanup(() =>
-        signal.aborted ? writer.abort() : writer.close(),
-      );
-      writerClosed = true;
+      if (!writerClosed) {
+        await settleCleanup(() =>
+          signal.aborted ? writer.abort() : writer.close(),
+        );
+        writerClosed = true;
+      }
       const embeddingAlias = registry.embedding?.alias;
       if (
         embeddingAlias &&
@@ -947,17 +981,20 @@ async function startRunWithinBudget(
             (failure instanceof ProviderError ? failure.requestId : undefined) ??
             lastRequestId,
         });
-        await settleCleanup(() =>
-          writer.write(
-            encoder.encode(
-              "event: error\ndata: " +
-                JSON.stringify({ error: shownError(failure) }) +
-                "\n\n",
+        if (!clientDetached) {
+          await settleCleanup(() =>
+            writer.write(
+              encoder.encode(
+                "event: error\ndata: " +
+                  JSON.stringify({ error: shownError(failure) }) +
+                  "\n\n",
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
     } finally {
+      request.signal.removeEventListener("abort", onRequestAbort);
       stopHeartbeat();
       const pendingHeartbeat = heartbeatTask as Promise<void> | null;
       if (pendingHeartbeat) await pendingHeartbeat.catch(() => {});
@@ -972,9 +1009,11 @@ async function startRunWithinBudget(
       }
       if (!writerClosed) {
         await settleCleanup(() => (stopped ? writer.abort() : writer.close()));
+        writerClosed = true;
       }
     }
-  })();
+    })(),
+  );
   waitUntil(streamTask);
 
   return new Response(flow.readable, {

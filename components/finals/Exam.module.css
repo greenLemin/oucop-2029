@@ -122,7 +122,7 @@
   padding: 1rem 1rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--canvas);
+  background: var(--paper);
 }
 
 .objectiveMain {
@@ -750,7 +750,7 @@
 .scratchpadPanel {
   margin-bottom: 1rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -1208,7 +1208,7 @@
 @media (min-width: 1024px) {
   :global(.course-page):has(.exam[data-lab-drawer-open="true"]) {
     max-width: min(86rem, 100%);
-    padding-right: calc(min(21.5rem, 34vw) + 1.5rem);
+    padding-right: calc(min(26rem, 38vw) + 1.5rem);
   }
 }
 
