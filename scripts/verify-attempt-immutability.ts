@@ -111,7 +111,10 @@ const bundled = await build({
           namespace: "fixture",
         }));
         builder.onLoad({ filter: /^account-stub$/, namespace: "fixture" }, () => ({
-          contents: `export async function getAccount() { return null; }`,
+          contents: `
+            export async function getAccount() { return null; }
+            export const getApiAccount = getAccount;
+          `,
           loader: "js",
         }));
       },
