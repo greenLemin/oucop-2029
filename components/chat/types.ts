@@ -27,7 +27,7 @@ export type QuizAttempt = {
     correct: boolean;
     answer: number;
     rationale: string;
-    source?:{label:string;href:string;excerpt?:string};
+    source?:{id?:string;label:string;href:string;excerpt?:string};
   }[];
 };
 
