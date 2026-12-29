@@ -2,7 +2,7 @@ import { z } from "zod";
 import { normalizeCitationMarkers } from "../chat/citations";
 import { OuError, parseOuJson } from "./ou-provider";
 import { tokens, type Evidence } from "./evidence";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import type { TutorCitation, TutorItem, TutorMessage, TutorMode } from "./types";
 
 export type TutorReply = Pick<TutorMessage, "title" | "text" | "sources" | "citations" | "blocks" | "basis" | "unanswered" | "items" | "status" | "graded" | "retryable" | "retryAt">;
@@ -67,8 +67,8 @@ export function validateTutorCitations(
     const id = entry.id.toUpperCase();
     const result = evidenceById.get(id);
     if (!result) throw new OuError("invalid_output", undefined, undefined, "unknown_citation");
-    const quote = normalizedQuote(entry.quote);
-    if (quote.length < 15 || !quoteMatchesSource(result.text, entry.quote))
+    const quote = validNormalizedQuote(entry.quote);
+    if (!quote || !quoteMatchesSource(result.text, entry.quote))
       throw new OuError("invalid_output", undefined, undefined, "quote_mismatch");
     if (!supported.has(id)) supported.set(id, { ...result, quote });
   }

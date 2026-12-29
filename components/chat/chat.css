@@ -2486,7 +2486,7 @@
   flex-wrap: wrap;
   gap: 0.5rem 0.75rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -2511,8 +2511,8 @@
   justify-content: center;
   min-height: var(--target-min, 2.75rem);
   padding: 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-size: var(--type-label-md);
@@ -2523,7 +2523,7 @@
 
 .chat-source-bulk-btn:hover:not(:disabled) {
   background: var(--paper-raised);
-  border-color: var(--control-line);
+  border-color: var(--ink);
 }
 
 .chat-source-bulk-btn:focus-visible {

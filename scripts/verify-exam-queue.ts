@@ -291,8 +291,10 @@ async function testRevisionConflictRetainsPendingAndRetriesOnLatestRevision() {
 
   assert.equal(latestSnapshot?.saveStatus, "Not saved");
   assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "conflict");
   assert.equal(latestSnapshot?.hasPending, true);
-  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {}, "conflict pause clears stale optimistic answers so UI shows server truth");
+  assert.deepEqual(latestSnapshot?.optimisticFlags, {}, "conflict pause clears stale optimistic flags so UI shows server truth");
   assert.match(latestSnapshot?.error ?? "", /changed on another device/);
 
   const ok = await queue.retry();
@@ -302,6 +304,134 @@ async function testRevisionConflictRetainsPendingAndRetriesOnLatestRevision() {
   assert.equal(server.revision, 3);
   assert.equal(latestSnapshot?.saveStatus, "Saved");
   assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+}
+
+async function testConflictPauseBlocksEnqueueAndDrainUntilResolved() {
+  // Path 1: enqueue({ cursor: 1 }) and drain() stay paused until discardPending() keeps server truth.
+  let server: Attempt = makeAttempt({ revision: 2, answers: { q1: "A" } });
+  const sentRevisions: number[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const createQueue = (onSnapshot: (snapshot: ExamQueueSnapshot) => void) => new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      sentRevisions.push(Number(body.revision));
+      if (body.revision !== server.revision) {
+        return { ...server };
+      }
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+        flags:
+          typeof body.qid === "string" && typeof body.flagged === "boolean"
+            ? body.flagged
+              ? [...new Set([...server.flags, body.qid])]
+              : server.flags.filter((f) => f !== body.qid)
+            : server.flags,
+        cursor: typeof body.cursor === "number" ? body.cursor : server.cursor,
+      };
+      server = next;
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: onSnapshot,
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  const discardQueue = createQueue((snapshot) => {
+    latestSnapshot = snapshot;
+  });
+  discardQueue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  discardQueue.enqueue({ qid: "q1", answer: "B", flagged: true });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "conflict");
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.deepEqual(latestSnapshot?.optimisticFlags, {});
+  assert.equal(discardQueue.getAttempt()?.answers.q1, "A");
+  assert.deepEqual(sentRevisions, [0]);
+
+  // Navigating to the next question must not clear the conflict pause or overwrite the server.
+  discardQueue.enqueue({ cursor: 1 });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "conflict");
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.match(latestSnapshot?.error ?? "", /changed on another device/);
+  assert.deepEqual(sentRevisions, [0], "enqueue during conflict pause must not send a save");
+  assert.equal(server.answers.q1, "A");
+  assert.equal(server.revision, 2);
+
+  // Attempting to drain (submit or leave) must stay paused and return false.
+  assert.equal(await discardQueue.drain(), false, "drain must return false while paused on conflict");
+  await assert.rejects(
+    () => ensureExamQueueDrained(discardQueue),
+    /changed on another device/,
+    "ensureExamQueueDrained blocks exit during conflict pause",
+  );
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "conflict");
+  assert.deepEqual(sentRevisions, [0], "drain during conflict pause must not send a save");
+  assert.equal(server.answers.q1, "A");
+
+  // Explicitly keeping latest server state discards pending changes and clears the pause.
+  discardQueue.discardPending();
+  assert.equal(latestSnapshot?.paused, false);
+  assert.equal(latestSnapshot?.pauseReason, null);
+  assert.equal(latestSnapshot?.hasPending, false);
+  assert.equal(latestSnapshot?.error, "");
+  assert.equal(latestSnapshot?.saveStatus, "");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.deepEqual(latestSnapshot?.optimisticFlags, {});
+  assert.equal(await discardQueue.drain(), true);
+  assert.deepEqual(sentRevisions, [0]);
+  assert.equal(server.answers.q1, "A");
+
+  // Subsequent saves work normally on the latest server revision.
+  discardQueue.enqueue({ qid: "q2", answer: "D" });
+  assert.equal(await discardQueue.drain(), true);
+  assert.deepEqual(sentRevisions, [0, 2]);
+  assert.equal(server.answers.q1, "A");
+  assert.equal(server.answers.q2, "D");
+  assert.equal(server.revision, 3);
+
+  // Path 2: enqueue({ cursor: 1 }) and drain() stay paused until retry() explicitly applies changes.
+  server = makeAttempt({ revision: 2, answers: { q1: "A" } });
+  sentRevisions.length = 0;
+  let retrySnapshot: ExamQueueSnapshot | undefined;
+
+  const retryQueue = createQueue((snapshot) => {
+    retrySnapshot = snapshot;
+  });
+  retryQueue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  retryQueue.enqueue({ qid: "q1", answer: "B" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(retrySnapshot?.paused, true);
+  assert.equal(retrySnapshot?.pauseReason, "conflict");
+  retryQueue.enqueue({ cursor: 1 });
+  assert.equal(await retryQueue.drain(), false);
+  assert.deepEqual(sentRevisions, [0]);
+  assert.equal(server.answers.q1, "A");
+
+  assert.equal(await retryQueue.retry(), true, "explicit retry resolves conflict and replays pending changes");
+  assert.deepEqual(sentRevisions, [0, 2]);
+  assert.equal(server.answers.q1, "B");
+  assert.equal(server.cursor, 1);
+  assert.equal(server.revision, 3);
+  assert.equal(retrySnapshot?.paused, false);
+  assert.equal(retrySnapshot?.pauseReason, null);
+  assert.equal(retrySnapshot?.saveStatus, "Saved");
+  assert.equal(retrySnapshot?.error, "");
 }
 
 async function testExpiryMismatchClearsPendingAndReportsExpired() {
@@ -914,6 +1044,7 @@ await testSequentialCoalescingAndNoParallelSaves();
 await testFailureRetainsSelectionAndRecoversOnRetry();
 await testFinalSyncIsolationAndDrainBeforeSubmit();
 await testRevisionConflictRetainsPendingAndRetriesOnLatestRevision();
+await testConflictPauseBlocksEnqueueAndDrainUntilResolved();
 await testExpiryMismatchClearsPendingAndReportsExpired();
 await testFinalSubmittedMismatchReportsLastAnswerNotSynced();
 await testDrainFailureRetainsPendingUntilRetryable();

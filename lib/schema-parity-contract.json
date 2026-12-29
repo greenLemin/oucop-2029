@@ -40,8 +40,8 @@
     {
       "schema": "public",
       "name": "study_batch",
-      "argTypes": ["jsonb", "text[]"],
-      "description": "2-argument study_batch with scoped lock_keys (202612180021)"
+      "argTypes": ["jsonb", "text[]", "jsonb"],
+      "description": "3-argument study_batch with scoped lock_keys and pre-check gate (202612180023)"
     },
     {
       "schema": "public",

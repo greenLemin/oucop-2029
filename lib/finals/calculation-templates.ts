@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import templates from "../../data/calculation-templates.json";
+import { finalTeachingPage } from "./final-scope";
 import type { CourseData, Document, Objective, Question } from "./types";
 
 type CalculationData = Pick<CourseData, "objectives"> & { documents: Pick<Document, "id" | "title">[] };
@@ -116,9 +117,43 @@ export function eligibleCourseTemplates(course: string) {
   return templates.filter(({ id, courseId }) => courseId === course && id !== "warfarin-weekly-dose-percentage");
 }
 
-export function eligibleTemplates(course: string, objectives: Objective[]) {
+export type CalculationTemplate = (typeof templates)[number];
+
+export function eligibleTemplates(course: string, objectives: Objective[], data?: CourseData) {
   const allowed = new Set(objectives.map(({ id }) => id));
-  return eligibleCourseTemplates(course).filter(({ objectiveIds }) => objectiveIds.some((objective) => allowed.has(objective)));
+  return eligibleCourseTemplates(course).filter(({ objectiveIds, sourceRefs }) =>
+    objectiveIds.some((objective) => allowed.has(objective)) &&
+    (!data || sourceRefs.every(({ documentId, page }) => finalTeachingPage(data, documentId, page))),
+  );
+}
+
+export function templateCapacity(template: CalculationTemplate, limit = Number.POSITIVE_INFINITY): number {
+  if (limit <= 0) return 0;
+  const ranges = template.inputs.map(({ id, min, max, step }) => {
+    const count = 1 + Math.round((max - min) / step);
+    const domain: number[] = [];
+    for (let index = 0; index < count; index++) {
+      domain.push(Number((min + step * index).toFixed(6)));
+    }
+    return { id, domain };
+  });
+  const inputs: Record<string, number> = {};
+  let valid = 0;
+  const visit = (index: number): void => {
+    if (valid >= limit) return;
+    if (index === ranges.length) {
+      if (evaluateCalculation(template.id, inputs, template.decimals) !== null) valid += 1;
+      return;
+    }
+    const { id, domain } = ranges[index];
+    for (const value of domain) {
+      inputs[id] = value;
+      visit(index + 1);
+      if (valid >= limit) return;
+    }
+  };
+  visit(0);
+  return valid;
 }
 
 export function calculationDrillCapabilities(course: string, objectives: Objective[]): CalculationDrillCapabilities {
