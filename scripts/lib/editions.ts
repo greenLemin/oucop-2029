@@ -1,5 +1,5 @@
 import editions from "../../data/edition-pages.json";
-import type { CourseData } from "./types";
+import type { CourseData } from "../../lib/finals/types";
 
 type Edition = { before: string; after: string; files: Record<string,string>; texts: Record<string,string[]> };
 export function edition(course: string): Edition | undefined {

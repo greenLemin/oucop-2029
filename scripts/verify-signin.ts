@@ -305,6 +305,23 @@ async function runWorkerTests() {
         false,
         "GET /signin without error/status must not render empty role=\"alert\"",
       );
+      assert.ok(
+        html.includes('role="group"') &&
+          html.includes('aria-label="Authentication mode"') &&
+          html.includes('aria-pressed="true"') &&
+          html.includes('aria-pressed="false"'),
+        "GET /signin must render mode switcher with role=\"group\" and aria-pressed toggle buttons",
+      );
+      assert.equal(
+        /role="tablist"|role="tab"|aria-selected="/.test(html),
+        false,
+        "GET /signin must not emit incomplete tablist/tab ARIA roles",
+      );
+      assert.match(
+        html,
+        /<h1\b[^>]*tabindex="-1"[^>]*>/i,
+        "GET /signin heading must include tabindex=\"-1\" for focus transfer",
+      );
     }
 
     // 2. GET /signin with unsafe return_to falls back to /
@@ -327,7 +344,7 @@ async function runWorkerTests() {
       );
     }
 
-    // 2b. GET /signin with protected return_to routes falls back guest links to / while preserving form return_to
+    // 2b. GET /signin with protected return_to routes falls back guest link to / while preserving form return_to
     for (const protectedPath of [
       "/chat",
       "/chat?thread=t1",
@@ -345,15 +362,10 @@ async function runWorkerTests() {
         html.matchAll(/<a href="([^"]+)"[^>]*>Continue as guest[^<]*<\/a>/g),
         (match) => match[1],
       );
-      assert.equal(
-        guestLinks.length,
-        2,
-        `GET /signin for ${protectedPath} must render both header and footer guest links`,
-      );
       assert.deepEqual(
         guestLinks,
-        ["/", "/"],
-        `GET /signin for ${protectedPath} must route both guest links to "/"`,
+        ["/"],
+        `GET /signin for ${protectedPath} must route the guest link to "/"`,
       );
       assert.ok(
         html.includes(`action="/signin?return_to=${encoded}"`),
@@ -365,7 +377,7 @@ async function runWorkerTests() {
       );
     }
 
-    // 2c. GET /signin with guest-accessible /notebooks preserves /notebooks on both guest links
+    // 2c. GET /signin with guest-accessible /notebooks preserves /notebooks on the guest link
     {
       const res = await mf.dispatchFetch(
         `${workerOrigin}/signin?return_to=%2Fnotebooks`,
@@ -379,8 +391,8 @@ async function runWorkerTests() {
       );
       assert.deepEqual(
         guestLinks,
-        ["/notebooks", "/notebooks"],
-        'GET /signin for /notebooks must keep href="/notebooks" on both guest links',
+        ["/notebooks"],
+        'GET /signin for /notebooks must keep href="/notebooks" on the guest link',
       );
     }
 
