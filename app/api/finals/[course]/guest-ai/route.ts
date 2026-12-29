@@ -1,6 +1,6 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
-import { getAccount } from "@/app/account";
+import { getApiAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
@@ -75,7 +75,7 @@ function summary(title: string, state: BuildState) {
 export async function GET(request: Request, context: Context) {
   try {
     requireGuestSameOrigin(request);
-    if (await getAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
+    if (await getApiAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
     const { course } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
@@ -98,7 +98,7 @@ export async function POST(request: Request, context: Context) {
   let stepCommitted = false;
   try {
     requireGuestSameOrigin(request);
-    if (await getAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
+    if (await getApiAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
     session = await guestSession(request);
     const { course } = await context.params;
     const catalog = findCourse(course);

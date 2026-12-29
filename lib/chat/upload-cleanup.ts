@@ -100,6 +100,7 @@ export async function cleanupAttachmentAfterBatch({
   r2DeleteFailedEvent,
 }: PostBatchAttachmentCleanupOptions) {
   let r2Keys: string[] = [];
+  let deletedAttachment = false;
   try {
     const shards = await db()
       .prepare(
@@ -114,7 +115,9 @@ export async function cleanupAttachmentAfterBatch({
         ),
       ),
     ];
-    await db().batch(batchStatements);
+    const batchResults = await db().batch(batchStatements);
+    deletedAttachment =
+      Number(batchResults[batchResults.length - 1]?.meta.changes ?? 0) > 0;
   } catch (error) {
     if (leaseToken) {
       await settleCleanup(() =>
@@ -127,6 +130,19 @@ export async function cleanupAttachmentAfterBatch({
       );
     }
     throw error;
+  }
+  if (!deletedAttachment) {
+    if (leaseToken) {
+      await settleCleanup(() =>
+        db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(attachmentId, leaseToken)
+          .run(),
+      );
+    }
+    return;
   }
   if (deleteLeasedSessionAfterBatch && leaseToken) {
     if (uploadId) {

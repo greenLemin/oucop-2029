@@ -32,7 +32,8 @@
     { "version": "202612180030", "filename": "202612180030_schema_parity_status_rpc.sql" },
     { "version": "202612180031", "filename": "202612180031_incremental_replace_corpus.sql" },
     { "version": "202612180032", "filename": "202612180032_chat_history_vectors_pgvector.sql" },
-    { "version": "202612180033", "filename": "202612180033_workspace_hybrid_search_semantic_similarity.sql" }
+    { "version": "202612180033", "filename": "202612180033_harden_tutor_import_busy_guards.sql" },
+    { "version": "202612180034", "filename": "202612180034_workspace_hybrid_search_semantic_similarity.sql" }
   ],
   "expectedOutOfBandRemoteMigrations": {
     "20261218075810": "chat_passages",
