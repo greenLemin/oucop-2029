@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
@@ -180,7 +180,7 @@ let expected = "A";
 let onModelCall = null;
 const modelRequests = [];
 
-const worker = new Miniflare(convertV4MiniflareOptions({
+const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
   r2Buckets: ["COURSE_PDFS"], bindings: {
@@ -218,42 +218,6 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
         const { course_id: course, exam_version: version } = await request.json();
         return Response.json(await courseQuestionBank(course, version));
-      }
-      if (url.pathname === "/rest/v1/rpc/course_is_shared_question") {
-        const { course_id: course, question_id: questionId, active_objective_ids: activeObjectiveIds } = await request.json();
-        const bank = await courseQuestionBank(course, null);
-        const inExams = Object.values(bank.exams ?? {}).some((questions) =>
-          questions.some((q) => q.id === questionId),
-        );
-        if (inExams) return Response.json(true);
-        const activeSet = Array.isArray(activeObjectiveIds) ? new Set(activeObjectiveIds) : null;
-        const inDrills = (bank.drills ?? []).some((q) => {
-          if (q.id !== questionId || q.archived) return false;
-          if (!activeSet) return true;
-          if (!Array.isArray(q.objectiveIds) || q.objectiveIds.length === 0) return true;
-          return q.objectiveIds.some((id) => activeSet.has(id));
-        });
-        return Response.json(inDrills);
-      }
-      if (url.pathname === "/rest/v1/rpc/search_course_pages") {
-        const body = await request.json();
-        const docSet = Array.isArray(body.doc_ids) ? new Set(body.doc_ids) : null;
-        const purposeSet = Array.isArray(body.allowed_purposes) ? new Set(body.allowed_purposes) : null;
-        const limitCount = Number(body.limit_count ?? 80);
-        const matched = pkPages
-          .filter((p) => (!docSet || docSet.has(p.documentId)) && (!purposeSet || purposeSet.has(p.purpose)))
-          .slice(0, limitCount)
-          .map((p) => ({ document_id: p.documentId, page: p.page, purpose: p.purpose, body: p.text }));
-        return Response.json(matched);
-      }
-      if (url.pathname === "/rest/v1/rpc/corpus_pages_by_keys") {
-        const body = await request.json();
-        const keys = Array.isArray(body.page_keys) ? body.page_keys : [];
-        const keySet = new Set(keys.map((k) => `${k.documentId ?? k.document_id}:${k.page}`));
-        const matched = pkPages
-          .filter((p) => keySet.has(`${p.documentId}:${p.page}`))
-          .map((p) => ({ document_id: p.documentId, page: p.page, purpose: p.purpose, body: p.text }));
-        return Response.json(matched);
       }
       if (url.pathname === "/rest/v1/courses") {
         const accept = request.headers.get("accept") ?? "";
@@ -297,7 +261,7 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       existingRationaleSupported: true, citations: [{ id: passage.id, quote }] });
     return Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
   },
-}));
+});
 
 const api = "/api/finals/pharmacokinetics";
 const admin = "/api/finals-admin";
