@@ -371,7 +371,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                       <span className="button-row material-pair-actions">
                         <button
                           type="button"
-                          className="button primary small"
+                          className="button tinted small"
                           aria-label={"Open practice exam: " + exam.title}
                           onClick={(event) =>
                             openCitation(

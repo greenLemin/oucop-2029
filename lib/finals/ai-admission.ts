@@ -17,12 +17,35 @@ export type RateScopeAdmissionOutcome = {
 
 const windowMs = 60_000;
 const activeMs = 135_000;
+const DEFAULT_CONCURRENCY_RETRY_AFTER_SECONDS = 3;
+const MAX_CONCURRENCY_RETRY_AFTER_SECONDS = 5;
 const encoder = new TextEncoder();
 const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
 
 export function positiveLimit(raw: string | undefined, fallback: number) {
   const parsed = Math.floor(Number(raw));
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+export function concurrencyRetryAfterSeconds() {
+  return Math.min(
+    MAX_CONCURRENCY_RETRY_AFTER_SECONDS,
+    positiveLimit(
+      config.FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS,
+      DEFAULT_CONCURRENCY_RETRY_AFTER_SECONDS,
+    ),
+  );
+}
+
+export function admissionDenialRetryAfter(
+  kind: string | undefined,
+  now: number,
+  windowStart: number,
+) {
+  if (kind === "concurrency" || kind === "concurrent") {
+    return concurrencyRetryAfterSeconds();
+  }
+  return Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
 }
 
 function limitFor(pool: string) {
@@ -115,7 +138,7 @@ export async function admitProviderCall(input: AdmissionInput) {
   }
   const outcome = data as { admitted?: boolean; scope?: string; kind?: string } | null;
   if (!outcome?.admitted) {
-    const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
+    const retryAfter = admissionDenialRetryAfter(outcome?.kind, now, windowStart);
     console.warn("finals_ai_admission_denied", {
       callId,
       pool: input.pool,

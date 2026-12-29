@@ -224,6 +224,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-memoization.ts"],
   },
   {
+    name: "verify:studydesk-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-studydesk-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -278,6 +284,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-corpus-text-quality.ts"],
   },
   {
+    name: "verify:finals-page-revision",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-page-revision.ts"],
+  },
+  {
     name: "verify:chat-subrequests",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -324,6 +336,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-branch-protection.mjs", "--offline"],
+  },
+  {
+    name: "verify:branch-protection:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-branch-protection.test.mjs"],
   },
   {
     name: "verify:smoke-config",
@@ -378,6 +396,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals-provider-hardening.ts"],
+  },
+  {
+    name: "verify:builder-failover",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-builder-failover.ts"],
   },
   {
     name: "verify:exam-navigation",
@@ -552,6 +576,24 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embed-loop.ts"],
+  },
+  {
+    name: "verify:embedding-isolation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embedding-isolation.ts"],
+  },
+  {
+    name: "verify:corpus-retrieval-perf",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-corpus-retrieval-perf.ts"],
+  },
+  {
+    name: "verify:disconnect-cleanup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-disconnect-cleanup.ts"],
   },
   {
     name: "verify:run-verify",

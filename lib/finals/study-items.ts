@@ -1,4 +1,4 @@
-export type StudySource = { id?: string; label: string; href: string };
+export type StudySource = { id?: string; label: string; href: string; excerpt?: string };
 
 export type StudyItem = {
   id:string; kind:"card"|"guide"|"quiz"|"note"|"plan"; title:string; body:string;
