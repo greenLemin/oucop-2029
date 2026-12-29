@@ -101,7 +101,9 @@ sqlite.exec(`
     submitted_at INTEGER,
     score INTEGER,
     revision INTEGER NOT NULL DEFAULT 0,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    review_summary_json TEXT,
+    correction_seq INTEGER
   );
   CREATE TABLE finals_ai_admissions (
     call_id TEXT NOT NULL,
