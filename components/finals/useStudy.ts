@@ -647,8 +647,8 @@ export function useStudy(course:string){
     const nextItems=[...deduped.values()];
     setItems(prev=>[...nextItems,...prev.filter(i=>!deduped.has(i.id))].filter(i=>!i.deleted));
     setStatus("Saving…");
-    if(account===guest)markLocalGuestDataPresent();
-    const entries:Entry[]=nextItems.map(item=>({
+    if(account===STUDY_GUEST_OWNER)markLocalGuestDataPresent();
+    const entries:StudyEntry[]=nextItems.map(item=>({
       key:key(account,course,item.id),
       owner:account,
       course,
@@ -658,7 +658,7 @@ export function useStudy(course:string){
     void serialize(course,()=>putMany(entries)).then(()=>{
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
-      if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
