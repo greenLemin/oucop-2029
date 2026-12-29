@@ -165,6 +165,22 @@ export type Attempt = AttemptSummary & {
   correctionNotices?: Record<string, QuestionCorrectionNotice>;
   objectives: (Objective & { correct: number; total: number })[];
 };
+export type SaveAttemptAck = {
+  kind: "ack";
+  id: string;
+  revision: number;
+  updatedAt: number;
+  serverTime: number;
+  deadline: number | null;
+  submittedAt: null;
+  cursor: number;
+  answered: number;
+  flags: string[];
+  qid?: string;
+  answer?: Answer | null;
+  feedback?: QuestionReview;
+};
+export type SaveAttemptResponse = SaveAttemptAck | Attempt;
 export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; unsure?: boolean; unsurePendingSync?: boolean; objectiveIds: string[]; attemptId: string };
 
 export const tutorModes = ["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"] as const;

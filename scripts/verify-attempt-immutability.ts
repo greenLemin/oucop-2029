@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
-import type { Attempt, AttemptState, Choice, CourseData, Question } from "../lib/finals/types";
+import type { Attempt, AttemptState, Choice, CourseData, Question, SaveAttemptResponse } from "../lib/finals/types";
 
 const root = process.cwd();
 const course = "pharmacy-practice-iii";
@@ -125,7 +125,7 @@ await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type Api = {
   startAttempt: (scope: { user: string; course: string; data: CourseData }, input: Record<string, unknown>) => Promise<Attempt>;
-  saveAttempt: (scope: { user: string; course: string; data: CourseData }, input: Record<string, unknown>) => Promise<Attempt>;
+  saveAttempt: (scope: { user: string; course: string; data: CourseData }, input: Record<string, unknown>) => Promise<SaveAttemptResponse>;
   submitAttempt: (scope: { user: string; course: string; data: CourseData }, id: string, revision: number) => Promise<Attempt>;
   getAttempt: (scope: { user: string; course: string; data: CourseData }, id: string) => Promise<Attempt>;
   listAttempts: (scope: { user: string; course: string; data: CourseData }, offset?: number) => Promise<{ attempts: { id: string; score: number | null; total: number; submittedAt: number | null }[]; more: boolean }>;
@@ -256,7 +256,8 @@ try {
     answer: newAnswer,
     check: true,
   });
-  assert.equal(openSaved.feedback[mcQuestion.id]?.correct, true, "open attempt applies active correction while unsubmitted");
+  const openFeedback = openSaved.kind === "ack" ? openSaved.feedback : openSaved.feedback[mcQuestion.id];
+  assert.equal(openFeedback?.correct, true, "open attempt applies active correction while unsubmitted");
   const openSubmitted = await api.submitAttempt(scope, openAttemptId, openSaved.revision);
   assert.equal(openSubmitted.score, 1, "open attempt finalizes with active correction");
   assert.equal(openSubmitted.correctionNotices, undefined, "correction already captured at submission is not duplicated as a newer notice");

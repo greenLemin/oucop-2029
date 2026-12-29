@@ -1108,7 +1108,7 @@ assert.doesNotMatch(
   "Bookshelf.tsx must not render a duplicate <h1>",
 );
 
-// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" or role="status" banners (WCAG 4.1.2)
 const guestMergeSource = read("components/finals/GuestMerge.tsx");
 const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
   guestMergeSource,
@@ -1141,10 +1141,30 @@ assert.match(
   /<p className="import-partial-status">\{status\}<\/p>/,
   "GuestMerge.tsx partial status paragraph inside role=\"alert\" must omit role=\"status\"",
 );
+const noticeBannerMatch = /<div\b[^>]*className="import-error-banner import-notice-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+  importSectionBody,
+);
+assert.ok(noticeBannerMatch, "GuestMerge.tsx must render .import-notice-banner in the actionable notice branch");
+const noticeBannerOpenTag = noticeBannerMatch[0].slice(0, noticeBannerMatch[0].indexOf(">") + 1);
+assert.match(
+  noticeBannerOpenTag,
+  /\brole="status"/,
+  'GuestMerge.tsx .import-notice-banner must expose role="status"',
+);
+assert.doesNotMatch(
+  noticeBannerMatch[1],
+  /\b(?:role="(?:status|alert)"|aria-live=)/,
+  'GuestMerge.tsx role="status" notice banner must not nest role="status", role="alert", or aria-live',
+);
 assert.match(
   importSectionBody,
-  /:\s*status\s*\?\s*<p role="status">\{status\}<\/p>\s*:\s*<p role="status">/,
-  'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
+  /<p role="status">\{status\}<\/p>/,
+  'GuestMerge.tsx plain status branch must keep <p role="status">{status}</p>',
+);
+assert.match(
+  importSectionBody,
+  /<p role="status">Syncing \{pending\} guest/,
+  'GuestMerge.tsx syncing branch must keep <p role="status"> for polite syncing updates',
 );
 
 // 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
