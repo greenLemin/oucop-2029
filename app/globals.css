@@ -3238,6 +3238,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .builder-calculation-note {
+    font-size: var(--type-label-md);
+    line-height: 1.45;
+  }
+
   .builder-options {
     border-top: 1px solid var(--line);
     padding-top: 0.25rem;
