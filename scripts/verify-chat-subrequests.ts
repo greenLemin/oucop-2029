@@ -4485,6 +4485,7 @@ try {
         },
       });
     }
+    const savedCourses = state.courses.splice(0);
     const savedAttachments = state.attachments;
     const savedShards = state.shards;
     const savedChunks = state.chunks;
@@ -4566,6 +4567,7 @@ try {
       assert.equal(zeroShardGets.length, 0, "privateSearch must read 0 R2 shards when budget is already at MAIN_TURN_RESERVE");
       assert.equal(remainingAfterZero, 0, "privateSearch must not breach MAIN_TURN_RESERVE when budget is exhausted");
     } finally {
+      state.courses.splice(0, state.courses.length, ...savedCourses);
       state.attachments = savedAttachments;
       state.shards = savedShards;
       state.chunks = savedChunks;

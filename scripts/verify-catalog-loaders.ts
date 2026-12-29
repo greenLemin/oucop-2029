@@ -395,7 +395,7 @@ type CatalogModule = {
     scope: { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string },
     input: { attemptId: string; qid: string; category: "answer_key" | "rationale" | "wording" | "citation" },
   ): Promise<{ id: string; status: string; detail: string | null }>;
-  retryQuestionReport(id: string): Promise<{ id: string; status: string; detail: string | null }>;
+  retryQuestionReport(id: string, expectedUpdatedAt: number): Promise<{ id: string; status: string; detail: string | null }>;
   probeBuilderProfile(
     user: string, profileName: "primary" | "alternate", signal: AbortSignal, clientIp?: string, cycle?: number,
   ): Promise<{ profile: string; valid: boolean; stages: string[]; streak: number; eligible: boolean }>;
@@ -1187,7 +1187,7 @@ try {
     const waitUntilTasks: Promise<unknown>[] = [];
     const retried = await runWithWaitUntil(
       (task) => waitUntilTasks.push(task),
-      () => retryQuestionReport(reportRow.id),
+      () => retryQuestionReport(reportRow.id, reportRow.updated_at),
     );
     assert.equal(retried.status, "pending", "retryQuestionReport returns pending immediately");
     assert.equal(waitUntilTasks.length, 1, "retryQuestionReport schedules processReport via waitUntil");
