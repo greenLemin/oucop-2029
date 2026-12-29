@@ -4,6 +4,7 @@ import {
   isMissingMultipartUploadError,
 } from "../r2-multipart-abort";
 import { encodeUploadLeaseToken } from "./upload-lease";
+import { settleCleanup } from "@/lib/worker-context";
 
 export type CleanupBatchStatements = Parameters<
   ReturnType<typeof db>["batch"]
@@ -45,33 +46,35 @@ export async function cleanupFailedMultipartUpload({
     }
   }
   if (sessionInserted) {
-    try {
-      if (aborted) {
-        await db()
-          .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
-          .bind(attachmentId)
-          .run();
-      } else {
-        const deletingLeaseToken =
-          leaseToken ?? encodeUploadLeaseToken(crypto.randomUUID(), objectKey);
-        await db()
-          .prepare(
-            "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ?",
-          )
-          .bind(deletingLeaseToken, Date.now(), attachmentId)
-          .run();
+    await settleCleanup(async () => {
+      try {
+        if (aborted) {
+          await db()
+            .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
+            .bind(attachmentId)
+            .run();
+        } else {
+          const deletingLeaseToken =
+            leaseToken ?? encodeUploadLeaseToken(crypto.randomUUID(), objectKey);
+          await db()
+            .prepare(
+              "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ?",
+            )
+            .bind(deletingLeaseToken, Date.now(), attachmentId)
+            .run();
+        }
+      } catch (sessionError) {
+        console.warn(sessionCleanupFailedEvent, {
+          attachmentId,
+          objectKey,
+          aborted,
+          error:
+            sessionError instanceof Error
+              ? sessionError.message
+              : String(sessionError),
+        });
       }
-    } catch (sessionError) {
-      console.warn(sessionCleanupFailedEvent, {
-        attachmentId,
-        objectKey,
-        aborted,
-        error:
-          sessionError instanceof Error
-            ? sessionError.message
-            : String(sessionError),
-      });
-    }
+    });
   }
 }
 
@@ -97,6 +100,7 @@ export async function cleanupAttachmentAfterBatch({
   r2DeleteFailedEvent,
 }: PostBatchAttachmentCleanupOptions) {
   let r2Keys: string[] = [];
+  let deletedAttachment = false;
   try {
     const shards = await db()
       .prepare(
@@ -111,28 +115,55 @@ export async function cleanupAttachmentAfterBatch({
         ),
       ),
     ];
-    await db().batch(batchStatements);
+    const batchResults = await db().batch(batchStatements);
+    deletedAttachment =
+      Number(batchResults[batchResults.length - 1]?.meta.changes ?? 0) > 0;
   } catch (error) {
     if (leaseToken) {
-      await db()
-        .prepare(
-          "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
-        )
-        .bind(attachmentId, leaseToken)
-        .run();
+      await settleCleanup(() =>
+        db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(attachmentId, leaseToken)
+          .run(),
+      );
     }
     throw error;
+  }
+  if (!deletedAttachment) {
+    if (leaseToken) {
+      await settleCleanup(() =>
+        db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(attachmentId, leaseToken)
+          .run(),
+      );
+    }
+    return;
   }
   if (deleteLeasedSessionAfterBatch && leaseToken) {
     if (uploadId) {
       try {
         await abortMultipartUploadIdempotent(bucket(), objectKey, uploadId);
-        await db()
-          .prepare(
-            "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-          )
-          .bind(attachmentId, leaseToken)
-          .run();
+        await settleCleanup(async () => {
+          try {
+            await db()
+              .prepare(
+                "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+              )
+              .bind(attachmentId, leaseToken)
+              .run();
+          } catch (error) {
+            console.warn(abortFailedEvent, {
+              attachmentId,
+              objectKey,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        });
       } catch (error) {
         console.warn(abortFailedEvent, {
           attachmentId,
@@ -141,12 +172,14 @@ export async function cleanupAttachmentAfterBatch({
         });
       }
     } else {
-      await db()
-        .prepare(
-          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-        )
-        .bind(attachmentId, leaseToken)
-        .run();
+      await settleCleanup(() =>
+        db()
+          .prepare(
+            "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(attachmentId, leaseToken)
+          .run(),
+      );
     }
   }
   for (let i = 0; i < r2Keys.length; i += 1000) {

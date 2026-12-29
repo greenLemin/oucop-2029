@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { isStudyRetryableError } from "../components/finals/useStudy";
+import { extractHighlightQuery } from "../lib/finals/citation-navigation";
 import type { StudyState } from "../components/finals/StudyDesk";
 import type { Library } from "../components/chat/StudyOptions";
 import type { Message } from "../components/chat/types";
@@ -58,7 +59,11 @@ const styleStubHook = module.registerHooks({
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let NextFocusRibbon: typeof import("../components/finals/StudyDesk").NextFocusRibbon;
 let MistakeNoteDrawer: typeof import("../components/finals/StudyDesk").MistakeNoteDrawer;
+let itemCitations: typeof import("../components/finals/StudyDesk").itemCitations;
+let buildStudyCitationRequest: typeof import("../components/finals/StudyDesk").buildStudyCitationRequest;
 let SaveResponse: typeof import("../components/chat/StudyOptions").SaveResponse;
+let savedResponseSources: typeof import("../components/chat/StudyOptions").savedResponseSources;
+let mergeQuizCitations: typeof import("../components/chat/ChatMessageList").mergeQuizCitations;
 
 try {
   const studyDeskMod = await import(
@@ -67,11 +72,19 @@ try {
   StudyDesk = studyDeskMod.default;
   NextFocusRibbon = studyDeskMod.NextFocusRibbon;
   MistakeNoteDrawer = studyDeskMod.MistakeNoteDrawer;
+  itemCitations = studyDeskMod.itemCitations;
+  buildStudyCitationRequest = studyDeskMod.buildStudyCitationRequest;
 
   const studyOptionsMod = await import(
     pathToFileURL(path.join(root, "components/chat/StudyOptions.tsx")).href
   );
   SaveResponse = studyOptionsMod.SaveResponse;
+  savedResponseSources = studyOptionsMod.savedResponseSources;
+
+  const chatMessageListMod = await import(
+    pathToFileURL(path.join(root, "components/chat/ChatMessageList.tsx")).href
+  );
+  mergeQuizCitations = chatMessageListMod.mergeQuizCitations;
 } finally {
   styleStubHook.deregister();
 }
@@ -117,6 +130,7 @@ function makeStudy(overrides: Partial<StudyState> = {}): StudyState {
     items,
     itemsById: new Map(items.map((item) => [item.id, item])),
     save: () => true,
+    saveMany: () => true,
     patch: () => true,
     remove: () => true,
     status,
@@ -233,6 +247,7 @@ function makeStudy(overrides: Partial<StudyState> = {}): StudyState {
       course: "pharmacokinetics",
       coverage: [],
       misses: [],
+      initialOpenSections: { suspended: true, saved: true },
       study: makeStudy({ status: "Loading…", ready: false }),
     }),
   );
@@ -328,6 +343,7 @@ function makeLibrary(overrides: Partial<Library> = {}): Library {
     items: [],
     itemsById: new Map(),
     save: () => true,
+    saveMany: () => true,
     remove: () => true,
     status,
     ready: true,
@@ -437,7 +453,7 @@ assert.match(
 );
 assert.match(
   useStudySource,
-  /return \{items,itemsById,save,patch,remove,status,ready,retryableError,retry,syncRevision\};/,
+  /return \{items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision\};/,
   "useStudy must expose retryableError",
 );
 
@@ -521,5 +537,207 @@ assert.match(
   /library\.retry\(\)/,
   "SaveResponse must wire inline Retry button to library.retry()",
 );
+
+// 8. End-to-end citation ID & excerpt preservation across StudyOptions, StudyDesk, and ChatMessageList
+{
+  const quizExcerpt =
+    "Half-life equals 0.693 divided by the elimination rate constant ke.";
+  const quizMessageWithResultSources: Pick<Message, "quiz" | "citations"> = {
+    citations: [
+      {
+        id: "S2",
+        label: "Fallback Lecture · p. 9",
+        href: "/api/finals/pharmacokinetics/file/doc-2#page=9",
+        excerpt: "Fallback excerpt from message citations.",
+      },
+    ],
+    quiz: {
+      id: "quiz-1",
+      title: "PK Quiz",
+      questions: [{ id: "q1", prompt: "What is t1/2?", choices: ["0.693/ke", "ke/0.693"] }],
+      attempt: {
+        answers: { q1: 0 },
+        score: 1,
+        total: 1,
+        results: [
+          {
+            id: "q1",
+            correct: true,
+            answer: 0,
+            rationale: "Because t1/2 = 0.693 / ke [S1].",
+            source: {
+              id: "S1",
+              label: "PK Lecture 1 · p. 4",
+              href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+              excerpt: `  ${quizExcerpt}  `,
+            },
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(
+    savedResponseSources(quizMessageWithResultSources),
+    [
+      {
+        id: "S1",
+        label: "PK Lecture 1 · p. 4",
+        href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+        excerpt: quizExcerpt,
+      },
+    ],
+    "StudyOptions savedResponseSources preserves quiz result source id and trimmed excerpt",
+  );
+
+  // Fallback to m.citations when attempt results have no source entries
+  const quizMessageWithoutResultSources: Pick<Message, "quiz" | "citations"> = {
+    citations: [
+      {
+        id: "S1",
+        label: "PK Lecture 2 · p. 7",
+        href: "/api/finals/pharmacokinetics/file/doc-2#page=7",
+        excerpt: "Clearance is constant for first-order elimination.",
+      },
+    ],
+    quiz: {
+      id: "quiz-2",
+      title: "PK Quiz 2",
+      questions: [{ id: "q1", prompt: "Order?", choices: ["First", "Zero"] }],
+      attempt: {
+        answers: { q1: 0 },
+        score: 1,
+        total: 1,
+        results: [
+          {
+            id: "q1",
+            correct: true,
+            answer: 0,
+            rationale: "First-order clearance is constant [S1].",
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(
+    savedResponseSources(quizMessageWithoutResultSources),
+    [
+      {
+        id: "S1",
+        label: "PK Lecture 2 · p. 7",
+        href: "/api/finals/pharmacokinetics/file/doc-2#page=7",
+        excerpt: "Clearance is constant for first-order elimination.",
+      },
+    ],
+    "StudyOptions savedResponseSources falls back to m.citations when attempt results produce an empty source array",
+  );
+
+  // StudyDesk itemCitations retains excerpt and buildStudyCitationRequest forwards excerpt + highlightQuery
+  const savedItem: StudyItem = {
+    id: "answer-quiz-1",
+    kind: "quiz",
+    title: "PK Quiz",
+    body: "1. What is t1/2?\nCorrect answer: 0.693/ke — Because t1/2 = 0.693 / ke [S1].",
+    sources: [
+      {
+        id: "S1",
+        label: "PK Lecture 1 · p. 4",
+        href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+        excerpt: quizExcerpt,
+      },
+      {
+        label: "Legacy pill without id",
+        href: "/api/finals/pharmacokinetics/file/doc-3#page=8",
+      },
+    ],
+    updatedAt: now,
+  };
+  assert.deepEqual(
+    itemCitations(savedItem),
+    [
+      {
+        id: "S1",
+        label: "PK Lecture 1 · p. 4",
+        href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+        excerpt: quizExcerpt,
+      },
+    ],
+    "StudyDesk itemCitations retains id and excerpt for inline ChatMarkdown citations",
+  );
+
+  assert.deepEqual(
+    buildStudyCitationRequest(
+      "/api/finals/pharmacokinetics/file/doc-1#page=4",
+      "PK Lecture 1 · p. 4",
+      `  ${quizExcerpt}  `,
+    ),
+    {
+      course: "pharmacokinetics",
+      documentId: "doc-1",
+      page: 4,
+      label: "PK Lecture 1 · p. 4",
+      excerpt: quizExcerpt,
+      highlightQuery: extractHighlightQuery(quizExcerpt),
+    },
+    "StudyDesk buildStudyCitationRequest passes trimmed excerpt and extractHighlightQuery(excerpt) to openCitation",
+  );
+  assert.deepEqual(
+    buildStudyCitationRequest(
+      "/api/finals/pharmacokinetics/file/doc-3#page=8",
+      "Legacy pill without excerpt",
+      undefined,
+    ),
+    {
+      course: "pharmacokinetics",
+      documentId: "doc-3",
+      page: 8,
+      label: "Legacy pill without excerpt",
+      excerpt: undefined,
+      highlightQuery: undefined,
+    },
+    "StudyDesk buildStudyCitationRequest keeps legacy sources without excerpt working",
+  );
+  assert.equal(
+    buildStudyCitationRequest("/courses/pharmacokinetics", "Course home", quizExcerpt),
+    null,
+  );
+
+  // ChatMessageList mergeQuizCitations prioritizes result.source for its id and merges m.citations
+  const merged = mergeQuizCitations(
+    quizMessageWithResultSources.quiz!.attempt!.results[0]!.source,
+    quizMessageWithResultSources.quiz!.attempt!.results,
+    [
+      {
+        id: "S1",
+        label: "Generic S1",
+        href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+        excerpt: "Generic message excerpt.",
+      },
+      {
+        id: "S2",
+        label: "Fallback Lecture · p. 9",
+        href: "/api/finals/pharmacokinetics/file/doc-2#page=9",
+        excerpt: "Fallback excerpt from message citations.",
+      },
+    ],
+  );
+  assert.deepEqual(
+    merged,
+    [
+      {
+        id: "S1",
+        label: "PK Lecture 1 · p. 4",
+        href: "/api/finals/pharmacokinetics/file/doc-1#page=4",
+        excerpt: quizExcerpt,
+      },
+      {
+        id: "S2",
+        label: "Fallback Lecture · p. 9",
+        href: "/api/finals/pharmacokinetics/file/doc-2#page=9",
+        excerpt: "Fallback excerpt from message citations.",
+      },
+    ],
+    "mergeQuizCitations prioritizes question-specific verified source excerpt and merges message citations",
+  );
+}
 
 console.log("Study mutation readiness & inline retry verification passed.");

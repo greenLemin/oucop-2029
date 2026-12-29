@@ -129,6 +129,7 @@ export function patchThreadAfterDirect(
   return {
     ...thread,
     headId: assistantId,
+    ...(thread.activeRunId !== undefined ? { activeRunId: null } : {}),
     ...(title ? { title } : {}),
   };
 }
