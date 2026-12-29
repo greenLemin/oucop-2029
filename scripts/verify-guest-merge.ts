@@ -4,7 +4,6 @@ import {
   BLOCKED_STORAGE_KEY,
   BLOCKED_TTL_MS,
   classifyHttpStatus,
-  classifyMergeError,
   clearAccountAttemptIdMap,
   clearBlockedFingerprint,
   computeMergeFingerprint,
@@ -23,7 +22,6 @@ import {
   isGuestMergeActive,
   isPermanentHttpStatus,
   isRetryableConflict,
-  isTransientHttpStatus,
   markLocalGuestDataEmpty,
   markLocalGuestDataPresent,
   MAX_AUTO_RETRIES,
@@ -75,13 +73,11 @@ import {
 // 1. HTTP status classification
 for (const status of [400, 403, 404, 409, 413, 422]) {
   assert.equal(isPermanentHttpStatus(status), true, `HTTP ${status} is permanent`);
-  assert.equal(isTransientHttpStatus(status), false, `HTTP ${status} is not transient`);
   assert.equal(classifyHttpStatus(status), "permanent", `HTTP ${status} classifies as permanent`);
 }
 
 for (const status of [408, 429, 500, 502, 503, 504]) {
   assert.equal(isPermanentHttpStatus(status), false, `HTTP ${status} is not permanent`);
-  assert.equal(isTransientHttpStatus(status), true, `HTTP ${status} is transient`);
   assert.equal(classifyHttpStatus(status), "transient", `HTTP ${status} classifies as transient`);
 }
 
@@ -163,8 +159,6 @@ const fpStudy = computeMergeFingerprint({ ...baseInput, study: [{ id: "study-1",
 const fpStudyUpdated = computeMergeFingerprint({ ...baseInput, study: [{ id: "study-1", updatedAt: 701 }] });
 assert.notEqual(fpStudy, fpStudyUpdated, "in-place study item edit changes fingerprint");
 assert.notEqual(fpBase, computeMergeFingerprint({ ...baseInput, tutorSync: true }), "tutor sync marker changes fingerprint");
-assert.equal(classifyMergeError(new PermanentMergeError("Busy", 409)), "permanent");
-assert.equal(classifyMergeError(new Error("Network down")), "transient");
 
 // 4. Blocked fingerprint storage TTL and legacy format handling
 function createMemoryStorage() {

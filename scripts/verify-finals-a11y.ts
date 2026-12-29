@@ -51,11 +51,13 @@ let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCou
 
 let Materials: typeof import("../components/finals/Materials").Materials;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
+let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
 let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
 
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
 let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
+let LabValuesDrawer: typeof import("../components/finals/LabValuesDrawer").LabValuesDrawer;
 let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
 
 try {
@@ -68,11 +70,13 @@ try {
 
     materialsMod,
     examBuilderMod,
+    quickDrillsMod,
     statusAnnouncerMod,
 
     scrollRegionMod,
     nativeModalMod,
     citationDrawerMod,
+    labValuesDrawerMod,
     chatMarkdownMod,
   ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
@@ -83,11 +87,13 @@ try {
 
     importFromRoot("components/finals/Materials.tsx"),
     importFromRoot("components/finals/ExamBuilderControls.tsx"),
+    importFromRoot("components/finals/QuickDrillsPanel.tsx"),
     importFromRoot("components/ui/status-announcer.tsx"),
 
     importFromRoot("components/ui/scroll-region.tsx"),
     importFromRoot("components/ui/native-modal-dialog.tsx"),
     importFromRoot("components/finals/CitationDrawer.tsx"),
+    importFromRoot("components/finals/LabValuesDrawer.tsx"),
     importFromRoot("components/chat/ChatMarkdown.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
@@ -99,11 +105,13 @@ try {
 
   Materials = materialsMod.Materials;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
+  QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
   formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
 
   ScrollRegion = scrollRegionMod.ScrollRegion;
   NativeModalDialog = nativeModalMod.NativeModalDialog;
   CitationDrawer = citationDrawerMod.default;
+  LabValuesDrawer = labValuesDrawerMod.LabValuesDrawer;
   ChatMarkdown = chatMarkdownMod.ChatMarkdown;
 } finally {
   styleStubHook.deregister();
@@ -189,6 +197,7 @@ const studyDeskHtml = renderToStaticMarkup(
       retryableError: false,
       status: "",
       save: () => true,
+      patch: () => true,
       remove: () => true,
       retry: () => {},
       syncRevision: 0,
@@ -432,6 +441,72 @@ assert.ok(
   coversHtml.includes("No reviews due"),
   "inactive course in covers view must display quiet No reviews due text",
 );
+assert.ok(
+  coversHtml.includes('<p class="today-study-label">Today&#x27;s study</p>'),
+  "Today's study label must use sentence case",
+);
+assert.ok(
+  coversHtml.includes('class="button primary today-study-action"'),
+  "Today's study CTA must stay primary when no unfinished attempt exists",
+);
+
+const guestSsrHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: false,
+    resume: null,
+    recent: null,
+    readiness: {},
+    readinessKnown: false,
+    initialView: "books",
+  }),
+);
+assert.equal(
+  guestSsrHtml.includes('class="book-readiness"'),
+  false,
+  "guest SSR with readinessKnown=false must not render empty .book-readiness rows",
+);
+assert.equal(
+  guestSsrHtml.includes("—"),
+  false,
+  "guest SSR with readinessKnown=false must not render stray em-dash placeholders",
+);
+
+const resumeCoversHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: {
+      course: "pharmacy-practice-iii",
+      attempt: {
+        id: "att-resume",
+        version: null,
+        kind: "drill",
+        title: "Calculation drill",
+        mode: "study",
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deadline: null,
+        submittedAt: null,
+        score: null,
+        answered: 1,
+        total: 5,
+      },
+      serverTime: 1_700_000_000_000,
+    },
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "books",
+  }),
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button primary resume-action"'),
+  "Continue studying card must render the primary Resume CTA",
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button secondary today-study-action"'),
+  "Today's study CTA must demote to .button.secondary when Continue studying is visible",
+);
 
 const listHtml = renderToStaticMarkup(
   React.createElement(Bookshelf, {
@@ -632,6 +707,29 @@ assert.match(
   assert.ok(
     stageTag.includes("data-scroll-region"),
     "CitationDrawer .stage must carry data-scroll-region",
+  );
+
+  // LabValuesDrawer .body
+  const labDrawerHtml = renderToStaticMarkup(
+    React.createElement(LabValuesDrawer, {
+      open: true,
+      drawerId: "lab-drawer-a11y",
+      onClose: () => {},
+    }),
+  );
+  const labBodyMatch = /<div\b[^>]*class="body"[^>]*>/.exec(labDrawerHtml);
+  assert.ok(labBodyMatch, "LabValuesDrawer must render .body container");
+  const labBodyTag = labBodyMatch[0];
+  assert.equal(getAttr(labBodyTag, "tabindex"), "0", 'LabValuesDrawer .body must have tabindex="0"');
+  assert.equal(getAttr(labBodyTag, "role"), "region", 'LabValuesDrawer .body must have role="region"');
+  assert.equal(
+    getAttr(labBodyTag, "aria-label"),
+    "Lab reference values",
+    'LabValuesDrawer .body must have aria-label="Lab reference values"',
+  );
+  assert.ok(
+    labBodyTag.includes("data-scroll-region"),
+    "LabValuesDrawer .body must carry data-scroll-region",
   );
 
   // ChatMarkdown: fenced code block (<pre>) and markdown table wrapper
@@ -1373,6 +1471,7 @@ const studyDeskWithNotesHtml = renderToStaticMarkup(
       status: "",
       syncRevision: 0,
       save: () => true,
+      patch: () => true,
       remove: () => true,
       retry: () => {},
     },
@@ -1399,6 +1498,144 @@ assert.equal(
   "",
   "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
 );
+
+// 10e. LabValuesDrawer pre-mounts an empty FilterStatusRegion and omits duplicate role="status" on .emptyState
+const labValuesDrawerHtml = renderToStaticMarkup(
+  React.createElement(LabValuesDrawer, {
+    open: true,
+    drawerId: "lab-drawer-status",
+    onClose: () => {},
+  }),
+);
+const labDrawerStatusRegions = extractStatusRegions(labValuesDrawerHtml);
+assert.equal(
+  labDrawerStatusRegions.length,
+  1,
+  "LabValuesDrawer must pre-mount one FilterStatusRegion",
+);
+assert.equal(labDrawerStatusRegions[0].ariaLive, "polite");
+assert.equal(labDrawerStatusRegions[0].ariaAtomic, "true");
+assert.equal(labDrawerStatusRegions[0].className, "sr-only");
+assert.equal(
+  labDrawerStatusRegions[0].text,
+  "",
+  "LabValuesDrawer FilterStatusRegion must be empty on initial mount",
+);
+const labValuesDrawerSource = read("components/finals/LabValuesDrawer.tsx");
+assert.doesNotMatch(
+  labValuesDrawerSource,
+  /className=\{styles\.emptyState\}[^>]*role="status"/,
+  'LabValuesDrawer .emptyState must not duplicate role="status"',
+);
+assert.match(
+  labValuesDrawerSource,
+  /filterKey:\s*category/,
+  "LabValuesDrawer must bind useFilterStatusAnnouncement filterKey to category only",
+);
+assert.match(
+  labValuesDrawerSource,
+  /enabled:\s*open/,
+  "LabValuesDrawer must pass enabled: open to useFilterStatusAnnouncement",
+);
+
+// 10f. QuickDrillsPanel: direct-child fieldset legends, pre-mounted polite status regions, and mobile reflow CSS
+{
+  const quickDrillsHtml = renderToStaticMarkup(
+    React.createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: [
+        { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+        { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+      ],
+      drillableObjectiveIds: ["obj-1", "obj-2"],
+      calculationTopics: ["Clearance"],
+      drillItems: [
+        { objectiveIds: ["obj-1"], answered: false, missed: false, flagged: false },
+        { objectiveIds: ["obj-2"], answered: true, missed: true, flagged: true },
+      ],
+      drillPoolLoading: false,
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+
+  const drillFieldsets = Array.from(
+    quickDrillsHtml.matchAll(/<fieldset\b[^>]*class="drill-section"[^>]*>([\s\S]*?)<\/fieldset>/g),
+  );
+  assert.equal(
+    drillFieldsets.length,
+    4,
+    "QuickDrillsPanel must render 4 <fieldset class=\"drill-section\"> groups",
+  );
+  const legendTexts: string[] = [];
+  for (const [, innerHtml] of drillFieldsets) {
+    const trimmed = innerHtml.trimStart();
+    const directLegendMatch = /^<legend\b[^>]*class="drill-section-label"[^>]*>([\s\S]*?)<\/legend>/.exec(trimmed);
+    assert.ok(
+      directLegendMatch,
+      `Every <fieldset class="drill-section"> must start with a direct <legend class="drill-section-label"> child (WCAG 1.3.1), got: ${trimmed.slice(0, 80)}`,
+    );
+    legendTexts.push(stripTags(directLegendMatch[1]));
+  }
+  assert.deepEqual(
+    legendTexts,
+    ["Question pool", "Topics", "Question count", "Session mode"],
+    "QuickDrillsPanel fieldset legends must expose expected accessible group names",
+  );
+
+  const quickDrillsStatusRegions = extractStatusRegions(quickDrillsHtml);
+  assert.equal(
+    quickDrillsStatusRegions.length,
+    2,
+    "QuickDrillsPanel must pre-mount two FilterStatusRegion nodes (topic search and question availability)",
+  );
+  for (const region of quickDrillsStatusRegions) {
+    assert.equal(region.ariaLive, "polite");
+    assert.equal(region.ariaAtomic, "true");
+    assert.equal(region.className, "sr-only");
+    assert.equal(region.text, "", "QuickDrillsPanel FilterStatusRegion nodes must be empty on initial mount");
+  }
+
+  const globalsCss = read("app/globals.css");
+  const modeToggleRuleMatch = /\.segmented-control\.drill-mode-toggle\s*\{([^}]*)\}/.exec(globalsCss);
+  assert.ok(
+    modeToggleRuleMatch,
+    "app/globals.css must define a scoped .segmented-control.drill-mode-toggle reflow rule",
+  );
+  assert.match(modeToggleRuleMatch[1], /display:\s*grid\b/, ".segmented-control.drill-mode-toggle must use display: grid");
+  assert.match(
+    modeToggleRuleMatch[1],
+    /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+    ".segmented-control.drill-mode-toggle must use repeat(2, minmax(0, 1fr))",
+  );
+  assert.match(modeToggleRuleMatch[1], /width:\s*100%/, ".segmented-control.drill-mode-toggle must set width: 100%");
+  assert.match(modeToggleRuleMatch[1], /min-width:\s*0\b/, ".segmented-control.drill-mode-toggle must set min-width: 0");
+
+  const modeToggleButtonMatch = /\.segmented-control\.drill-mode-toggle\s+button\s*\{([^}]*)\}/.exec(globalsCss);
+  assert.ok(
+    modeToggleButtonMatch,
+    "app/globals.css must define a .segmented-control.drill-mode-toggle button rule",
+  );
+  assert.match(
+    modeToggleButtonMatch[1],
+    /white-space:\s*normal\b/,
+    ".segmented-control.drill-mode-toggle button must allow wrapping with white-space: normal",
+  );
+  assert.match(
+    modeToggleButtonMatch[1],
+    /min-height:\s*var\(--target-min\)/,
+    ".segmented-control.drill-mode-toggle button must enforce min-height: var(--target-min)",
+  );
+
+  assert.match(
+    globalsCss,
+    /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    "app/globals.css must collapse .segmented-control.drill-mode-toggle to minmax(0, 1fr) below 24rem",
+  );
+}
 
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
 

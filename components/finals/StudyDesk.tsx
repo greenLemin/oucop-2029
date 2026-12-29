@@ -254,19 +254,38 @@ export function MistakeNoteDrawer({
     }
   }, [study.ready]);
 
+  const flushPendingSync = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return false;
+    if (pending.timer) clearTimeout(pending.timer);
+    pendingRef.current = null;
+    if (!saveRef.current(pending.item)) {
+      pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      return false;
+    }
+    for (const legacyId of pending.legacyIds) {
+      if (legacyId !== pending.item.id) removeRef.current(legacyId);
+    }
+    return true;
+  }, []);
+
   useEffect(() => {
-    return () => {
-      const pending = pendingRef.current;
-      if (!pending) return;
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (saveRef.current(pending.item)) {
-        for (const legacyId of pending.legacyIds) {
-          if (legacyId !== pending.item.id) removeRef.current(legacyId);
-        }
+    const handlePageHide = () => {
+      flushPendingSync();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSync();
       }
     };
-  }, []);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingSync();
+    };
+  }, [flushPendingSync]);
 
   const buildNextItem = (body: string, category: string | undefined): StudyItem => {
     const resolvedSources = sanitizeStudySources(
@@ -297,14 +316,12 @@ export function MistakeNoteDrawer({
   const flush = (clearDraft: boolean) => {
     const pending = pendingRef.current;
     if (pending) {
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (!persist(pending.item, pending.legacyIds)) {
-        pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      const savedBody = pending.item.body;
+      if (!flushPendingSync()) {
         return false;
       }
       if (clearDraft) {
-        setLocalBody(prev => (prev === pending.item.body ? null : prev));
+        setLocalBody(prev => (prev === savedBody ? null : prev));
       }
     } else if (clearDraft) {
       setLocalBody(null);
@@ -614,6 +631,7 @@ export default function StudyDesk({
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
   const [planError, setPlanError] = useState('');
+  const [draftExamDate, setDraftExamDate] = useState<string | null>(null);
   const [cardError, setCardError] = useState('');
   const [noteSaveError, setNoteSaveError] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
@@ -693,19 +711,26 @@ export default function StudyDesk({
     [save],
   );
   const setPlan = (patch: Partial<StudyItem>) => {
-    if (!study.ready) {
+    if (!study.ready && study.retryableError) {
       setPlanError('Study storage is not ready yet. Please wait or retry.');
       return false;
     }
-    const ok = save({
+    if (!study.ready && patch.examDate !== undefined) {
+      setDraftExamDate(patch.examDate);
+    }
+    const ok = study.patch('study-plan', (current) => ({
       id: 'study-plan',
       kind: 'plan',
       title: 'Study plan',
       body: '',
-      ...plan,
+      ...current,
       ...patch,
       updatedAt: timestamp(),
-    });
+    }));
+    if (!study.ready) {
+      setPlanError('');
+      return false;
+    }
     if (!ok) {
       setPlanError('Could not save your study plan. Try again.');
       return false;
@@ -1139,6 +1164,11 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
+            {!study.ready && !study.retryableError && (
+              <div className={styles.storageLoadingRow} role="status" aria-live="polite">
+                <span>{study.status || 'Loading study plan…'}</span>
+              </div>
+            )}
             {planError && (
               <div className={styles.storageErrorRow} role="alert">
                 <span>{planError}</span>
@@ -1158,8 +1188,8 @@ export default function StudyDesk({
               Exam date
               <input
                 type="date"
-                value={plan?.examDate || ''}
-                disabled={!study.ready}
+                value={!study.ready && draftExamDate !== null ? draftExamDate : (plan?.examDate || '')}
+                disabled={!study.ready && study.retryableError}
                 onChange={e => setPlan({ examDate: e.target.value })}
               />
             </label>
