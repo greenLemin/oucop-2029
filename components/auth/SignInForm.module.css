@@ -6,83 +6,6 @@
   color: var(--ink);
 }
 
-.header {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  height: 3.5rem;
-  flex-shrink: 0;
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-.headerInner {
-  height: 100%;
-  width: 100%;
-  max-width: 68rem;
-  margin-inline: auto;
-  padding-inline: var(--gutter);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.brandLink {
-  min-height: var(--target-min);
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  color: var(--ink);
-  text-decoration: none;
-  border-radius: var(--radius-md);
-  padding-inline: 0.25rem;
-  align-items: center;
-}
-
-.brandLink:hover {
-  color: var(--accent-ink);
-}
-
-.brandTitle {
-  font-size: var(--type-headline-sm);
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  white-space: nowrap;
-}
-
-.brandSub {
-  font-size: var(--type-label-sm);
-  font-weight: 500;
-  color: var(--muted);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.headerGuestLink {
-  min-height: var(--target-min);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.25rem 0.5rem;
-  border-radius: var(--radius-md);
-  color: var(--muted);
-  font-size: var(--type-label-lg);
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-  transition:
-    color var(--motion-state-change),
-    background-color var(--motion-state-change);
-}
-
-.headerGuestLink:hover {
-  background: var(--paper-raised);
-  color: var(--ink);
-}
-
 .main {
   flex: 1;
   display: flex;
@@ -188,7 +111,7 @@
   margin-top: 1.5rem;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.5rem;
 }
 
 .field {
@@ -199,7 +122,7 @@
 
 .labelRow {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 0.5rem;
 }
@@ -221,6 +144,12 @@
   font-weight: 500;
   text-decoration: none;
   transition: color var(--motion-state-change);
+}
+
+.labelRow .inlineLink {
+  align-items: flex-end;
+  margin-top: -1.5rem;
+  margin-bottom: 0;
 }
 
 .inlineLink:hover {
@@ -301,9 +230,5 @@
 @media (max-width: 30rem) {
   .card {
     padding: 1.25rem;
-  }
-
-  .brandSub {
-    display: none;
   }
 }

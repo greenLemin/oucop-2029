@@ -1290,13 +1290,17 @@ assert.match(
 );
 assert.match(
   signInFormSource,
+  /<SiteHeader\s+signedIn=\{null\}\s*\/>/,
+  "SignInForm.tsx must reuse SiteHeader with signedIn={null}",
+);
+assert.match(
+  signInFormSource,
   /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
   "SignInForm.tsx must bind the guest return link to validated returnTo",
 );
 
 const signInCss = read("components/auth/SignInForm.module.css");
 for (const selector of [
-  ".headerGuestLink",
   ".segmentButton",
   ".inlineLink",
   ".input",
