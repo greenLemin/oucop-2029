@@ -18,6 +18,7 @@ import {
   cleanupFailedMultipartUpload,
 } from "./upload-cleanup";
 import { encodeUploadLeaseToken } from "./upload-lease";
+import { settleCleanup } from "@/lib/worker-context";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -299,15 +300,17 @@ export async function uploadAttachment(
         completed = true;
       } catch (error) {
         if (!completed) {
-          await cleanupFailedMultipartUpload({
-            upload,
-            attachmentId: id,
-            objectKey: key,
-            sessionInserted,
-            leaseToken,
-            abortFailedEvent: "chat_upload_multipart_abort_failed",
-            sessionCleanupFailedEvent: "chat_upload_session_cleanup_failed",
-          });
+          await settleCleanup(() =>
+            cleanupFailedMultipartUpload({
+              upload,
+              attachmentId: id,
+              objectKey: key,
+              sessionInserted,
+              leaseToken,
+              abortFailedEvent: "chat_upload_multipart_abort_failed",
+              sessionCleanupFailedEvent: "chat_upload_session_cleanup_failed",
+            }),
+          );
         }
         throw error;
       } finally {
@@ -333,44 +336,46 @@ export async function uploadAttachment(
       created_at: created,
     });
   } catch (error) {
-    const cleanupBatch: BatchItem[] = [];
-    if (policy) {
-      cleanupBatch.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
-    }
-    cleanupBatch.push(
-      quotaBatchGate(
+    await settleCleanup(async () => {
+      const cleanupBatch: BatchItem[] = [];
+      if (policy) {
+        cleanupBatch.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
+      }
+      cleanupBatch.push(
+        quotaBatchGate(
+          db()
+            .prepare(
+              "SELECT 1 AS ok FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
+            )
+            .bind(id, user),
+        ),
+        db()
+          .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+          .bind(id),
         db()
           .prepare(
-            "SELECT 1 AS ok FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
+            "DELETE FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
           )
           .bind(id, user),
-      ),
-      db()
-        .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare(
-          "DELETE FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
-        )
-        .bind(id, user),
-    );
-    const cleanupResults = await db().batch(cleanupBatch);
-    const deletedAttachment =
-      Number(cleanupResults[cleanupResults.length - 1]?.meta.changes ?? 0) > 0;
-    if (deletedAttachment) {
-      try {
-        await bucket().delete(key);
-      } catch (cleanupError) {
-        console.warn("chat_upload_r2_cleanup_failed", {
-          attachmentId: id,
-          objectKey: key,
-          error:
-            cleanupError instanceof Error
-              ? cleanupError.message
-              : String(cleanupError),
-        });
+      );
+      const cleanupResults = await db().batch(cleanupBatch);
+      const deletedAttachment =
+        Number(cleanupResults[cleanupResults.length - 1]?.meta.changes ?? 0) > 0;
+      if (deletedAttachment) {
+        try {
+          await bucket().delete(key);
+        } catch (cleanupError) {
+          console.warn("chat_upload_r2_cleanup_failed", {
+            attachmentId: id,
+            objectKey: key,
+            error:
+              cleanupError instanceof Error
+                ? cleanupError.message
+                : String(cleanupError),
+          });
+        }
       }
-    }
+    });
     throw error;
   }
 }
