@@ -34,6 +34,7 @@ import {
   type AttachmentRow,
   type Turn,
 } from "./store";
+import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
 import type { StudyMode } from "./study";
 
 const BROAD_STUDY_MODES = new Set<StudyMode>(["compare", "quiz", "cards", "guide"]);
@@ -70,6 +71,8 @@ type Candidate = {
   label: string;
   href: string;
   text: string;
+  nativeMedia?: MediaKind;
+  mediaPart?: ChatContent;
 };
 export const NATIVE_MEDIA_BUDGET = 4 * 1024 * 1024;
 const nativeBudget = NATIVE_MEDIA_BUDGET;
@@ -494,8 +497,11 @@ async function privateSearch(
   const cappedShards = selectDeterministicVectorShards(shards, maxVectorShardReads);
   for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
+    const available = remainingSubrequests(MAIN_TURN_RESERVE);
+    if (available <= 0) break;
+    const batch = cappedShards.slice(i, i + Math.min(4, available));
     const records = await Promise.all(
-      cappedShards.slice(i, i + 4).map(async (shard) => {
+      batch.map(async (shard) => {
         const stored = await bucket().get(shardKey(shard));
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
@@ -510,6 +516,7 @@ async function privateSearch(
       if (similarity > 0.3)
         hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
+    if (batch.length < 4) break;
   }
   const matchedMedia = files
     .filter(({ id }) => hits.has(id))
@@ -919,7 +926,6 @@ export async function retrieveContext(input: {
       chosen.has(file.id) ||
       matchedMedia.includes(file.id),
   );
-  const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
   for (const attachment of referenced) {
@@ -974,16 +980,14 @@ export async function retrieveContext(input: {
     mediaBytes += attachment.size;
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (native) {
-      mediaParts.push(
-        { type: "text", text: "Attached source: " + attachment.name },
-        part,
-      );
       candidates.push({
         score: 20,
         label: attachment.name,
         sourceId: attachment.id,
         href,
-        text: "Native attachment supplied in this request.",
+        text: NATIVE_MEDIA_PLACEHOLDER,
+        nativeMedia: kind,
+        mediaPart: part,
       });
       continue;
     }
@@ -1064,7 +1068,7 @@ export async function retrieveContext(input: {
   const maxPerSource =
     scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
   const diverse = new Map<string, number>();
-  const evidence = candidates
+  const selectedCandidates = candidates
     .map((candidate, index) => ({ candidate, index }))
     .sort((a, b) => b.candidate.score - a.candidate.score || a.index - b.index)
     .map(({ candidate }) => candidate)
@@ -1073,13 +1077,32 @@ export async function retrieveContext(input: {
       diverse.set(sourceId, n + 1);
       return n < maxPerSource;
     })
-    .slice(0, 14)
-    .map(({ label, href, text }, i) => ({
-      id: "S" + (i + 1),
-      label,
-      href,
-      text,
-    }));
+    .slice(0, 14);
+  const mediaParts: ChatContent[] = [];
+  const evidence = selectedCandidates.map(
+    ({ label, href, text, nativeMedia, mediaPart }, i) => {
+      const id = "S" + (i + 1);
+      if (nativeMedia && mediaPart) {
+        mediaParts.push(
+          { type: "text", text: `Attached source [${id}]: ${label}` },
+          mediaPart,
+        );
+        return {
+          id,
+          label,
+          href,
+          text,
+          nativeMedia,
+        };
+      }
+      return {
+        id,
+        label,
+        href,
+        text,
+      };
+    },
+  );
   const history = !input.evidenceOnly
     ? searchHistoryFromRows(
         input.history,

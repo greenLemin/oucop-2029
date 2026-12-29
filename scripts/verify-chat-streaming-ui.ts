@@ -24,6 +24,7 @@ import {
   __setHighlightPluginsLoaderForTests,
   __setMathPluginsLoaderForTests,
   hasFencedCodeBlock,
+  hasHighlightableCodeBlock,
   hasMathSyntax,
   loadHighlightPlugins,
   loadMathPlugins,
@@ -855,7 +856,7 @@ assert.doesNotMatch(
 assert.match(markdown, /remarkGfm/);
 assert.match(markdown, /remarkCitationLinks/);
 assert.match(markdown, /useMathPlugins\(hasMathSyntax\(text\)\)/);
-assert.match(markdown, /useHighlightPlugins\(\s*highlight && hasFencedCodeBlock\(text\)/);
+assert.match(markdown, /useHighlightPlugins\(\s*highlight && hasHighlightableCodeBlock\(text\)/);
 assert.doesNotMatch(
   markdown,
   /import\s+["'](?:katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)["']/,
@@ -3122,6 +3123,36 @@ async function verifyContentGatedMarkdownPlugins() {
   );
   assert.equal(hasFencedCodeBlock("Example:\n\n~~~sql\nSELECT 1;\n~~~"), true);
   assert.equal(hasFencedCodeBlock("- Step:\n  ```js\n  foo()\n  ```"), true);
+
+  assert.equal(hasHighlightableCodeBlock(""), false);
+  assert.equal(
+    hasHighlightableCodeBlock("```\nDrug | Dose\nVancomycin | 15 mg/kg\n```"),
+    false,
+    "unlabeled fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```plaintext\nDrug | Dose\n```"),
+    false,
+    "plaintext fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```text\nDrug | Dose\n```"),
+    false,
+    "text fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```txt\nDrug | Dose\n```"),
+    false,
+    "txt fenced code blocks must not trigger highlight plugin load",
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("```python\ndef half_life(ke):\n    return 0.693 / ke\n```"),
+    true,
+  );
+  assert.equal(
+    hasHighlightableCodeBlock("Example:\n\n~~~sql\nSELECT 1;\n~~~"),
+    true,
+  );
 
   let mathLoadCalls = 0;
   let highlightLoadCalls = 0;

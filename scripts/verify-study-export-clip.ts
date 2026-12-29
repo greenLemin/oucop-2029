@@ -405,6 +405,7 @@ const studyDeskHtml = renderToStaticMarkup(
       status: "",
       syncRevision: 0,
       save: () => true,
+      patch: () => true,
       remove: () => true,
       retry: () => {},
     },
