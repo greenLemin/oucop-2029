@@ -1,6 +1,6 @@
 import { finalObjectives } from "./final-scope";
 import { featuredVersions } from "./premade";
-import { matchesDrillPool, type DrillPool, type DrillPoolItem, type DrillQuestionProgress } from "./drill-pool";
+import { drillProgressRank, matchesDrillPool, type DrillPool, type DrillPoolItem, type DrillQuestionProgress } from "./drill-pool";
 import type { CourseData, Objective, Question } from "./types";
 import type { GuestAttemptSummary, GuestReviewItem } from "./guest-store";
 
@@ -121,7 +121,7 @@ export function selectGuestDrillQuestions(
   return candidates
     .map(({ question, state }) => ({
       question,
-      rank: state?.missed === true ? 0 : state?.answered ? 2 : 1,
+      rank: drillProgressRank(state),
       tie: Math.random(),
     }))
     .sort((a, b) => a.rank - b.rank || a.tie - b.tie)

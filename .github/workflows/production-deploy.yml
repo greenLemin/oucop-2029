@@ -141,21 +141,7 @@ jobs:
       - name: Verify schema parity against replayed PostgreSQL 17 + pgvector
         env:
           DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/postgres
-        run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X <<'SQL'
-          CREATE SCHEMA IF NOT EXISTS supabase_migrations;
-          CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
-            version text PRIMARY KEY,
-            name text
-          );
-          SQL
-          for file in supabase/migrations/*.sql; do
-            base="$(basename "$file")"
-            version="${base%%_*}"
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -v version="$version" -v name="$base" \
-              -c "INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES (:'version', :'name') ON CONFLICT (version) DO NOTHING;"
-          done
-          npm run verify:schema-parity
+        run: bash scripts/verify-replayed-schema-parity.sh
 
   deploy-migrations:
     name: Apply Supabase migrations & verify schema parity
