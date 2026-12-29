@@ -56,6 +56,7 @@ let formatFilterStatusMessage: typeof import("../components/ui/status-announcer"
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
 let NativeModalDialog: typeof import("../components/ui/native-modal-dialog").NativeModalDialog;
 let CitationDrawer: typeof import("../components/finals/CitationDrawer").default;
+let LabValuesDrawer: typeof import("../components/finals/LabValuesDrawer").LabValuesDrawer;
 let ChatMarkdown: typeof import("../components/chat/ChatMarkdown").ChatMarkdown;
 
 try {
@@ -73,6 +74,7 @@ try {
     scrollRegionMod,
     nativeModalMod,
     citationDrawerMod,
+    labValuesDrawerMod,
     chatMarkdownMod,
   ] = await Promise.all([
     importFromRoot("components/finals/ObjectivesMatrix.tsx"),
@@ -88,6 +90,7 @@ try {
     importFromRoot("components/ui/scroll-region.tsx"),
     importFromRoot("components/ui/native-modal-dialog.tsx"),
     importFromRoot("components/finals/CitationDrawer.tsx"),
+    importFromRoot("components/finals/LabValuesDrawer.tsx"),
     importFromRoot("components/chat/ChatMarkdown.tsx"),
   ]);
   ObjectivesMatrix = objectivesMod.ObjectivesMatrix;
@@ -104,6 +107,7 @@ try {
   ScrollRegion = scrollRegionMod.ScrollRegion;
   NativeModalDialog = nativeModalMod.NativeModalDialog;
   CitationDrawer = citationDrawerMod.default;
+  LabValuesDrawer = labValuesDrawerMod.LabValuesDrawer;
   ChatMarkdown = chatMarkdownMod.ChatMarkdown;
 } finally {
   styleStubHook.deregister();
@@ -432,6 +436,72 @@ assert.ok(
   coversHtml.includes("No reviews due"),
   "inactive course in covers view must display quiet No reviews due text",
 );
+assert.ok(
+  coversHtml.includes('<p class="today-study-label">Today&#x27;s study</p>'),
+  "Today's study label must use sentence case",
+);
+assert.ok(
+  coversHtml.includes('class="button primary today-study-action"'),
+  "Today's study CTA must stay primary when no unfinished attempt exists",
+);
+
+const guestSsrHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: false,
+    resume: null,
+    recent: null,
+    readiness: {},
+    readinessKnown: false,
+    initialView: "books",
+  }),
+);
+assert.equal(
+  guestSsrHtml.includes('class="book-readiness"'),
+  false,
+  "guest SSR with readinessKnown=false must not render empty .book-readiness rows",
+);
+assert.equal(
+  guestSsrHtml.includes("—"),
+  false,
+  "guest SSR with readinessKnown=false must not render stray em-dash placeholders",
+);
+
+const resumeCoversHtml = renderToStaticMarkup(
+  React.createElement(Bookshelf, {
+    courses: sampleCourses,
+    signedIn: true,
+    resume: {
+      course: "pharmacy-practice-iii",
+      attempt: {
+        id: "att-resume",
+        version: null,
+        kind: "drill",
+        title: "Calculation drill",
+        mode: "study",
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deadline: null,
+        submittedAt: null,
+        score: null,
+        answered: 1,
+        total: 5,
+      },
+      serverTime: 1_700_000_000_000,
+    },
+    recent: null,
+    readiness: sampleReadiness,
+    initialView: "books",
+  }),
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button primary resume-action"'),
+  "Continue studying card must render the primary Resume CTA",
+);
+assert.ok(
+  resumeCoversHtml.includes('class="button secondary today-study-action"'),
+  "Today's study CTA must demote to .button.secondary when Continue studying is visible",
+);
 
 const listHtml = renderToStaticMarkup(
   React.createElement(Bookshelf, {
@@ -632,6 +702,29 @@ assert.match(
   assert.ok(
     stageTag.includes("data-scroll-region"),
     "CitationDrawer .stage must carry data-scroll-region",
+  );
+
+  // LabValuesDrawer .body
+  const labDrawerHtml = renderToStaticMarkup(
+    React.createElement(LabValuesDrawer, {
+      open: true,
+      drawerId: "lab-drawer-a11y",
+      onClose: () => {},
+    }),
+  );
+  const labBodyMatch = /<div\b[^>]*class="body"[^>]*>/.exec(labDrawerHtml);
+  assert.ok(labBodyMatch, "LabValuesDrawer must render .body container");
+  const labBodyTag = labBodyMatch[0];
+  assert.equal(getAttr(labBodyTag, "tabindex"), "0", 'LabValuesDrawer .body must have tabindex="0"');
+  assert.equal(getAttr(labBodyTag, "role"), "region", 'LabValuesDrawer .body must have role="region"');
+  assert.equal(
+    getAttr(labBodyTag, "aria-label"),
+    "Lab reference values",
+    'LabValuesDrawer .body must have aria-label="Lab reference values"',
+  );
+  assert.ok(
+    labBodyTag.includes("data-scroll-region"),
+    "LabValuesDrawer .body must carry data-scroll-region",
   );
 
   // ChatMarkdown: fenced code block (<pre>) and markdown table wrapper
@@ -1398,6 +1491,45 @@ assert.equal(
   mistakeStatusRegions[0].text,
   "",
   "StudyDesk Mistake notes FilterStatusRegion must be empty on initial mount",
+);
+
+// 10e. LabValuesDrawer pre-mounts an empty FilterStatusRegion and omits duplicate role="status" on .emptyState
+const labValuesDrawerHtml = renderToStaticMarkup(
+  React.createElement(LabValuesDrawer, {
+    open: true,
+    drawerId: "lab-drawer-status",
+    onClose: () => {},
+  }),
+);
+const labDrawerStatusRegions = extractStatusRegions(labValuesDrawerHtml);
+assert.equal(
+  labDrawerStatusRegions.length,
+  1,
+  "LabValuesDrawer must pre-mount one FilterStatusRegion",
+);
+assert.equal(labDrawerStatusRegions[0].ariaLive, "polite");
+assert.equal(labDrawerStatusRegions[0].ariaAtomic, "true");
+assert.equal(labDrawerStatusRegions[0].className, "sr-only");
+assert.equal(
+  labDrawerStatusRegions[0].text,
+  "",
+  "LabValuesDrawer FilterStatusRegion must be empty on initial mount",
+);
+const labValuesDrawerSource = read("components/finals/LabValuesDrawer.tsx");
+assert.doesNotMatch(
+  labValuesDrawerSource,
+  /className=\{styles\.emptyState\}[^>]*role="status"/,
+  'LabValuesDrawer .emptyState must not duplicate role="status"',
+);
+assert.match(
+  labValuesDrawerSource,
+  /filterKey:\s*category/,
+  "LabValuesDrawer must bind useFilterStatusAnnouncement filterKey to category only",
+);
+assert.match(
+  labValuesDrawerSource,
+  /enabled:\s*open/,
+  "LabValuesDrawer must pass enabled: open to useFilterStatusAnnouncement",
 );
 
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");

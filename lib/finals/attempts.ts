@@ -1,5 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
+import { scorePercent } from "./decimal-compare";
 import { activeCourses, archivedQuestionPlaceholder, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
 import { finalObjectives } from "./final-scope";
@@ -698,7 +699,7 @@ async function formatLauncherPractice(row: (AttemptRow & { course: string }) | n
   return course ? { course: course.id, courseTitle: course.title, attempt: await summary(row, course.id, course.data), serverTime: Date.now() } : null;
 }
 
-function formatLauncherReadiness(
+export function formatLauncherReadiness(
   dueRows: { course: string; due: number | string }[],
   latestRows: { course: string; score: number | string; total: number | string }[],
 ): Record<string, CourseReadiness> {
@@ -710,7 +711,7 @@ function formatLauncherReadiness(
   for (const row of latestRows) {
     const total = Number(row.total) || 0;
     if (total <= 0) continue;
-    const latestPercent = Math.round((Number(row.score) / total) * 100);
+    const latestPercent = scorePercent(Number(row.score) || 0, total);
     readiness[row.course] = { due: readiness[row.course]?.due ?? 0, latestPercent };
   }
   return readiness;
