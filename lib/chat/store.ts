@@ -20,6 +20,7 @@ import {
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
 import { encodeUploadLeaseToken } from "./upload-lease";
+import { settleCleanup } from "@/lib/worker-context";
 import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
 import {
   listAttachmentsStatement,
@@ -416,23 +417,35 @@ export async function deleteThread(owner: string, id: string) {
     ];
     await db().batch(statements);
   } catch (error) {
-    await db()
-      .prepare(
-        "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id='deleting'",
-      )
-      .bind(id, owner)
-      .run();
+    await settleCleanup(() =>
+      db()
+        .prepare(
+          "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id='deleting'",
+        )
+        .bind(id, owner)
+        .run(),
+    );
     throw error;
   }
   for (const { attachment_id, object_key, upload_id, lease_token } of uploads) {
     try {
       await abortMultipartUploadIfExists(object_key, upload_id);
-      await db()
-        .prepare(
-          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-        )
-        .bind(attachment_id, lease_token)
-        .run();
+      await settleCleanup(async () => {
+        try {
+          await db()
+            .prepare(
+              "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+            )
+            .bind(attachment_id, lease_token)
+            .run();
+        } catch (error) {
+          console.warn("chat_thread_multipart_abort_failed", {
+            threadId: id,
+            objectKey: object_key,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
     } catch (error) {
       console.warn("chat_thread_multipart_abort_failed", {
         threadId: id,
