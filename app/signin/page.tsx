@@ -4,6 +4,7 @@ import { SignInForm } from "@/components/auth/SignInForm";
 import { safeRelativeReturnPath } from "@/lib/account-links";
 import {
   guestReturnLabel,
+  guestReturnPath,
   parseSignInError,
   parseSignInMode,
   parseSignInStatus,
@@ -33,6 +34,7 @@ export default async function SignInPage({
   const requestHeaders = await headers();
 
   const returnTo = safeRelativeReturnPath(firstParam(params.return_to) || "/");
+  const guestHref = guestReturnPath(returnTo);
   const tokenHash = (firstParam(params.token_hash) ?? "").trim();
   const isRecoveryLink =
     firstParam(params.type) === "recovery" && tokenHash.length > 0;
@@ -52,7 +54,8 @@ export default async function SignInPage({
       initialStatus={initialStatus}
       initialTokenHash={isRecoveryLink ? tokenHash : ""}
       returnTo={returnTo}
-      guestLabel={guestReturnLabel(returnTo)}
+      guestHref={guestHref}
+      guestLabel={guestReturnLabel(guestHref)}
     />
   );
 }
