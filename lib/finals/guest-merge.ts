@@ -1,10 +1,12 @@
+import { STUDY_DB_NAME } from "./study-db";
+
 export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const ACCOUNT_ATTEMPT_ID_MAP_KEY = "p2-finals-guest-attempt-map-v1";
 export const GUEST_MERGE_LOCK_NAME = "p2-finals-guest-merge-lock";
 export const GUEST_MERGE_LOCK_STORAGE_KEY = "p2-finals-guest-merge-lock-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
-export const STUDY_DB_NAME = "finals-study-v1";
+export { STUDY_DB_NAME };
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const ACCOUNT_ATTEMPT_ID_MAP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
