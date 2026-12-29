@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
+import {
+  runWithSubrequestBudget,
+  subrequestCount,
+  SUBREQUEST_TARGET,
+  trackSubrequest,
+} from "@/lib/subrequest-budget";
 
 type AbortBehavior =
   | { kind: "ok" }
@@ -259,15 +265,18 @@ class SqliteStatement {
     };
   }
 
-  async all<T = Record<string, unknown>>() {
+  async all<T = Record<string, unknown>>(track = true) {
+    if (track) trackSubrequest();
     return this.execute<T>();
   }
 
   async run<T = Record<string, unknown>>() {
+    trackSubrequest();
     return this.execute<T>();
   }
 
   async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+    trackSubrequest();
     const row = this.execute<T>().results[0];
     return column
       ? ((row as Record<string, T>)?.[column] ?? null)
@@ -278,6 +287,7 @@ class SqliteStatement {
 const mockStudy = {
   prepare: (sql: string) => new SqliteStatement(sql),
   batch: async <T = Record<string, unknown>>(items: SqliteStatement[]) => {
+    trackSubrequest();
     if (bucketState.failNextDbBatch) {
       const err = bucketState.failNextDbBatch;
       bucketState.failNextDbBatch = null;
@@ -288,7 +298,7 @@ const mockStudy = {
     for (const item of items) {
       const candidate = item as unknown as { gate?: SqliteStatement };
       if (candidate.gate instanceof SqliteStatement) {
-        const gateResult = await candidate.gate.all();
+        const gateResult = await candidate.gate.all(false);
         gatePassed = gateResult.results.length > 0;
         break;
       }
@@ -312,7 +322,7 @@ const mockStudy = {
         });
         continue;
       }
-      out.push(await item.all<T>());
+      out.push(await item.all<T>(false));
     }
     return out;
   },
@@ -1913,6 +1923,186 @@ for (const [idx, err] of missingErrors.entries()) {
         .get(threadStartErr)?.n,
       0,
       "startMultipart still deletes chat_attachments when upload.abort() throws",
+    );
+
+    // 13. deleteThread with 25 incomplete Tutor Chat uploads aborts all inline within SUBREQUEST_TARGET
+    resetBucketState();
+    warnings.length = 0;
+    const tutorThreadId = "thread-budget-25-uploads";
+    const staleAt25 = Date.now() - UPLOAD_LEASE_MS - 60_000;
+    seedThread(tutorThreadId);
+    const tutorKeys: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const key = seedAttachment({
+        id: `att-tutor-25-${i}`,
+        threadId: tutorThreadId,
+        status: "uploading",
+        createdAt: staleAt25,
+        session: {
+          uploadId: `upload-tutor-25-${i}`,
+          state: "open",
+          leaseAt: null,
+        },
+      });
+      tutorKeys.push(key);
+    }
+    const tutorSubrequests = await runWithSubrequestBudget(async () => {
+      // Simulate worst-case 2 auth subrequests (getUser + token refresh) before deleteThread.
+      trackSubrequest(2);
+      await deleteThread(OWNER, tutorThreadId);
+      return subrequestCount();
+    });
+    assert.equal(threadExists(tutorThreadId), false);
+    assert.equal(bucketState.aborted.length, 25, "all 25 Tutor Chat uploads aborted inline");
+    assert.equal(bucketState.deleted.length, 25, "all 25 R2 keys deleted");
+    assert.equal(bucketState.deleteCalls.length, 1, "all 25 R2 keys deleted in 1 batch call");
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id LIKE 'att-tutor-25-%'")
+        .get()?.n,
+      0,
+      "all 25 upload sessions deleted in a single post-loop batch",
+    );
+    assert.equal(
+      bucketState.events.filter((e) => e === "db:batch").length,
+      3,
+      "reconcileRun + thread delete + batched session delete = 3 db.batch calls",
+    );
+    assert.ok(
+      tutorSubrequests <= SUBREQUEST_TARGET,
+      `expected <= ${SUBREQUEST_TARGET} subrequests for 25 uploads, got ${tutorSubrequests}`,
+    );
+    assert.equal(
+      tutorSubrequests,
+      2 + 6 + 25 + 1 + 1,
+      "exact subrequest accounting: 2 auth + 6 pre-loop DB + 25 aborts + 1 session batch delete + 1 R2 delete",
+    );
+
+    // 14. deleteThread with 50 incomplete private uploads stays <= SUBREQUEST_TARGET, completes R2 deletes, and defers excess to background GC
+    resetBucketState();
+    warnings.length = 0;
+    const privateThreadId = "thread-budget-50-uploads";
+    const staleAt50 = Date.now() - UPLOAD_LEASE_MS - 60_000;
+    seedThread(privateThreadId);
+    for (let i = 0; i < 50; i++) {
+      seedAttachment({
+        id: `att-priv-50-${i}`,
+        threadId: privateThreadId,
+        status: "uploading",
+        createdAt: staleAt50,
+        session: {
+          uploadId: `upload-priv-50-${i}`,
+          state: "open",
+          leaseAt: null,
+        },
+      });
+    }
+    const privateSubrequests = await runWithSubrequestBudget(async () => {
+      // Simulate worst-case 2 auth subrequests before deleteThread.
+      trackSubrequest(2);
+      await deleteThread(OWNER, privateThreadId);
+      return subrequestCount();
+    });
+    assert.equal(threadExists(privateThreadId), false);
+    assert.ok(
+      privateSubrequests <= SUBREQUEST_TARGET,
+      `expected <= ${SUBREQUEST_TARGET} subrequests for 50 uploads, got ${privateSubrequests}`,
+    );
+    assert.equal(
+      bucketState.aborted.length,
+      38,
+      "aborts 38 uploads inline (48 - 2 auth - 6 pre-loop DB - 2 cleanup reserve)",
+    );
+    assert.equal(bucketState.deleted.length, 50, "all 50 R2 object keys still deleted within budget");
+    assert.equal(bucketState.deleteCalls.length, 1, "all 50 R2 keys deleted in 1 batch call");
+    assert.ok(
+      warnings.some((w) => w[0] === "chat_thread_multipart_abort_deferred"),
+      "logs deferral warning when multipart abort loop hits budget reserve",
+    );
+    const deferredSessions = sqlite
+      .prepare(
+        "SELECT attachment_id, upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE attachment_id LIKE 'att-priv-50-%'",
+      )
+      .all() as Array<{
+      attachment_id: string;
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+      lease_at: number | null;
+    }>;
+    assert.equal(deferredSessions.length, 12, "12 deferred uploads remain in chat_upload_sessions for background GC");
+    for (const session of deferredSessions) {
+      assert.equal(session.state, "deleting");
+      assert.ok(uploadLeaseObjectKey(session.lease_token), "deferred session carries encoded objectKey");
+      assert.ok(typeof session.lease_at === "number");
+    }
+    // Verify background GC reclaims all deferred state='deleting' sessions once lease expires.
+    bucketState.aborted.length = 0;
+    const deferredGcTime = (deferredSessions[0].lease_at ?? Date.now()) + UPLOAD_LEASE_MS + 1000;
+    let totalGcAborted = 0;
+    let totalGcDeleted = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      const gcOutcome = await sweepAbandonedChatUploads(
+        mockStudy,
+        mockBucket,
+        deferredGcTime,
+        false,
+        DEFAULT_STORAGE_GC_LIMITS,
+        logger,
+      );
+      totalGcAborted += gcOutcome.sessionsAborted;
+      totalGcDeleted += gcOutcome.sessionsDeleted;
+      if (gcOutcome.sessionsDeleted === 0) break;
+    }
+    assert.equal(totalGcAborted, 12);
+    assert.equal(totalGcDeleted, 12);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id LIKE 'att-priv-50-%'")
+        .get()?.n,
+      0,
+      "sweepAbandonedChatUploads reclaims all deferred state='deleting' sessions",
+    );
+
+    // 15. Post-loop session batch delete failure logs warning and still runs R2 object deletes
+    resetBucketState();
+    warnings.length = 0;
+    const batchFailThreadId = "thread-session-batch-fail";
+    const staleAtFail = Date.now() - UPLOAD_LEASE_MS - 60_000;
+    seedThread(batchFailThreadId);
+    const failKey = seedAttachment({
+      id: "att-session-batch-fail",
+      threadId: batchFailThreadId,
+      status: "uploading",
+      createdAt: staleAtFail,
+      session: {
+        uploadId: "upload-session-batch-fail",
+        state: "open",
+        leaseAt: null,
+      },
+    });
+    const origBatch = mockStudy.batch;
+    let batchCount = 0;
+    mockStudy.batch = async <T = Record<string, unknown>>(items: SqliteStatement[]) => {
+      batchCount += 1;
+      // 1 = reconcileRun, 2 = thread delete batch, 3 = post-loop session delete batch
+      if (batchCount === 3) {
+        trackSubrequest();
+        throw new Error("Simulated post-loop session batch delete failure");
+      }
+      return origBatch<T>(items);
+    };
+    try {
+      await deleteThread(OWNER, batchFailThreadId);
+    } finally {
+      mockStudy.batch = origBatch;
+    }
+    assert.equal(threadExists(batchFailThreadId), false);
+    assert.equal(bucketState.aborted.length, 1);
+    assert.deepEqual(bucketState.deleted, [failKey], "R2 delete still runs after session batch delete throws");
+    assert.ok(
+      warnings.some((w) => w[0] === "chat_thread_upload_sessions_delete_failed"),
+      "logs warning when post-loop session batch delete fails",
     );
   } finally {
     console.warn = origWarn;
