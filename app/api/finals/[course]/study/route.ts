@@ -30,7 +30,7 @@ const occlusion=z.object({
 const item=z.object({
   id:z.string().min(1).max(260),kind:z.enum(["card","guide","quiz","note","plan"]),
   title:z.string().max(4000),body:z.string().max(65000),href:link.optional(),
-  sources:z.array(z.object({id:z.string().max(24).optional(),label:z.string().max(800),href:link})).max(25).optional(),
+  sources:z.array(z.object({id:z.string().max(24).optional(),label:z.string().max(800),href:link,excerpt:z.string().max(1000).optional()})).max(25).optional(),
   objectiveIds:z.array(z.string().max(120)).max(100).optional(),
   occlusion:occlusion.optional(),
   dueAt:stamp.optional(),streak:stamp.optional(),

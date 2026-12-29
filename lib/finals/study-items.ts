@@ -1,4 +1,4 @@
-export type StudySource = { id?: string; label: string; href: string };
+export type StudySource = { id?: string; label: string; href: string; excerpt?: string };
 
 export type OcclusionMask = {
   id: string;

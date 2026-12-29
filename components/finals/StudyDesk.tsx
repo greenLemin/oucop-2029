@@ -1,8 +1,9 @@
 'use client';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink, RotateCw } from 'lucide-react';
-import type { StudyItem, StudyOcclusion } from '@/lib/finals/study-items';
+import type { StudyItem, StudyOcclusion, StudySource } from '@/lib/finals/study-items';
 import type { DocumentSummary } from '@/lib/finals/types';
+import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
 import { parseCoursePdfHref, sourceLink } from '@/lib/finals/links';
 import { MAX_MASK_LABEL_LENGTH, getActiveMaskInfo } from '@/lib/finals/occlusion';
 import {
@@ -65,18 +66,39 @@ function formatNoteDate(ms: number) {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function itemCitations(
+export function itemCitations(
   item: StudyItem,
-): { id: string; label: string; href: string }[] | undefined {
+): { id: string; label: string; href: string; excerpt?: string }[] | undefined {
   const safe = sanitizeStudySources(item.sources);
   if (!safe?.length) return undefined;
   const withIds = safe
     .filter(
-      (source): source is { id: string; label: string; href: string } =>
+      (source): source is StudySource & { id: string } =>
         Boolean(source.id),
     )
-    .map(({ id, label, href }) => ({ id, label, href }));
+    .map(({ id, label, href, excerpt }) =>
+      excerpt ? { id, label, href, excerpt } : { id, label, href },
+    );
   return withIds.length ? withIds : undefined;
+}
+
+export function buildStudyCitationRequest(
+  href: string,
+  rawLabel: string,
+  rawExcerpt?: string,
+) {
+  const parsed = parseCoursePdfHref(href);
+  if (!parsed) return null;
+  const label = formatCitationLabel(rawLabel, parsed.page);
+  const excerpt = rawExcerpt?.trim() || undefined;
+  return {
+    course: parsed.course,
+    documentId: parsed.documentId,
+    page: parsed.page,
+    label: cleanSourceLabel(rawLabel) || label,
+    excerpt,
+    highlightQuery: extractHighlightQuery(excerpt),
+  };
 }
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -1258,26 +1280,22 @@ export default function StudyDesk({
       `Exported ${itemsToExport.length} mistake ${itemsToExport.length === 1 ? 'note' : 'notes'} as CSV.`,
     );
   };
-  const renderSourceLink = (href: string, rawLabel: string, key?: number) => {
+  const renderSourceLink = (
+    href: string,
+    rawLabel: string,
+    key?: number,
+    rawExcerpt?: string,
+  ) => {
     const parsed = parseCoursePdfHref(href);
     const label = formatCitationLabel(rawLabel, parsed?.page);
-    if (parsed) {
+    const request = buildStudyCitationRequest(href, rawLabel, rawExcerpt);
+    if (request) {
       return (
         <button
           key={key}
           type="button"
           className="citation-pill"
-          onClick={(event) =>
-            openCitation(
-              {
-                course: parsed.course,
-                documentId: parsed.documentId,
-                page: parsed.page,
-                label: cleanSourceLabel(rawLabel) || label,
-              },
-              event.currentTarget,
-            )
-          }
+          onClick={(event) => openCitation(request, event.currentTarget)}
         >
           {label}
         </button>
@@ -1295,7 +1313,9 @@ export default function StudyDesk({
         seenHrefs.add(source.href);
         return true;
       })
-      .map((source, index) => renderSourceLink(source.href, source.label, index));
+      .map((source, index) =>
+        renderSourceLink(source.href, source.label, index, source.excerpt),
+      );
   };
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
@@ -2220,7 +2240,12 @@ export default function StudyDesk({
                             {entrySources.length > 0 && (
                               <div className={styles.links}>
                                 {entrySources.map((source, index) =>
-                                  renderSourceLink(source.href, source.label, index),
+                                  renderSourceLink(
+                                    source.href,
+                                    source.label,
+                                    index,
+                                    source.excerpt,
+                                  ),
                                 )}
                               </div>
                             )}
