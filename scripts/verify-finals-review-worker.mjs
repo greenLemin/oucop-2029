@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
 import { createGuestStudyFixture } from "./fixture-guest-import.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
@@ -17,7 +17,7 @@ const syntheticReviewQuestions = [
 ].map((id) => ({ ...question, id }));
 const fixture = await createGuestStudyFixture();
 const fixtureOutbound = fixture.outboundService;
-const worker = new Miniflare(convertV4MiniflareOptions({
+const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({
     type: "ESModule", path: fileURLToPath(new URL(file, server)),
   })),
@@ -35,7 +35,7 @@ const worker = new Miniflare(convertV4MiniflareOptions({
     }
     return response;
   },
-}));
+});
 const day = 86_400_000;
 const now = Date.now();
 const old = now - 10 * day;

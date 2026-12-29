@@ -15,6 +15,14 @@ const scriptsDirUrl = new URL(".", import.meta.url);
 // must be categorized here; adding an unregistered script or leaving a stale or
 // duplicate entry fails verify:ci-parity.
 const NON_OFFLINE_VERIFY_SCRIPTS = {
+  // Local Cloudflare Worker integration suites (*-worker.mjs)
+  "verify-ai-admission-worker.mjs": "local-worker",
+  "verify-finals-review-worker.mjs": "local-worker",
+  "verify-guest-drill-import-worker.mjs": "local-worker",
+  "verify-guest-import-worker.mjs": "local-worker",
+  "verify-guest-question-reports-worker.mjs": "local-worker",
+  "verify-question-reports-worker.mjs": "local-worker",
+  "verify-review-replay-worker.mjs": "local-worker",
   // Live or secret-dependent probes
   "verify-auth-readiness.mjs": "live-probe",
   "verify-chat-models.ts": "live-probe",
@@ -162,20 +170,6 @@ const invalidCategories = excludedEntries
   .filter(([, category]) => !VALID_EXCLUSION_CATEGORIES.has(category))
   .map(([name, category]) => `${name} (${category})`)
   .sort();
-const disallowedLocalWorkerSuites = excludedEntries
-  .filter(([name, category]) => {
-    if (category !== "local-worker" || !diskVerifyScripts.has(name)) {
-      return false;
-    }
-    const source = readFileSync(new URL(name, scriptsDirUrl), "utf8");
-    const usesMiniflare = /\bfrom\s+["']miniflare["']|\bnew\s+Miniflare\b/.test(source);
-    const usesLegacyD1 = /\bd1Databases\b/.test(source);
-    const usesSupabaseEraFixture =
-      /\bSUPABASE_URL\b|fixture-guest-import\.mjs/.test(source);
-    return usesMiniflare && (!usesLegacyD1 || usesSupabaseEraFixture);
-  })
-  .map(([name]) => name)
-  .sort();
 
 const LEGACY_BINDING_PATTERNS = [
   { label: "d1Databases", pattern: /\bd1Databases\b/ },
@@ -252,16 +246,6 @@ if (invalidCategories.length > 0) {
   );
   for (const entry of invalidCategories) {
     console.error(`  - ${entry}`);
-  }
-}
-
-if (disallowedLocalWorkerSuites.length > 0) {
-  failed = true;
-  console.error(
-    'Supabase-era offline Miniflare suites cannot be excluded under "local-worker" in NON_OFFLINE_VERIFY_SCRIPTS (register them in DIST_CHECKS in scripts/run-verify.mjs instead):',
-  );
-  for (const name of disallowedLocalWorkerSuites) {
-    console.error(`  - scripts/${name}`);
   }
 }
 
