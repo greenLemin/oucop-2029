@@ -124,6 +124,8 @@ type FixtureState = {
   failIndexEmbedding: boolean;
   lastIndexEmbeddingSignal?: AbortSignal | null;
   savedCheckpoints: { id: string; messageId: string; summary: string; inputTokens: number; createdAt: number }[];
+  branchQueries: number;
+  failBranchQueryAt: number | null;
 };
 
 const state: FixtureState = {
@@ -160,6 +162,8 @@ const state: FixtureState = {
   failIndexEmbedding: false,
   lastIndexEmbeddingSignal: null,
   savedCheckpoints: [],
+  branchQueries: 0,
+  failBranchQueryAt: null,
 };
 
 function makeR2Bucket() {
@@ -459,8 +463,65 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
   if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
-  if (sql.startsWith("WITH RECURSIVE branch")) return ok([]);
+  if (sql.startsWith("WITH RECURSIVE branch")) {
+    state.branchQueries++;
+    if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
+      throw new Error("Injected branch pagination failure");
+    }
+    const threadId = String(args[0] ?? "");
+    let cursor: string | null = args[1] ? String(args[1]) : null;
+    const depthMatch = sql.match(/branch\.depth<(\d+)/);
+    const maxDepth = depthMatch ? Number(depthMatch[1]) : 511;
+    const rows: {
+      id: string;
+      parentId: string | null;
+      role: "user" | "assistant";
+      text: string;
+      status: string;
+      studyText: string | null;
+    }[] = [];
+    for (let depth = 0; cursor && depth <= maxDepth; depth++) {
+      const message = state.messages.get(cursor);
+      if (!message || message.threadId !== threadId) break;
+      let studyText: string | null = null;
+      try {
+        const parsed = JSON.parse(message.payload) as { studyContext?: { context?: string } };
+        if (typeof parsed.studyContext?.context === "string") {
+          studyText = parsed.studyContext.context;
+        }
+      } catch {
+        // ignore invalid fixture payload
+      }
+      rows.push({
+        id: message.id,
+        parentId: message.parentId,
+        role: message.role,
+        text: message.text,
+        status: message.status,
+        studyText,
+      });
+      cursor = message.parentId;
+    }
+    return ok(rows);
+  }
+  if (sql.startsWith("UPDATE chat_messages SET status='interrupted', quiz_eligible=0 WHERE id=? AND thread_id=? AND status='pending'")) {
+    const [messageId, threadId] = args;
+    const message = state.messages.get(String(messageId));
+    if (!message || message.threadId !== String(threadId) || message.status !== "pending") return ok([], 0);
+    message.status = "interrupted";
+    message.quizEligible = 0;
+    return ok([], 1);
+  }
   if (sql.startsWith("UPDATE chat_messages SET status='interrupted'")) return ok([], 0);
+  if (sql.startsWith("UPDATE chat_runs SET status='interrupted', updated_at=? WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')")) {
+    const [now, runId, ownerId, threadId] = args;
+    const run = state.runs.get(String(runId));
+    if (!run || run.owner !== String(ownerId) || run.threadId !== String(threadId) ||
+        (run.status !== "running" && run.status !== "cancelling")) return ok([], 0);
+    run.status = "interrupted";
+    run.updatedAt = Number(now);
+    return ok([], 1);
+  }
   if (sql.startsWith("UPDATE chat_runs SET status='interrupted'")) return ok([], 0);
   if (sql.startsWith("UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id IN")) return ok([], 0);
   if (sql.startsWith("UPDATE chat_threads SET title=")) {
@@ -705,7 +766,13 @@ const bundled = await build({
   stdin: {
     contents: `
       export { startRun } from './lib/chat/runs';
-      export { beginRun, cancelRun, getMessage } from './lib/chat/store';
+      export {
+        beginRun,
+        cancelRun,
+        getMessage,
+        BRANCH_HISTORY_PAGE_SIZE,
+        HISTORY_PAGINATION_RESERVE,
+      } from './lib/chat/store';
       export { runWithRequestSignal, runWithWaitUntil } from './lib/worker-context';
       export { database } from './db/index';
       export { clearCapabilityCache, embeddingAliases } from './lib/chat/models';
@@ -798,6 +865,8 @@ try {
     startRun,
     beginRun,
     cancelRun,
+    BRANCH_HISTORY_PAGE_SIZE,
+    HISTORY_PAGINATION_RESERVE,
     runWithRequestSignal,
     runWithWaitUntil,
     getMessage,
@@ -839,6 +908,8 @@ try {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, tier?: string, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
+    BRANCH_HISTORY_PAGE_SIZE: number;
+    HISTORY_PAGINATION_RESERVE: number;
     runWithRequestSignal<T>(signal: AbortSignal | undefined, fn: () => T): T;
     runWithWaitUntil<T>(waitUntilFn: (promise: Promise<unknown>) => void, fn: () => T): T;
     getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
@@ -4054,6 +4125,51 @@ try {
             );
             assert.equal(state.r2Gets.length, 1, "second attachment exceeding 4 MiB combined cap must not be fetched from R2");
           });
+
+          // 18d. Native media evidence receives explicit nativeMedia metadata and post-ranking [S#] labels in mediaParts.
+          const labelFile: AttachmentState = {
+            id: "att-slide-1",
+            thread_id: capThreadId,
+            user_id: owner,
+            name: "pharmacology-slide.png",
+            mime_type: "image/png",
+            object_key: "media/pharmacology-slide.png",
+            size: 128,
+            status: "ready",
+          };
+          state.bucket.set("media/pharmacology-slide.png", {
+            size: 128,
+            async bytes() { return new Uint8Array(128); },
+          });
+          state.attachments = [labelFile];
+          state.r2Gets = [];
+          await runWithSubrequestBudget(async () => {
+            const ctx = await retrieveContext({
+              owner,
+              thread: capThreadId,
+              query: "Quiz me on this pharmacology slide",
+              history: [],
+              attachments: ["att-slide-1"],
+              preloadedAttachments: [labelFile],
+              sourceIds: [],
+              evidenceOnly: true,
+              credential: "fixture-key",
+              embedding: undefined,
+              model: multimodalModel,
+              models: [multimodalModel],
+              signal: new AbortController().signal,
+              onStatus() {},
+            });
+            const ev = ctx.evidence as { id: string; label: string; nativeMedia?: string }[];
+            const parts = ctx.mediaParts as { type: string; text?: string }[];
+            assert.equal(ev.length, 1);
+            assert.equal(ev[0]?.id, "S1");
+            assert.equal(ev[0]?.nativeMedia, "image");
+            assert.equal(parts.length, 2);
+            assert.equal(parts[0]?.type, "text");
+            assert.equal(parts[0]?.text, "Attached source [S1]: pharmacology-slide.png");
+            assert.equal(parts[1]?.type, "image_url");
+          });
         } finally {
           state.attachments = savedAttachments;
           state.r2Gets = savedR2Gets;
@@ -4127,6 +4243,452 @@ try {
       }
     } finally {
       globalThis.fetch = baseFetch;
+    }
+  }
+
+  // 26. Widen history CTE pages: 3,000-message branch loads in <= 6 total pages (1 bundled + 5 follow-up) in chronological order.
+  {
+    const owner = "owner-long-branch";
+    const threadId = "thread-3000-msgs";
+    let prevId: string | null = null;
+    for (let i = 0; i < 2999; i++) {
+      const id = `msg-3000-${i}`;
+      state.messages.set(id, {
+        id,
+        threadId,
+        parentId: prevId,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `turn-${i}`,
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      prevId = id;
+    }
+    state.threads.set(threadId, {
+      id: threadId,
+      owner,
+      title: "Long branch",
+      headId: prevId,
+      updatedAt: Date.now(),
+      revision: 1,
+      activeRunId: null,
+      skillJson: "[]",
+    });
+    resetCounters();
+    state.branchQueries = 0;
+    state.failBranchQueryAt = null;
+    assert.equal(BRANCH_HISTORY_PAGE_SIZE, 512, "branch history CTE page size must be 512 rows");
+    let usedSubrequests = 0;
+    let started: { replay: false; history: { id: string; text: string }[] } | undefined;
+    await runWithSubrequestBudget(async () => {
+      started = (await beginRun(owner, threadId, {
+        id: "run-3000-msgs",
+        text: "turn-2999",
+        model: "deepseek",
+        effort: "low",
+      })) as { replay: false; history: { id: string; text: string }[] };
+      usedSubrequests = subrequestCount();
+    });
+    assert.ok(started && !started.replay, "3,000-message beginRun must start cleanly");
+    assert.equal(started.history.length, 3000, "beginRun must load all 3,000 messages when budget allows");
+    assert.equal(started.history[0]?.id, "msg-3000-0", "oldest turn must be first in chronological order");
+    assert.equal(started.history[2998]?.id, "msg-3000-2998", "second-newest turn must precede new user message");
+    assert.equal(started.history[2999]?.text, "turn-2999", "new user turn must be last in chronological order");
+    assert.equal(state.branchQueries, 6, "3,000 messages must require at most 6 total history pages (1 bundled + 5 follow-up)");
+    assert.ok(
+      usedSubrequests < SUBREQUEST_TARGET,
+      `3,000-message beginRun must stay well within SUBREQUEST_TARGET (used=${usedSubrequests})`,
+    );
+  }
+
+  // 27. beginRun pagination budget guard stops cleanly before breaching HISTORY_PAGINATION_RESERVE and keeps most recent turns in chronological order.
+  {
+    const owner = "owner-budget-branch";
+    const threadId = "thread-budget-branch";
+    let prevId: string | null = null;
+    for (let i = 0; i < 2999; i++) {
+      const id = `msg-bguard-${i}`;
+      state.messages.set(id, {
+        id,
+        threadId,
+        parentId: prevId,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `bg-turn-${i}`,
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      prevId = id;
+    }
+    state.threads.set(threadId, {
+      id: threadId,
+      owner,
+      title: "Budget guarded branch",
+      headId: prevId,
+      updatedAt: Date.now(),
+      revision: 1,
+      activeRunId: null,
+      skillJson: "[]",
+    });
+    resetCounters();
+    state.branchQueries = 0;
+    state.failBranchQueryAt = null;
+    let remainingAfter = -1;
+    let started: { replay: false; history: { id: string; text: string }[] } | undefined;
+    await runWithSubrequestBudget(async () => {
+      // Leave room for beginRun's 2 initial batches (read + write) plus exactly 2 follow-up pagination queries above HISTORY_PAGINATION_RESERVE.
+      trackSubrequest(SUBREQUEST_TARGET - HISTORY_PAGINATION_RESERVE - 4);
+      started = (await beginRun(owner, threadId, {
+        id: "run-budget-branch",
+        text: "bg-turn-2999",
+        model: "deepseek",
+        effort: "low",
+      })) as { replay: false; history: { id: string; text: string }[] };
+      remainingAfter = remainingSubrequests(HISTORY_PAGINATION_RESERVE);
+    });
+    assert.ok(started && !started.replay, "budget-guarded beginRun must start cleanly");
+    assert.equal(state.branchQueries, 3, "beginRun must load 1 bundled page + at most 2 follow-up pages");
+    assert.equal(
+      started.history.length,
+      BRANCH_HISTORY_PAGE_SIZE * 3,
+      "beginRun must return the 3 most recent loaded pages (1,536 turns)",
+    );
+    assert.equal(
+      started.history[0]?.id,
+      `msg-bguard-${3000 - BRANCH_HISTORY_PAGE_SIZE * 3}`,
+      "oldest retained turn must be first in chronological order",
+    );
+    assert.equal(
+      started.history.at(-1)?.text,
+      "bg-turn-2999",
+      "newest user turn must be last in chronological order",
+    );
+    assert.equal(remainingAfter, 0, "pagination must stop at HISTORY_PAGINATION_RESERVE without breaching it");
+    assert.equal(
+      POST_STREAM_RESERVE,
+      5,
+      "POST_STREAM_RESERVE must remain 5",
+    );
+    assert.equal(
+      MAIN_TURN_RESERVE,
+      6,
+      "MAIN_TURN_RESERVE must remain 6",
+    );
+  }
+
+  // 28. Error thrown during beginRun pagination clears active_run_id, marks run/assistant interrupted, and allows immediate retry without HTTP 409.
+  {
+    const owner = "owner-fail-branch";
+    const threadId = "thread-fail-branch";
+    let prevId: string | null = null;
+    for (let i = 0; i < 600; i++) {
+      const id = `msg-fail-${i}`;
+      state.messages.set(id, {
+        id,
+        threadId,
+        parentId: prevId,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `fail-turn-${i}`,
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      prevId = id;
+    }
+    state.threads.set(threadId, {
+      id: threadId,
+      owner,
+      title: "Failing branch",
+      headId: prevId,
+      updatedAt: Date.now(),
+      revision: 1,
+      activeRunId: null,
+      skillJson: "[]",
+    });
+    resetCounters();
+    state.branchQueries = 0;
+    state.failBranchQueryAt = 2; // fail on first follow-up pagination query
+    const firstRunId = "run-fail-branch-1";
+    await assert.rejects(
+      () =>
+        runWithSubrequestBudget(() =>
+          beginRun(owner, threadId, {
+            id: firstRunId,
+            text: "first attempt",
+            model: "deepseek",
+            effort: "low",
+          }),
+        ),
+      /Injected branch pagination failure/,
+      "beginRun must rethrow pagination error",
+    );
+    const threadAfterFailure = state.threads.get(threadId)!;
+    assert.equal(
+      threadAfterFailure.activeRunId,
+      null,
+      "failed beginRun pagination must immediately clear chat_threads.active_run_id",
+    );
+    const failedRun = state.runs.get(firstRunId);
+    assert.equal(failedRun?.status, "interrupted", "failed beginRun pagination must mark chat_runs row interrupted");
+    const failedAssistant = failedRun ? state.messages.get(failedRun.assistantId) : undefined;
+    assert.equal(
+      failedAssistant?.status,
+      "interrupted",
+      "failed beginRun pagination must mark pending assistant message interrupted",
+    );
+
+    // Immediate retry must succeed cleanly without HTTP 409.
+    state.failBranchQueryAt = null;
+    state.branchQueries = 0;
+    const retry = (await runWithSubrequestBudget(() =>
+      beginRun(owner, threadId, {
+        id: "run-fail-branch-2",
+        text: "immediate retry",
+        model: "deepseek",
+        effort: "low",
+      }),
+    )) as { replay: boolean; history: { text: string }[] };
+    assert.equal(retry.replay, false, "immediate retry after pagination failure must start a fresh run without 409");
+    assert.equal(retry.history.at(-1)?.text, "immediate retry", "retry must include the retried user turn");
+  }
+
+  // 29. privateSearch guards R2 shard batches with remainingSubrequests(MAIN_TURN_RESERVE) and slices batches to available budget.
+  {
+    const owner = "owner-shard-guard";
+    const threadId = "thread-shard-guard";
+    const attachments: AttachmentState[] = [{
+      id: "att-shard-guard",
+      thread_id: threadId,
+      user_id: owner,
+      name: "notes.pdf",
+      mime_type: "application/pdf",
+      object_key: "notes-guard.pdf",
+      size: 1000,
+      status: "ready",
+    }];
+    const shards: ShardState[] = Array.from({ length: 10 }, (_, index) => ({
+      attachment_id: "att-shard-guard",
+      ordinal: index,
+      object_key: `shard-guard-${index}`,
+    }));
+    for (const shard of shards) {
+      state.bucket.set(shard.object_key, {
+        size: 100,
+        async json() {
+          return [{ id: `chunk-${shard.ordinal}`, values: Array.from({ length: 256 }, () => 0.05) }];
+        },
+      });
+    }
+    const savedAttachments = state.attachments;
+    const savedShards = state.shards;
+    const savedChunks = state.chunks;
+    const savedLookup = state.lookupChunks;
+    try {
+      state.attachments = attachments;
+      state.shards = shards;
+      state.chunks = [];
+      state.lookupChunks = [];
+
+      // 29a. Exactly 5 subrequests remain for privateSearch after 1 embed + 1 initial SQL batch:
+      // must read batch of 4 + sliced batch of 1 = 5 shards total, leaving 0 above MAIN_TURN_RESERVE.
+      resetCounters();
+      let remainingAfterPartial = -1;
+      await runWithSubrequestBudget(async () => {
+        trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 7); // 1 embed + 1 SQL batch + 5 shard reads
+        await retrieveContext({
+          owner,
+          thread: threadId,
+          query: "Explain pharmacology notes",
+          history: [],
+          attachments: [],
+          preloadedAttachments: attachments,
+          sourceIds: [],
+          evidenceOnly: true,
+          credential: String(state.env.OU_LITELLM_API_KEY),
+          embedding: { alias: "Qwen3.8 VL Embedding 8B", media: [] },
+          model: {
+            key: "deepseek",
+            label: "DeepSeek",
+            alias: "DeepSeek V4 Flash 1017",
+            status: "verified",
+            media: ["image"],
+            efforts: ["low"],
+            includeUsage: true,
+          },
+          models: [],
+          signal: new AbortController().signal,
+          onStatus: () => {},
+        });
+        remainingAfterPartial = remainingSubrequests(MAIN_TURN_RESERVE);
+      });
+      const partialShardGets = state.r2Gets.filter((key) => key.startsWith("shard-guard-"));
+      assert.equal(partialShardGets.length, 5, "privateSearch must slice batches to read at most 5 available R2 shards");
+      assert.equal(remainingAfterPartial, 0, "privateSearch must stop cleanly at MAIN_TURN_RESERVE");
+
+      // 29b. 0 subrequests remain for privateSearch after 1 embed + 1 initial SQL batch: must read 0 shards.
+      resetCounters();
+      let remainingAfterZero = -1;
+      await runWithSubrequestBudget(async () => {
+        trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 2); // 1 embed + 1 SQL batch + 0 shard reads
+        await retrieveContext({
+          owner,
+          thread: threadId,
+          query: "Explain pharmacology notes",
+          history: [],
+          attachments: [],
+          preloadedAttachments: attachments,
+          sourceIds: [],
+          evidenceOnly: true,
+          credential: String(state.env.OU_LITELLM_API_KEY),
+          embedding: { alias: "Qwen3.8 VL Embedding 8B", media: [] },
+          model: {
+            key: "deepseek",
+            label: "DeepSeek",
+            alias: "DeepSeek V4 Flash 1017",
+            status: "verified",
+            media: ["image"],
+            efforts: ["low"],
+            includeUsage: true,
+          },
+          models: [],
+          signal: new AbortController().signal,
+          onStatus: () => {},
+        });
+        remainingAfterZero = remainingSubrequests(MAIN_TURN_RESERVE);
+      });
+      const zeroShardGets = state.r2Gets.filter((key) => key.startsWith("shard-guard-"));
+      assert.equal(zeroShardGets.length, 0, "privateSearch must read 0 R2 shards when budget is already at MAIN_TURN_RESERVE");
+      assert.equal(remainingAfterZero, 0, "privateSearch must not breach MAIN_TURN_RESERVE when budget is exhausted");
+    } finally {
+      state.attachments = savedAttachments;
+      state.shards = savedShards;
+      state.chunks = savedChunks;
+      state.lookupChunks = savedLookup;
+    }
+  }
+
+  // 30. Route test: app/api/chat/[...path]/route.ts counts getAccount() auth lookup inside the active subrequest budget context.
+  {
+    const routeBundled = await build({
+      stdin: {
+        contents: `
+          export { GET } from './app/api/chat/[...path]/route';
+        `,
+        resolveDir: process.cwd(),
+        loader: "ts",
+      },
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      plugins: [
+        {
+          name: "chat-route-budget-fixture",
+          setup(builder) {
+            builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "workers-env", namespace: "route-fixture" }));
+            builder.onResolve({ filter: /^next\/headers$/ }, () => ({ path: "next-headers", namespace: "route-fixture" }));
+            builder.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "route-fixture" }));
+            builder.onResolve({ filter: /^@\/lib\/chat\/actions$/ }, () => ({ path: "chat-actions", namespace: "route-fixture" }));
+            builder.onLoad({ filter: /^workers-env$/, namespace: "route-fixture" }, () => ({
+              contents: `
+                const fixture = () => globalThis.__chatFixture;
+                export const env = new Proxy({}, { get: (_, key) => fixture().env[String(key)] });
+              `,
+              loader: "js",
+            }));
+            builder.onLoad({ filter: /^next-headers$/, namespace: "route-fixture" }, () => ({
+              contents: `
+                export async function headers() {
+                  return new Headers({ cookie: "oucop_access=fixture-access-token" });
+                }
+              `,
+              loader: "js",
+            }));
+            builder.onLoad({ filter: /^next-navigation$/, namespace: "route-fixture" }, () => ({
+              contents: `
+                export function redirect(url) {
+                  throw new Error("unexpected redirect: " + url);
+                }
+              `,
+              loader: "js",
+            }));
+            builder.onLoad({ filter: /^chat-actions$/, namespace: "route-fixture" }, () => ({
+              contents: `
+                import { remainingSubrequests, subrequestCount, SUBREQUEST_TARGET } from './lib/subrequest-budget';
+                export async function chatAction(_request, path, userId) {
+                  return Response.json({
+                    userId,
+                    path,
+                    subrequestCount: subrequestCount(),
+                    remaining: remainingSubrequests(),
+                    inBudgetContext: Number.isFinite(remainingSubrequests()),
+                    target: SUBREQUEST_TARGET,
+                  });
+                }
+              `,
+              resolveDir: process.cwd(),
+              loader: "js",
+            }));
+          },
+        },
+      ],
+    });
+    const routeModulePath = join(directory, "chat-route.mjs");
+    await writeFile(routeModulePath, routeBundled.outputFiles[0].text);
+    const routeMod = (await import(routeModulePath)) as {
+      GET(request: Request, context: { params: Promise<{ path: string[] }> }): Promise<Response>;
+    };
+    const prevPrivateChat = state.env.FINALS_PRIVATE_CHAT;
+    const prevFetch = globalThis.fetch;
+    let authCalls = 0;
+    try {
+      state.env.FINALS_PRIVATE_CHAT = "true";
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(urlString);
+        if (url.hostname === "supabase.test" && url.pathname === "/auth/v1/user") {
+          authCalls++;
+          return Response.json({
+            id: "admin-user-1",
+            email: "admin@oucop.test",
+            email_confirmed_at: "2026-01-01T00:00:00Z",
+            app_metadata: { oucop_admin: true },
+          });
+        }
+        return prevFetch(input, init);
+      }) as typeof fetch;
+
+      // Call route GET directly WITHOUT an outer runWithSubrequestBudget so the route handler itself must create the context.
+      const response = await routeMod.GET(
+        new Request("https://example.test/api/chat/threads", {
+          method: "GET",
+          headers: { origin: "https://example.test" },
+        }),
+        { params: Promise.resolve({ path: ["threads"] }) },
+      );
+      assert.equal(response.status, 200, "chat API route GET must succeed for authenticated admin");
+      const body = (await response.json()) as {
+        userId: string;
+        subrequestCount: number;
+        remaining: number;
+        inBudgetContext: boolean;
+        target: number;
+      };
+      assert.equal(authCalls, 1, "requireChat must perform 1 Supabase auth getUser lookup");
+      assert.equal(body.userId, "admin-user-1");
+      assert.equal(body.inBudgetContext, true, "chat API route must establish an active subrequest budget context");
+      assert.equal(body.subrequestCount, 1, "auth lookup via getAccount() must count as 1 subrequest inside the route budget");
+      assert.equal(body.remaining, body.target - 1, "remainingSubrequests() must reflect the counted auth subrequest");
+    } finally {
+      globalThis.fetch = prevFetch;
+      state.env.FINALS_PRIVATE_CHAT = prevPrivateChat;
     }
   }
 

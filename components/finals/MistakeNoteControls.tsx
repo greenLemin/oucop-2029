@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
@@ -121,19 +121,38 @@ export function MistakeNoteDrawer({
     }
   }, [study.ready]);
 
+  const flushPendingSync = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return false;
+    if (pending.timer) clearTimeout(pending.timer);
+    pendingRef.current = null;
+    if (!saveRef.current(pending.item)) {
+      pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      return false;
+    }
+    for (const legacyId of pending.legacyIds) {
+      if (legacyId !== pending.item.id) removeRef.current(legacyId);
+    }
+    return true;
+  }, []);
+
   useEffect(() => {
-    return () => {
-      const pending = pendingRef.current;
-      if (!pending) return;
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (saveRef.current(pending.item)) {
-        for (const legacyId of pending.legacyIds) {
-          if (legacyId !== pending.item.id) removeRef.current(legacyId);
-        }
+    const handlePageHide = () => {
+      flushPendingSync();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSync();
       }
     };
-  }, []);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingSync();
+    };
+  }, [flushPendingSync]);
 
   const buildNextItem = (body: string, category: string | undefined): StudyItem => {
     const resolvedSources = sanitizeStudySources(
@@ -164,14 +183,12 @@ export function MistakeNoteDrawer({
   const flush = (clearDraft: boolean) => {
     const pending = pendingRef.current;
     if (pending) {
-      if (pending.timer) clearTimeout(pending.timer);
-      pendingRef.current = null;
-      if (!persist(pending.item, pending.legacyIds)) {
-        pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
+      const savedBody = pending.item.body;
+      if (!flushPendingSync()) {
         return false;
       }
       if (clearDraft) {
-        setLocalBody(prev => (prev === pending.item.body ? null : prev));
+        setLocalBody(prev => (prev === savedBody ? null : prev));
       }
     } else if (clearDraft) {
       setLocalBody(null);

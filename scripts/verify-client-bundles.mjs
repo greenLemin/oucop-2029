@@ -364,6 +364,27 @@ assert.ok(
   "markdown-highlight-plugins chunk must own highlight.js github.css",
 );
 
+const HIGHLIGHT_PLUGINS_RAW_CAP = 70 * 1024;
+const HIGHLIGHT_PLUGINS_GZIP_CAP = 22 * 1024;
+assert.ok(
+  highlightChunkSizes.raw <= HIGHLIGHT_PLUGINS_RAW_CAP,
+  `markdown-highlight-plugins chunk raw ${formatKiB(highlightChunkSizes.raw)} exceeds ${formatKiB(HIGHLIGHT_PLUGINS_RAW_CAP)} cap (reintroduced lowlight/common?)`,
+);
+assert.ok(
+  highlightChunkSizes.gzip <= HIGHLIGHT_PLUGINS_GZIP_CAP,
+  `markdown-highlight-plugins chunk gzip ${formatKiB(highlightChunkSizes.gzip)} exceeds ${formatKiB(HIGHLIGHT_PLUGINS_GZIP_CAP)} cap (reintroduced lowlight/common?)`,
+);
+const highlightChunkText = readFileSync(
+  path.join(clientDir, manifest[highlightPluginsKey].file),
+  "utf8",
+);
+for (const excludedGrammar of ["arduino", "swift", "kotlin", "rust", "wasm"]) {
+  assert.ok(
+    !new RegExp(`\\b${excludedGrammar}\\b`, "i").test(highlightChunkText),
+    `markdown-highlight-plugins chunk unexpectedly contains excluded grammar "${excludedGrammar}"`,
+  );
+}
+
 const CHAT_MARKDOWN_BASELINE = {
   raw: 594.5 * 1024,
   gzip: 174.4 * 1024,

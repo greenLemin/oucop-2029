@@ -7,47 +7,7 @@ import type { Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
 
 export type { PracticeTool };
-
-const puaSymbolMap: Record<string, string> = {
-  "\uF0E9": "↑",
-  "\uF0E1": "↑",
-  "\uF0AD": "↑",
-  "\uF0DD": "↑",
-  "\uF0EA": "↓",
-  "\uF0E2": "↓",
-  "\uF0AF": "↓",
-  "\uF0DF": "↓",
-  "\uF0E0": "→",
-  "\uF0E8": "→",
-  "\uF0DE": "⇒",
-  "\uF0A7": "•",
-  "\uF0B7": "•",
-  "\uF0D8": "•",
-  "\uF075": "•",
-  "\uF076": "•",
-  "\uF071": "•",
-  "\uF07A": "•",
-  "\uF062": "β",
-  "\uF06C": "λ",
-  "\uF044": "Δ",
-  "\uF0A5": "∞",
-  "\uF0F2": "∫",
-  "\uF0A2": "′",
-  "\uF02B": "+",
-  "\uF02D": "-",
-  "\uF03D": "=",
-  "\uF0B4": "×",
-  "\uF0D7": "×",
-};
-
-export function sanitizeDisplaySnippet(text: string): string {
-  return text
-    .replace(/[\uE000-\uF8FF\uFFFD]|[\u{F0000}-\u{10FFFF}]/gu, (ch) => puaSymbolMap[ch] ?? "")
-    .replace(/\u25A1/g, " ")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]*\n[ \t]*/g, "\n")
-    .trim();
-}
+export { sanitizeDisplaySnippet } from "@/lib/finals/pua-symbols";
 
 export function cleanSourceLabel(label: string): string {
   if (!/#page=\d+/i.test(label)) return label.trim();

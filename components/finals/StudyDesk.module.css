@@ -283,7 +283,7 @@
   gap: 0.75rem;
   margin-top: 0.5rem;
   padding: 1rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -323,7 +323,8 @@
   gap: 0.5rem;
 }
 
-.disclosureBody .toolbarBtn {
+.disclosureBody .toolbarBtn,
+.disclosureBody .newCardBtn {
   font-size: var(--type-label-md);
   font-weight: 500;
   color: var(--ink);
@@ -331,17 +332,20 @@
   border: 1px solid var(--control-line);
 }
 
-.disclosureBody .toolbarBtn:hover:not(:disabled) {
+.disclosureBody .toolbarBtn:hover:not(:disabled),
+.disclosureBody .newCardBtn:hover:not(:disabled) {
   background: var(--surface-subtle);
   border-color: var(--line-strong);
 }
 
-.disclosureBody .toolbarBtn:disabled {
+.disclosureBody .toolbarBtn:disabled,
+.disclosureBody .newCardBtn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.disclosureBody .toolbarBtn[aria-expanded="true"] {
+.disclosureBody .toolbarBtn[aria-expanded="true"],
+.disclosureBody .newCardBtn[aria-expanded="true"] {
   background: var(--accent-tint);
   border-color: var(--accent-line);
   color: var(--accent-ink);
@@ -365,7 +369,6 @@
   cursor: default;
 }
 
-.disclosureBody .newCardBtn,
 .disclosureBody .cardPrimaryBtn {
   background: var(--accent-fill);
   border: 1px solid var(--accent-fill);
@@ -374,7 +377,6 @@
   font-weight: 600;
 }
 
-.disclosureBody .newCardBtn:hover:not(:disabled),
 .disclosureBody .cardPrimaryBtn:hover:not(:disabled) {
   background: var(--accent-fill-hover);
   border-color: var(--accent-fill-hover);
@@ -389,7 +391,7 @@
   display: grid;
   gap: 0.75rem;
   padding: 1rem 1rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -408,10 +410,10 @@
 
 .activeCard {
   padding: 1.25rem 1.25rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  background: var(--surface-subtle);
+  box-shadow: none;
 }
 
 .cardPrompt {
@@ -1422,7 +1424,7 @@
   gap: 0.75rem;
   margin-top: .75rem;
   padding: 0.75rem;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }

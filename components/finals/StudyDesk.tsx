@@ -302,6 +302,7 @@ export default function StudyDesk({
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
   const [planError, setPlanError] = useState('');
+  const [draftExamDate, setDraftExamDate] = useState<string | null>(null);
   const [cardError, setCardError] = useState('');
   const [noteSaveError, setNoteSaveError] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
@@ -381,19 +382,26 @@ export default function StudyDesk({
     [save],
   );
   const setPlan = (patch: Partial<StudyItem>) => {
-    if (!study.ready) {
+    if (!study.ready && study.retryableError) {
       setPlanError('Study storage is not ready yet. Please wait or retry.');
       return false;
     }
-    const ok = save({
+    if (!study.ready && patch.examDate !== undefined) {
+      setDraftExamDate(patch.examDate);
+    }
+    const ok = study.patch('study-plan', (current) => ({
       id: 'study-plan',
       kind: 'plan',
       title: 'Study plan',
       body: '',
-      ...plan,
+      ...current,
       ...patch,
       updatedAt: timestamp(),
-    });
+    }));
+    if (!study.ready) {
+      setPlanError('');
+      return false;
+    }
     if (!ok) {
       setPlanError('Could not save your study plan. Try again.');
       return false;
@@ -827,6 +835,11 @@ export default function StudyDesk({
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
+            {!study.ready && !study.retryableError && (
+              <div className={styles.storageLoadingRow} role="status" aria-live="polite">
+                <span>{study.status || 'Loading study plan…'}</span>
+              </div>
+            )}
             {planError && (
               <div className={styles.storageErrorRow} role="alert">
                 <span>{planError}</span>
@@ -846,8 +859,8 @@ export default function StudyDesk({
               Exam date
               <input
                 type="date"
-                value={plan?.examDate || ''}
-                disabled={!study.ready}
+                value={!study.ready && draftExamDate !== null ? draftExamDate : (plan?.examDate || '')}
+                disabled={!study.ready && study.retryableError}
                 onChange={e => setPlan({ examDate: e.target.value })}
               />
             </label>
