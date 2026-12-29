@@ -250,6 +250,7 @@ function makeStudy(overrides: Partial<StudyState> = {}): StudyState {
       course: "pharmacokinetics",
       coverage: [],
       misses: [],
+      initialOpenSections: { suspended: true, saved: true },
       study: makeStudy({ status: "Loading…", ready: false }),
     }),
   );
