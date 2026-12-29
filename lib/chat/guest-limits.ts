@@ -6,21 +6,21 @@ export type ChatQuotaTier = "guest" | "tutor-account" | "private-chat";
 export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const GUEST_UPLOAD_RESERVATION_TTL_MS = 60 * 60 * 1000;
 
-export const GUEST_MAX_THREADS = 3;
-export const GUEST_MAX_SKILLS = 3;
-export const GUEST_MAX_FILES = 5;
-export const GUEST_MAX_FILE_BYTES = 5 * 1024 * 1024;
-export const GUEST_MAX_OWNER_BYTES = 15 * 1024 * 1024;
-export const GUEST_MAX_EXTRACT_OFFSET = 499;
-export const GUEST_MAX_EXTRACT_PAGES = 50;
-export const GUEST_MAX_CHUNKS = 500;
-export const GUEST_MAX_CHUNK_CHARS = 2_000_000;
-export const GUEST_MAX_MESSAGE_CHARS = 12_000;
-export const GUEST_MAX_STUDY_CONTEXT_CHARS = 8_000;
-export const GUEST_MAX_MESSAGES = 300;
-export const GUEST_MAX_TRANSCRIPT_CHARS = 2_000_000;
-export const GUEST_MAX_ANSWER_CHARS = 24_000;
-export const GUEST_MAX_REASONING_CHARS = 24_000;
+const GUEST_MAX_THREADS = 3;
+const GUEST_MAX_SKILLS = 3;
+const GUEST_MAX_FILES = 5;
+const GUEST_MAX_FILE_BYTES = 5 * 1024 * 1024;
+const GUEST_MAX_OWNER_BYTES = 15 * 1024 * 1024;
+const GUEST_MAX_EXTRACT_OFFSET = 499;
+const GUEST_MAX_EXTRACT_PAGES = 50;
+const GUEST_MAX_CHUNKS = 500;
+const GUEST_MAX_CHUNK_CHARS = 2_000_000;
+const GUEST_MAX_MESSAGE_CHARS = 12_000;
+const GUEST_MAX_STUDY_CONTEXT_CHARS = 8_000;
+const GUEST_MAX_MESSAGES = 300;
+const GUEST_MAX_TRANSCRIPT_CHARS = 2_000_000;
+const GUEST_MAX_ANSWER_CHARS = 24_000;
+const GUEST_MAX_REASONING_CHARS = 24_000;
 export const GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS = 2;
 
 function configuredLimit(raw: string | undefined, fallback: number) {
@@ -28,156 +28,156 @@ function configuredLimit(raw: string | undefined, fallback: number) {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
-export function guestMaxGlobalThreads() {
+function guestMaxGlobalThreads() {
   return configuredLimit(config.FINALS_GUEST_CHAT_MAX_GLOBAL_THREADS, 1_000);
 }
 
-export function guestMaxGlobalSkills() {
+function guestMaxGlobalSkills() {
   return configuredLimit(config.FINALS_GUEST_CHAT_MAX_GLOBAL_SKILLS, 1_000);
 }
 
-export function guestMaxGlobalBytes() {
+function guestMaxGlobalBytes() {
   return configuredLimit(
     config.FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES,
     256 * 1024 * 1024,
   );
 }
 
-export function guestMaxGlobalChunkChars() {
+function guestMaxGlobalChunkChars() {
   return configuredLimit(
     config.FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS,
     16_000_000,
   );
 }
 
-export function guestMaxGlobalChunks() {
+function guestMaxGlobalChunks() {
   return configuredLimit(config.FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNKS, 100_000);
 }
 
-export function guestMaxGlobalMessages() {
+function guestMaxGlobalMessages() {
   return configuredLimit(config.FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGES, 20_000);
 }
 
-export function guestMaxGlobalTranscriptChars() {
+function guestMaxGlobalTranscriptChars() {
   return configuredLimit(
     config.FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGE_CHARS,
     16_000_000,
   );
 }
 
-export function tutorAccountMaxThreads() {
+function tutorAccountMaxThreads() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_THREADS, 25);
 }
 
-export function tutorAccountMaxGlobalThreads() {
+function tutorAccountMaxGlobalThreads() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_THREADS, 10_000);
 }
 
-export function tutorAccountMaxSkills() {
+function tutorAccountMaxSkills() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_SKILLS, 25);
 }
 
-export function tutorAccountMaxGlobalSkills() {
+function tutorAccountMaxGlobalSkills() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_SKILLS, 10_000);
 }
 
-export function tutorAccountMaxFiles() {
+function tutorAccountMaxFiles() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_FILES, 25);
 }
 
-export function tutorAccountMaxGlobalFiles() {
+function tutorAccountMaxGlobalFiles() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_FILES, 10_000);
 }
 
-export function tutorAccountMaxFileBytes() {
+function tutorAccountMaxFileBytes() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_FILE_BYTES,
     25 * 1024 * 1024,
   );
 }
 
-export function tutorAccountMaxOwnerBytes() {
+function tutorAccountMaxOwnerBytes() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_OWNER_BYTES,
     100 * 1024 * 1024,
   );
 }
 
-export function tutorAccountMaxGlobalBytes() {
+function tutorAccountMaxGlobalBytes() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_GLOBAL_BYTES,
     2 * 1024 * 1024 * 1024,
   );
 }
 
-export function tutorAccountMaxExtractPages() {
+function tutorAccountMaxExtractPages() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_EXTRACT_PAGES, 100);
 }
 
-export function tutorAccountMaxAttachmentChunks() {
+function tutorAccountMaxAttachmentChunks() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_ATTACHMENT_CHUNKS, 1_000);
 }
 
-export function tutorAccountMaxChunks() {
+function tutorAccountMaxChunks() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_CHUNKS, 2_500);
 }
 
-export function tutorAccountMaxChunkChars() {
+function tutorAccountMaxChunkChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_CHUNK_CHARS,
     10_000_000,
   );
 }
 
-export function tutorAccountMaxGlobalChunks() {
+function tutorAccountMaxGlobalChunks() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNKS, 500_000);
 }
 
-export function tutorAccountMaxGlobalChunkChars() {
+function tutorAccountMaxGlobalChunkChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNK_CHARS,
     200_000_000,
   );
 }
 
-export function tutorAccountMaxMessageChars() {
+function tutorAccountMaxMessageChars() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_MESSAGE_CHARS, 32_000);
 }
 
-export function tutorAccountMaxStudyContextChars() {
+function tutorAccountMaxStudyContextChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_STUDY_CONTEXT_CHARS,
     16_000,
   );
 }
 
-export function tutorAccountMaxMessages() {
+function tutorAccountMaxMessages() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_MESSAGES, 2_000);
 }
 
-export function tutorAccountMaxTranscriptChars() {
+function tutorAccountMaxTranscriptChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_TRANSCRIPT_CHARS,
     12_000_000,
   );
 }
 
-export function tutorAccountMaxGlobalMessages() {
+function tutorAccountMaxGlobalMessages() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES, 200_000);
 }
 
-export function tutorAccountMaxGlobalTranscriptChars() {
+function tutorAccountMaxGlobalTranscriptChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGE_CHARS,
     200_000_000,
   );
 }
 
-export function tutorAccountMaxAnswerChars() {
+function tutorAccountMaxAnswerChars() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_ANSWER_CHARS, 64_000);
 }
 
-export function tutorAccountMaxReasoningChars() {
+function tutorAccountMaxReasoningChars() {
   return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_REASONING_CHARS, 64_000);
 }
 
@@ -213,7 +213,7 @@ export function ownerMatcherForTier(
   };
 }
 
-export function tierMatcher(
+function tierMatcher(
   tier: "guest" | "tutor-account",
   alias = "",
 ): { sql: string; values: [string] } {
@@ -354,7 +354,7 @@ export function activeGuestAttachmentSql(alias = "a") {
 
 export type QuotaSql = { sql: string; args: unknown[] };
 
-export function transcriptCharsSql(
+function transcriptCharsSql(
   ownerPredicate: string,
   ownerValues: readonly unknown[],
   excludeMessageId: string | undefined,
