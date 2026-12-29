@@ -8,6 +8,7 @@ import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/calculation-selection";
+import { resolveCalculationAvailability } from "@/lib/finals/exam-builder-state";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, renameGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, summarizeGuestAIAttempts, type GuestAIRecord, type GuestAttemptSummary } from "@/lib/finals/guest-store";
@@ -171,10 +172,19 @@ export function GuestAIExams({
   const { questionLimit } = buildLimits(selected, customOnly);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
   const selectedIds = useMemo(() => selected.map(({ id }) => id), [selected]);
-  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, availability);
-  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, availability, extras.documentIds);
   const boundedTotal = Math.max(1, Math.min(total, questionLimit));
-  const effectiveCalculations = canCalculate ? Math.max(0, Math.min(calculations, boundedTotal)) : 0;
+  const calculationAvailability = resolveCalculationAvailability({
+    total: boundedTotal,
+    requestedCalculations: calculations,
+    focusCanCalculate: canCalculateForSelection(selectedIds, availability),
+    selectionCanCalculate: canCalculateForSelection(selectedIds, availability, extras.documentIds),
+    hasDocumentFilters: Boolean(extras.documentIds?.length),
+    hasSelection: selected.length > 0,
+    capabilitiesLoaded: Boolean(availability),
+    customOnly,
+  });
+  const effectiveCalculations = calculationAvailability.calculations;
+  const effectiveMultipleChoice = calculationAvailability.multipleChoice;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
   useEffect(() => { currentRef.current = current; }, [current]);
 
@@ -256,7 +266,7 @@ export function GuestAIExams({
     try {
       await refresh();
       const settings: CustomSettings = {
-        ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations,
+        ...extras, total: boundedTotal, multipleChoice: effectiveMultipleChoice,
         calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}),
       };
       const cleanTitle = title.trim() || "AI practice exam · " + new Date().toLocaleDateString();
@@ -642,7 +652,7 @@ export function GuestAIExams({
           course={course}
           coverage={coverage}
           objectives={objectives}
-          settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }}
+          settings={{ ...extras, total: boundedTotal, multipleChoice: effectiveMultipleChoice, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }}
           onChange={(next) => {
             setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds });
             setTotal(next.total);
@@ -664,7 +674,8 @@ export function GuestAIExams({
           calculations={effectiveCalculations}
           difficulty={extras.difficulty ?? "mixed"}
           limit={questionLimit}
-          showCalculations={canCalculate}
+          showCalculations={calculationAvailability.showCalculations}
+          calculationAvailability={calculationAvailability}
           onScopeChange={(nextScope) => {
             markCustomPreset();
             setScope(nextScope);
@@ -698,17 +709,6 @@ export function GuestAIExams({
             setExtras((current) => ({ ...current, preset: "custom", difficulty: nextDifficulty }));
           }}
         />
-        {availability && !canCalculate && selected.length > 0 && (
-          extras.documentIds?.length && canCalculateWithoutDocuments ? (
-            <p className="muted" style={{ fontSize: ".86rem" }}>
-              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
-            </p>
-          ) : calculations > 0 ? (
-            <p className="muted" style={{ fontSize: ".86rem" }}>
-              This focus has no calculation problems yet. Adjust your selection or mix.
-            </p>
-          ) : null
-        )}
         <ExamSettingsDisclosure
           title={title}
           mode={mode}

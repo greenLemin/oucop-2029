@@ -1,3 +1,4 @@
+import { normalizeCitationMarkers } from "@/lib/chat/citations";
 import type { Message } from "./types";
 
 export type Flashcard = {
@@ -106,12 +107,13 @@ export const cardLines = (m: Message): Flashcard[] =>
     segment.kind === "cards" ? segment.cards : [],
   );
 
+const MAX_CARD_SOURCE_EXCERPT_LENGTH = 1000;
+
 export function citationIdsInText(text: string) {
   const ids = new Set<string>();
-  for (const match of text.matchAll(/\[([^\]]+)\]/g)) {
-    for (const part of match[1].split(/[,\s]+/)) {
-      if (/^S\d+$/i.test(part)) ids.add(part.toUpperCase());
-    }
+  const normalized = normalizeCitationMarkers(text);
+  for (const match of normalized.matchAll(/\[(S\d+)\]/gi)) {
+    ids.add(match[1].toUpperCase());
   }
   return ids;
 }
@@ -119,7 +121,7 @@ export function citationIdsInText(text: string) {
 export function cardCitationSources(
   card: { title: string; body: string },
   citations?: Message["citations"],
-): { id: string; label: string; href: string }[] | undefined {
+): { id: string; label: string; href: string; excerpt?: string }[] | undefined {
   if (!citations) return undefined;
   const ids = new Set([
     ...citationIdsInText(card.title),
@@ -127,5 +129,13 @@ export function cardCitationSources(
   ]);
   return citations
     .filter((citation) => ids.has(citation.id.toUpperCase()))
-    .map(({ id, label, href }) => ({ id, label, href }));
+    .map(({ id, label, href, excerpt }) => {
+      const trimmedExcerpt =
+        typeof excerpt === "string"
+          ? excerpt.trim().slice(0, MAX_CARD_SOURCE_EXCERPT_LENGTH)
+          : "";
+      return trimmedExcerpt
+        ? { id, label, href, excerpt: trimmedExcerpt }
+        : { id, label, href };
+    });
 }
