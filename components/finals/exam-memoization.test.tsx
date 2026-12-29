@@ -191,6 +191,17 @@ describe("Exam memoization and timer isolation", () => {
       /does not pause the server clock/i,
     );
 
+    const politeRegion = screen.getByRole("status");
+    const assertiveRegion = screen.getByRole("alert");
+    expect(politeRegion.getAttribute("aria-live")).toBe("polite");
+    expect(politeRegion.getAttribute("aria-atomic")).toBe("true");
+    expect(politeRegion.className).toBe("sr-only");
+    expect(politeRegion.textContent).toBe("");
+    expect(assertiveRegion.getAttribute("aria-live")).toBe("assertive");
+    expect(assertiveRegion.getAttribute("aria-atomic")).toBe("true");
+    expect(assertiveRegion.className).toBe("sr-only");
+    expect(assertiveRegion.textContent).toBe("");
+
     // Advance 20 x 250ms ticks (5 seconds)
     trackingTicks = true;
     for (let tick = 0; tick < 20; tick += 1) {
@@ -205,6 +216,9 @@ describe("Exam memoization and timer isolation", () => {
     expect(expireCalls).toBe(0);
     expect(timerButton.textContent).toBe("4:57");
     expect(timerButton.className).toBe("timer timer-toggle urgent");
+    expect(screen.getByRole("status")).toBe(politeRegion);
+    expect(politeRegion.textContent).toBe("Under 5 minutes remaining.");
+    expect(assertiveRegion.textContent).toBe("");
 
     // Advance to expiration and verify onExpire fires exactly once
     act(() => {
@@ -212,11 +226,15 @@ describe("Exam memoization and timer isolation", () => {
     });
     expect(expireCalls).toBe(1);
     expect(timerButton.textContent).toBe("0:00");
+    expect(screen.getByRole("alert")).toBe(assertiveRegion);
+    expect(politeRegion.textContent).toBe("");
+    expect(assertiveRegion.textContent).toBe("Time ended.");
 
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(expireCalls).toBe(1);
+    expect(assertiveRegion.textContent).toBe("Time ended.");
   });
 
   it("toggles timer visibility aria-pressed on user click", async () => {
@@ -258,6 +276,8 @@ describe("Exam memoization and timer isolation", () => {
 
     expect(expireCalls).toBe(1);
     expect(screen.getByRole("button", { pressed: false }).textContent).toBe("0:00");
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.getByRole("alert").textContent).toBe("Time ended.");
     expect(setIntervalSpy).not.toHaveBeenCalled();
   });
 

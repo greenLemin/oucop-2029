@@ -110,6 +110,7 @@ describe("StudyDesk disclosures, labels, and live regions (WCAG 2.5.3 / 4.1.2 / 
           retryableError: false,
           status: "",
           save: () => true,
+          patch: () => true,
           remove: () => true,
           retry: () => {},
           syncRevision: 0,
@@ -163,6 +164,7 @@ describe("StudyDesk disclosures, labels, and live regions (WCAG 2.5.3 / 4.1.2 / 
           status: "",
           syncRevision: 0,
           save: () => true,
+          patch: () => true,
           remove: () => true,
           retry: () => {},
         }}
