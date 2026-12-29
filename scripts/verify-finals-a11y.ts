@@ -51,6 +51,7 @@ let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCou
 
 let Materials: typeof import("../components/finals/Materials").Materials;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
+let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
 let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
 
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
@@ -69,6 +70,7 @@ try {
 
     materialsMod,
     examBuilderMod,
+    quickDrillsMod,
     statusAnnouncerMod,
 
     scrollRegionMod,
@@ -85,6 +87,7 @@ try {
 
     importFromRoot("components/finals/Materials.tsx"),
     importFromRoot("components/finals/ExamBuilderControls.tsx"),
+    importFromRoot("components/finals/QuickDrillsPanel.tsx"),
     importFromRoot("components/ui/status-announcer.tsx"),
 
     importFromRoot("components/ui/scroll-region.tsx"),
@@ -102,6 +105,7 @@ try {
 
   Materials = materialsMod.Materials;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
+  QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
   formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
 
   ScrollRegion = scrollRegionMod.ScrollRegion;
@@ -1531,6 +1535,105 @@ assert.match(
   /enabled:\s*open/,
   "LabValuesDrawer must pass enabled: open to useFilterStatusAnnouncement",
 );
+
+// 10f. QuickDrillsPanel: direct-child fieldset legends, pre-mounted polite status regions, and mobile reflow CSS
+{
+  const quickDrillsHtml = renderToStaticMarkup(
+    React.createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: [
+        { id: "obj-1", topic: "Clearance", title: "Calculate vancomycin clearance" },
+        { id: "obj-2", topic: "Dosing", title: "Determine loading dose" },
+      ],
+      drillableObjectiveIds: ["obj-1", "obj-2"],
+      calculationTopics: ["Clearance"],
+      drillItems: [
+        { objectiveIds: ["obj-1"], answered: false, missed: false, flagged: false },
+        { objectiveIds: ["obj-2"], answered: true, missed: true, flagged: true },
+      ],
+      drillPoolLoading: false,
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+
+  const drillFieldsets = Array.from(
+    quickDrillsHtml.matchAll(/<fieldset\b[^>]*class="drill-section"[^>]*>([\s\S]*?)<\/fieldset>/g),
+  );
+  assert.equal(
+    drillFieldsets.length,
+    4,
+    "QuickDrillsPanel must render 4 <fieldset class=\"drill-section\"> groups",
+  );
+  const legendTexts: string[] = [];
+  for (const [, innerHtml] of drillFieldsets) {
+    const trimmed = innerHtml.trimStart();
+    const directLegendMatch = /^<legend\b[^>]*class="drill-section-label"[^>]*>([\s\S]*?)<\/legend>/.exec(trimmed);
+    assert.ok(
+      directLegendMatch,
+      `Every <fieldset class="drill-section"> must start with a direct <legend class="drill-section-label"> child (WCAG 1.3.1), got: ${trimmed.slice(0, 80)}`,
+    );
+    legendTexts.push(stripTags(directLegendMatch[1]));
+  }
+  assert.deepEqual(
+    legendTexts,
+    ["Question pool", "Topics", "Question count", "Session mode"],
+    "QuickDrillsPanel fieldset legends must expose expected accessible group names",
+  );
+
+  const quickDrillsStatusRegions = extractStatusRegions(quickDrillsHtml);
+  assert.equal(
+    quickDrillsStatusRegions.length,
+    2,
+    "QuickDrillsPanel must pre-mount two FilterStatusRegion nodes (topic search and question availability)",
+  );
+  for (const region of quickDrillsStatusRegions) {
+    assert.equal(region.ariaLive, "polite");
+    assert.equal(region.ariaAtomic, "true");
+    assert.equal(region.className, "sr-only");
+    assert.equal(region.text, "", "QuickDrillsPanel FilterStatusRegion nodes must be empty on initial mount");
+  }
+
+  const globalsCss = read("app/globals.css");
+  const modeToggleRuleMatch = /\.segmented-control\.drill-mode-toggle\s*\{([^}]*)\}/.exec(globalsCss);
+  assert.ok(
+    modeToggleRuleMatch,
+    "app/globals.css must define a scoped .segmented-control.drill-mode-toggle reflow rule",
+  );
+  assert.match(modeToggleRuleMatch[1], /display:\s*grid\b/, ".segmented-control.drill-mode-toggle must use display: grid");
+  assert.match(
+    modeToggleRuleMatch[1],
+    /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+    ".segmented-control.drill-mode-toggle must use repeat(2, minmax(0, 1fr))",
+  );
+  assert.match(modeToggleRuleMatch[1], /width:\s*100%/, ".segmented-control.drill-mode-toggle must set width: 100%");
+  assert.match(modeToggleRuleMatch[1], /min-width:\s*0\b/, ".segmented-control.drill-mode-toggle must set min-width: 0");
+
+  const modeToggleButtonMatch = /\.segmented-control\.drill-mode-toggle\s+button\s*\{([^}]*)\}/.exec(globalsCss);
+  assert.ok(
+    modeToggleButtonMatch,
+    "app/globals.css must define a .segmented-control.drill-mode-toggle button rule",
+  );
+  assert.match(
+    modeToggleButtonMatch[1],
+    /white-space:\s*normal\b/,
+    ".segmented-control.drill-mode-toggle button must allow wrapping with white-space: normal",
+  );
+  assert.match(
+    modeToggleButtonMatch[1],
+    /min-height:\s*var\(--target-min\)/,
+    ".segmented-control.drill-mode-toggle button must enforce min-height: var(--target-min)",
+  );
+
+  assert.match(
+    globalsCss,
+    /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    "app/globals.css must collapse .segmented-control.drill-mode-toggle to minmax(0, 1fr) below 24rem",
+  );
+}
 
 console.log("All finals disclosure ARIA, popover trigger, heading order, live region, and exam badge checks passed.");
 
