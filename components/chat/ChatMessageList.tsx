@@ -25,10 +25,7 @@ import {
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import {
-  filterReferencedCitationsIncremental,
-  stripCitationMarkers,
-} from "@/lib/chat/citations";
+import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { ScrollRegion } from "@/components/ui/scroll-region";
@@ -52,7 +49,44 @@ import {
   type BranchRef,
   type Checkpoint,
   type Message,
+  type QuizAttempt,
 } from "./types";
+
+export function mergeQuizCitations(
+  resultSource: QuizAttempt["results"][number]["source"],
+  allResults?: QuizAttempt["results"],
+  messageCitations?: Message["citations"],
+): Message["citations"] {
+  const merged: NonNullable<Message["citations"]> = [];
+  const seen = new Set<string>();
+  const add = (citation?: {
+    id?: string;
+    label: string;
+    href: string;
+    excerpt?: string;
+  }) => {
+    const id = citation?.id?.trim();
+    if (!id || !citation) return;
+    const key = id.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const excerpt = citation.excerpt?.trim();
+    merged.push({
+      id,
+      label: citation.label,
+      href: citation.href,
+      ...(excerpt ? { excerpt } : {}),
+    });
+  };
+  add(resultSource);
+  for (const item of allResults ?? []) {
+    add(item.source);
+  }
+  for (const citation of messageCitations ?? []) {
+    add(citation);
+  }
+  return merged.length ? merged : undefined;
+}
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -67,6 +101,7 @@ type Props = {
   checkpoints: Checkpoint[];
   older: boolean;
   busy: boolean;
+  hasActiveRun?: boolean;
   streamingMessageId?: string | null;
   loadingThread?: boolean;
   liveReasoning: string;
@@ -269,6 +304,7 @@ type TurnProps = {
   msgCheckpoints?: Checkpoint[];
   isStreamingThis: boolean;
   busy: boolean;
+  hasActiveRun?: boolean;
   liveReasoning: string;
   liveSummary: string;
   siblingMap: ReturnType<typeof buildSiblingMap>;
@@ -295,6 +331,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   msgCheckpoints,
   isStreamingThis,
   busy,
+  hasActiveRun = false,
   liveReasoning,
   liveSummary,
   siblingMap,
@@ -313,12 +350,15 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   onOpenCitation,
 }: TurnProps) {
   const [grading, setGrading] = useState(false);
+  const isPendingAssistant = m.role === "assistant" && m.status === "pending";
+  const isGenerating = isStreamingThis || isPendingAssistant;
+  const actionsDisabled = busy || isPendingAssistant || hasActiveRun;
   const thinkingText = isStreamingThis
     ? liveReasoning || liveSummary || m.reasoning || ""
     : m.reasoning || m.reasoningSummary || "";
   const showThinking =
     m.role === "assistant" &&
-    (Boolean(thinkingText) || (isStreamingThis && !m.text));
+    (Boolean(thinkingText) || (isGenerating && !m.text));
   const displayedCitations = useMemo(() => {
     if (!m.citations?.length) return [];
     if (!isStreamingThis) return m.citations;
@@ -350,7 +390,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               messageId={m.id}
               siblingMap={siblingMap}
               branches={branches}
-              disabled={busy}
+              disabled={actionsDisabled}
               onSwitch={onSwitchBranch}
             />
             <CopyButton text={m.text} />
@@ -359,7 +399,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               className="chat-action-btn"
               aria-label="Edit message"
               onClick={() => onEdit(m)}
-              disabled={busy}
+              disabled={actionsDisabled}
             >
               <Pencil size={14} aria-hidden="true" />
               <span>Edit</span>
@@ -389,16 +429,18 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
 
       <div className="chat-assistant-body">
         {showThinking && (
-          <details className="chat-thinking" open={isStreamingThis && !m.text}>
+          <details className="chat-thinking" open={isGenerating && !m.text}>
             <summary>
               <span
                 className={
                   "chat-thinking-label" +
-                  (isStreamingThis && !m.text ? " is-live" : "")
+                  (isGenerating && !m.text ? " is-live" : "")
                 }
               >
-                {isStreamingThis && !m.text
-                  ? "Thinking…"
+                {isGenerating && !m.text
+                  ? isStreamingThis
+                    ? "Thinking…"
+                    : "Generating response…"
                   : m.thinkingSeconds && m.thinkingSeconds > 0
                     ? `Thought for ${m.thinkingSeconds}s`
                     : "Thought process"}
@@ -547,7 +589,15 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           ? "Correct."
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
-                      {stripCitationMarkers(result.rationale)}
+                      <ChatMarkdown
+                        text={result.rationale}
+                        citations={mergeQuizCitations(
+                          result.source,
+                          m.quiz?.attempt?.results,
+                          m.citations,
+                        )}
+                        inline
+                      />
                       {result.source && (() => {
                         const parsedPdf = parseCoursePdfHref(result.source.href);
                         const label = formatCitationLabel(
@@ -642,21 +692,29 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
 
         {!isStreamingThis && (
           <div className="chat-turn-actions">
-            {(m.status === "cancelled" || m.status === "interrupted") && (
+            {(m.status === "cancelled" ||
+              m.status === "interrupted" ||
+              m.status === "pending") && (
               <span
                 className={
                   "chat-turn-status" +
-                  (m.status === "interrupted" ? " is-interrupted" : " is-stopped")
+                  (m.status === "interrupted"
+                    ? " is-interrupted"
+                    : m.status === "pending"
+                      ? " is-pending"
+                      : " is-stopped")
                 }
               >
-                {m.status === "cancelled" ? "Stopped" : "Interrupted"}
+                {m.status === "pending"
+                  ? "Generating…"
+                  : m.status === "cancelled" ? "Stopped" : "Interrupted"}
               </span>
             )}
             <BranchSwitcher
               messageId={m.id}
               siblingMap={siblingMap}
               branches={branches}
-              disabled={busy}
+              disabled={actionsDisabled}
               onSwitch={onSwitchBranch}
             />
             {m.text && <CopyButton text={m.text} />}
@@ -664,7 +722,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
               type="button"
               className="chat-action-btn"
               onClick={() => onRegenerate(m.id)}
-              disabled={busy}
+              disabled={actionsDisabled}
             >
               <RotateCcw size={14} aria-hidden="true" />
               <span>Regenerate</span>
@@ -674,7 +732,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 type="button"
                 className="chat-quiz-me-pill"
                 onClick={() => onQuizFrom(m.id)}
-                disabled={busy}
+                disabled={actionsDisabled}
               >
                 <CircleQuestionMark size={14} aria-hidden="true" />
                 <span>Quiz me</span>
@@ -979,6 +1037,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
               msgCheckpoints={checkpointsByMessage.get(m.id)}
               isStreamingThis={isStreamingThis}
               busy={props.busy}
+              hasActiveRun={props.hasActiveRun}
               liveReasoning={isStreamingThis ? props.liveReasoning : ""}
               liveSummary={isStreamingThis ? props.liveSummary : ""}
               siblingMap={siblingMap}
