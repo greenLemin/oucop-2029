@@ -1,10 +1,11 @@
 import { fieldCorrect, gradeAnswer } from "./answers";
 import type { Answer, AttemptState, Objective, Question, QuestionReview, QuestionView } from "./types";
 
-export function publicQuestion({ id, number, stem, options, fields, figures, provenance }: Question): QuestionView {
+export function publicQuestion({ id, number, stem, options, fields, figures, provenance, sourceCourse }: Question): QuestionView {
   return {
     id, number, stem, options,
     ...(provenance ? { provenance } : {}),
+    ...(sourceCourse ? { sourceCourse } : {}),
     ...(figures?.length ? { figures: figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}),
     ...(fields?.length ? { fields: fields.map(({ id: field, label, unit, decimals }) => ({ id: field, label, unit, decimals })) } : {}),
   };
@@ -39,6 +40,7 @@ export function reviewAnswer(
     objectiveIds: question.objectiveIds,
     sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}),
+    ...(question.sourceCourse ? { sourceCourse: question.sourceCourse } : {}),
   };
 }
 

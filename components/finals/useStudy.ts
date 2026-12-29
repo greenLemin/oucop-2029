@@ -4,6 +4,7 @@ import type {StudyItem} from "@/lib/finals/study-items";
 import {isValidExamDate} from "@/lib/finals/today-study";
 import type {CourseStudySummary} from "@/lib/finals/types";
 import {courseApi} from "@/lib/finals/links";
+import {isMixedCourse} from "@/lib/finals/mixed";
 import {
   extractAttemptIdFromHref,
   GUEST_MERGE_COMPLETE_EVENT,
@@ -283,6 +284,10 @@ async function sync(
   onGuestItemRemoved?:(count:number)=>void,
   options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
+  if(isMixedCourse(course)){
+    if(ready)ready(guest,visible(await list(guest,course)));
+    return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
+  }
   const path=courseApi(course)+"/study";
   let after="",owner="";
   const remote=new Map<string,StudyItem>();

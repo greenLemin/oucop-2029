@@ -1,6 +1,7 @@
 import { remainingSubrequests } from "@/lib/subrequest-budget";
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
+import { isMixedCourse, reviewQuestionIdFor } from "./mixed";
 import { dueDrillTitle } from "./review-constants";
 import type { AttemptState, Question } from "./types";
 
@@ -71,85 +72,113 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   const allowReflagFlag = Number(allowReflag);
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
+  const mixed = isMixedCourse(scope.course);
+
+  // Group questions by their owning course for mixed attempts; keep single-course attempts in one bucket.
+  const courseBuckets: Array<{ targetCourse: string; items: Question[] }> = [];
+  if (mixed) {
+    const byCourse = new Map<string, Question[]>();
+    for (const question of questions) {
+      const targetCourse = question.sourceCourse;
+      if (!targetCourse || isMixedCourse(targetCourse)) continue;
+      let list = byCourse.get(targetCourse);
+      if (!list) {
+        list = [];
+        byCourse.set(targetCourse, list);
+      }
+      list.push(question);
+    }
+    for (const [targetCourse, items] of byCourse) {
+      courseBuckets.push({ targetCourse, items });
+    }
+  } else {
+    courseBuckets.push({ targetCourse: scope.course, items: questions });
+  }
 
   // Keep each statement below D1's limit of 100 bound parameters.
   const questionsPerStatement = 24;
-  for (let offset = 0; offset < questions.length; offset += questionsPerStatement) {
-    const group = questions.slice(offset, offset + questionsPerStatement);
-    const legacyFlags = group.filter((question) => flagged.has(question.id)).map(({ id }) => id);
-    const values = group.flatMap((question) => [
-      question.id,
-      Number(flagged.has(question.id)),
-      Number(!gradeAnswer(question, state.answers[question.id])),
-    ]);
-    statements.push(database.prepare(`
-      WITH incoming(question_id, flagged, missed) AS (VALUES ${group.map(() => "(?, ?, ?)").join(",")}),
-      source AS (
-        SELECT id, user_id, course, submitted_at FROM finals_attempts
-        WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
-      )
-      INSERT INTO finals_review_state (
-        user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id
-      )
-      SELECT user_id, course, question_id, id, flagged, missed,
-        CASE WHEN missed=1 THEN submitted_at+? WHEN ?=1 THEN submitted_at+? WHEN flagged=1 THEN submitted_at END,
-        CASE WHEN missed=0 AND ?=0 THEN flagged ELSE 0 END,
-        CASE WHEN missed=0 AND ?=1 THEN 1 ELSE 0 END,
-        submitted_at, id
-      FROM incoming CROSS JOIN source WHERE true
-      ON CONFLICT(user_id, course, question_id) DO UPDATE SET
-        attempt_id=excluded.attempt_id,
-        flagged=CASE
-          WHEN ?=1 AND excluded.flagged=1 THEN 1
-          WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.flagged
-          ELSE GREATEST(finals_review_state.flagged, excluded.flagged)
-        END,
-        explicit_flag=CASE
-          WHEN ?=1 AND excluded.flagged=1 THEN 0
-          ELSE finals_review_state.explicit_flag
-        END,
-        missed=excluded.missed,
-        due_at=CASE
-          WHEN excluded.missed=1 THEN excluded.due_at
-          WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE
-            WHEN finals_review_state.streak=0 THEN ?
-            WHEN finals_review_state.streak=1 THEN ?
-            WHEN finals_review_state.streak=2 THEN ?
-            ELSE ?
-          END
-          WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0) THEN finals_review_state.due_at
-          ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
-        END,
-        due_from_flag=CASE
-          WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
-          WHEN finals_review_state.due_at IS NOT NULL
-            OR (finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0)) THEN finals_review_state.due_from_flag
-          ELSE excluded.due_from_flag
-        END,
-        streak=CASE
-          WHEN excluded.missed=1 THEN 0
-          WHEN ${advanceCondition} THEN LEAST(finals_review_state.streak+1, 4)
-          ELSE finals_review_state.streak
-        END,
-        last_submission_at=excluded.last_submission_at,
-        last_submission_id=excluded.last_submission_id
-      WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
-        < (excluded.last_submission_at, excluded.last_submission_id)
-    `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, 14 * day, 30 * day, allowReflagFlag, allowReflagFlag));
-
-    // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
-    if (legacyFlags.length) statements.push(database.prepare(`
-      UPDATE finals_review_state SET flagged=1,
-        due_from_flag=CASE WHEN due_at IS NULL THEN 1 ELSE due_from_flag END,
-        due_at=COALESCE(due_at, ?)
-      WHERE user_id=? AND course=? AND explicit_flag=0
-        AND question_id IN (${legacyFlags.map(() => "?").join(",")})
-        AND EXISTS (
-          SELECT 1 FROM finals_attempts
-          WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced IN (0, 2)
+  for (const { targetCourse, items } of courseBuckets) {
+    for (let offset = 0; offset < items.length; offset += questionsPerStatement) {
+      const group = items.slice(offset, offset + questionsPerStatement);
+      const legacyFlags = group
+        .filter((question) => flagged.has(question.id))
+        .map((question) => (mixed ? reviewQuestionIdFor(question) : question.id));
+      const values = group.flatMap((question) => [
+        mixed ? reviewQuestionIdFor(question) : question.id,
+        Number(flagged.has(question.id)),
+        Number(!gradeAnswer(question, state.answers[question.id])),
+      ]);
+      const courseSelect = mixed ? "CAST(? AS TEXT) AS course" : "course";
+      const courseBind = mixed ? [targetCourse] : [];
+      statements.push(database.prepare(`
+        WITH incoming(question_id, flagged, missed) AS (VALUES ${group.map(() => "(?, ?, ?)").join(",")}),
+        source AS (
+          SELECT id, user_id, course, submitted_at FROM finals_attempts
+          WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
         )
-    `).bind(submittedAt, scope.user, scope.course, ...legacyFlags, id, scope.user, scope.course, submittedAt));
+        INSERT INTO finals_review_state (
+          user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id
+        )
+        SELECT user_id, ${courseSelect}, question_id, id, flagged, missed,
+          CASE WHEN missed=1 THEN submitted_at+? WHEN ?=1 THEN submitted_at+? WHEN flagged=1 THEN submitted_at END,
+          CASE WHEN missed=0 AND ?=0 THEN flagged ELSE 0 END,
+          CASE WHEN missed=0 AND ?=1 THEN 1 ELSE 0 END,
+          submitted_at, id
+        FROM incoming CROSS JOIN source WHERE true
+        ON CONFLICT(user_id, course, question_id) DO UPDATE SET
+          attempt_id=excluded.attempt_id,
+          flagged=CASE
+            WHEN ?=1 AND excluded.flagged=1 THEN 1
+            WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.flagged
+            ELSE GREATEST(finals_review_state.flagged, excluded.flagged)
+          END,
+          explicit_flag=CASE
+            WHEN ?=1 AND excluded.flagged=1 THEN 0
+            ELSE finals_review_state.explicit_flag
+          END,
+          missed=excluded.missed,
+          due_at=CASE
+            WHEN excluded.missed=1 THEN excluded.due_at
+            WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE
+              WHEN finals_review_state.streak=0 THEN ?
+              WHEN finals_review_state.streak=1 THEN ?
+              WHEN finals_review_state.streak=2 THEN ?
+              ELSE ?
+            END
+            WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0) THEN finals_review_state.due_at
+            ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
+          END,
+          due_from_flag=CASE
+            WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
+            WHEN finals_review_state.due_at IS NOT NULL
+              OR (finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0)) THEN finals_review_state.due_from_flag
+            ELSE excluded.due_from_flag
+          END,
+          streak=CASE
+            WHEN excluded.missed=1 THEN 0
+            WHEN ${advanceCondition} THEN LEAST(finals_review_state.streak+1, 4)
+            ELSE finals_review_state.streak
+          END,
+          last_submission_at=excluded.last_submission_at,
+          last_submission_id=excluded.last_submission_id
+        WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
+          < (excluded.last_submission_at, excluded.last_submission_id)
+      `).bind(...values, id, scope.user, scope.course, submittedAt, ...courseBind, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
+        Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, 14 * day, 30 * day, allowReflagFlag, allowReflagFlag));
+
+      // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
+      if (legacyFlags.length) statements.push(database.prepare(`
+        UPDATE finals_review_state SET flagged=1,
+          due_from_flag=CASE WHEN due_at IS NULL THEN 1 ELSE due_from_flag END,
+          due_at=COALESCE(due_at, ?)
+        WHERE user_id=? AND course=? AND explicit_flag=0
+          AND question_id IN (${legacyFlags.map(() => "?").join(",")})
+          AND EXISTS (
+            SELECT 1 FROM finals_attempts
+            WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced IN (0, 2)
+          )
+      `).bind(submittedAt, scope.user, targetCourse, ...legacyFlags, id, scope.user, scope.course, submittedAt));
+    }
   }
 
   statements.push(database.prepare(`

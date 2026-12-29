@@ -9,6 +9,7 @@ import { isGuestDraftContinuationExpired } from "./guest-merge";
 import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { objectiveScores, publicQuestion, reviewAnswer } from "./question-review";
+import { isMixedCourse, MIXED_COURSE_ID, reviewQuestionIdFor } from "./mixed";
 import { dueDrillTitle } from "./review-constants";
 
 const dbName = "p2-finals-guest-v1";
@@ -696,7 +697,7 @@ function archivePreset(item: GuestRecord): GuestRecord {
   };
 }
 function reconcilableDrill(item: GuestRecord): boolean {
-  return !preset(item) && item.kind !== "ai" && item.version === null && item.drillType !== "calculation";
+  return !preset(item) && item.kind !== "ai" && item.version === null && item.drillType !== "calculation" && !isMixedCourse(item.course);
 }
 export function reconcileGuestDrill(item: GuestRecord, pool: Question[]): GuestRecord {
   if (!reconcilableDrill(item)) return item;
@@ -1069,6 +1070,101 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   };
 }
 
+async function readMixedReviewFlags(item: GuestRecord): Promise<Map<string, GuestReviewFlagRecord>> {
+  const courses = [...new Set(item.questions.map((q) => q.sourceCourse).filter((c): c is string => Boolean(c && !isMixedCourse(c))))];
+  const byCourse = new Map<string, Map<string, GuestReviewFlagRecord>>();
+  await Promise.all(courses.map(async (c) => {
+    byCourse.set(c, await readReviewFlags(c));
+  }));
+  const mapped = new Map<string, GuestReviewFlagRecord>();
+  for (const question of item.questions) {
+    if (!question.sourceCourse) continue;
+    const override = byCourse.get(question.sourceCourse)?.get(reviewQuestionIdFor(question));
+    if (override) mapped.set(question.id, { ...override, questionId: question.id });
+  }
+  return mapped;
+}
+
+export async function guestCourseDrillProgress(
+  courseIds: readonly string[],
+): Promise<Record<string, Map<string, DrillQuestionProgress>>> {
+  const uniqueCourses = [...new Set(courseIds.filter((c) => Boolean(c) && !isMixedCourse(c)))];
+  const result: Record<string, Map<string, DrillQuestionProgress>> = Object.fromEntries(
+    uniqueCourses.map((c) => [c, new Map<string, DrillQuestionProgress>()]),
+  );
+  if (!uniqueCourses.length) return result;
+  const courseSet = new Set(uniqueCourses);
+  const db = await openDb();
+  try {
+    const { attemptsByCourse, mixedAttempts, flagsByCourse } = await new Promise<{
+      attemptsByCourse: Map<string, GuestRecord[]>;
+      mixedAttempts: GuestRecord[];
+      flagsByCourse: Map<string, Map<string, GuestReviewFlagRecord>>;
+    }>((resolve, reject) => {
+      const tx = db.transaction([storeName, reviewFlagStoreName], "readonly");
+      const attemptsStore = tx.objectStore(storeName).index("course");
+      const flagsStore = tx.objectStore(reviewFlagStoreName).index("course");
+      const attemptsMap = new Map<string, GuestRecord[]>();
+      const flagsMap = new Map<string, Map<string, GuestReviewFlagRecord>>();
+      let mixed: GuestRecord[] = [];
+      for (const c of uniqueCourses) {
+        const aReq = attemptsStore.getAll(c);
+        aReq.onsuccess = () => { attemptsMap.set(c, (aReq.result as GuestRecord[] | undefined) ?? []); };
+        const fReq = flagsStore.getAll(c);
+        fReq.onsuccess = () => { flagsMap.set(c, indexReviewFlags(fReq.result as GuestReviewFlagRecord[] | undefined)); };
+      }
+      const mReq = attemptsStore.getAll(MIXED_COURSE_ID);
+      mReq.onsuccess = () => { mixed = (mReq.result as GuestRecord[] | undefined) ?? []; };
+      tx.oncomplete = () => resolve({ attemptsByCourse: attemptsMap, mixedAttempts: mixed, flagsByCourse: flagsMap });
+      tx.onerror = () => reject(tx.error ?? new Error("Could not read guest progress."));
+      tx.onabort = () => reject(tx.error ?? new Error("Guest progress read was interrupted."));
+    });
+
+    const submittedMixed = mixedAttempts.filter((a) => a.submittedAt !== null);
+    for (const c of uniqueCourses) {
+      const singleSubmitted = (attemptsByCourse.get(c) ?? []).filter((a) => a.submittedAt !== null);
+      const relevantMixed = submittedMixed.filter((a) => a.questions.some((q) => q.sourceCourse === c));
+      const allSubmitted = [...singleSubmitted, ...relevantMixed].sort(
+        (a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id),
+      );
+      const overrides = flagsByCourse.get(c) ?? new Map<string, GuestReviewFlagRecord>();
+      const progress = result[c]!;
+      const flaggedSet = new Set<string>();
+      for (const attempt of allSubmitted) {
+        const isMixed = isMixedCourse(attempt.course);
+        const flagLookup = new Set(attempt.flags);
+        for (const question of attempt.questions) {
+          if (isMixed && question.sourceCourse !== c) continue;
+          if (!isMixed && !courseSet.has(attempt.course)) continue;
+          const qid = isMixed ? reviewQuestionIdFor(question) : question.id;
+          const answered = attempt.answers[question.id] !== undefined;
+          const correct = gradeAnswer(question, attempt.answers[question.id]);
+          const attemptFlagged = flagLookup.has(question.id);
+          if (attemptFlagged) flaggedSet.add(qid);
+          const prior = progress.get(qid);
+          progress.set(qid, {
+            answered: Boolean(prior?.answered || answered),
+            missed: !correct,
+            flagged: flaggedSet.has(qid),
+          });
+        }
+      }
+      for (const [qid, override] of overrides) {
+        const prior = progress.get(qid);
+        if (override.flagged) {
+          if (prior) prior.flagged = true;
+          else progress.set(qid, { answered: false, missed: false, flagged: true });
+        } else if (prior) {
+          prior.flagged = false;
+        }
+      }
+    }
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
 export async function getGuestAttempt(course: string, id: string, objectives: Objective[], banks: GuestBanks): Promise<Attempt | undefined> {
   const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
   if (!saved || saved.course !== course) return;
@@ -1076,7 +1172,9 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   const item = current ?? saved;
   if (current && item.submittedAt === null && item.deadline !== null && item.deadline + writtenSyncGraceMs <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
-  const overrides = item.submittedAt !== null ? await readReviewFlags(course) : undefined;
+  const overrides = item.submittedAt !== null
+    ? (isMixedCourse(course) ? await readMixedReviewFlags(item) : await readReviewFlags(course))
+    : undefined;
   return toAttempt(overrides ? overlayAttemptFlags(item, overrides) : item, objectives, !current);
 }
 
@@ -1164,6 +1262,17 @@ export async function startGuestDrill(
   await transact("readwrite", (store) => store.add(item));
   return summary(item);
 }
+export async function startGuestMixedPractice(
+  title: string,
+  questions: Question[],
+  options?: { mode?: "exam" | "study"; minutes?: number },
+): Promise<AttemptSummary> {
+  const mode = options?.mode ?? "study";
+  const minutes = mode === "exam" ? options?.minutes : undefined;
+  const item = newGuestRecord(MIXED_COURSE_ID, null, "drill", title, questions, mode, minutes, undefined, "catalog");
+  await transact("readwrite", (store) => store.add(item));
+  return summary(item);
+}
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
   banks: GuestBanks, options: { dueDrill?: boolean } = {}) {
@@ -1240,15 +1349,44 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       if (!item || item.course !== course) return;
       if (item.submittedAt !== null) {
         const gradingDeferred = correctionsUnavailable && (preset(item) || reconcilableDrill(item));
-        if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
+        const targetQuestion = changes.qid ? item.questions.find(({ id: qid }) => qid === changes.qid) : undefined;
+        if (targetQuestion && changes.flagged !== undefined) {
+          const targetCourse = isMixedCourse(course) && targetQuestion.sourceCourse ? targetQuestion.sourceCourse : course;
+          const targetQid = isMixedCourse(course) ? reviewQuestionIdFor(targetQuestion) : targetQuestion.id;
           const override: GuestReviewFlagRecord = {
-            key: reviewFlagKey(course, changes.qid),
-            course,
-            questionId: changes.qid,
+            key: reviewFlagKey(targetCourse, targetQid),
+            course: targetCourse,
+            questionId: targetQid,
             flagged: changes.flagged,
             flaggedAt: Date.now(),
           };
           reviewFlagStore.put(override);
+        }
+        if (isMixedCourse(course)) {
+          const sourceCourses = [...new Set(item.questions.map((q) => q.sourceCourse).filter((c): c is string => Boolean(c && !isMixedCourse(c))))];
+          if (!sourceCourses.length) {
+            result = toAttempt(item, objectives, gradingDeferred);
+            return;
+          }
+          const byCourse = new Map<string, Map<string, GuestReviewFlagRecord>>();
+          let remaining = sourceCourses.length;
+          for (const sourceCourse of sourceCourses) {
+            const flagRequest = reviewFlagStore.index("course").getAll(sourceCourse);
+            flagRequest.onsuccess = () => {
+              byCourse.set(sourceCourse, indexReviewFlags(flagRequest.result as GuestReviewFlagRecord[] | undefined));
+              remaining -= 1;
+              if (remaining === 0) {
+                const mapped = new Map<string, GuestReviewFlagRecord>();
+                for (const q of item.questions) {
+                  if (!q.sourceCourse) continue;
+                  const ov = byCourse.get(q.sourceCourse)?.get(reviewQuestionIdFor(q));
+                  if (ov) mapped.set(q.id, { ...ov, questionId: q.id });
+                }
+                result = toAttempt(overlayAttemptFlags(item, mapped), objectives, gradingDeferred);
+              }
+            };
+          }
+          return;
         }
         const flagRequest = reviewFlagStore.index("course").getAll(course);
         flagRequest.onsuccess = () => {

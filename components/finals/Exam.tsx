@@ -31,6 +31,8 @@ import {
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { findCourseSummary } from "@/lib/finals/course-meta";
+import { isMixedCourse } from "@/lib/finals/mixed";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
@@ -1858,7 +1860,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         />
         {current.figures?.map(({ id: figureId, alt, documentId }) => <figure className="exam-figure" key={figureId}>
           {/* eslint-disable-next-line @next/next/no-img-element -- Figures are served from authenticated course assets. */}
-          <img src={sourceLink(course, { documentId, page: null, label: "" }) + "?figure=" + encodeURIComponent(figureId)} alt={alt} />
+          <img src={sourceLink(current.sourceCourse ?? course, { documentId, page: null, label: "" }) + "?figure=" + encodeURIComponent(figureId)} alt={alt} />
         </figure>)}
 
         {current.fields?.length ? <fieldset className="form-stack written-answers">
@@ -1952,9 +1954,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
-        {review && <Feedback key={current.id} guest={guest} course={course} review={review} question={current.id} stem={current.stem}
-          attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad} />}
+        {review && (() => {
+          const mixed = isMixedCourse(course);
+          const effectiveCourse = current.sourceCourse ?? review.sourceCourse ?? course;
+          const sourceSummary = mixed ? findCourseSummary(effectiveCourse) : undefined;
+          const effectiveTutor = mixed
+            ? courseLink(effectiveCourse) + "?view=" + (sourceSummary?.customOnly ? "ask" : "tutor") + "&question=" + encodeURIComponent(current.id)
+            : tutor + "&question=" + encodeURIComponent(current.id);
+          return <Feedback key={current.id} guest={guest} course={effectiveCourse} attemptCourse={course} sourceCourseTitle={sourceSummary?.title} review={review} question={current.id} stem={current.stem}
+            attempt={attempt.id} tutor={effectiveTutor}
+            study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad} />;
+        })()}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -2018,12 +2028,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </span>
           <ChevronDown size={16} className={`accordion-chevron ${styles.performanceChevron}`} aria-hidden="true" />
         </summary>
-        <div className={styles.performanceHeader}>
-          <a className={`text-link ${styles.performanceSecondaryLink}`} href={coursePath + "?view=review&section=objectives"}>
-            Practice by objective
-          </a>
-          <a className={`text-link ${styles.performanceSecondaryLink}`} href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
-        </div>
+        {!isMixedCourse(course) && (
+          <div className={styles.performanceHeader}>
+            <a className={`text-link ${styles.performanceSecondaryLink}`} href={coursePath + "?view=review&section=objectives"}>
+              Practice by objective
+            </a>
+            <a className={`text-link ${styles.performanceSecondaryLink}`} href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
+          </div>
+        )}
         {objectiveDrillError && <Notice error>{objectiveDrillError}</Notice>}
         <div className="topic-group-list">
           {objectiveSummary.groups.map((topicGroup) => {
@@ -2509,8 +2521,8 @@ const CONFIDENCE_LEVELS = [
   { value: 3, label: "Confident" },
 ] as const;
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
-  guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
+function Feedback({ guest, course, attemptCourse = course, sourceCourseTitle, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
+  guest?: boolean; course: string; attemptCourse?: string; sourceCourseTitle?: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
   study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
@@ -2567,7 +2579,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
     href: sourceLink(course, source),
   }));
   const firstNoteSource = noteSources[0];
-  const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
+  const noteHref = attemptLink(attemptCourse, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
@@ -2752,6 +2764,11 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
     <div className="feedback-title">
       <Icon size={17} aria-hidden="true" />
       <span>{review.correct ? "Correct" : review.response ? "Incorrect" : "Unanswered"}{review.answer ? " · Answer " + review.answer : ""}</span>
+      {sourceCourseTitle && (
+        <span className="status-tag" data-source-course={course} style={{ marginLeft: "auto" }}>
+          {sourceCourseTitle}
+        </span>
+      )}
     </div>
     {review.fieldResults && <ul className="content-list">
       {review.fieldResults.map((field) => <li className="content-row" key={field.id}>
@@ -2894,9 +2911,11 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
           </div>
         )}
       </div>
-      {guest && guestReport
-        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, note) => guestReport({ qid, category, ...(note ? { note } : {}) })} />
-        : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
+      {!isMixedCourse(attemptCourse) && (
+        guest && guestReport
+          ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, note) => guestReport({ qid, category, ...(note ? { note } : {}) })} />
+          : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />
+      )}
     </div>
     <div className={showClipRetry ? styles.clipStatusRow : undefined}>
       <StatusAnnouncer

@@ -80,9 +80,11 @@ export type Question = {
   calculationSource?: { templateId: string; inputs: Record<string, number> };
   provenance?: QuestionProvenance;
   archived?: boolean;
+  sourceCourse?: string;
+  sourceQuestionId?: string;
 };
 
-export type QuestionView = Pick<Question, "id" | "number" | "stem" | "options" | "provenance"> & {
+export type QuestionView = Pick<Question, "id" | "number" | "stem" | "options" | "provenance" | "sourceCourse"> & {
   fields?: WrittenFieldView[];
   figures?: Omit<QuestionFigure, "image">[];
 };
@@ -98,6 +100,7 @@ export type QuestionReview = {
   objectiveIds: string[];
   sources: Source[];
   provenance?: QuestionProvenance;
+  sourceCourse?: string;
 };
 
 export type CourseData = {

@@ -1,8 +1,9 @@
 "use client";
 
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
+import { BookOpen, ClipboardList, Ellipsis, Files, Layers, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { isMixedCourse, MIXED_COURSE_ID, MIXED_COURSE_TITLE } from "@/lib/finals/mixed";
 import {
   COURSE_VIEW_KEY,
   formatCourseViewCookie,
@@ -218,10 +219,11 @@ export function Bookshelf({
         return;
       }
       if (!active) return;
-      store.latestGuestResult(ids).then((record) => {
+      const attemptIds = [...ids, MIXED_COURSE_ID];
+      store.latestGuestResult(attemptIds).then((record) => {
         if (active) setResult(record);
       }).catch(() => { if (active) setResult(null); });
-      store.latestGuestPractice(ids).then((record) => {
+      store.latestGuestPractice(attemptIds).then((record) => {
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
       store.guestCourseReadiness(ids).then((records) => {
@@ -250,9 +252,15 @@ export function Bookshelf({
   }
 
   const last = signedIn ? recent : result;
-  const lastCourse = courses.find(({ id }) => id === last?.course);
+  const lastIsMixed = Boolean(last && isMixedCourse(last.course));
+  const lastCourse = lastIsMixed
+    ? { id: MIXED_COURSE_ID, title: MIXED_COURSE_TITLE }
+    : courses.find(({ id }) => id === last?.course);
   const current = signedIn ? resume : local;
-  const course = courses.find(({ id }) => id === current?.course);
+  const currentIsMixed = Boolean(current && isMixedCourse(current.course));
+  const course = currentIsMixed
+    ? { id: MIXED_COURSE_ID, title: MIXED_COURSE_TITLE }
+    : courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
   const activeReadiness = signedIn ? readiness : guestReadiness;
   const activeReadinessKnown = signedIn ? readinessKnown : guestReadinessLoaded;
@@ -280,13 +288,24 @@ export function Bookshelf({
             {attempt.deadline && <> · <TimeRemaining deadline={attempt.deadline} serverTime={current.serverTime} /></>}
           </p>
         </div>
-        <a className="button primary resume-action" href={courseLink(course.id) + "?view=practice&attempt=" + encodeURIComponent(attempt.id)}>
+        <a
+          className="button primary resume-action"
+          href={
+            currentIsMixed
+              ? courseLink(MIXED_COURSE_ID) + "?attempt=" + encodeURIComponent(attempt.id)
+              : courseLink(course.id) + "?view=practice&attempt=" + encodeURIComponent(attempt.id)
+          }
+        >
           Resume
         </a>
       </section>
     )}
     {last && lastCourse && <a className="last-result"
-      href={courseLink(last.course) + "?view=review&section=history&result=all&attempt=" + encodeURIComponent(last.id)}>
+      href={
+        lastIsMixed
+          ? courseLink(MIXED_COURSE_ID) + "?view=review&attempt=" + encodeURIComponent(last.id)
+          : courseLink(last.course) + "?view=review&section=history&result=all&attempt=" + encodeURIComponent(last.id)
+      }>
       <RotateCcwClock size={17} aria-hidden /><span>Latest results</span>
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
@@ -320,10 +339,13 @@ export function Bookshelf({
     )}
     <div className="shelf-heading">
       <h2 id="courses-title">Courses</h2>
-      <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
-      <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
-        <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
-      </button>
+      <div className="shelf-heading-actions">
+        <a className="text-link notebook-link" href="/practice/mixed"><Layers size={17} aria-hidden /> Mixed practice</a>
+        <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
+        <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
+          <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
+        </button>
+      </div>
     </div>
     <nav aria-labelledby="courses-title" className={list ? "book-list" : "book-shelf"}>
       {courses.map((book) => {

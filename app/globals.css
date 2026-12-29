@@ -5371,8 +5371,14 @@
 }
 
 .shelf-heading { flex-wrap: wrap; gap: 0.5rem; }
-.shelf-heading .notebook-link {
+.shelf-heading-actions {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.shelf-heading .notebook-link {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;

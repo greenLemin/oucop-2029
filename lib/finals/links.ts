@@ -1,6 +1,7 @@
 import type { Source } from "./types";
 
 export function courseLink(course: string) {
+  if (course === "mixed") return "/practice/mixed";
   return "/courses/" + encodeURIComponent(course);
 }
 
