@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { SiteHeader } from "@/components/finals/Shell";
 import {
   buildSignInRedirectPath,
   getSignInFeedback,
@@ -160,20 +161,7 @@ export function SignInForm({
 
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerInner}>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
-          <a href="/" className={styles.brandLink}>
-            <span className={styles.brandTitle}>P2 Finals Launcher</span>
-            <span className={styles.brandSub}>OUCOP 2029</span>
-          </a>
-          <nav aria-label="Secondary navigation">
-            <a href={returnTo} className={styles.headerGuestLink}>
-              Continue as guest
-            </a>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader signedIn={null} />
 
       <main id="main-content" className={styles.main}>
         <div className={styles.card}>

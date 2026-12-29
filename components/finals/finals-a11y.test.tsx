@@ -802,6 +802,11 @@ describe("SignInForm accessibility behavior", () => {
     );
 
     expect(screen.getByRole("alert")).not.toBeNull();
+    expect(screen.getByRole("banner")).not.toBeNull();
+    expect(screen.getByRole("main")).not.toBeNull();
+    expect(readSource("components/auth/SignInForm.tsx")).toMatch(
+      /<SiteHeader\s+signedIn=\{null\}\s*\/>/,
+    );
     const guestLinks = screen.getAllByRole("link", { name: "Continue as guest" });
     expect(guestLinks.length).toBeGreaterThan(0);
     for (const link of guestLinks) {
@@ -1116,8 +1121,6 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
 
     const signInCss = readSource("components/auth/SignInForm.module.css");
     for (const selector of [
-      ".brandLink",
-      ".headerGuestLink",
       ".segmentButton",
       ".inlineLink",
       ".input",
@@ -1130,34 +1133,10 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
       expect(ruleMatch![1]).toMatch(/min-height:\s*var\(--target-min\)/);
     }
 
-    const signInHeaderRule = /\.header\s*\{([^}]*)\}/.exec(signInCss);
-    expect(signInHeaderRule, "SignInForm.module.css must define .header").not.toBeNull();
-    expect(signInHeaderRule![1]).toMatch(/min-height:\s*3\.5rem/);
-    expect(signInHeaderRule![1]).not.toMatch(/(^|[;\s])height:\s*3\.5rem/);
-
-    const signInHeaderInnerRule = /\.headerInner\s*\{([^}]*)\}/.exec(signInCss);
-    expect(signInHeaderInnerRule, "SignInForm.module.css must define .headerInner").not.toBeNull();
-    expect(signInHeaderInnerRule![1]).toMatch(/min-height:\s*3\.5rem/);
-    expect(signInHeaderInnerRule![1]).toMatch(/flex-wrap:\s*wrap/);
-    expect(signInHeaderInnerRule![1]).toMatch(/row-gap:\s*0\.25rem/);
-
     expect(signInCss).toMatch(
       /\.segmentButton\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--control-active-border\)/,
     );
     expect(signInCss).toMatch(/\.heading:focus\s*\{[^}]*outline:\s*none/);
-
-    const signInNarrowMediaMatch = /@media\s*\(max-width:\s*30rem\)\s*\{([\s\S]*)\}\s*$/.exec(
-      signInCss,
-    );
-    expect(
-      signInNarrowMediaMatch,
-      "SignInForm.module.css must define @media (max-width: 30rem) narrow-viewport reflow rules",
-    ).not.toBeNull();
-    expect(signInNarrowMediaMatch![1]).toMatch(/\.header\s*\{[^}]*position:\s*static/);
-    expect(signInNarrowMediaMatch![1]).toMatch(/\.brandLink\s*\{[^}]*min-width:\s*0/);
-    expect(signInNarrowMediaMatch![1]).toMatch(
-      /\.brandTitle,\s*\.headerGuestLink\s*\{[^}]*white-space:\s*normal/,
-    );
   });
 
   it("pairs popoverTarget with aria-controls on anchored popover triggers", () => {
