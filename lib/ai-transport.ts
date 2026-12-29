@@ -1,6 +1,19 @@
 export const RETRY_BASE_MS = 250;
 export const RETRY_MAX_MS = 2_000;
 export const MAX_RETRIES = 3;
+export const MIN_RETRY_BUDGET_MS = 150;
+
+export function parseRetryAfterMs(
+  header: string | null,
+  now = Date.now(),
+): number | undefined {
+  const value = header?.trim();
+  if (!value || value.startsWith("-")) return undefined;
+  const delay = /^\d+(\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - now;
+  return Number.isFinite(delay) ? Math.max(0, Math.round(delay)) : undefined;
+}
 
 // POST /chat/completions is not idempotent. A 5xx or a network failure after
 // the request was dispatched may already have generated (and billed) a
@@ -136,6 +149,49 @@ export async function* readUtf8Lines(
         }
         break;
       }
+    }
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export type ReadUtf8TextOptions = {
+  signal?: AbortSignal;
+  maxBytes?: number;
+  onMaxBytes?: () => Error;
+};
+
+export async function readUtf8Text(
+  body: ReadableStream<Uint8Array>,
+  options: ReadUtf8TextOptions = {},
+): Promise<string> {
+  const { signal, maxBytes, onMaxBytes } = options;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const stop = () => {
+    void reader.cancel(signal?.reason).catch(() => undefined);
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  let text = "";
+  let remainingBytes = maxBytes;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        text += decoder.decode();
+        return text;
+      }
+      if (remainingBytes !== undefined) {
+        if (value.byteLength > remainingBytes) {
+          throw onMaxBytes?.() ?? new Error("stream_byte_limit");
+        }
+        remainingBytes -= value.byteLength;
+      }
+      text += decoder.decode(value, { stream: true });
     }
   } finally {
     signal?.removeEventListener("abort", stop);

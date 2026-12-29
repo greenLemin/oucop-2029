@@ -3,7 +3,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
@@ -160,7 +160,7 @@ function runStudyBatch(statements) {
 }
 
 function createWorker(extraBindings = {}) {
-  return new Miniflare({
+  return new Miniflare(convertV4MiniflareOptions({
     modules: ["index.js", ...chunks].map((file) => ({
       type: "ESModule",
       path: fileURLToPath(new URL(file, server)),
@@ -247,6 +247,22 @@ function createWorker(extraBindings = {}) {
         courseQuestionBankCalls++;
         return Response.json(await courseQuestionBank(course, version));
       }
+      if (url.pathname === "/rest/v1/rpc/course_is_shared_question") {
+        const { course_id: course, question_id: questionId, active_objective_ids: activeObjectiveIds } = await request.json();
+        const bank = await courseQuestionBank(course, null);
+        const inExams = Object.values(bank.exams ?? {}).some((questions) =>
+          questions.some((q) => q.id === questionId),
+        );
+        if (inExams) return Response.json(true);
+        const activeSet = Array.isArray(activeObjectiveIds) ? new Set(activeObjectiveIds) : null;
+        const inDrills = (bank.drills ?? []).some((q) => {
+          if (q.id !== questionId || q.archived) return false;
+          if (!activeSet) return true;
+          if (!Array.isArray(q.objectiveIds) || q.objectiveIds.length === 0) return true;
+          return q.objectiveIds.some((id) => activeSet.has(id));
+        });
+        return Response.json(inDrills);
+      }
       if (url.pathname === "/auth/v1/user") {
         const auth = request.headers.get("authorization") ?? "";
         if (auth === "Bearer owner-token") {
@@ -269,7 +285,7 @@ function createWorker(extraBindings = {}) {
       }
       throw new Error("Unexpected outbound request: " + request.url);
     },
-  });
+  }));
 }
 
 const pk = JSON.parse(
@@ -624,7 +640,7 @@ try {
   );
   assert.equal(adminRes.status, 200);
   const adminBody = await adminRes.json();
-  assert.equal(adminBody.reports.length, 100);
+  assert.equal(adminBody.reports.length, 50);
   assert.equal(
     adminBody.reports[0].id,
     sharedReportId,

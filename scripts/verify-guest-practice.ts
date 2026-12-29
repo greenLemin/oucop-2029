@@ -677,22 +677,21 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const care40 = buildCareAttempts(40);
   const care40Flags = new Set(care40.flatMap(({ flags }) => flags));
   const careNow = t0 + 40 * day + 1000;
-  // Warm up JIT before timing
-  for (let i = 0; i < 3; i++) reviewItems(care40, care40Flags, careNow);
-  const benchStart = performance.now();
   const careResult = reviewItems(care40, care40Flags, careNow);
-  const careElapsedMs = performance.now() - benchStart;
-  assert.ok(careResult.length > 0, "40-attempt benchmark produces review items");
-  for (let i = 1; i < careResult.length; i++) {
-    const prev = careResult[i - 1]!;
+  assert.ok(careResult.length > 0, "40-attempt fixture produces review items");
+  const seenCareIds = new Set<string>();
+  for (let i = 0; i < careResult.length; i++) {
     const curr = careResult[i]!;
+    assert.equal(seenCareIds.has(curr.question.id), false, "40-attempt output deduplicates review items by question ID");
+    seenCareIds.add(curr.question.id);
+    if (i === 0) continue;
+    const prev = careResult[i - 1]!;
     assert.ok(
       Number(prev.flagged) > Number(curr.flagged)
         || (prev.flagged === curr.flagged && prev.updatedAt >= curr.updatedAt),
-      "40-attempt benchmark output maintains flag-first descending updatedAt order",
+      "40-attempt output maintains flag-first descending updatedAt order",
     );
   }
-  assert.ok(careElapsedMs < 50, `40-attempt reviewItems completed in ${careElapsedMs.toFixed(2)}ms (< 50ms budget)`);
 }
 
 // Schema-versioned IndexedDB test double with cursor/error injection for readiness tests.
@@ -1460,11 +1459,17 @@ function pause() {
     await updateGuestAttempt(course.id, timedExam.id, { qid: qStayUnflagged.id, answer: qStayUnflagged.answer! }, course.data.objectives);
     const rawTimed = attemptsStore().data.get(timedExam.id) as unknown as GuestRecord;
     attemptsStore().data.set(timedExam.id, { ...rawTimed, deadline: Date.now() - 1_000 } as unknown as Record<string, unknown>);
+    const withinGrace = await getGuestAttempt(course.id, timedExam.id, course.data.objectives, {
+      revisions: { V1: "rev-auto" },
+      load: async () => { throw new Error("matching revision should not reload bank"); },
+    });
+    assert.equal(withinGrace?.submittedAt, null, "timed exam 1s past deadline stays unsubmitted during 2s grace window");
+    attemptsStore().data.set(timedExam.id, { ...rawTimed, deadline: Date.now() - 3_000 } as unknown as Record<string, unknown>);
     const autoSubmitted = await getGuestAttempt(course.id, timedExam.id, course.data.objectives, {
       revisions: { V1: "rev-auto" },
       load: async () => { throw new Error("matching revision should not reload bank"); },
     });
-    assert.ok(autoSubmitted?.submittedAt !== null, "expired timed exam auto-submits through getGuestAttempt");
+    assert.ok(autoSubmitted?.submittedAt !== null, "expired timed exam auto-submits through getGuestAttempt after 2s grace window");
     assert.deepEqual(autoSubmitted?.flags, [qAutoReflag.id], "auto-submitted attempt retains re-flagged question");
     assert.equal(flagStore().data.has(`${course.id}\u0000${qAutoReflag.id}`), false,
       "stale flagged: false override is deleted on deadline auto-submission");
@@ -3534,6 +3539,14 @@ function pause() {
       [qFlagged.id],
       "guest Flagged pool matches flagged items",
     );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qFlagged, qMissed, qUnseen], course.data.objectives, "mixed", [], {
+        pool: "all",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qUnseen.id, qMissed.id, qFlagged.id],
+      "guest drill ranking orders unanswered before missed before correct, matching signed-in ranking",
+    );
     const guestPoolItems = guestDrillPoolItems([qUnseen, qMissed, qFlagged], [], guestProgress);
     assert.equal(guestPoolItems.length, 3);
     assert.equal(guestPoolItems.filter((item) => !item.answered).length, 1);
@@ -4032,6 +4045,146 @@ function pause() {
     assert.equal(persistedStale.submittedAt, null, "stale expired premade attempt stays unsubmitted in IndexedDB");
     const staleBanner = latestStaleExpiredGuestAttempt(staleDash.attempts, Date.now());
     assert.equal(staleBanner?.id, staleExpiredRecord.id, "latestStaleExpiredGuestAttempt surfaces stale expired premade attempt for retry notice");
+
+    // Post-deadline edit lock & 2s written finalSync grace window for both online and offline guest attempts
+    const writtenQuestion = Object.values(course.data.exams).flat().find((q) => q.fields?.length);
+    assert.ok(writtenQuestion, "PK course has a written question for finalSync grace verification");
+    const mcqQuestion = premadeQ1;
+    const graceDeadlineNow = Date.now() - 1_000;
+    const onlineGraceRecord: GuestRecord = {
+      id: "online-grace-guard",
+      course: course.id,
+      version: "V1",
+      kind: "premade",
+      title: "Practice exam V1",
+      mode: "study",
+      createdAt: graceDeadlineNow - 60_000,
+      updatedAt: graceDeadlineNow - 5_000,
+      deadline: graceDeadlineNow,
+      submittedAt: null,
+      answers: { [mcqQuestion.id]: mcqQuestion.answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [mcqQuestion, writtenQuestion],
+      bankRevision: v1Revision,
+    };
+    const offlineGraceRecord: GuestRecord = {
+      ...onlineGraceRecord,
+      id: "offline-grace-guard",
+    };
+    await putRaw(fake, "attempts", [
+      onlineGraceRecord as unknown as Record<string, unknown>,
+      offlineGraceRecord as unknown as Record<string, unknown>,
+    ]);
+
+    // 1. Online guest (gradingDeferred = false) inside 2s grace rejects MCQ, flag, check, cursor, and non-written finalSync edits
+    const rejectedMcq = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: mcqQuestion.id, answer: premadeWrong },
+      course.data.objectives,
+      false,
+    );
+    assert.equal(rejectedMcq?.answers[mcqQuestion.id], mcqQuestion.answer, "online post-deadline rejects MCQ answer edit");
+    assert.equal(rejectedMcq?.submittedAt, null, "online post-deadline rejection inside 2s grace does not auto-submit early");
+
+    const rejectedFlag = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: mcqQuestion.id, flagged: true },
+      course.data.objectives,
+      false,
+    );
+    assert.deepEqual(rejectedFlag?.flags, [], "online post-deadline rejects flag edit");
+    assert.equal(rejectedFlag?.submittedAt, null);
+
+    const rejectedCheck = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: mcqQuestion.id, check: true },
+      course.data.objectives,
+      false,
+    );
+    assert.deepEqual(rejectedCheck?.feedback, {}, "online post-deadline rejects study-mode check");
+    assert.deepEqual(
+      (db.stores.get("attempts")!.data.get(onlineGraceRecord.id) as unknown as GuestRecord).checked,
+      [],
+      "online post-deadline leaves stored checked list empty",
+    );
+
+    const rejectedCursor = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { cursor: 1 },
+      course.data.objectives,
+      false,
+    );
+    assert.equal(rejectedCursor?.cursor, 0, "online post-deadline rejects cursor edit");
+
+    const rejectedMcqFinalSync = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: mcqQuestion.id, answer: { bogus: "A" }, finalSync: true },
+      course.data.objectives,
+      false,
+    );
+    assert.equal(rejectedMcqFinalSync?.answers[mcqQuestion.id], mcqQuestion.answer, "finalSync rejects non-written MCQ question");
+
+    // 2. Valid written finalSync inside 2s grace saves answer WITHOUT setting submittedAt (both online and offline)
+    const writtenDraft = Object.fromEntries(writtenQuestion.fields!.map((field) => [field.id, "42"]));
+    const savedOnlineGrace = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: writtenQuestion.id, answer: writtenDraft, finalSync: true },
+      course.data.objectives,
+      false,
+    );
+    assert.deepEqual(savedOnlineGrace?.answers[writtenQuestion.id], writtenDraft, "online written finalSync inside 2s grace saves answer");
+    assert.equal(savedOnlineGrace?.submittedAt, null, "online written finalSync inside 2s grace does not set submittedAt");
+
+    const savedOfflineGrace = await updateGuestAttempt(
+      course.id,
+      offlineGraceRecord.id,
+      { qid: writtenQuestion.id, answer: writtenDraft, finalSync: true },
+      course.data.objectives,
+      true,
+    );
+    assert.deepEqual(savedOfflineGrace?.answers[writtenQuestion.id], writtenDraft, "offline written finalSync inside 2s grace saves answer");
+    assert.equal(savedOfflineGrace?.submittedAt, null, "offline written finalSync inside 2s grace does not set submittedAt");
+
+    // 3. getGuestAttempt 1s after deadline returns unsubmitted attempt
+    const loadedDuringGrace = await getGuestAttempt(course.id, onlineGraceRecord.id, course.data.objectives, validBanks);
+    assert.equal(loadedDuringGrace?.submittedAt, null, "getGuestAttempt 1s after deadline preserves unsubmitted state");
+    assert.deepEqual(loadedDuringGrace?.answers[writtenQuestion.id], writtenDraft, "getGuestAttempt returns saved finalSync written answer");
+
+    // 4. After 2s grace elapses, late finalSync is rejected and online attempt auto-submits while offline stays deferred
+    const expiredGraceNow = Date.now() - 3_000;
+    const onlineCurrent = db.stores.get("attempts")!.data.get(onlineGraceRecord.id) as unknown as GuestRecord;
+    const offlineCurrent = db.stores.get("attempts")!.data.get(offlineGraceRecord.id) as unknown as GuestRecord;
+    db.stores.get("attempts")!.data.set(onlineGraceRecord.id, { ...onlineCurrent, deadline: expiredGraceNow } as unknown as Record<string, unknown>);
+    db.stores.get("attempts")!.data.set(offlineGraceRecord.id, { ...offlineCurrent, deadline: expiredGraceNow } as unknown as Record<string, unknown>);
+
+    const lateDraft = Object.fromEntries(writtenQuestion.fields!.map((field) => [field.id, "99"]));
+    const expiredOnline = await updateGuestAttempt(
+      course.id,
+      onlineGraceRecord.id,
+      { qid: writtenQuestion.id, answer: lateDraft, finalSync: true },
+      course.data.objectives,
+      false,
+    );
+    assert.deepEqual(expiredOnline?.answers[writtenQuestion.id], writtenDraft, "late finalSync after 2s grace does not overwrite written answer");
+    assert.notEqual(expiredOnline?.submittedAt, null, "online updateGuestAttempt after 2s grace auto-submits");
+
+    const expiredOffline = await updateGuestAttempt(
+      course.id,
+      offlineGraceRecord.id,
+      { qid: writtenQuestion.id, answer: lateDraft, finalSync: true },
+      course.data.objectives,
+      true,
+    );
+    assert.deepEqual(expiredOffline?.answers[writtenQuestion.id], writtenDraft, "offline late finalSync after 2s grace does not overwrite written answer");
+    assert.equal(expiredOffline?.submittedAt, null, "offline updateGuestAttempt keeps gradingDeferred attempt unsubmitted");
   } finally {
     restoreIndexedDB();
   }

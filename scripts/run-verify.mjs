@@ -284,6 +284,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-corpus-text-quality.ts"],
   },
   {
+    name: "verify:finals-page-revision",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-page-revision.ts"],
+  },
+  {
     name: "verify:chat-subrequests",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -330,6 +336,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "node",
     args: ["scripts/verify-branch-protection.mjs", "--offline"],
+  },
+  {
+    name: "verify:branch-protection:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-branch-protection.test.mjs"],
   },
   {
     name: "verify:smoke-config",
@@ -384,6 +396,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-finals-provider-hardening.ts"],
+  },
+  {
+    name: "verify:builder-failover",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-builder-failover.ts"],
   },
   {
     name: "verify:exam-navigation",
@@ -560,6 +578,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embed-loop.ts"],
   },
   {
+    name: "verify:embedding-isolation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embedding-isolation.ts"],
+  },
+  {
     name: "verify:run-verify",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -630,6 +654,48 @@ export const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "tsx",
     args: ["scripts/verify-signin.ts"],
+  },
+  {
+    name: "verify:ai-admission-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-ai-admission-worker.mjs"],
+  },
+  {
+    name: "verify:finals-review-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-finals-review-worker.mjs"],
+  },
+  {
+    name: "verify:guest-drill-import-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-guest-drill-import-worker.mjs"],
+  },
+  {
+    name: "verify:guest-import-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-guest-import-worker.mjs"],
+  },
+  {
+    name: "verify:guest-question-reports-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-guest-question-reports-worker.mjs"],
+  },
+  {
+    name: "verify:question-reports-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-question-reports-worker.mjs"],
+  },
+  {
+    name: "verify:review-replay-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-review-replay-worker.mjs"],
   },
   {
     name: "wrangler:dry-run",
