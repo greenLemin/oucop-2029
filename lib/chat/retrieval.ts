@@ -591,6 +591,7 @@ export async function retrieveContext(input: {
   owner: string;
   thread: string;
   query: string;
+  followUpContext?: string;
   history: Turn[];
   attachments: string[];
   preloadedAttachments?: Attachment[];
@@ -606,10 +607,30 @@ export async function retrieveContext(input: {
   const { thread, owner, query, signal, embedding } = input;
   signal.throwIfAborted();
   const trimmedQuery = query.trim();
-  const terms = askTerms(query);
+  const trimmedFollowUp = input.followUpContext?.trim().slice(0, 400) || "";
+  const primaryTerms = askTerms(query);
+  const primaryTermSet = new Set(primaryTerms);
+  const followUpTerms = trimmedFollowUp
+    ? askTerms(trimmedFollowUp)
+        .filter((term) => !primaryTermSet.has(term))
+        .slice(0, 12)
+    : [];
   const hasSearchableQuery =
-    terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
-  const fts = fullTextQuery(ftsTerms(query).join(" "));
+    primaryTerms.length > 0 ||
+    hasFallbackQueryContent(trimmedQuery) ||
+    followUpTerms.length > 0 ||
+    (Boolean(trimmedFollowUp) && hasFallbackQueryContent(trimmedFollowUp));
+  const primaryFts = ftsTerms(query);
+  const primaryFtsSet = new Set(primaryFts);
+  const followUpFts = trimmedFollowUp
+    ? ftsTerms(trimmedFollowUp)
+        .filter((term) => !primaryFtsSet.has(term))
+        .slice(0, 10)
+    : [];
+  const fts = fullTextQuery([...primaryFts, ...followUpFts].join(" "));
+  const embedInput = trimmedFollowUp
+    ? [trimmedQuery, trimmedFollowUp].filter(Boolean).join("\n").slice(0, 4000)
+    : trimmedQuery.slice(0, 4000);
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
   const attachmentsPromise = input.preloadedAttachments
@@ -622,7 +643,7 @@ export async function retrieveContext(input: {
       ? embedContent(
           input.credential,
           embedding.alias,
-          [trimmedQuery.slice(0, 4000)],
+          [embedInput],
           AbortSignal.any([signal, AbortSignal.timeout(5000)]),
           MAIN_TURN_RESERVE,
         )
@@ -641,7 +662,7 @@ export async function retrieveContext(input: {
     ({ id }) => !restrict || chosen.has(id) || selected.has(id),
   );
   const candidates: Candidate[] = [];
-  if (!semantic && (terms.length || files.length))
+  if (!semantic && (primaryTerms.length || followUpTerms.length || files.length))
     input.onStatus("Full-text retrieval");
 
   const activeCourses = courses.flatMap(({ id }) => {
@@ -753,6 +774,10 @@ export async function retrieveContext(input: {
           semantic,
           signal,
           input.tutorPrompt,
+          {
+            followUpContext: trimmedFollowUp || undefined,
+            evidenceOnly: input.evidenceOnly,
+          },
         );
         return readyCourses.map(({ id }) => ({
           status: "fulfilled" as const,
@@ -783,6 +808,10 @@ export async function retrieveContext(input: {
           signal,
           input.tutorPrompt,
           revisions ? (revisions.get(id) ?? null) : null,
+          {
+            followUpContext: trimmedFollowUp || undefined,
+            evidenceOnly: input.evidenceOnly,
+          },
         );
         return matches.map((match) => ({
           score: match.score,
@@ -884,8 +913,13 @@ export async function retrieveContext(input: {
     const file = files.find(({ id }) => id === chunk.attachment_id);
     if (!file) continue;
     const { href, position } = fileLink(thread, file, chunk, input.course);
+    const primaryScore = scoreTerms(chunk.content, primaryTerms);
+    const followUpScore = followUpTerms.length
+      ? scoreTerms(chunk.content, followUpTerms) * 0.35
+      : 0;
     const score =
-      scoreTerms(chunk.content, terms) +
+      primaryScore +
+      followUpScore +
       (hits.get(chunk.id) ?? 0) +
       Number(selected.has(file.id)) * 3;
     candidates.push({
@@ -893,7 +927,11 @@ export async function retrieveContext(input: {
       sourceId: file.id,
       label: file.name + position,
       href,
-      text: excerpt(chunk.content, terms, 1500),
+      text: excerpt(
+        chunk.content,
+        primaryScore > 0 ? primaryTerms : [...primaryTerms, ...followUpTerms],
+        1500,
+      ),
     });
   }
 

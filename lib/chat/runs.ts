@@ -3,6 +3,7 @@ import { tutorQuotaTier, type TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { lacksStandaloneDomainTerms } from "@/lib/finals/evidence";
 import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
 import {
   runWithDetachedSupabaseContext,
@@ -55,6 +56,47 @@ const SAVE_QUIZ_SUBREQUESTS = 1;
 const INDEX_HISTORY_TIMEOUT_MS = 3500;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
+const FOLLOW_UP_CONTEXT_LIMIT = 400;
+const explicitFollowUpPatterns = [
+  /\b(?:why\s+not|what\s+about|how\s+about|is\s+it|could\s+it\s+be|instead\s+of)\s+(?:option\s+|choice\s+)?[a-e]\b/i,
+  /^(?:option|choice)\s+[a-e][?.!]*$/i,
+  /\b(?:explain|clarify|simplify|summarize|restate|repeat|recheck|verify|check|show|derive|solve|calculate|compute|compare|contrast|apply|walk\s+me\s+through|break\s+down|elaborate\s+on|expand\s+on)\s+(?:it|them|this|that|these|those)\b/i,
+  /\b(?:this|that|these|those)\s+(?:step|steps|equation|formula|calculation|example|problem|question|answer|choice|option|concept|topic|mechanism|rule|value|number|result|part|point|one|drug|case|graph|table|curve|chart|pathway|process|method|ratio|rate|dose|dosing)\b/i,
+  /^(?:why|how|when|where|what)\s+(?:is|are|was|were|does|do|did|would|could|can|should|not)\s+(?:it|they|this|that|these|those)\b/i,
+  /\b(?:for|of|in|with|to|from|about|on|by)\s+(?:it|them|this|that|these|those)(?:\s+(?:too|also|again|instead|then))?[?.!]*$/i,
+  /^(?:what|how)\s+about\s+(?:the\s+)?(?:other|next|previous|last|first|second|third|above|same|rest)\b/i,
+  /^(?:and\s+)?(?:what|how)\s+(?:else|next|then|now)\b/i,
+  /^(?:(?:can|could|would)\s+you\s+)?(?:give|show|provide)(?:\s+me)?\s+(?:an?|another)\s+example(?:\s+of\s+(?:it|this|that))?[?.!]*$/i,
+  /^(?:(?:can|could|would)\s+you\s+)?(?:explain|show|walk\s+me\s+through|break\s+down|go\s+over|review)\s+(?:the\s+)?(?:steps?|reasoning|answer|rationale|math|calculation|derivation|solution|work)[?.!]*$/i,
+  /^(?:why|how|elaborate|continue|go\s+on|more\s+detail|tell\s+me\s+more|say\s+more|keep\s+going|simplify|rephrase|again|one\s+more\s+time|try\s+again|hint|another\s+hint|give\s+me\s+a\s+hint)[?.!]*$/i,
+];
+
+export function isTutorFollowUpPrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.length >= 180) return false;
+  if (explicitFollowUpPatterns.some((pattern) => pattern.test(trimmed))) {
+    return true;
+  }
+  return lacksStandaloneDomainTerms(trimmed);
+}
+
+export function selectTutorFollowUpContext(
+  query: string,
+  priorUserTurns: readonly string[],
+): string | undefined {
+  if (!isTutorFollowUpPrompt(query)) return undefined;
+  const recent = priorUserTurns
+    .slice(-3)
+    .map((text) => text.trim())
+    .filter(Boolean);
+  if (!recent.length) return undefined;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    if (!lacksStandaloneDomainTerms(recent[i])) {
+      return recent[i].slice(0, FOLLOW_UP_CONTEXT_LIMIT);
+    }
+  }
+  return recent[recent.length - 1].slice(0, FOLLOW_UP_CONTEXT_LIMIT);
+}
 export function normalizeQuizChoiceKey(value: string): string {
   const collapsed = value.trim().replace(/\s+/g, " ").toLowerCase();
   const stripped = collapsed.replace(/[\s.,;:!?\u2026]+$/g, "");
@@ -599,8 +641,10 @@ async function startRunWithinBudget(
         ? stripCitationMarkers(precursor.text)
         : "";
       // A short follow-up like "why not B?" needs the original topic for
-      // retrieval. Keep the actual user message unchanged for the model.
+      // retrieval, passed separately so current-turn terms and page lookups
+      // are never polluted by prior turns.
       let query = precursor ? precursorText.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
+      let followUpContext: string | undefined;
       if (tutor && run.input.studyContext) {
         // Search for the substance of the question, not generic instructions
         // like "explain this practice question" or the exam title.
@@ -609,8 +653,11 @@ async function startRunWithinBudget(
           .replace(/\b(?:practice|question|answer key|student response)\b/gi, " ")
           .trim().slice(0, 3000) || query;
       } else if (tutor && !precursor && query.length < 180) {
-        const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
-        query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
+        const previous = rawHistory
+          .slice(0, -1)
+          .filter(({ role }) => role === "user")
+          .map(({ text }) => text);
+        followUpContext = selectTutorFollowUpContext(query, previous);
       }
       const [context] = await Promise.all([
         retrieveContext({
@@ -619,6 +666,7 @@ async function startRunWithinBudget(
           owner,
           thread: threadId,
           query,
+          followUpContext,
           history: rawHistory.slice(0, -2),
           attachments: attachmentIds,
           preloadedAttachments: run.attachments,

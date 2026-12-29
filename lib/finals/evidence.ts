@@ -8,6 +8,9 @@ const fallbackStopwords = new Set([
   ..."a am an as at be by do go he hi if in is it me my no of oh ok on or so to up us we".split(" "),
 ]);
 const shortTerms = new Set("af bp c0 ca cl co cp cu dl dr dx ec er fe gi h1 h2 hf hr hs im ir iu iv ka ke kg km la m2 mg mi ml ms na o2 pd pe ph pk po pr qd qt ra rr rx sc sl sq sr t3 t4 tb tx v1 v2 vd vf vt xl xr zn".split(" "));
+const genericFollowUpTerms = new Set(
+  "actually again another answer break clarify choice compare concept confused continue contrast could detail did different difference doe does don dont down elaborate else equation example explain explanation fast faster first formula give got help hint instead just keep last logic long longer make makes math mean method more next nope not okay one option other part point previous problem question rationale reason reasoning repeat rephrase rest result review right same say second sense short shorter show simple simpler simplify solution solve step stuff sure tell thank thanks thing third through time too try understand walk work yeah yep yes".split(" "),
+);
 const wordPattern = ftsWordPattern;
 
 export function hasFallbackQueryContent(query: string) {
@@ -17,6 +20,14 @@ export function hasFallbackQueryContent(query: string) {
     const word = normalizeFtsText(raw).toLowerCase().replace(/⁄/g, "/");
     return Boolean(word && !fallbackStopwords.has(word));
   });
+}
+
+export function lacksStandaloneDomainTerms(query: string) {
+  const terms = askTerms(query);
+  if (terms.length === 0) {
+    return !hasFallbackQueryContent(query);
+  }
+  return terms.every((term) => genericFollowUpTerms.has(term));
 }
 
 function normalizeWord(raw: string) {

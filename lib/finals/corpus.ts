@@ -7,7 +7,7 @@ import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
 import { readUtf8Text } from "../ai-transport";
 import { trackedFetch } from "../subrequest-budget";
-import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { askTerms, ftsTerms, lacksStandaloneDomainTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { ftsQuery } from "../fts-query";
 import {
   DEFAULT_SEARCH_PURPOSES,
@@ -1285,6 +1285,21 @@ export async function retrieveEvidence(
   return result(hasSemantic ? "hybrid" : "lexical", evidence.map((entry, i) => ({ id: "S" + (i + 1), ...entry })));
 }
 
+type WorkspaceEvidenceOptions = {
+  followUpContext?: string;
+  evidenceOnly?: boolean;
+};
+
+type WorkspaceRankOptions = {
+  followUpTerms?: string[];
+  evidenceOnly?: boolean;
+  hasSemanticQuery?: boolean;
+  hasStandaloneDomainTerms?: boolean;
+};
+
+const FOLLOW_UP_TERM_WEIGHT_SCALE = 0.25;
+const WORKSPACE_FOLLOW_UP_CONTEXT_LIMIT = 400;
+
 function rankWorkspaceCandidates(
   scope: CorpusScope,
   candidateRows: PageRow[],
@@ -1292,13 +1307,25 @@ function rankWorkspaceCandidates(
   selected: ReadonlySet<string> | undefined,
   requestedPage: number,
   hint: boolean,
+  options?: WorkspaceRankOptions,
 ): WorkspaceEvidenceResult[] {
   const totalCorpusPages = scope.data.documents.reduce((sum, doc) => sum + doc.pages, 0);
   const candidates = buildCandidates(candidateRows, totalCorpusPages);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
+  const primaryTermSet = new Set(terms);
+  const followUpTerms = (options?.followUpTerms ?? []).filter((term) => !primaryTermSet.has(term));
+  const evidenceOnly = Boolean(options?.evidenceOnly);
+  const hasSemanticQuery = Boolean(options?.hasSemanticQuery);
+  const hasStandaloneDomainTerms = options?.hasStandaloneDomainTerms ?? terms.length > 0;
   const termEntries = terms.map((term) => ({
     term,
     weight: Math.min(5, Math.log(1 + candidates.totalPages / (1 + candidates.termFrequency(term)))),
+  }));
+  const followUpTermEntries = followUpTerms.map((term) => ({
+    term,
+    weight:
+      Math.min(5, Math.log(1 + candidates.totalPages / (1 + candidates.termFrequency(term)))) *
+      FOLLOW_UP_TERM_WEIGHT_SCALE,
   }));
   const titles = new Map(scope.data.documents.map((d) => [d.id, new Set(tokens(d.title))]));
   const teaching = candidates.pages.flatMap((page) => {
@@ -1309,26 +1336,55 @@ function rankWorkspaceCandidates(
           !finalTeachingPage(scope.data, page.documentId, page.page) || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(document.kind))) return [];
     if (selected?.size === 1 && requestedPage && page.page !== requestedPage) return [];
     const title = titles.get(document.id)!;
-    let score = 0, hits = 0;
+    let primaryScore = 0, primaryHits = 0;
     for (const { term, weight } of termEntries) {
-      if (page.terms.has(term)) { score += weight; hits++; }
-      if (title.has(term)) score += 0.3 * weight;
-      if (terms.length <= 3 && page.headLower.includes(term) && term.length > 4) score += weight;
+      if (page.terms.has(term)) { primaryScore += weight; primaryHits++; }
+      if (title.has(term)) primaryScore += 0.3 * weight;
+      if (terms.length <= 3 && page.headLower.includes(term) && term.length > 4) primaryScore += weight;
     }
-    score += hits * hits / Math.max(terms.length, 1);
-    if (requestedPage === page.page && (selected || score > 0)) score += 12;
+    primaryScore += primaryHits * primaryHits / Math.max(terms.length, 1);
+    if (followUpTerms.length > 0 && primaryHits > 0) {
+      primaryScore += 3;
+    }
+    let followUpScore = 0, followUpHits = 0;
+    for (const { term, weight } of followUpTermEntries) {
+      if (page.terms.has(term)) { followUpScore += weight; followUpHits++; }
+      if (title.has(term)) followUpScore += 0.3 * weight;
+    }
+    if (followUpHits > 0) {
+      followUpScore +=
+        FOLLOW_UP_TERM_WEIGHT_SCALE * (followUpHits * followUpHits / Math.max(followUpTerms.length, 1));
+    }
+    const isExplicitPageMatch = requestedPage > 0 && requestedPage === page.page;
+    const semanticMeaning =
+      hasSemanticQuery && page.semanticSimilarity !== null
+        ? Math.max(0, page.semanticSimilarity - SEMANTIC_SIMILARITY_BASELINE) * SEMANTIC_MEANING_SCALE
+        : 0;
+    const hasSemanticMatch =
+      hasSemanticQuery &&
+      (page.semanticSimilarity !== null ? semanticMeaning >= MIN_SEMANTIC_MEANING : page.score > 0);
+    const hasPrimaryLexicalMatch = primaryHits > 0 || primaryScore > 0;
+    if (evidenceOnly && !isExplicitPageMatch) {
+      if (hasStandaloneDomainTerms || (terms.length > 0 && !followUpTerms.length)) {
+        if (!hasPrimaryLexicalMatch && !hasSemanticMatch) return [];
+      } else if (followUpTerms.length > 0) {
+        if (!hasPrimaryLexicalMatch && followUpHits === 0 && followUpScore === 0 && !hasSemanticMatch) return [];
+      }
+    }
+    let score = primaryScore + followUpScore;
+    if (isExplicitPageMatch && (selected || score > 0)) score += 12;
     score += page.score * 140;
     if (!score && !selected) return [];
-    return [{ page, document, score }];
+    return [{ page, document, score, primaryHits }];
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
   const counts = new Map<string, number>();
   return teaching.filter(({ document }) => {
     const count = counts.get(document.id) ?? 0;
     counts.set(document.id, count + 1);
     return count < (selected ? 8 : 4);
-  }).slice(0, selected ? 16 : 10).map(({ page, document, score }) => ({
+  }).slice(0, selected ? 16 : 10).map(({ page, document, score, primaryHits }) => ({
     score,
-    text: excerpt(page.text, terms, 1250),
+    text: excerpt(page.text, primaryHits > 0 ? terms : [...terms, ...followUpTerms], 1250),
     source: { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page },
   }));
 }
@@ -1340,10 +1396,11 @@ export async function retrieveWorkspaceCourseEvidence(
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
   tutorPrompt?: string,
   knownRevision?: string | null,
+  options?: WorkspaceEvidenceOptions,
 ) {
   signal.throwIfAborted();
   if (knownRevision === null) throw new FinalsError("Course index unavailable.", 503);
-  const requestedPage = parseRequestedPage(query);
+  const requestedPage = parseRequestedPage(tutorPrompt ?? query);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
   const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
@@ -1373,6 +1430,7 @@ export async function retrieveWorkspaceCourseEvidence(
     return currentCorpusRevision(scope.course, required, signal);
   })();
 
+  const queryVector = workspaceQueryVector(embedding);
   if (reference?.question) {
     const [revision, examQuestions] = await Promise.all([
       revisionPromise,
@@ -1393,7 +1451,7 @@ export async function retrieveWorkspaceCourseEvidence(
     const candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords,
-      vector: workspaceQueryVector(embedding),
+      vector: queryVector,
       docIds: eligibleDocIds,
       limit: 60,
       allowedPurposes,
@@ -1403,7 +1461,11 @@ export async function retrieveWorkspaceCourseEvidence(
       signal,
     });
     signal.throwIfAborted();
-    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, {
+      evidenceOnly: options?.evidenceOnly,
+      hasSemanticQuery: Boolean(queryVector),
+      hasStandaloneDomainTerms: !lacksStandaloneDomainTerms(searchQuery),
+    });
     return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
   }
 
@@ -1415,6 +1477,18 @@ export async function retrieveWorkspaceCourseEvidence(
   }
 
   const terms = askTerms(query).slice(0, 24);
+  const primaryTermSet = new Set(terms);
+  const trimmedFollowUp = options?.followUpContext?.trim().slice(0, WORKSPACE_FOLLOW_UP_CONTEXT_LIMIT) || "";
+  const followUpTerms = trimmedFollowUp
+    ? askTerms(trimmedFollowUp).filter((term) => !primaryTermSet.has(term)).slice(0, 12)
+    : [];
+  const primaryFts = ftsTerms(query).slice(0, 16);
+  const primaryFtsSet = new Set(primaryFts);
+  const followUpFts = trimmedFollowUp
+    ? ftsTerms(trimmedFollowUp)
+        .filter((term) => !primaryFtsSet.has(term))
+        .slice(0, Math.max(0, 16 - primaryFts.length))
+    : [];
   const candidatesPromise: Promise<PageRow[]> = selected?.size === 1 && requestedPage > 0
     ? (() => {
         const [singleDocId] = selected;
@@ -1424,8 +1498,8 @@ export async function retrieveWorkspaceCourseEvidence(
       })()
     : searchCandidatePages({
         course: scope.course,
-        keywords: ftsQuery(ftsTerms(query).slice(0, 16)),
-        vector: workspaceQueryVector(embedding),
+        keywords: ftsQuery([...primaryFts, ...followUpFts]),
+        vector: queryVector,
         docIds: eligibleDocIds,
         limit: 60,
         allowedPurposes,
@@ -1438,7 +1512,12 @@ export async function retrieveWorkspaceCourseEvidence(
   const [revision, candidateRows] = await Promise.all([revisionPromise, candidatesPromise]);
   signal.throwIfAborted();
   if (!revision) throw new FinalsError("Course index unavailable.", 503);
-  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, {
+    followUpTerms,
+    evidenceOnly: options?.evidenceOnly,
+    hasSemanticQuery: Boolean(queryVector),
+    hasStandaloneDomainTerms: !lacksStandaloneDomainTerms(query),
+  });
   return passages;
 }
 
@@ -1450,14 +1529,28 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   embedding: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
   tutorPrompt?: string,
+  options?: WorkspaceEvidenceOptions,
 ): Promise<Map<string, WorkspaceEvidenceResult[]>> {
   signal.throwIfAborted();
   const result = new Map<string, WorkspaceEvidenceResult[]>();
   if (!scopes.length) return result;
-  const requestedPage = parseRequestedPage(query);
+  const requestedPage = parseRequestedPage(tutorPrompt ?? query);
   const terms = askTerms(query).slice(0, 24);
+  const primaryTermSet = new Set(terms);
+  const trimmedFollowUp = options?.followUpContext?.trim().slice(0, WORKSPACE_FOLLOW_UP_CONTEXT_LIMIT) || "";
+  const followUpTerms = trimmedFollowUp
+    ? askTerms(trimmedFollowUp).filter((term) => !primaryTermSet.has(term)).slice(0, 12)
+    : [];
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
-  const keywords = ftsQuery(ftsTerms(query).slice(0, 16));
+  const primaryFts = ftsTerms(query).slice(0, 16);
+  const primaryFtsSet = new Set(primaryFts);
+  const followUpFts = trimmedFollowUp
+    ? ftsTerms(trimmedFollowUp)
+        .filter((term) => !primaryFtsSet.has(term))
+        .slice(0, Math.max(0, 16 - primaryFts.length))
+    : [];
+  const keywords = ftsQuery([...primaryFts, ...followUpFts]);
+  const queryVector = workspaceQueryVector(embedding);
   const docIdsByCourse = new Map(scopes.map((scope) => [
     scope.course,
     scope.data.documents.filter((doc) =>
@@ -1468,7 +1561,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   const candidates = await workspaceHybridCandidates({
     courseIds: scopes.map((scope) => scope.course),
     keywords,
-    vector: workspaceQueryVector(embedding),
+    vector: queryVector,
     docIdsByCourse,
     allowedPurposes: [...DEFAULT_SEARCH_PURPOSES],
     requestedPage: requestedPage > 0 ? requestedPage : undefined,
@@ -1482,10 +1575,16 @@ export async function retrieveWorkspaceMultiCourseEvidence(
     if (list) list.push(candidate);
     else byCourse.set(candidate.course, [candidate]);
   }
+  const hasStandaloneDomainTerms = !lacksStandaloneDomainTerms(query);
   for (const scope of scopes) {
     result.set(
       scope.course,
-      rankWorkspaceCandidates(scope, byCourse.get(scope.course) ?? [], terms, undefined, requestedPage, hint),
+      rankWorkspaceCandidates(scope, byCourse.get(scope.course) ?? [], terms, undefined, requestedPage, hint, {
+        followUpTerms,
+        evidenceOnly: options?.evidenceOnly,
+        hasSemanticQuery: Boolean(queryVector),
+        hasStandaloneDomainTerms,
+      }),
     );
   }
   return result;
