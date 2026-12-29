@@ -2,7 +2,7 @@ name: Branch Protection Audit
 
 on:
   schedule:
-    - cron: "0 14 * * 1"
+    - cron: "0 14 * * *"
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
           BRANCH_PROTECTION_AUDIT_TOKEN: ${{ secrets.BRANCH_PROTECTION_AUDIT_TOKEN }}
         run: |
           if [ -z "${BRANCH_PROTECTION_AUDIT_TOKEN:-}" ]; then
-            echo "::warning::BRANCH_PROTECTION_AUDIT_TOKEN secret is not configured; skipping live GitHub ruleset 29886711 audit. Configure a fine-grained PAT or GitHub App token with 'Repository administration: Read' permission to enable live drift detection."
-            exit 0
+            echo "::error::BRANCH_PROTECTION_AUDIT_TOKEN secret is not configured; refusing to skip live GitHub ruleset 29886711 audit. Configure a fine-grained PAT or GitHub App token with 'Repository administration: Read' permission."
+            exit 1
           fi
           node scripts/verify-branch-protection.mjs

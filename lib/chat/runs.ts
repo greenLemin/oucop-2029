@@ -789,6 +789,7 @@ async function startRunWithinBudget(
               includeUsage: model.includeUsage,
               maxTokens: 5200,
             }),
+          context.mediaParts,
         );
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
