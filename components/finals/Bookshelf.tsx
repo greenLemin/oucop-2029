@@ -61,14 +61,10 @@ function ReadinessLine({
   const hasDue = Boolean(entry && entry.due > 0);
   const hasScore = Boolean(entry && entry.latestPercent !== null);
   if (!examBadge && !hasDue && !hasScore) {
-    if (inline) return null;
+    if (inline || !readinessKnown) return null;
     return (
       <div className="book-readiness">
-        {readinessKnown ? (
-          <span className="book-readiness-empty">No reviews due</span>
-        ) : (
-          <span className="book-readiness-empty" aria-hidden="true">—</span>
-        )}
+        <span className="book-readiness-empty">No reviews due</span>
       </div>
     );
   }

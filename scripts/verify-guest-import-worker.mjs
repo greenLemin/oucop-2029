@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { createGuestStudyFixture } from './fixture-guest-import.mjs';
 const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, {recursive:true})).filter(f=>f !== 'index.js' && /\.[cm]?js$/.test(f));
@@ -27,7 +27,7 @@ fixture.outboundService = async (request) => {
   }
   return fixtureOutbound(request);
 };
-const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['COURSE_PDFS'], bindings: { ...fixture.bindings, FINALS_GUEST_SIGNING_KEY: signingSecret }, outboundService: fixture.outboundService});
+const worker = new Miniflare(convertV4MiniflareOptions({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['COURSE_PDFS'], bindings: { ...fixture.bindings, FINALS_GUEST_SIGNING_KEY: signingSecret }, outboundService: fixture.outboundService}));
 try {
  const data=JSON.parse(await readFile(new URL('../data/pharmacokinetics.json',import.meta.url),'utf8'));
  const q=data.exams.V1[0]; const now=Date.now();
@@ -397,14 +397,15 @@ try {
  assert.equal(examReviewRow.missed,0,'latest submission answered q0 correctly');
  assert.equal(examReviewRow.flagged,1,'flag from earlier submission is preserved');
 
- // Retry after renaming the saved exam acknowledges owned attempts without duplicating rows.
+ // Retry after renaming the saved exam acknowledges matching owned attempts without duplicating rows,
+ // and withholds acknowledgment for same-timestamp diverged attempts (attempt parity guard).
  await db.prepare("UPDATE finals_custom_exams SET title='Renamed saved exam' WHERE id=?").bind(importedExamId).run();
  const modifiedAttempt={ ...twentyAttempts[0], answers: { [q0.id]: wrongAnswer } };
  const examRetryRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
  assert.equal(examRetryRes.status,201,await examRetryRes.clone().text());
  const examRetryBody=await examRetryRes.json();
- assert.deepEqual(examRetryBody.acknowledgedIds,[modifiedAttempt.id, twentyAttempts[1].id],'owned attempts must be acknowledged on retry so GuestMerge clears local copies');
- assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],examBatchBody.attemptIdMap[twentyAttempts[0].id]);
+ assert.deepEqual(examRetryBody.acknowledgedIds,[twentyAttempts[1].id],'matching owned attempt must be acknowledged while same-timestamp diverged attempt is withheld');
+ assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],undefined,'diverged attempt must be omitted from attemptIdMap');
  assert.equal(examRetryBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
 
  // Conflicting stored exam owned by a different user returns 409.
