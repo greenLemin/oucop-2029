@@ -63,8 +63,19 @@ async function runSigninErrorTests() {
   let nextBody: Record<string, unknown> = {};
   let dropConnections = false;
   let runtimeLogs = "";
+  const upstreamRequests: Array<{
+    method: string;
+    pathname: string;
+    xForwardedFor: string | string[] | undefined;
+  }> = [];
 
   const mockSupabase = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    upstreamRequests.push({
+      method: req.method ?? "",
+      pathname: reqUrl.pathname,
+      xForwardedFor: req.headers["x-forwarded-for"],
+    });
     if (dropConnections) {
       req.socket.destroy();
       return;
@@ -107,10 +118,17 @@ async function runSigninErrorTests() {
   const testEmail = "classmate.secret@ouhsc.edu";
   const testPassword = "SuperSecretPassword123!";
 
-  async function postSignin(workerOrigin: string, action: "create" | "login") {
+  async function postSignin(
+    workerOrigin: string,
+    action: "create" | "login",
+    options: {
+      password?: string;
+      extraHeaders?: Record<string, string>;
+    } = {},
+  ) {
     const form = new URLSearchParams({
       email: testEmail,
-      password: testPassword,
+      password: options.password ?? testPassword,
       action,
     });
     return fetch(`${workerOrigin}/signin`, {
@@ -119,6 +137,7 @@ async function runSigninErrorTests() {
       headers: {
         Origin: workerOrigin,
         "Content-Type": "application/x-www-form-urlencoded",
+        ...options.extraHeaders,
       },
       body: form.toString(),
     });
@@ -296,6 +315,129 @@ async function runSigninErrorTests() {
       assert.equal(record.outage, false);
       assert.equal(logs.includes(testEmail), false, "Logs must never include email");
       assert.equal(logs.includes(testPassword), false, "Logs must never include password");
+    }
+
+    // 5. Short password (< 8 chars) during signup is rejected by Worker before calling Supabase Auth
+    runtimeLogs = "";
+    dropConnections = false;
+    nextStatus = 200;
+    nextBody = {};
+    {
+      const beforeCount = upstreamRequests.length;
+      const shortPassword = "abc123";
+      const res = await postSignin(workerOrigin, "create", {
+        password: shortPassword,
+      });
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?mode=create&error=password_too_short",
+        "Password must be at least 8 characters.",
+        "Short password during signup",
+      );
+      assert.equal(
+        upstreamRequests.length,
+        beforeCount,
+        "Worker must reject short signup passwords before calling Supabase Auth",
+      );
+      assert.equal(
+        (res.headers.get("location") ?? "").includes(shortPassword),
+        false,
+        "Redirect Location must never include short password",
+      );
+      assert.equal(
+        runtimeLogs.includes(shortPassword),
+        false,
+        "Logs must never include short password",
+      );
+    }
+
+    // 6. Legacy 6-character password during login still reaches Supabase Auth (not blocked by signup minimum)
+    runtimeLogs = "";
+    dropConnections = false;
+    nextStatus = 400;
+    nextBody = {
+      code: 400,
+      error_code: "invalid_credentials",
+      msg: "Invalid login credentials",
+    };
+    {
+      const beforeCount = upstreamRequests.length;
+      const res = await postSignin(workerOrigin, "login", {
+        password: "abc123",
+      });
+      await assertSigninRedirect(
+        workerOrigin,
+        res,
+        "/signin?error=invalid_credentials",
+        "Check your email and password, then try again.",
+        "Legacy 6-character password during login",
+      );
+      assert.equal(
+        upstreamRequests.length,
+        beforeCount + 1,
+        "Legacy 6-character login passwords must still be forwarded to Supabase Auth",
+      );
+    }
+
+    // 7. Forwarded IP parity: Worker forwards only trusted CF-Connecting-IP as X-Forwarded-For
+    //    and ignores spoofable incoming X-Forwarded-For headers.
+    runtimeLogs = "";
+    dropConnections = false;
+    nextStatus = 400;
+    nextBody = {
+      code: 400,
+      error_code: "invalid_credentials",
+      msg: "Invalid login credentials",
+    };
+    {
+      const beforeCount = upstreamRequests.length;
+      const res = await postSignin(workerOrigin, "login", {
+        extraHeaders: {
+          "CF-Connecting-IP": "203.0.113.42",
+          "X-Forwarded-For": "198.51.100.9",
+        },
+      });
+      assert.equal(res.status, 303);
+      assert.equal(upstreamRequests.length, beforeCount + 1);
+      assert.equal(
+        upstreamRequests[beforeCount].xForwardedFor,
+        "203.0.113.42",
+        "Worker must forward CF-Connecting-IP as X-Forwarded-For and override spoofed X-Forwarded-For",
+      );
+    }
+    {
+      const beforeCount = upstreamRequests.length;
+      const res = await postSignin(workerOrigin, "login", {
+        extraHeaders: {
+          "X-Forwarded-For": "198.51.100.9",
+        },
+      });
+      assert.equal(res.status, 303);
+      assert.equal(upstreamRequests.length, beforeCount + 1);
+      assert.equal(
+        String(upstreamRequests[beforeCount].xForwardedFor ?? "").includes(
+          "198.51.100.9",
+        ),
+        false,
+        "Worker must ignore spoofed X-Forwarded-For over HTTP",
+      );
+    }
+    {
+      const beforeCount = upstreamRequests.length;
+      const res = await postSignin(workerOrigin, "login", {
+        extraHeaders: {
+          "CF-Connecting-IP": "203.0.113.42, 10.0.0.1",
+          "X-Forwarded-For": "198.51.100.9",
+        },
+      });
+      assert.equal(res.status, 303);
+      assert.equal(upstreamRequests.length, beforeCount + 1);
+      assert.equal(
+        upstreamRequests[beforeCount].xForwardedFor,
+        undefined,
+        "Worker must omit X-Forwarded-For when CF-Connecting-IP is malformed and ignore spoofed X-Forwarded-For",
+      );
     }
 
     console.log("Worker sign-in error logging and redirect status tests passed.");
