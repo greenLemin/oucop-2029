@@ -1,7 +1,13 @@
 'use client';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ChevronRight, ExternalLink, Keyboard } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
+import {
+  compareCardAnswer,
+  loadTypeAnswerMode,
+  saveTypeAnswerMode,
+  subscribeTypeAnswerMode,
+} from '@/lib/finals/card-diff';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
@@ -627,6 +633,21 @@ export default function StudyDesk({
   const [creatingCard, setCreatingCard] = useState(false);
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
+  const [createReversedCard, setCreateReversedCard] = useState(false);
+  const [savedPrimaryDraft, setSavedPrimaryDraft] = useState<{
+    id: string;
+    front: string;
+    back: string;
+  } | null>(null);
+  const [typedAnswerDraft, setTypedAnswerDraft] = useState<{
+    cardId: string;
+    text: string;
+  }>({ cardId: '', text: '' });
+  const typeAnswerMode = useSyncExternalStore(
+    subscribeTypeAnswerMode,
+    loadTypeAnswerMode,
+    () => false,
+  );
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
@@ -750,6 +771,15 @@ export default function StudyDesk({
   }, [cards, clock, pinnedCardId]);
   const activeCard = due[0] ?? null;
   const isRevealed = activeCard ? Boolean(revealed[activeCard.id]) : false;
+  const typedAnswer =
+    activeCard && typedAnswerDraft.cardId === activeCard.id ? typedAnswerDraft.text : '';
+  const activeCardDiff = useMemo(
+    () =>
+      activeCard && isRevealed && typeAnswerMode && typedAnswer.trim().length > 0
+        ? compareCardAnswer(typedAnswer, activeCard.body)
+        : null,
+    [activeCard, isRevealed, typeAnswerMode, typedAnswer],
+  );
   const activeCardPreviews = useMemo(
     () => (activeCard ? previewCardIntervals(activeCard, clock) : null),
     [activeCard, clock],
@@ -788,6 +818,7 @@ export default function StudyDesk({
       delete next[activeCard.id];
       return next;
     });
+    setTypedAnswerDraft({ cardId: '', text: '' });
     setPinnedCardId(prev => (prev === activeCard.id ? null : prev));
     if (editing === activeCard.id) {
       setEditing(null);
@@ -808,6 +839,7 @@ export default function StudyDesk({
     setCardError('');
     setPinnedCardId(restored.id);
     setRevealed(prev => ({ ...prev, [restored.id]: undoSnapshot.wasRevealed }));
+    setTypedAnswerDraft({ cardId: '', text: '' });
     setUndoSnapshot(null);
     setCardAnnouncement('Restored previous card.');
   }, [save, study.ready, undoSnapshot]);
@@ -817,30 +849,73 @@ export default function StudyDesk({
     const back = newCardBack.trim();
     if (!front || !back || !study.ready) return;
     const now = timestamp();
-    const id = `card:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : String(now)}`;
-    const created: StudyItem = {
-      id,
-      kind: 'card',
-      title: front,
-      body: back,
-      streak: 0,
-      ease: DEFAULT_CARD_EASE,
-      intervalDays: 0,
-      lapses: 0,
-      updatedAt: now,
-    };
-    if (!save(created)) {
-      setCardError('Could not save your new flashcard. Your draft was kept.');
-      setCardAnnouncement('Could not save your new flashcard. Your draft was kept.');
-      return;
+    const makeCardId = (suffix = '') =>
+      `card:${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${now}${suffix}`}`;
+
+    let primaryId: string;
+    if (
+      savedPrimaryDraft &&
+      savedPrimaryDraft.front === front &&
+      savedPrimaryDraft.back === back
+    ) {
+      primaryId = savedPrimaryDraft.id;
+    } else {
+      primaryId = makeCardId('-fwd');
+      const created: StudyItem = {
+        id: primaryId,
+        kind: 'card',
+        title: front,
+        body: back,
+        streak: 0,
+        ease: DEFAULT_CARD_EASE,
+        intervalDays: 0,
+        lapses: 0,
+        updatedAt: now,
+      };
+      if (!save(created)) {
+        setCardError('Could not save your new flashcard. Your draft was kept.');
+        setCardAnnouncement('Could not save your new flashcard. Your draft was kept.');
+        return;
+      }
     }
+
+    if (createReversedCard) {
+      const reversed: StudyItem = {
+        id: makeCardId('-rev'),
+        kind: 'card',
+        title: back,
+        body: front,
+        streak: 0,
+        ease: DEFAULT_CARD_EASE,
+        intervalDays: 0,
+        lapses: 0,
+        updatedAt: now + 1,
+      };
+      if (!save(reversed)) {
+        setSavedPrimaryDraft({ id: primaryId, front, back });
+        setCardError(
+          'Saved the front-to-back card, but could not save the reversed card. Your draft was kept so you can retry.',
+        );
+        setCardAnnouncement(
+          'Saved the front-to-back card, but could not save the reversed card. Your draft was kept.',
+        );
+        return;
+      }
+    }
+
     setCardError('');
+    setSavedPrimaryDraft(null);
     setClock(now);
-    setPinnedCardId(id);
+    setPinnedCardId(primaryId);
     setNewCardFront('');
     setNewCardBack('');
+    setCreateReversedCard(false);
     setCreatingCard(false);
-    setCardAnnouncement('Saved new flashcard to due queue.');
+    setCardAnnouncement(
+      createReversedCard
+        ? 'Saved new flashcard and reversed card to due queue.'
+        : 'Saved new flashcard to due queue.',
+    );
     window.requestAnimationFrame(() => {
       newCardButtonRef.current?.focus();
     });
@@ -848,9 +923,11 @@ export default function StudyDesk({
 
   const cancelNewCard = () => {
     setCardError('');
+    setSavedPrimaryDraft(null);
     setCreatingCard(false);
     setNewCardFront('');
     setNewCardBack('');
+    setCreateReversedCard(false);
     window.requestAnimationFrame(() => {
       newCardButtonRef.current?.focus();
     });
@@ -990,6 +1067,7 @@ export default function StudyDesk({
     }
     setCardError('');
     setUndoSnapshot({ card: { ...card }, wasRevealed });
+    setTypedAnswerDraft({ cardId: '', text: '' });
     if (editing === card.id) {
       clearEditDraft();
     }
@@ -1304,6 +1382,21 @@ export default function StudyDesk({
                   <button
                     type="button"
                     className={styles.toolbarBtn}
+                    aria-pressed={typeAnswerMode}
+                    onClick={() => {
+                      const next = !typeAnswerMode;
+                      saveTypeAnswerMode(next);
+                      setCardAnnouncement(
+                        next ? 'Type answer mode enabled.' : 'Type answer mode disabled.',
+                      );
+                    }}
+                  >
+                    <Keyboard size={14} aria-hidden="true" />
+                    Type answer
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.toolbarBtn}
                     disabled={!undoSnapshot || !study.ready}
                     aria-keyshortcuts="z"
                     onClick={handleUndo}
@@ -1387,7 +1480,10 @@ export default function StudyDesk({
                       type="text"
                       autoFocus
                       value={newCardFront}
-                      onChange={e => setNewCardFront(e.target.value)}
+                      onChange={e => {
+                        setNewCardFront(e.target.value);
+                        setSavedPrimaryDraft(null);
+                      }}
                       placeholder="Prompt or question"
                     />
                   </label>
@@ -1397,21 +1493,41 @@ export default function StudyDesk({
                       id={`${cardComposerIdPrefix}-back`}
                       rows={3}
                       value={newCardBack}
-                      onChange={e => setNewCardBack(e.target.value)}
+                      onChange={e => {
+                        setNewCardBack(e.target.value);
+                        setSavedPrimaryDraft(null);
+                      }}
                       placeholder="Answer or key rule"
                     />
                   </label>
-                  <div className={styles.actions}>
-                    <button
-                      type="submit"
-                      className={styles.cardPrimaryBtn}
-                      disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                  <div className={styles.composerFooter}>
+                    <label
+                      className={styles.composerCheckbox}
+                      htmlFor={`${cardComposerIdPrefix}-reversed`}
                     >
-                      Save card
-                    </button>
-                    <button type="button" onClick={cancelNewCard}>
-                      Cancel
-                    </button>
+                      <input
+                        id={`${cardComposerIdPrefix}-reversed`}
+                        type="checkbox"
+                        checked={createReversedCard}
+                        onChange={e => {
+                          setCreateReversedCard(e.target.checked);
+                          if (!e.target.checked) setSavedPrimaryDraft(null);
+                        }}
+                      />
+                      <span>Also create reversed card (Back → Front)</span>
+                    </label>
+                    <div className={styles.actions}>
+                      <button
+                        type="submit"
+                        className={styles.cardPrimaryBtn}
+                        disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                      >
+                        Save card
+                      </button>
+                      <button type="button" onClick={cancelNewCard}>
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -1425,6 +1541,58 @@ export default function StudyDesk({
                     {isRevealed && (
                       <div id={answerId}>
                         <div className={styles.cardDivider} />
+                        {activeCardDiff && (
+                          <div
+                            className={styles.diffPanel}
+                            role="region"
+                            aria-label="Typed answer comparison"
+                          >
+                            <div className={styles.diffHeader}>
+                              <span className={styles.diffTitle}>Check differences</span>
+                              <span
+                                className={
+                                  activeCardDiff.exactMatch
+                                    ? styles.diffBadgeExact
+                                    : styles.diffBadgeMismatch
+                                }
+                              >
+                                {activeCardDiff.exactMatch ? 'Exact match' : 'Differences found'}
+                              </span>
+                            </div>
+                            <div className={styles.diffGrid}>
+                              <div className={styles.diffRow}>
+                                <span className={styles.diffRowLabel}>Your answer</span>
+                                <p className={styles.diffRowValue}>
+                                  {activeCardDiff.typedSegments.map((seg, idx) =>
+                                    seg.kind === 'extra' ? (
+                                      <del key={idx} className={styles.diffExtra}>
+                                        {seg.text}
+                                      </del>
+                                    ) : (
+                                      <span key={idx} className={styles.diffMatch}>
+                                        {seg.text}
+                                      </span>
+                                    ),
+                                  )}
+                                </p>
+                              </div>
+                              <div className={styles.diffRow}>
+                                <span className={styles.diffRowLabel}>Expected</span>
+                                <p className={styles.diffRowValue}>
+                                  {activeCardDiff.expectedSegments.map((seg, idx) =>
+                                    seg.kind === 'missing' ? (
+                                      <ins key={idx} className={styles.diffMissing}>
+                                        {seg.text}
+                                      </ins>
+                                    ) : (
+                                      <span key={idx}>{seg.text}</span>
+                                    ),
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                         <ChatMarkdown
                           text={activeCard.body}
                           citations={itemCitations(activeCard)}
@@ -1438,19 +1606,52 @@ export default function StudyDesk({
                   </article>
 
                   {!isRevealed ? (
-                    <div className={styles.revealRow}>
-                      <button
-                        type="button"
-                        className={styles.revealBtn}
-                        aria-expanded={isRevealed}
-                        aria-controls={isRevealed ? answerId : undefined}
-                        aria-keyshortcuts="Space"
-                        onClick={() =>
-                          setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
-                        }
-                      >
-                        Reveal answer
-                      </button>
+                    <div className={styles.revealStage}>
+                      {typeAnswerMode && (
+                        <div className={styles.typeAnswerRow}>
+                          <label
+                            className={styles.typeAnswerLabel}
+                            htmlFor={`${cardAnswerIdPrefix}-type-input`}
+                          >
+                            Type your answer
+                          </label>
+                          <input
+                            id={`${cardAnswerIdPrefix}-type-input`}
+                            type="text"
+                            className={styles.typeAnswerInput}
+                            value={typedAnswer}
+                            autoComplete="off"
+                            spellCheck={false}
+                            placeholder="Type your answer and press Enter to check…"
+                            onChange={e =>
+                              setTypedAnswerDraft({
+                                cardId: activeCard.id,
+                                text: e.target.value,
+                              })
+                            }
+                            onKeyDown={event => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                setRevealed(prev => ({ ...prev, [activeCard.id]: true }));
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+                      <div className={styles.revealRow}>
+                        <button
+                          type="button"
+                          className={styles.revealBtn}
+                          aria-expanded={isRevealed}
+                          aria-controls={isRevealed ? answerId : undefined}
+                          aria-keyshortcuts="Space"
+                          onClick={() =>
+                            setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
+                          }
+                        >
+                          Reveal answer
+                        </button>
+                      </div>
                     </div>
                   ) : activeCardPreviews ? (
                     <div

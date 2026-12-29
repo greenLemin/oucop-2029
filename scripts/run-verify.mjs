@@ -518,6 +518,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-plan.ts"],
   },
   {
+    name: "verify:card-diff",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-card-diff.ts"],
+  },
+  {
     name: "verify:guest-ai-observer",
     phase: "Phase 1 (offline)",
     bin: "tsx",
