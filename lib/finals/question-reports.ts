@@ -14,6 +14,7 @@ import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
 import {
+  getSupabaseAbortContext,
   runWithDetachedSupabaseContext,
   settleCleanup,
   waitUntil,
@@ -36,6 +37,12 @@ type Report = {
 function normalizeReportNote(note?: string | null): string | null {
   const trimmed = note?.trim();
   return trimmed ? trimmed.slice(0, MAX_REPORT_NOTE_LENGTH) : null;
+}
+
+function nextTimestamp(prior?: number | string | null): number {
+  const now = Date.now();
+  const parsed = typeof prior === "number" ? prior : typeof prior === "string" ? Number(prior) : NaN;
+  return Number.isFinite(parsed) ? Math.max(now, parsed + 1) : now;
 }
 type Proof = { source: Source; quote: string };
 const judgment = z.object({
@@ -108,7 +115,10 @@ export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   return JSON.stringify(token);
 }
 
-export async function refundGuestQuestionReport(admissionToken: string) {
+export async function refundGuestQuestionReport(
+  admissionToken: string,
+  options?: { timeoutMs?: number; deadlineMs?: number },
+) {
   let parsed: GuestReportAdmissionToken | null = null;
   try {
     const value = JSON.parse(admissionToken) as Partial<GuestReportAdmissionToken>;
@@ -125,24 +135,43 @@ export async function refundGuestQuestionReport(admissionToken: string) {
     parsed = null;
   }
   if (!parsed || !parsed.scopeKeys.length) return;
-  let last: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const { error } = await database().rpc("refund_rate_scopes", {
-        p_scope_keys: parsed.scopeKeys,
-        p_window_start: parsed.windowStart,
-      });
-      if (error) {
-        console.error("refund_rate_scopes", error.code);
-        throw Error(error.message);
+  const { scopeKeys, windowStart } = parsed;
+  await settleCleanup(
+    async () => {
+      const cleanupSignal = getSupabaseAbortContext()?.signal;
+      let last: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (cleanupSignal?.aborted) {
+          last = cleanupSignal.reason ?? last;
+          break;
+        }
+        try {
+          const { error } = await database().rpc("refund_rate_scopes", {
+            p_scope_keys: scopeKeys,
+            p_window_start: windowStart,
+          });
+          if (error) {
+            console.error("refund_rate_scopes", error.code);
+            throw Error(error.message);
+          }
+          return;
+        } catch (error) {
+          last = error;
+          if (cleanupSignal?.aborted) break;
+          if (attempt < 2) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, 25 * (attempt + 1)),
+            );
+          }
+        }
       }
-      return;
-    } catch (error) {
-      last = error;
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
-    }
-  }
-  console.warn("finals_guest_report_refund_failed", { type: last instanceof Error ? last.name : "unknown" });
+      console.warn("finals_guest_report_refund_failed", {
+        type: last instanceof Error ? last.name : "unknown",
+      });
+    },
+    options?.timeoutMs,
+    options?.deadlineMs,
+  );
 }
 
 export async function saveGuestReportItem(reportId: string, item: Item) {
@@ -276,9 +305,10 @@ async function processReport(report: Report, admission?: { user?: string; client
   requestSignal?.throwIfAborted();
   const lease = crypto.randomUUID();
   const now = Date.now();
+  let lastUpdatedAt = nextTimestamp(report.updated_at);
   const claim = await db().prepare(`UPDATE finals_question_reports SET lease=?,lease_until=?,status='reviewing',updated_at=?
     WHERE id=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?)) RETURNING id`)
-    .bind(lease, now + REPORT_LEASE_MS, now, report.id, now).first();
+    .bind(lease, now + REPORT_LEASE_MS, lastUpdatedAt, report.id, now).first();
   if (!claim) return publicReport(await findReport(report.id));
 
   async function clearProposal() {
@@ -288,8 +318,9 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   async function releaseLease(status: Status, detail: string) {
+    lastUpdatedAt = nextTimestamp(lastUpdatedAt);
     await db().prepare(`UPDATE finals_question_reports SET status=?,detail=?,lease=NULL,lease_until=0,updated_at=?
-      WHERE id=? AND lease=?`).bind(status, detail, Date.now(), report.id, lease).run();
+      WHERE id=? AND lease=?`).bind(status, detail, lastUpdatedAt, report.id, lease).run();
     return publicReport(await findReport(report.id));
   }
 
@@ -311,12 +342,13 @@ async function processReport(report: Report, admission?: { user?: string; client
       }
       let rebased: { based_on: string } | null = null;
       try {
+        lastUpdatedAt = nextTimestamp(lastUpdatedAt);
         rebased = await db().prepare(`UPDATE finals_question_reports SET based_on=?,updated_at=?
           WHERE id=? AND lease=? AND NOT EXISTS (
             SELECT 1 FROM finals_question_reports o
             WHERE o.course=? AND o.subject=? AND o.question_id=? AND o.based_on=? AND o.id<>?
           ) RETURNING based_on`)
-          .bind(latest.id, Date.now(), report.id, lease,
+          .bind(latest.id, lastUpdatedAt, report.id, lease,
             report.course, report.subject, report.question_id, latest.id, report.id)
           .first<{ based_on: string }>();
       } catch (cause) {
@@ -379,15 +411,17 @@ async function processReport(report: Report, admission?: { user?: string; client
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
     const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
+    lastUpdatedAt = nextTimestamp(lastUpdatedAt);
     await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at)
       SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
-      .bind(JSON.stringify(proposal), Date.now(), report.id, lease).run();
+      .bind(JSON.stringify(proposal), lastUpdatedAt, report.id, lease).run();
     if (!report.subject || isPrivateGuestSubject(report.subject) || config.FINALS_QUESTION_REPORT_AUTO !== "true")
       return finish("needs_owner", isPrivateGuestSubject(report.subject) ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
 
     const correctionId = crypto.randomUUID();
-    const timestamp = Date.now();
+    lastUpdatedAt = nextTimestamp(lastUpdatedAt);
+    const timestamp = lastUpdatedAt;
     const [, updatedRes, currentRes] = await db().batch([
       db().prepare(`INSERT INTO finals_question_corrections
         (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
@@ -455,6 +489,7 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
   const prior = priorRes.results[0] as unknown as Report | undefined;
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
   if (prior.subject === "" && prior.reporter_id.startsWith("p2guest:") && prior.status === "needs_owner") {
+    const promotedUpdatedAt = nextTimestamp(prior.updated_at);
     const [promotedRes, latestRes, proposalRes] = await db().batch([
       db().prepare(`UPDATE finals_question_reports
         SET reporter_id=?,attempt_id=?,category=?,note=COALESCE(?,note),status='pending',detail=NULL,created_at=?,updated_at=?
@@ -462,7 +497,7 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
           AND NOT EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=finals_question_reports.id)
           AND (SELECT COUNT(*) FROM finals_question_reports WHERE reporter_id=? AND created_at>=?)<12
         RETURNING *`)
-        .bind(scope.user, input.attemptId, input.category, note, now, now, prior.id, scope.user, now - 86_400_000),
+        .bind(scope.user, input.attemptId, input.category, note, now, promotedUpdatedAt, prior.id, scope.user, now - 86_400_000),
       db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(prior.id),
       db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?").bind(prior.id),
     ]);
@@ -682,7 +717,7 @@ export async function listQuestionReports(options: ListQuestionReportsOptions = 
     note: row.note,
     status: row.status,
     detail: row.detail,
-    updated_at: row.updated_at,
+    updated_at: Number(row.updated_at),
     shared: row.shared,
     guest_ai: row.guest_ai,
     guest_calc: row.guest_calc,
@@ -698,43 +733,103 @@ export async function listQuestionReports(options: ListQuestionReportsOptions = 
   };
 }
 
-export async function retryQuestionReport(id: string, signal?: AbortSignal) {
+export async function retryQuestionReport(id: string, expectedUpdatedAt: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
+  if (!Number.isSafeInteger(expectedUpdatedAt) || expectedUpdatedAt < 0) {
+    throw new FinalsError("Invalid expectedUpdatedAt.", 400);
+  }
   const report = await findReport(id);
+  const currentUpdatedAt = Number(report.updated_at);
+  if (currentUpdatedAt !== expectedUpdatedAt) {
+    throw new FinalsError("This report changed while you were viewing it. Refresh the queue and try again.", 409);
+  }
   const now = Date.now();
+  const nextUpdatedAt = nextTimestamp(currentUpdatedAt);
   const queued = await db().prepare(`UPDATE finals_question_reports
     SET status='pending',detail=NULL,lease=NULL,lease_until=0,updated_at=?
-    WHERE id=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?))
+    WHERE id=? AND updated_at=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?))
     RETURNING *`)
-    .bind(now, report.id, now)
+    .bind(nextUpdatedAt, report.id, expectedUpdatedAt, now)
     .first<Report>();
   if (queued) {
     scheduleReportReview(queued);
     return publicReport(queued);
   }
-  return publicReport(await findReport(report.id));
+  const latest = await findReport(report.id);
+  if (Number(latest.updated_at) !== expectedUpdatedAt) {
+    throw new FinalsError("This report changed while you were viewing it. Refresh the queue and try again.", 409);
+  }
+  if (latest.status === "reviewing") {
+    return publicReport(latest);
+  }
+  throw new FinalsError("This report can no longer be retried.", 409);
 }
 
 
-export async function decideQuestionReport(id: string, approve: boolean) {
+export async function decideQuestionReport(
+  id: string,
+  approve: boolean,
+  expectedUpdatedAt: number,
+  expectedProposalCreatedAt?: number,
+) {
+  if (!Number.isSafeInteger(expectedUpdatedAt) || expectedUpdatedAt < 0) {
+    throw new FinalsError("Invalid expectedUpdatedAt.", 400);
+  }
+  if (
+    expectedProposalCreatedAt !== undefined &&
+    (!Number.isSafeInteger(expectedProposalCreatedAt) || expectedProposalCreatedAt < 0)
+  ) {
+    throw new FinalsError("Invalid proposalCreatedAt.", 400);
+  }
+  if (approve && expectedProposalCreatedAt === undefined) {
+    throw new FinalsError("Missing proposalCreatedAt.", 400);
+  }
   const [reportRes, proposalRes] = await db().batch([
     db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(id),
-    db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id),
+    db().prepare("SELECT proposal,created_at FROM finals_report_proposals WHERE report_id=?").bind(id),
   ]);
   const report = reportRes.results[0] as unknown as Report | undefined;
   if (!report) throw new FinalsError("That question report is unavailable.", 404);
   if (report.status !== "needs_owner") throw new FinalsError("This report is no longer awaiting a decision.", 409);
-  const row = proposalRes.results[0] as unknown as { proposal: string } | undefined;
+  const currentUpdatedAt = Number(report.updated_at);
+  if (currentUpdatedAt !== expectedUpdatedAt) {
+    throw new FinalsError("This report changed while you were viewing it. Refresh the queue and try again.", 409);
+  }
+  const row = proposalRes.results[0] as unknown as { proposal: string; created_at: number | string } | undefined;
+  const currentProposalCreatedAt = row ? Number(row.created_at) : undefined;
   if (!approve) {
-    const detail = row
-      ? "The owner rejected the proposed correction."
-      : "The owner dismissed the report with no change.";
-    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail=?,updated_at=? WHERE id=? AND status='needs_owner' RETURNING *")
-      .bind(detail, Date.now(), id).first<Report>();
+    const nextUpdatedAt = nextTimestamp(currentUpdatedAt);
+    if (expectedProposalCreatedAt !== undefined) {
+      if (!row || currentProposalCreatedAt !== expectedProposalCreatedAt) {
+        throw new FinalsError("This report's proposal changed while you were viewing it. Refresh the queue and try again.", 409);
+      }
+      const result = await db().prepare(`UPDATE finals_question_reports
+        SET status='no_change',detail=?,updated_at=?
+        WHERE id=? AND status='needs_owner' AND updated_at=?
+          AND EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=? AND created_at=?)
+        RETURNING *`)
+        .bind("The owner rejected the proposed correction.", nextUpdatedAt, id, expectedUpdatedAt, id, expectedProposalCreatedAt)
+        .first<Report>();
+      if (!result) throw new FinalsError("This report changed while it was being reviewed.", 409);
+      return publicReport(result);
+    }
+    if (row) {
+      throw new FinalsError("A correction proposal is now available for this report. Refresh the queue to review it.", 409);
+    }
+    const result = await db().prepare(`UPDATE finals_question_reports
+      SET status='no_change',detail=?,updated_at=?
+      WHERE id=? AND status='needs_owner' AND updated_at=?
+        AND NOT EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=?)
+      RETURNING *`)
+      .bind("The owner dismissed the report with no change.", nextUpdatedAt, id, expectedUpdatedAt, id)
+      .first<Report>();
     if (!result) throw new FinalsError("This report changed while it was being reviewed.", 409);
     return publicReport(result);
   }
   if (!row) throw new FinalsError("No correction proposal is available.", 409);
+  if (currentProposalCreatedAt !== expectedProposalCreatedAt) {
+    throw new FinalsError("This report's proposal changed while you were viewing it. Refresh the queue and try again.", 409);
+  }
   if (isPrivateGuestSubject(report.subject))
     throw new FinalsError(
       report.subject.startsWith("ai:")
@@ -743,14 +838,35 @@ export async function decideQuestionReport(id: string, approve: boolean) {
       409,
     );
   const proposal = JSON.parse(row.proposal) as Proposal;
-  const correctionId = crypto.randomUUID(); const now = Date.now();
+  const correctionId = crypto.randomUUID();
+  const now = nextTimestamp(currentUpdatedAt);
   const [, updatedRes] = await db().batch([
     db().prepare(`INSERT INTO finals_question_corrections (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
       SELECT ?,course,subject,question_id,based_on,id,?,?,?,? FROM finals_question_reports r
-      WHERE r.id=? AND r.status='needs_owner' AND r.based_on=? AND r.based_on=COALESCE(
-        (SELECT c.id FROM finals_question_corrections c WHERE c.course=r.course AND c.subject=r.subject AND c.question_id=r.question_id ORDER BY c.seq DESC LIMIT 1), ?)
-      ON CONFLICT DO NOTHING`).bind(correctionId, JSON.stringify(proposal.prior), JSON.stringify(proposal.revision), JSON.stringify(proposal.proofs), now, id, proposal.basedOn, originalRevision(report.course, report.question_id)),
-    db().prepare("UPDATE finals_question_reports SET status='corrected',detail='The owner approved the proposed correction.',updated_at=? WHERE id=? AND status='needs_owner' AND EXISTS (SELECT 1 FROM finals_question_corrections WHERE id=?) RETURNING *").bind(now, id, correctionId),
+      WHERE r.id=? AND r.status='needs_owner' AND r.updated_at=? AND r.based_on=?
+        AND EXISTS (SELECT 1 FROM finals_report_proposals p WHERE p.report_id=r.id AND p.created_at=?)
+        AND r.based_on=COALESCE(
+          (SELECT c.id FROM finals_question_corrections c WHERE c.course=r.course AND c.subject=r.subject AND c.question_id=r.question_id ORDER BY c.seq DESC LIMIT 1), ?)
+      ON CONFLICT DO NOTHING`)
+      .bind(
+        correctionId,
+        JSON.stringify(proposal.prior),
+        JSON.stringify(proposal.revision),
+        JSON.stringify(proposal.proofs),
+        now,
+        id,
+        expectedUpdatedAt,
+        proposal.basedOn,
+        expectedProposalCreatedAt,
+        originalRevision(report.course, report.question_id),
+      ),
+    db().prepare(`UPDATE finals_question_reports
+      SET status='corrected',detail='The owner approved the proposed correction.',updated_at=?
+      WHERE id=? AND status='needs_owner' AND updated_at=?
+        AND EXISTS (SELECT 1 FROM finals_report_proposals p WHERE p.report_id=finals_question_reports.id AND p.created_at=?)
+        AND EXISTS (SELECT 1 FROM finals_question_corrections WHERE id=?)
+      RETURNING *`)
+      .bind(now, id, expectedUpdatedAt, expectedProposalCreatedAt, correctionId),
   ]);
   const result = updatedRes.results[0] as unknown as Report | undefined;
   if (!result || result.status !== "corrected") throw new FinalsError("The question or report changed. Retry the review before approving.", 409);
@@ -760,7 +876,7 @@ export async function decideQuestionReport(id: string, approve: boolean) {
 export async function rollbackQuestionReport(id: string) {
   const report = await findReport(id);
   const correctionId = crypto.randomUUID();
-  const now = Date.now();
+  const now = nextTimestamp(report.updated_at);
   if (report.status !== "corrected") throw new FinalsError("This report has no active correction to roll back.", 409);
   const [, updatedRes] = await db().batch([
     db().prepare(`INSERT INTO finals_question_corrections
@@ -845,7 +961,7 @@ export async function inspectQuestionReport(id: string) {
   const [reportRes, snapshotRes, proposalRes, correctionRes] = await db().batch([
     db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(id),
     db().prepare("SELECT item FROM finals_report_snapshots WHERE report_id=?").bind(id),
-    db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id),
+    db().prepare("SELECT proposal,created_at FROM finals_report_proposals WHERE report_id=?").bind(id),
     db().prepare("SELECT prior,revision,proofs FROM finals_question_corrections WHERE report_id=?").bind(id),
   ]);
   const row = reportRes.results[0] as unknown as Report | undefined;
@@ -857,12 +973,19 @@ export async function inspectQuestionReport(id: string) {
   const { question, feedback } = snapshot
     ? JSON.parse(snapshot.item) as Item
     : await gradedQuestion(scope, row.attempt_id, row.question_id);
-  const proposalRow = proposalRes.results[0] as unknown as { proposal: string } | undefined;
+  const proposalRow = proposalRes.results[0] as unknown as { proposal: string; created_at: number | string } | undefined;
   const correction = correctionRes.results[0] as unknown as { prior: string; revision: string; proofs: string } | undefined;
-  return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+  return {
+    question,
+    rationale: feedback.rationale,
+    answer: feedback.answer,
+    sources: feedback.sources,
     note: row.note ?? null,
+    updatedAt: Number(row.updated_at),
     fieldResults: feedback.fieldResults,
     proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
+    proposalCreatedAt: proposalRow ? Number(proposalRow.created_at) : undefined,
     proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
-      sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };
+      sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined,
+  };
 }

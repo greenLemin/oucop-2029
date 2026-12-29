@@ -224,6 +224,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-exam-memoization.ts"],
   },
   {
+    name: "verify:studydesk-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-studydesk-memoization.ts"],
+  },
+  {
     name: "verify:chat-security-headers",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -386,6 +392,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-retrieval-concurrency.ts"],
   },
   {
+    name: "verify:chat-history-pgvector",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-history-pgvector.ts"],
+  },
+  {
     name: "verify:finals-provider-hardening",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -506,6 +518,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-export-clip.ts"],
   },
   {
+    name: "verify:study-import",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-import.ts"],
+  },
+  {
     name: "verify:study-mutation-readiness",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -582,6 +600,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-corpus-retrieval-perf.ts"],
+  },
+  {
+    name: "verify:disconnect-cleanup",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-disconnect-cleanup.ts"],
   },
   {
     name: "verify:run-verify",
