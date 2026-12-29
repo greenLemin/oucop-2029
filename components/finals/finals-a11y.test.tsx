@@ -1176,6 +1176,34 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
     expect(homeMainBody.indexOf("<GuestMerge")).toBeGreaterThan(h1Index);
     expect(homeMainBody.indexOf("<Bookshelf")).toBeGreaterThan(h1Index);
 
+    const guestMergeSource = readSource("components/finals/GuestMerge.tsx");
+    const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
+      guestMergeSource,
+    );
+    expect(importSectionMatch).not.toBeNull();
+    const importSectionOpenTag = importSectionMatch![0].slice(0, importSectionMatch![0].indexOf(">") + 1);
+    expect(importSectionOpenTag).not.toMatch(/\baria-live=/);
+    const importSectionBody = importSectionMatch![1];
+
+    const alertBannerMatch = /<div\b[^>]*className="import-error-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+      importSectionBody,
+    );
+    expect(alertBannerMatch).not.toBeNull();
+    const alertBannerOpenTag = alertBannerMatch![0].slice(0, alertBannerMatch![0].indexOf(">") + 1);
+    expect(alertBannerOpenTag).toMatch(/\brole="alert"/);
+    expect(alertBannerMatch![1]).not.toMatch(/\b(?:role="(?:status|alert)"|aria-live=)/);
+    expect(alertBannerMatch![1]).toMatch(/<p className="import-partial-status">\{status\}<\/p>/);
+
+    const noticeBannerMatch = /<div\b[^>]*className="import-error-banner import-notice-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+      importSectionBody,
+    );
+    expect(noticeBannerMatch).not.toBeNull();
+    const noticeBannerOpenTag = noticeBannerMatch![0].slice(0, noticeBannerMatch![0].indexOf(">") + 1);
+    expect(noticeBannerOpenTag).toMatch(/\brole="status"/);
+    expect(noticeBannerMatch![1]).not.toMatch(/\b(?:role="(?:status|alert)"|aria-live=)/);
+    expect(importSectionBody).toMatch(/<p role="status">\{status\}<\/p>/);
+    expect(importSectionBody).toMatch(/<p role="status">Syncing \{pending\} guest/);
+
     const guestAiExamsSource = readSource("components/finals/GuestAIExams.tsx");
     expect(guestAiExamsSource).toContain(
       '<h2 id="guest-ai-list-title">Saved AI exams &amp; drafts</h2>',
