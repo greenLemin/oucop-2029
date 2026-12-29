@@ -36,7 +36,7 @@ registerHooks({
       return {
         shortCircuit: true,
         format: "module",
-        source: "export async function getAccount() { return null; }",
+        source: "export async function getAccount() { return null; } export const getApiAccount = getAccount;",
       };
     }
     return nextLoad(url, context);
