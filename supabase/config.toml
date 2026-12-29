@@ -5,16 +5,31 @@ enabled = false
 
 # Auth & custom SMTP configuration contract (verified read-only via `npm run verify:auth-readiness`).
 # Production Supabase project (`yeixenfglbqgzbyxfsoe`) must use a custom SMTP provider
-# (e.g., Resend, Postmark, or Amazon SES with verified domain SPF, DKIM, and DMARC records)
-# and an hourly email quota of at least 30 emails/hour (60/hour recommended for cohort launches)
-# while keeping email confirmation mandatory (`mailer_autoconfirm = false`,
-# `mailer_allow_unverified_email_sign_ins = false`).
+# (e.g., Resend, Postmark, or Amazon SES with verified domain SPF, DKIM, and DMARC records),
+# an hourly email quota of at least 30 emails/hour (60/hour recommended for cohort launches),
+# mandatory email confirmation (`mailer_autoconfirm = false`,
+# `mailer_allow_unverified_email_sign_ins = false`),
+# durable Postgres Auth audit logging (`audit_log_disable_postgres = false`),
+# and trusted forwarded client IP handling (`security_sb_forwarded_for_enabled = true`).
+[auth]
+site_url = "https://oucop-2029.app"
+additional_redirect_urls = [
+  "https://oucop-2029.app/signin",
+  "https://migration-oucop-2029.jacobalmeida200211.workers.dev/signin",
+]
+minimum_password_length = 8
+
 [auth.email]
 enable_signup = true
 enable_confirmations = true
 
 [auth.rate_limit]
 email_sent = 60
+
+# Hosted-only Auth flags enforced via `GET /v1/projects/yeixenfglbqgzbyxfsoe/config/auth`
+# (applied via Supabase Management API PATCH; see README.md "Supabase Auth readiness"):
+# audit_log_disable_postgres = false
+# security_sb_forwarded_for_enabled = true
 
 # Custom SMTP settings are managed on the hosted Supabase project (never commit credentials).
 # Reference contract for `supabase config push` or Dashboard -> Authentication -> SMTP Settings:
