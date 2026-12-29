@@ -13,8 +13,6 @@ export interface CourseDataPluginOptions {
 const emptyCourseDataModule =
   "export default { documents: [], pages: [], objectives: [], exams: {}, drills: [], examMeta: {}, inactive: true };";
 
-const emptyEditionsModule = "export default {};";
-
 type RawCourseJson = {
   documents?: unknown[];
   objectives?: unknown[];
@@ -56,9 +54,6 @@ export function courseData(options: CourseDataPluginOptions = {}): Plugin {
       const match = /\/data\/([^/]+)\.json\?course-data$/.exec(id);
       if (!match) return;
       const slug = match[1];
-      if (slug === "edition-pages") {
-        return { code: emptyEditionsModule, map: null, meta: { vite: { lang: "js" } } };
-      }
       if (!COURSE_IDS.has(slug)) return;
       const includeInactive = options.includeInactiveCourses ?? process.env.INCLUDE_INACTIVE_COURSES === "1";
       if (!includeInactive && INACTIVE_COURSE_IDS.has(slug)) {
