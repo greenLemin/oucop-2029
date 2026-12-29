@@ -208,7 +208,6 @@ function makeR2Bucket() {
       };
     },
     resumeMultipartUpload(key: string) {
-      state.outbound++;
       return {
         key,
         async uploadPart() {
@@ -462,7 +461,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok(state.chunks);
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
-  if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
+  if (sql.includes("FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) {
     state.branchQueries++;
     if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
@@ -845,7 +844,7 @@ const bundled = await build({
           loader: "js",
         }));
         builder.onLoad({ filter: /^account$/, namespace: "fixture" }, () => ({
-          contents: `export const getAccount = async () => null;`,
+          contents: `export const getAccount = async () => null; export const getApiAccount = getAccount;`,
           loader: "js",
         }));
       },
@@ -2372,14 +2371,23 @@ try {
           complete(parts: unknown[]): Promise<unknown>;
           abort(): Promise<void>;
         }>;
+        resumeMultipartUpload(key: string, uploadId: string): {
+          uploadPart(part: number, value: Uint8Array): Promise<unknown>;
+          complete(parts: unknown[]): Promise<unknown>;
+          abort(): Promise<void>;
+        };
       };
       const meteredUpload = await wrapped.createMultipartUpload("multipart-key");
       await meteredUpload.uploadPart(1, new Uint8Array([1]));
       await meteredUpload.complete([]);
       await meteredUpload.abort();
       assert.equal(subrequestCount(), 4, "create + uploadPart + complete + abort all metered");
+      const resumedUpload = wrapped.resumeMultipartUpload("multipart-key", "upload-1");
+      assert.equal(subrequestCount(), 4, "synchronous resumeMultipartUpload handle creation must not count as a subrequest");
+      await resumedUpload.abort();
+      assert.equal(subrequestCount(), 5, "resumeMultipartUpload().abort() must track exactly 1 subrequest");
     });
-    assert.equal(state.outbound - outboundBefore, 4, "multipart metering matches actual R2 operations");
+    assert.equal(state.outbound - outboundBefore, 5, "multipart metering matches actual R2 operations");
     const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
     const dbSource = await readFile(new URL("../db/index.ts", import.meta.url), "utf8");
     assert.match(workerSource, /new\s+AuthClient\(\{[\s\S]*?fetch:\s*supabaseFetch\b/, "worker auth Supabase client uses supabaseFetch");
