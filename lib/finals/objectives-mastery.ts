@@ -1,3 +1,4 @@
+import { scorePercent } from "./decimal-compare";
 import type { Objective } from "./types";
 
 export type ObjectiveMasteryItem = Objective & {
@@ -67,7 +68,7 @@ export const CAUTION_THRESHOLD = 60;
 
 export function objectiveAccuracy(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): number | null {
   if (item.answered <= 0) return null;
-  return Math.round((item.correct / item.answered) * 100);
+  return scorePercent(item.correct, item.answered);
 }
 
 export function objectiveStatus(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): ObjectiveStatus {
@@ -118,7 +119,7 @@ export function summarizeCourseMastery(items: readonly ObjectiveMasteryItem[]): 
     unpracticed,
     answered,
     correct,
-    overallAccuracy: answered > 0 ? Math.round((correct / answered) * 100) : null,
+    overallAccuracy: answered > 0 ? scorePercent(correct, answered) : null,
   };
 }
 
@@ -174,8 +175,8 @@ export function buildTopicGroups(
     }
 
     const totalCount = topicItems.length;
-    const coveragePct = totalCount > 0 ? Math.round((practicedCount / totalCount) * 100) : 0;
-    const accuracyPct = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : null;
+    const coveragePct = totalCount > 0 ? scorePercent(practicedCount, totalCount) : 0;
+    const accuracyPct = answeredCount > 0 ? scorePercent(correctCount, answeredCount) : null;
 
     groups.push({
       topic,
@@ -200,7 +201,7 @@ export function summarizeAttemptObjectives(
   let weakCount = 0;
 
   for (const objective of objectives) {
-    const pct = objective.total > 0 ? Math.round((objective.correct / objective.total) * 100) : 0;
+    const pct = objective.total > 0 ? scorePercent(objective.correct, objective.total) : 0;
     const tone = accuracyTone(pct);
     const needsReview = pct < MASTERY_THRESHOLD;
     if (needsReview) weakCount += 1;
@@ -222,7 +223,7 @@ export function summarizeAttemptObjectives(
     rows.sort((a, b) => a.pct - b.pct || a.title.localeCompare(b.title));
     const correct = rows.reduce((sum, item) => sum + item.correct, 0);
     const total = rows.reduce((sum, item) => sum + item.total, 0);
-    const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
+    const pct = total > 0 ? scorePercent(correct, total) : 0;
     const groupWeakCount = rows.filter((item) => item.needsReview).length;
     groups.push({
       topic,

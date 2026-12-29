@@ -2928,20 +2928,12 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  .drill-topics-head {
+  .drill-topics-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: .5rem .75rem;
-  }
-
-  .drill-topics-meta {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-  gap: 0.5rem;
-  font-size: var(--type-label-md);
+    gap: 0.5rem;
+    font-size: var(--type-label-md);
   }
 
   .drill-all-toggle {
@@ -5143,6 +5135,23 @@
       white-space: nowrap;
     }
 
+    .segmented-control.drill-mode-toggle {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+      min-width: 0;
+      overflow-x: visible;
+    }
+
+    .segmented-control.drill-mode-toggle button {
+      min-width: 0;
+      min-height: var(--target-min);
+      padding: 0.5rem 0.5rem;
+      white-space: normal;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+
     .field :where(input, select, textarea) { font-size: var(--type-body-lg); }
 
     .course-heading {
@@ -5350,6 +5359,12 @@
       justify-content: flex-end;
     }
   }
+
+  @media (max-width: 24rem) {
+    .segmented-control.drill-mode-toggle {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 }
 
 .shelf-heading { flex-wrap: wrap; gap: 0.5rem; }
@@ -5482,10 +5497,11 @@
   }
   .today-study-title {
     margin: 0;
-    font-family: var(--font-title), serif;
+    font-family: var(--font-sans), sans-serif;
     font-size: var(--type-headline-md);
-    font-weight: 500;
-    line-height: 1.28;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
     color: var(--ink);
     text-wrap: pretty;
   }
@@ -5510,7 +5526,7 @@
     align-items: center;
     min-height: 2rem;
     padding: 0.25rem 0.75rem;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     border: 1px solid var(--line);
     background: var(--surface-subtle);
     color: var(--ink);
@@ -5899,11 +5915,12 @@
   }
   .library-storage svg { flex: none; }
   @media (pointer: coarse) {
-    .book-readiness { min-height: var(--target-min); }
+    .book-readiness:has(.book-readiness-link) { min-height: var(--target-min); }
     .book-readiness-link { min-height: var(--target-min); }
   }
   @media (max-width: 42rem) {
-    .book-readiness { min-height: var(--target-min); margin-top: .2rem; }
+    .book-readiness { margin-top: .2rem; }
+    .book-readiness:has(.book-readiness-link) { min-height: var(--target-min); }
     .book-readiness-link { min-height: var(--target-min); }
     .book-list .shelf-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .5rem; row-gap: 0; }
     .book-list .book-tools { grid-column: 2; grid-row: 1; }

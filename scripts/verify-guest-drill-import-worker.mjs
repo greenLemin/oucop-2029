@@ -19,7 +19,7 @@ const countedOutboundService = async (request) => {
 };
 const worker = new Miniflare(convertV4MiniflareOptions({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'],
-  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: countedOutboundService }));
+  r2Buckets: ['COURSE_PDFS'], bindings: fixture.bindings, outboundService: countedOutboundService }));
 try {
   const courseData = JSON.parse(await readFile(new URL('../data/pharmacokinetics.json', import.meta.url), 'utf8'));
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));

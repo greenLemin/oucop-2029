@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 async function verifyMigrationContracts() {
@@ -374,6 +374,11 @@ function admitAiCall(params) {
       .prepare("INSERT INTO finals_ai_active(call_id, scope_key, expires_at) VALUES (?,?,?)")
       .run(callId, check.scopeKey, activeExpires);
   }
+  if (params.p_user_id && params.p_day && params.p_pool) {
+    sqlite
+      .prepare("INSERT INTO finals_ai_calls(id, user_id, day, pool) VALUES (?,?,?,?)")
+      .run(callId, String(params.p_user_id), String(params.p_day), String(params.p_pool));
+  }
   return { admitted: true };
 }
 
@@ -411,6 +416,13 @@ const server = createServer(async (req, res) => {
     const offset = Number(url.searchParams.get("offset") ?? 0);
     const limitParam = url.searchParams.get("limit");
     const limit = limitParam === null ? rows.length : Number(limitParam);
+    if (req.method === "HEAD") {
+      res.writeHead(200, {
+        "Content-Range": rows.length ? `0-${rows.length - 1}/${rows.length}` : "*/0",
+      });
+      res.end();
+      return;
+    }
     sendJson(200, rows.slice(offset, offset + limit));
     return;
   }
@@ -442,6 +454,72 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) requestChunks.push(chunk);
     const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
     if (body.p_call_id) releaseAiCall(String(body.p_call_id));
+    sendJson(200, null);
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_rate_scopes" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    const windowStart = Number(body.p_window_start);
+    const expiresAt = Number(body.p_expires_at);
+    const scopes = Array.isArray(body.p_scopes) ? body.p_scopes : [];
+    const deduped = new Map();
+    for (const item of scopes) {
+      const key = String(item.scope_key).trim();
+      const limit = Number(item.limit);
+      deduped.set(key, deduped.has(key) ? Math.min(deduped.get(key), limit) : limit);
+    }
+    const ordered = [...deduped.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    sqlite.exec("BEGIN");
+    try {
+      let deniedScope = null;
+      for (const [scopeKey, limit] of ordered) {
+        if (limit <= 0) {
+          deniedScope = scopeKey;
+          break;
+        }
+        const existing = sqlite
+          .prepare("SELECT count FROM finals_ai_rate_counters WHERE scope_key=? AND window_start=?")
+          .get(scopeKey, windowStart);
+        if (!existing) {
+          sqlite
+            .prepare("INSERT INTO finals_ai_rate_counters(scope_key,window_start,count,expires_at) VALUES (?,?,1,?)")
+            .run(scopeKey, windowStart, expiresAt);
+        } else if (Number(existing.count) < limit) {
+          sqlite
+            .prepare("UPDATE finals_ai_rate_counters SET count=count+1, expires_at=MAX(expires_at, ?) WHERE scope_key=? AND window_start=?")
+            .run(expiresAt, scopeKey, windowStart);
+        } else {
+          deniedScope = scopeKey;
+          break;
+        }
+      }
+      if (deniedScope !== null) {
+        sqlite.exec("ROLLBACK");
+        sendJson(200, { admitted: false, scope: deniedScope });
+        return;
+      }
+      sqlite.exec("COMMIT");
+      sendJson(200, { admitted: true });
+      return;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      sendJson(400, { message: error.message, code: "P0001" });
+      return;
+    }
+  }
+  if (url.pathname === "/rest/v1/rpc/refund_rate_scopes" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    const keys = Array.isArray(body.p_scope_keys) ? body.p_scope_keys : [];
+    const windowStart = Number(body.p_window_start);
+    for (const key of keys) {
+      sqlite
+        .prepare("UPDATE finals_ai_rate_counters SET count=MAX(0, count-1) WHERE scope_key=? AND window_start=?")
+        .run(String(key), windowStart);
+    }
     sendJson(200, null);
     return;
   }
@@ -500,7 +578,7 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
 const supabaseUrl = `http://127.0.0.1:${port}`;
 
-const worker = new Miniflare({
+const worker = new Miniflare(convertV4MiniflareOptions({
   modules: ["index.js", ...chunks].map((file) => ({
     type: "ESModule",
     path: fileURLToPath(new URL(file, serverDir)),
@@ -526,7 +604,7 @@ const worker = new Miniflare({
     FINALS_AI_ANON_GLOBAL_CONCURRENT: "10",
     FINALS_AI_GLOBAL_PER_MINUTE: "1000",
   },
-});
+}));
 
 const endpoint = `http://localhost/api/finals/${course}/guest-ai`;
 const headers = {
