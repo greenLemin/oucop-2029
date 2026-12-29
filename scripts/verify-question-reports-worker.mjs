@@ -371,10 +371,31 @@ try {
   assert.equal(detail.proposal.revision.answer, expected);
   assert.ok(detail.proposal.proofs.length > 0);
   assert.ok(detail.proposal.proofs.every(({ source, quote }) => source && quote.length >= 24));
-  assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {})).status, "corrected");
+  assert.equal(typeof detail.updatedAt, "number");
+  assert.equal(typeof detail.proposalCreatedAt, "number");
+
+  // Stale tokens and missing tokens on approve/reject/retry are rejected cleanly.
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {}, 400);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + (detail.updatedAt - 1) + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + (detail.proposalCreatedAt - 1), {}, 409);
+  await call("owner", admin + "?action=reject-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {}, 409);
+  await call("owner", admin + "?action=retry-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + (detail.updatedAt - 1), {}, 409);
+
+  // Retry overwrites proposal in place with strictly newer tokens; stale v1 tokens must be rejected with 409.
+  const fixedRetried = await call("owner", admin + "?action=retry-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt, {});
+  assert.equal(fixedRetried.status, "pending");
+  assert.equal((await waitForSettled(fixed.id)).status, "needs_owner");
+  const detailV2 = await call("owner", admin + "?view=question-report&id=" + fixed.id);
+  assert.ok(detailV2.updatedAt > detail.updatedAt, "retry must monotonically advance updatedAt");
+  assert.ok(detailV2.proposalCreatedAt > detail.proposalCreatedAt, "retry must monotonically advance proposalCreatedAt");
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  await call("owner", admin + "?action=reject-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detail.updatedAt + "&proposalCreatedAt=" + detail.proposalCreatedAt, {}, 409);
+  assert.equal((await result(learner, attempt)).score, 0);
+
+  assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detailV2.updatedAt + "&proposalCreatedAt=" + detailV2.proposalCreatedAt, {})).status, "corrected");
   assert.equal((await result(learner, attempt)).score, 1);
   assert.equal((await result(other, duplicateAttempt)).score, 1);
-  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id + "&expectedUpdatedAt=" + detailV2.updatedAt + "&proposalCreatedAt=" + detailV2.proposalCreatedAt, {}, 409);
   assert.equal((await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {})).status, "rolled_back");
   assert.equal((await result(learner, attempt)).score, 0);
   assert.equal((await result(other, duplicateAttempt)).score, 0);
@@ -385,22 +406,24 @@ try {
   const rejected = await call(learner, api, report(rejectedAttempt, rejectedQuestion.id));
   assert.equal(rejected.status, "pending");
   assert.equal((await waitForSettled(rejected.id)).status, "needs_owner");
-  assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id, {})).status, "no_change");
+  const rejectedDetail = await call("owner", admin + "?view=question-report&id=" + rejected.id);
+  assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id + "&expectedUpdatedAt=" + rejectedDetail.updatedAt + "&proposalCreatedAt=" + rejectedDetail.proposalCreatedAt, {})).status, "no_change");
   assert.equal((await result(learner, rejectedAttempt)).score, 0);
-  await call("owner", admin + "?action=approve-question-report&id=" + rejected.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + rejected.id + "&expectedUpdatedAt=" + rejectedDetail.updatedAt + "&proposalCreatedAt=" + rejectedDetail.proposalCreatedAt, {}, 409);
 
   expected = staleQuestion.answer === "A" ? "B" : "A";
   const staleAttempt = seed(learner, staleQuestion, expected);
   const stale = await call(learner, api, report(staleAttempt, staleQuestion.id));
   assert.equal(stale.status, "pending");
   assert.equal((await waitForSettled(stale.id)).status, "needs_owner");
+  const staleDetail = await call("owner", admin + "?view=question-report&id=" + stale.id);
   const staleRow = sqlite.prepare("SELECT based_on FROM finals_question_reports WHERE id=?").get(stale.id);
   const prior = JSON.stringify({ answer: staleQuestion.answer, rationale: staleQuestion.rationale, sources: staleQuestion.sources });
   sqlite.prepare(`INSERT INTO finals_question_corrections
     (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
     VALUES (?,'pharmacokinetics','',?,?,NULL,?,?, '[]',?)`)
     .run(crypto.randomUUID(), staleQuestion.id, staleRow.based_on, prior, prior, Date.now());
-  await call("owner", admin + "?action=approve-question-report&id=" + stale.id, {}, 409);
+  await call("owner", admin + "?action=approve-question-report&id=" + stale.id + "&expectedUpdatedAt=" + staleDetail.updatedAt + "&proposalCreatedAt=" + staleDetail.proposalCreatedAt, {}, 409);
   assert.equal((await result(learner, staleAttempt)).score, 0);
 
   // Retry cleanup on the same based_on revision: prior stored proposals must be
@@ -422,13 +445,14 @@ try {
 
     mock = scenario.retryMock;
     if (scenario.retryAnswer !== null) expected = scenario.retryAnswer;
-    const retried = await call("owner", admin + "?action=retry-question-report&id=" + seeded.id, {});
+    const retried = await call("owner", admin + "?action=retry-question-report&id=" + seeded.id + "&expectedUpdatedAt=" + before.updatedAt, {});
     assert.equal(retried.status, "pending", scenario.name);
     assert.equal((await waitForSettled(seeded.id)).status, scenario.expectedStatus, scenario.name);
 
     const after = await call("owner", admin + "?view=question-report&id=" + seeded.id);
     assert.equal(after.proposal, undefined, `expected proposal omitted after ${scenario.name} retry`);
-    await call("owner", admin + "?action=approve-question-report&id=" + seeded.id, {}, 409);
+    assert.equal(after.proposalCreatedAt, undefined, `expected proposalCreatedAt omitted after ${scenario.name} retry`);
+    await call("owner", admin + "?action=approve-question-report&id=" + seeded.id + "&expectedUpdatedAt=" + after.updatedAt + "&proposalCreatedAt=" + before.proposalCreatedAt, {}, 409);
   }
 
   // Concurrent revision race on auto-publish must also clear the proposal before
@@ -455,7 +479,7 @@ try {
     onModelCall = null;
     const racedDetail = await call("owner", admin + "?view=question-report&id=" + raced.id);
     assert.equal(racedDetail.proposal, undefined);
-    await call("owner", admin + "?action=approve-question-report&id=" + raced.id, {}, 409);
+    await call("owner", admin + "?action=approve-question-report&id=" + raced.id + "&expectedUpdatedAt=" + racedDetail.updatedAt + "&proposalCreatedAt=1", {}, 409);
   }
 
   // Lease-loss guard: if another worker takes over the lease while a stale

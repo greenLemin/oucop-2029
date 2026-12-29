@@ -25,10 +25,7 @@ import {
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import {
-  filterReferencedCitationsIncremental,
-  stripCitationMarkers,
-} from "@/lib/chat/citations";
+import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { ScrollRegion } from "@/components/ui/scroll-region";
@@ -52,7 +49,44 @@ import {
   type BranchRef,
   type Checkpoint,
   type Message,
+  type QuizAttempt,
 } from "./types";
+
+export function mergeQuizCitations(
+  resultSource: QuizAttempt["results"][number]["source"],
+  allResults?: QuizAttempt["results"],
+  messageCitations?: Message["citations"],
+): Message["citations"] {
+  const merged: NonNullable<Message["citations"]> = [];
+  const seen = new Set<string>();
+  const add = (citation?: {
+    id?: string;
+    label: string;
+    href: string;
+    excerpt?: string;
+  }) => {
+    const id = citation?.id?.trim();
+    if (!id || !citation) return;
+    const key = id.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const excerpt = citation.excerpt?.trim();
+    merged.push({
+      id,
+      label: citation.label,
+      href: citation.href,
+      ...(excerpt ? { excerpt } : {}),
+    });
+  };
+  add(resultSource);
+  for (const item of allResults ?? []) {
+    add(item.source);
+  }
+  for (const citation of messageCitations ?? []) {
+    add(citation);
+  }
+  return merged.length ? merged : undefined;
+}
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -207,6 +241,60 @@ function BranchSwitcher({
         <ChevronRight size={14} aria-hidden="true" />
       </button>
     </div>
+  );
+}
+
+function CitationTrigger({
+  c,
+  className,
+  showIdPrefix,
+  onOpenCitation,
+}: {
+  c: NonNullable<Message["citations"]>[number];
+  className: string;
+  showIdPrefix?: boolean;
+  onOpenCitation: (
+    request: CitationRequest,
+    trigger?: HTMLElement | null,
+  ) => void;
+}) {
+  const parsedPdf = parseCoursePdfHref(c.href);
+  const label = formatCitationLabel(
+    cleanSourceLabel(c.label) || "Source",
+    parsedPdf?.page,
+  );
+  const displayLabel = showIdPrefix ? `${c.id} · ${label}` : label;
+
+  if (parsedPdf) {
+    return (
+      <button
+        type="button"
+        className={className}
+        onClick={(event) =>
+          onOpenCitation(
+            {
+              course: parsedPdf.course,
+              documentId: parsedPdf.documentId,
+              page: parsedPdf.page,
+              label: cleanSourceLabel(c.label) || label,
+              excerpt: c.excerpt?.trim() || undefined,
+              highlightQuery: extractHighlightQuery(c.excerpt),
+            },
+            event.currentTarget,
+          )
+        }
+      >
+        <FileText size={13} aria-hidden="true" />
+        <span>{displayLabel}</span>
+      </button>
+    );
+  }
+
+  return (
+    <a href={c.href} className={className} target="_blank" rel="noreferrer">
+      <span>{displayLabel}</span>
+      <ArrowUpRight size={13} aria-hidden="true" />
+    </a>
   );
 }
 
@@ -380,104 +468,31 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         {displayedCitations.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
             <div className="chat-citation-pills">
-              {displayedCitations.map((c) => {
-                const parsedPdf = parseCoursePdfHref(c.href);
-                const label = formatCitationLabel(
-                  cleanSourceLabel(c.label) || "Source",
-                  parsedPdf?.page,
-                );
-                if (parsedPdf) {
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className="chat-citation-pill"
-                      onClick={(event) =>
-                        onOpenCitation(
-                          {
-                            course: parsedPdf.course,
-                            documentId: parsedPdf.documentId,
-                            page: parsedPdf.page,
-                            label: cleanSourceLabel(c.label) || label,
-                            excerpt: c.excerpt?.trim() || undefined,
-                            highlightQuery: extractHighlightQuery(c.excerpt),
-                          },
-                          event.currentTarget,
-                        )
-                      }
-                    >
-                      <FileText size={13} aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                }
-                return (
-                  <a
-                    href={c.href}
-                    key={c.id}
-                    className="chat-citation-pill"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <span>{label}</span>
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </a>
-                );
-              })}
+              {displayedCitations.map((c) => (
+                <CitationTrigger
+                  key={c.id}
+                  c={c}
+                  className="chat-citation-pill"
+                  onOpenCitation={onOpenCitation}
+                />
+              ))}
             </div>
             {displayedCitations.some((c) => c.excerpt) && (
               <details className="chat-citation-passages">
                 <summary>Inspect cited passages</summary>
                 {displayedCitations
                   .filter((c) => c.excerpt)
-                  .map((c) => {
-                    const parsedPdf = parseCoursePdfHref(c.href);
-                    const label = formatCitationLabel(
-                      cleanSourceLabel(c.label) || "Source",
-                      parsedPdf?.page,
-                    );
-                    return (
-                      <blockquote key={c.id} className="chat-citation-passage">
-                        {parsedPdf ? (
-                          <button
-                            type="button"
-                            className="chat-citation-passage-link"
-                            onClick={(event) =>
-                              onOpenCitation(
-                                {
-                                  course: parsedPdf.course,
-                                  documentId: parsedPdf.documentId,
-                                  page: parsedPdf.page,
-                                  label: cleanSourceLabel(c.label) || label,
-                                  excerpt: c.excerpt?.trim() || undefined,
-                                  highlightQuery: extractHighlightQuery(c.excerpt),
-                                },
-                                event.currentTarget,
-                              )
-                            }
-                          >
-                            <FileText size={13} aria-hidden="true" />
-                            <span>
-                              {c.id} · {label}
-                            </span>
-                          </button>
-                        ) : (
-                          <a
-                            className="chat-citation-passage-link"
-                            href={c.href}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            <span>
-                              {c.id} · {label}
-                            </span>
-                            <ArrowUpRight size={13} aria-hidden="true" />
-                          </a>
-                        )}
-                        <p>{c.excerpt}</p>
-                      </blockquote>
-                    );
-                  })}
+                  .map((c) => (
+                    <blockquote key={c.id} className="chat-citation-passage">
+                      <CitationTrigger
+                        c={c}
+                        className="chat-citation-passage-link"
+                        showIdPrefix
+                        onOpenCitation={onOpenCitation}
+                      />
+                      <p>{c.excerpt}</p>
+                    </blockquote>
+                  ))}
               </details>
             )}
           </div>
@@ -563,7 +578,15 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           ? "Correct."
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
-                      {stripCitationMarkers(result.rationale)}
+                      <ChatMarkdown
+                        text={result.rationale}
+                        citations={mergeQuizCitations(
+                          result.source,
+                          m.quiz?.attempt?.results,
+                          m.citations,
+                        )}
+                        inline
+                      />
                       {result.source && (() => {
                         const parsedPdf = parseCoursePdfHref(result.source.href);
                         const label = formatCitationLabel(

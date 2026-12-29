@@ -332,6 +332,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-branch-protection.mjs", "--offline"],
   },
   {
+    name: "verify:branch-protection:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-branch-protection.test.mjs"],
+  },
+  {
     name: "verify:smoke-config",
     phase: "Phase 1 (offline)",
     bin: "node",
@@ -576,6 +582,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-embedding-isolation.ts"],
+  },
+  {
+    name: "verify:corpus-retrieval-perf",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-corpus-retrieval-perf.ts"],
   },
   {
     name: "verify:run-verify",

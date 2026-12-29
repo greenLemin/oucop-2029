@@ -1,5 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
+import { scorePercent } from "./decimal-compare";
 import { activeCourses, drillPool, drillPoolItems, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import type { DrillPool, DrillPoolItem, DrillQuestionProgress } from "./catalog";
 import { finalObjectives } from "./final-scope";
@@ -16,7 +17,7 @@ import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, QuestionReview, ReviewItem, SaveAttemptAck, SaveAttemptResponse, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -48,6 +49,14 @@ function parse(row: AttemptRow): AttemptState {
   return JSON.parse(row.state) as AttemptState;
 }
 
+function countAnsweredFromState(state: AttemptState): number {
+  return state.questionIds.filter((id) => {
+    const answer = state.answers[id];
+    const fields = state.requiredFields?.[id];
+    return fields?.length ? typeof answer === "object" && fields.every((field) => answer[field]?.trim()) : typeof answer === "string";
+  }).length;
+}
+
 async function summary(row: AttemptRow, course: string, data: CourseData, parsedState?: AttemptState): Promise<AttemptSummary> {
   const state = parsedState ?? parse(row);
   return {
@@ -55,11 +64,10 @@ async function summary(row: AttemptRow, course: string, data: CourseData, parsed
     kind: row.custom_exam_id ? "ai" : row.version ? "premade" : "drill",
     title: row.title, mode: row.mode, createdAt: row.created_at,
     updatedAt: row.updated_at, deadline: row.deadline, submittedAt: row.submitted_at, score: row.score,
-    total: state.questionIds.length, answered: state.requiredFields ? state.questionIds.filter((id) => {
-      const answer = state.answers[id];
-      const fields = state.requiredFields?.[id];
-      return fields?.length ? typeof answer === "object" && fields.every((field) => answer[field]?.trim()) : typeof answer === "string";
-    }).length : (await loadResolveQuestions(course, data, state.questionIds, row.version)).filter((q) => answerComplete(q, state.answers[q.id])).length,
+    total: state.questionIds.length,
+    answered: state.requiredFields
+      ? countAnsweredFromState(state)
+      : (await loadResolveQuestions(course, data, state.questionIds, row.version)).filter((q) => answerComplete(q, state.answers[q.id])).length,
   };
 }
 
@@ -165,7 +173,7 @@ async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promi
     else flags.delete(record.question_id);
   }
   return {
-    ...(await summary(row, scope.course, data)), serverTime: Date.now(), revision: row.revision, questions: questions.map(publicQuestion), answers: state.answers,
+    ...(await summary(row, scope.course, data, state)), serverTime: Date.now(), revision: row.revision, questions: questions.map(publicQuestion), answers: state.answers,
     flags: [...flags], cursor: state.cursor, feedback: Object.fromEntries(reviews.map((review) => [review.id, review])),
     objectives: row.submitted_at === null ? [] : objectiveScores(data.objectives, reviews),
   };
@@ -768,7 +776,7 @@ async function formatLauncherPractice(row: (AttemptRow & { course: string }) | n
   return course ? { course: course.id, courseTitle: course.title, attempt: await summary(row, course.id, course.data), serverTime: Date.now() } : null;
 }
 
-function formatLauncherReadiness(
+export function formatLauncherReadiness(
   dueRows: { course: string; due: number | string }[],
   latestRows: { course: string; score: number | string; total: number | string }[],
 ): Record<string, CourseReadiness> {
@@ -780,7 +788,7 @@ function formatLauncherReadiness(
   for (const row of latestRows) {
     const total = Number(row.total) || 0;
     if (total <= 0) continue;
-    const latestPercent = Math.round((Number(row.score) / total) * 100);
+    const latestPercent = scorePercent(Number(row.score) || 0, total);
     readiness[row.course] = { due: readiness[row.course]?.due ?? 0, latestPercent };
   }
   return readiness;
@@ -1630,7 +1638,7 @@ export async function startAttempt(scope: Scope, input: Start) {
   return view(row, scope, questionCtx);
 }
 
-export async function saveAttempt(scope: Scope, input: Save) {
+export async function saveAttempt(scope: Scope, input: Save): Promise<SaveAttemptResponse> {
   const { row, ctx } = await requiredWithContext(scope, input.id);
   if (row.submitted_at !== null) return view(row, scope, ctx);
   const now = Date.now();
@@ -1645,13 +1653,18 @@ export async function saveAttempt(scope: Scope, input: Save) {
     if (input.cursor < 0 || input.cursor >= state.questionIds.length) throw new FinalsError("That question is unavailable.");
     state.cursor = input.cursor;
   }
+  let resolvedQuestions: Question[] | undefined;
+  let question: Question | undefined;
+  let newlyChecked = false;
+  let alreadyCheckedOnCheck = false;
   if (input.qid) {
     if (!state.questionIds.includes(input.qid)) throw new FinalsError("That question is unavailable.", 404);
     const qid = input.qid;
     const checked = state.checked.includes(qid);
-    const question = !checked && (input.answer !== undefined || input.check)
-      ? (await questionsFor(scope, row, state, ctx)).questions.find(({ id }) => id === qid)
-      : undefined;
+    if (!checked && (input.answer !== undefined || input.check)) {
+      resolvedQuestions = (await questionsFor(scope, row, state, ctx)).questions;
+      question = resolvedQuestions.find(({ id }) => id === qid);
+    }
     if (input.answer !== undefined && !checked) {
       if (!question) throw new FinalsError("That question is unavailable.", 404);
       if (finalSync && !question.fields?.length) return view(row, scope, ctx);
@@ -1662,11 +1675,16 @@ export async function saveAttempt(scope: Scope, input: Save) {
     }
     if (input.flagged === true && !state.flags.includes(qid)) state.flags.push(qid);
     if (input.flagged === false) state.flags = state.flags.filter((flag) => flag !== qid);
-    if (input.check && !checked) {
-      if (row.mode !== "study" || !question || !answerComplete(question, state.answers[qid])) {
-        throw new FinalsError(question?.fields?.length ? "Complete every answer field before checking." : "Choose an answer before checking it.");
+    if (input.check) {
+      if (!checked) {
+        if (row.mode !== "study" || !question || !answerComplete(question, state.answers[qid])) {
+          throw new FinalsError(question?.fields?.length ? "Complete every answer field before checking." : "Choose an answer before checking it.");
+        }
+        state.checked.push(qid);
+        newlyChecked = true;
+      } else {
+        alreadyCheckedOnCheck = true;
       }
-      state.checked.push(qid);
     }
   }
   const writeTime = Date.now();
@@ -1676,7 +1694,35 @@ export async function saveAttempt(scope: Scope, input: Save) {
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL AND (deadline IS NULL OR deadline>?)
     RETURNING *
   `).bind(JSON.stringify(state), writeTime, row.id, scope.user, scope.course, row.revision, writeTime - grace).first<AttemptRow>();
-  return updated ? view(updated, scope, ctx) : viewAttemptWithExpiry(scope, await required(scope, row.id), ctx);
+  if (!updated) return viewAttemptWithExpiry(scope, await required(scope, row.id), ctx);
+  if (alreadyCheckedOnCheck) return view(updated, scope, ctx);
+  const data = ctx.hydratedData ?? scope.data;
+  const feedback: QuestionReview | undefined = newlyChecked && question
+    ? {
+        ...reviewQuestion(question, state),
+        rationaleSource: practiceKeySource(data, question.id, question.sources),
+      }
+    : undefined;
+  const answered = state.requiredFields
+    ? countAnsweredFromState(state)
+    : (resolvedQuestions ?? await loadResolveQuestions(scope.course, data, state.questionIds, updated.version))
+        .filter((q) => answerComplete(q, state.answers[q.id])).length;
+  const ack: SaveAttemptAck = {
+    kind: "ack",
+    id: updated.id,
+    revision: updated.revision,
+    updatedAt: updated.updated_at,
+    serverTime: Date.now(),
+    deadline: updated.deadline,
+    submittedAt: null,
+    cursor: state.cursor,
+    answered,
+    flags: state.flags,
+    ...(input.qid ? { qid: input.qid } : {}),
+    ...(input.qid && input.answer !== undefined ? { answer: state.answers[input.qid] ?? null } : {}),
+    ...(feedback ? { feedback } : {}),
+  };
+  return ack;
 }
 
 export async function submitAttempt(scope: Scope, id: string, revision: number) {
