@@ -31,6 +31,7 @@ declare namespace Cloudflare {
     FINALS_AI_USER_CONCURRENT?: string;
     FINALS_AI_IP_CONCURRENT?: string;
     FINALS_AI_GLOBAL_CONCURRENT?: string;
+    FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS?: string;
 
     // Optional guest tutor chat write rate-limit and global quota overrides
     FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE?: string;

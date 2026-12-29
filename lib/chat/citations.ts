@@ -1,16 +1,54 @@
-/** Expand grouped inline citation markers like `[S1, S2]` into `[S1][S2]`. */
+const MAX_CITATION_RANGE_EXPANSION = 20;
+const CITATION_ITEM_SOURCE = String.raw`S\d+(?:\s*[-–]\s*S\d+)?`;
+const CITATION_GROUP_BODY_SOURCE = String.raw`${CITATION_ITEM_SOURCE}(?:\s*[,;]\s*${CITATION_ITEM_SOURCE})*`;
+const CITATION_GROUP_RE = new RegExp(
+  String.raw`\[\s*(${CITATION_GROUP_BODY_SOURCE})\s*\]`,
+  "gi",
+);
+const STRIP_CITATION_MARKER_RE = new RegExp(
+  String.raw` *\[\s*${CITATION_GROUP_BODY_SOURCE}\s*\]`,
+  "gi",
+);
+const CITATION_RANGE_RE = /^([sS])(\d+)\s*[-–]\s*([sS])(\d+)$/;
+
+function expandCitationItem(item: string): string {
+  const rangeMatch = CITATION_RANGE_RE.exec(item);
+  if (!rangeMatch) return `[${item}]`;
+  const [, startPrefix, startDigits, endPrefix, endDigits] = rangeMatch;
+  const start = Number(startDigits);
+  const end = Number(endDigits);
+  if (
+    Number.isSafeInteger(start) &&
+    Number.isSafeInteger(end) &&
+    end >= start &&
+    end - start + 1 <= MAX_CITATION_RANGE_EXPANSION
+  ) {
+    if (start === end) return `[${startPrefix}${startDigits}]`;
+    let expanded = "";
+    for (let id = start; id <= end; id += 1) {
+      expanded += `[${startPrefix}${id}]`;
+    }
+    return expanded;
+  }
+  return `[${startPrefix}${startDigits}][${endPrefix}${endDigits}]`;
+}
+
+/**
+ * Expand grouped, padded, semicolon-delimited, or range citation markers like
+ * `[S1, S2]`, `[ S1 ; S2 ]`, or `[S1-S3]` into individual `[S#]` tags.
+ */
 export function normalizeCitationMarkers(text: string): string {
-  return text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) =>
-    group.replace(/,\s*/g, "]["),
+  return text.replace(CITATION_GROUP_RE, (_group, body: string) =>
+    body.split(/\s*[,;]\s*/).map(expandCitationItem).join(""),
   );
 }
 
 /**
- * Remove single and grouped `[S#]` citation markers case-insensitively without
- * mutating any source objects.
+ * Remove single, grouped, padded, semicolon-delimited, and range `[S#]`
+ * citation markers case-insensitively without mutating any source objects.
  */
 export function stripCitationMarkers(text: string): string {
-  return text.replace(/ *\[S\d+(?:\s*,\s*S\d+)*\]/gi, "");
+  return text.replace(STRIP_CITATION_MARKER_RE, "");
 }
 
 /**
@@ -64,7 +102,7 @@ export const CITATION_SCAN_OVERLAP = 128;
 const CITATION_HEAD_SAMPLE = 32;
 const MAX_CACHED_SCAN_STATES = 32;
 const PARTIAL_CITATION_MARKER_RE =
-  /\[(?:S(?:\d+(?:\s*,\s*S?\d*)*)?)?$/i;
+  /^\[\s*(?:S(?:\d+(?:\s*[-–]\s*S\d+)?(?:\s*[,;]\s*S\d+(?:\s*[-–]\s*S\d+)?)*(?:\s*[-–,;](?:\s*S\d*)?)?)?\s*)?$/i;
 
 export type CitationScanState = {
   scannedLength: number;

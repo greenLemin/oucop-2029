@@ -28,6 +28,11 @@ export function normalizeDrillProgressEntry(
   return value;
 }
 
+export function drillProgressRank(state: DrillQuestionProgress | undefined): number {
+  if (!state || !state.answered) return 0;
+  return state.missed ? 1 : 2;
+}
+
 export function matchesDrillPool(
   pool: DrillPool,
   state: DrillQuestionProgress | undefined,
