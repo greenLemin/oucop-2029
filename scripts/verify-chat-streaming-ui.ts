@@ -542,6 +542,63 @@ assert.deepEqual(
 );
 assert.deepEqual(cardCitationSources(cards[0], undefined), undefined);
 
+// Semicolon-delimited and range citations expand and preserve bounded excerpts.
+assert.deepEqual(
+  [...citationIdsInText("See [S1; S2] and [S3-S5] plus [S6–S7] and [5-10 mg]")].sort(),
+  ["S1", "S2", "S3", "S4", "S5", "S6", "S7"],
+  "citationIdsInText expands semicolon-delimited and hyphen/en-dash range markers while ignoring non-citation brackets",
+);
+const excerptCitations: NonNullable<Message["citations"]> = [
+  {
+    id: "S1",
+    label: "PK Lecture 1 · p. 2",
+    href: "/api/finals/pk/file/pk-1#page=2",
+    excerpt: "  Clearance equals ke times Vd.  ",
+  },
+  {
+    id: "S2",
+    label: "PK Lecture 2 · p. 4",
+    href: "/api/finals/pk/file/pk-2#page=4",
+    excerpt: "Half-life is 0.693 divided by ke.",
+  },
+  {
+    id: "S3",
+    label: "PK Lecture 3 · p. 6",
+    href: "/api/finals/pk/file/pk-3#page=6",
+    excerpt: "z".repeat(1200),
+  },
+];
+assert.deepEqual(
+  cardCitationSources(
+    {
+      title: "Clearance and half-life [S1; S2]",
+      body: "Full derivation in [S1-S3].",
+    },
+    excerptCitations,
+  ),
+  [
+    {
+      id: "S1",
+      label: "PK Lecture 1 · p. 2",
+      href: "/api/finals/pk/file/pk-1#page=2",
+      excerpt: "Clearance equals ke times Vd.",
+    },
+    {
+      id: "S2",
+      label: "PK Lecture 2 · p. 4",
+      href: "/api/finals/pk/file/pk-2#page=4",
+      excerpt: "Half-life is 0.693 divided by ke.",
+    },
+    {
+      id: "S3",
+      label: "PK Lecture 3 · p. 6",
+      href: "/api/finals/pk/file/pk-3#page=6",
+      excerpt: "z".repeat(1000),
+    },
+  ],
+  "cardCitationSources expands semicolon/range markers and preserves trimmed bounded excerpts",
+);
+
 // 5b. Ordered flashcard segment parsing preserves prose, skips fenced code blocks and tables.
 assert.deepEqual(
   parseFlashcardSegments(
@@ -3802,6 +3859,16 @@ assert.match(
   desk,
   /tag: "thread-skills"/,
   "ChatDesk reports thread-skill PATCH failures with retry tag",
+);
+assert.match(
+  messageList,
+  /<ChatMarkdown[\s\S]{0,220}text=\{result\.rationale\}[\s\S]{0,220}citations=\{mergeQuizCitations\(/,
+  "ChatMessageList renders graded quiz rationales via ChatMarkdown with merged quiz citations",
+);
+assert.doesNotMatch(
+  messageList,
+  /stripCitationMarkers\(result\.rationale\)/,
+  "ChatMessageList must not strip inline citation markers from graded quiz rationales",
 );
 
 // 16. Direct run start clears sent one-message skillIds without clearing threadSkillIds,
