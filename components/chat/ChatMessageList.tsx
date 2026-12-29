@@ -25,10 +25,7 @@ import {
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import {
-  filterReferencedCitationsIncremental,
-  stripCitationMarkers,
-} from "@/lib/chat/citations";
+import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { ScrollRegion } from "@/components/ui/scroll-region";
@@ -52,7 +49,44 @@ import {
   type BranchRef,
   type Checkpoint,
   type Message,
+  type QuizAttempt,
 } from "./types";
+
+export function mergeQuizCitations(
+  resultSource: QuizAttempt["results"][number]["source"],
+  allResults?: QuizAttempt["results"],
+  messageCitations?: Message["citations"],
+): Message["citations"] {
+  const merged: NonNullable<Message["citations"]> = [];
+  const seen = new Set<string>();
+  const add = (citation?: {
+    id?: string;
+    label: string;
+    href: string;
+    excerpt?: string;
+  }) => {
+    const id = citation?.id?.trim();
+    if (!id || !citation) return;
+    const key = id.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const excerpt = citation.excerpt?.trim();
+    merged.push({
+      id,
+      label: citation.label,
+      href: citation.href,
+      ...(excerpt ? { excerpt } : {}),
+    });
+  };
+  add(resultSource);
+  for (const item of allResults ?? []) {
+    add(item.source);
+  }
+  for (const citation of messageCitations ?? []) {
+    add(citation);
+  }
+  return merged.length ? merged : undefined;
+}
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -563,7 +597,15 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           ? "Correct."
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
-                      {stripCitationMarkers(result.rationale)}
+                      <ChatMarkdown
+                        text={result.rationale}
+                        citations={mergeQuizCitations(
+                          result.source,
+                          m.quiz?.attempt?.results,
+                          m.citations,
+                        )}
+                        inline
+                      />
                       {result.source && (() => {
                         const parsedPdf = parseCoursePdfHref(result.source.href);
                         const label = formatCitationLabel(
