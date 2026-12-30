@@ -2,11 +2,13 @@ import {
   buildPerBoundaryWrapRegex,
   canonicalQuote,
   compactedSoftWrapGlobal,
-  foldCanonicalPunctuation,
+  foldCanonicalWithSourceMap,
   lineWrapBoundaryGlobal,
+  normalizeQuoteDisplay,
   WRAP_SENTINEL,
   WRAP_SENTINEL_GLOBAL,
 } from "./source-quote";
+import { normalizePuaSymbols } from "./pua-symbols";
 
 export type CitationTab = "pdf" | "text";
 
@@ -176,7 +178,7 @@ const MIN_DISTINCTIVE_CLAUSE_LENGTH = 12;
  */
 export function extractHighlightQuery(excerpt?: string | null): string | undefined {
   if (!excerpt) return undefined;
-  const cleaned = excerpt
+  const cleaned = normalizePuaSymbols(excerpt)
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^(?:["'“”‘’]+|\.{2,}|…+)\s*/g, "")
@@ -288,9 +290,9 @@ function buildNormalizedProjection(
     }
 
     const clusterEnd = cursor;
-    const normalizedCluster = foldCanonicalPunctuation(
-      text.slice(clusterStart, clusterEnd).normalize("NFKC"),
-    ).toLowerCase();
+    const normalizedCluster = normalizeQuoteDisplay(
+      normalizePuaSymbols(text.slice(clusterStart, clusterEnd)),
+    );
 
     let unitOffset = 0;
     while (unitOffset < normalizedCluster.length) {
@@ -329,7 +331,18 @@ function buildNormalizedProjection(
     }
   }
 
-  return { normText, starts, ends };
+  const folded = foldCanonicalWithSourceMap(normText, true);
+  if (!folded.ranges) {
+    return { normText: folded.folded, starts, ends };
+  }
+
+  const mappedStarts: number[] = [];
+  const mappedEnds: number[] = [];
+  for (const [rangeStart, rangeEnd] of folded.ranges) {
+    mappedStarts.push(starts[rangeStart]);
+    mappedEnds.push(ends[rangeEnd - 1]);
+  }
+  return { normText: folded.folded, starts: mappedStarts, ends: mappedEnds };
 }
 
 function stripWrapSentinel(projection: NormalizedProjection): NormalizedProjection {
@@ -453,7 +466,7 @@ export function findHighlightRanges(
   query?: string | null,
 ): HighlightRange[] {
   if (!text || !query) return [];
-  const normalizedQuery = canonicalQuote(query).toLowerCase();
+  const normalizedQuery = canonicalQuote(normalizePuaSymbols(query)).toLowerCase();
   if (normalizedQuery.length < 2) return [];
 
   const baseProjection = buildNormalizedProjection(text);
@@ -472,4 +485,9 @@ export function findHighlightRanges(
     markedProjection,
     buildPerBoundaryWrapRegex(cleanQuery, "gu"),
   );
+}
+
+export function formatHighlightMatchLabel(matchCount: number): string {
+  if (matchCount <= 0) return "No exact match";
+  return matchCount === 1 ? "1 match" : `${matchCount} matches`;
 }

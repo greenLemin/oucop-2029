@@ -107,16 +107,17 @@ GitHub repository ruleset `29886711` ("Copilot review for default branch") enfor
 ### Keeping Ruleset `29886711` Synchronized
 
 - **Never rename** any of the four workflow job names above (or their `name:` fields) without also updating GitHub ruleset `29886711`; otherwise GitHub will wait indefinitely on the old status check name and block merges.
-- **Offline parity check** (included in `npm run verify:ai-exam` and `.github/workflows/ci.yml` — zero network calls or tokens):
+- **Offline parity check and self-tests** (both included in `npm run verify:ai-exam` and `.github/workflows/ci.yml` — zero network calls or tokens):
   ```sh
   npm run verify:branch-protection -- --offline
+  npm run verify:branch-protection:test
   ```
 - **Live ruleset verification** (compares live GitHub ruleset `29886711` against the canonical four checks, `strict_required_status_checks_policy: true`, `do_not_enforce_on_create: false`, and GitHub Actions `integration_id: 15368`):
   ```sh
   BRANCH_PROTECTION_AUDIT_TOKEN="<token>" npm run verify:branch-protection
   ```
   - **Required token scope:** Reading repository rulesets requires a fine-grained PAT or GitHub App token with **`Repository administration: Read`** permission (passed via `BRANCH_PROTECTION_AUDIT_TOKEN`, `GH_TOKEN`, or `gh auth login`). The default GitHub Actions `GITHUB_TOKEN` cannot read repository rulesets.
-  - `.github/workflows/branch-protection-audit.yml` runs on a weekly schedule and via `workflow_dispatch`; it always runs `--offline` and runs the live check when the `BRANCH_PROTECTION_AUDIT_TOKEN` repository secret is configured (skipping with a warning otherwise). Do **not** add `branch-protection-audit.yml` to `required_status_checks`.
+  - `.github/workflows/branch-protection-audit.yml` runs on a daily schedule (`0 14 * * *`) and via `workflow_dispatch`; it always runs `--offline` and then runs the live ruleset check, failing closed (exit `1`) when the `BRANCH_PROTECTION_AUDIT_TOKEN` repository secret is missing or invalid. Do **not** add `branch-protection-audit.yml` to `required_status_checks`.
 - **Applying ruleset `29886711` updates** requires repository admin permissions (`Repository administration: Read and write`) and cannot be applied by git commits alone. Apply changes through the GitHub UI (**Settings → Rules → Rulesets → Copilot review for default branch**, `https://github.com/greenLemin/oucop-2029/rules/29886711`) or via the following read-modify-write `gh api` command (which preserves existing `pull_request` rule parameters, `required_approving_review_count`, merge methods, `bypass_actors`, and `~DEFAULT_BRANCH` targeting):
   ```sh
   gh api /repos/greenLemin/oucop-2029/rulesets/29886711 \

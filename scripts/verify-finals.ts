@@ -1,21 +1,34 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QuickDrillsPanel } from "../components/finals/QuickDrillsPanel";
 import type { DrillPoolItem } from "../lib/finals/drill-pool";
-import { allQuestions, drillPoolItems, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
+import { allQuestions, deduplicateDrillQuestions, drillPoolItems, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
+import { scorePercent } from "../lib/finals/decimal-compare";
 import { findEvidence } from "../lib/finals/evidence";
+import { computeGuestCourseReadiness } from "../lib/finals/guest-store";
+import {
+  accuracyTone,
+  buildTopicGroups,
+  objectiveAccuracy,
+  objectiveStatus,
+  summarizeAttemptObjectives,
+  summarizeCourseMastery,
+} from "../lib/finals/objectives-mastery";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+    if (specifier.endsWith(".module.css")) return { url: "data:text/javascript,export default new Proxy({}, { get: (_, prop) => String(prop) });", shortCircuit: true };
     return nextResolve(specifier, context);
   },
 });
 
 const { Statement } = await import("../db");
-const { LATEST_COURSE_PRACTICE_VERSIONS_SQL } = await import("../lib/finals/attempts");
+const { formatLauncherReadiness, LATEST_COURSE_PRACTICE_VERSIONS_SQL } = await import("../lib/finals/attempts");
+const { ReviewHistory } = await import("../components/finals/ReviewHistory");
 
 {
   const now = 1_700_000_000_000;
@@ -89,6 +102,73 @@ const [unseen, missed, correct, alias] = fixtureQuestions;
 const pool = { ...data, finalScope: undefined, drills: [], exams: { V1: [unseen, missed, correct, { ...alias, stem: correct.stem }] } };
 const progress = new Map([[missed.id, true], [correct.id, false]]);
 assert.deepEqual(drillQuestions(pool, "mixed", 10, progress).map(({ id }) => id), [unseen.id, missed.id, correct.id]);
+
+// Duplicate stem merging keeps missed over correct with rank 1 regardless of order,
+// and keeps answered (correct) over unanswered alias with rank 2 regardless of order.
+{
+  const dupMissed = { ...alias, id: "q-missed-dup", stem: correct.stem };
+  const dupCorrect = { ...correct, id: "q-correct-dup" };
+  const dupProgress = new Map([
+    [dupMissed.id, { answered: true, missed: true, flagged: false }],
+    [dupCorrect.id, { answered: true, missed: false, flagged: true }],
+  ]);
+  for (const ordered of [
+    [dupMissed, dupCorrect],
+    [dupCorrect, dupMissed],
+  ]) {
+    const merged = deduplicateDrillQuestions(ordered, dupProgress);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].question.id, dupMissed.id, "missed duplicate wins over correct duplicate");
+    assert.deepEqual(merged[0].state, { answered: true, missed: true, flagged: true });
+    assert.equal(merged[0].rank, 1, "merged missed+correct duplicate has missed rank 1");
+  }
+
+  const unansweredAlias = { ...alias, id: "q-unanswered-alias", stem: correct.stem };
+  for (const ordered of [
+    [dupCorrect, unansweredAlias],
+    [unansweredAlias, dupCorrect],
+  ]) {
+    const merged = deduplicateDrillQuestions(ordered, dupProgress);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].question.id, dupCorrect.id, "answered duplicate wins over unanswered alias");
+    assert.equal(merged[0].rank, 2, "merged answered+unanswered duplicate keeps rank 2");
+  }
+
+  const singleObjId = unseen.objectiveIds[0];
+  const singleObjPool = {
+    ...data,
+    finalScope: undefined,
+    drills: [],
+    exams: {
+      V1: [
+        { ...correct, id: "s-correct", objectiveIds: [singleObjId] },
+        { ...missed, id: "s-missed", objectiveIds: [singleObjId] },
+        { ...unseen, id: "s-unseen", objectiveIds: [singleObjId] },
+      ],
+    },
+  };
+  const singleObjProgress = new Map([
+    ["s-missed", { answered: true, missed: true, flagged: false }],
+    ["s-correct", { answered: true, missed: false, flagged: false }],
+  ]);
+  assert.deepEqual(
+    drillQuestions(singleObjPool, singleObjId, 10, singleObjProgress, { pool: "all" }).map(({ id }) => id),
+    ["s-unseen", "s-missed", "s-correct"],
+    "single-objective drill with progress ranks unanswered, missed, then correct",
+  );
+
+  const attemptsSrc = readFileSync(new URL("../lib/finals/attempts.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    attemptsSrc,
+    /\bconst\s+needsProgress\b/,
+    "attempts.ts must not skip drillProgress for single-topic or single-objective quick drills",
+  );
+  assert.match(
+    attemptsSrc,
+    /const\s+progress\s*=\s*await\s+drillProgress\(scope,\s*courseDataPromise\);/,
+    "attempts.ts unconditionally loads drillProgress for quick drills",
+  );
+}
 
 // Qbank pool filtering (unused, incorrect, flagged), multi-topic selection, and count presets
 const richProgress = new Map([
@@ -237,6 +317,171 @@ assert.equal(findEvidence(data, "suddenlynonexistentnoun").length, 0);
     { preset: 20, disabled: false, pressed: false },
     { preset: 40, disabled: false, pressed: false },
   ]);
+}
+
+// Exact half-up scorePercent and downstream summary helper boundary checks
+{
+  const boundaryCases: Array<[number, number, number]> = [
+    [23, 40, 58],
+    [46, 80, 58],
+    [29, 200, 15],
+    [57, 200, 29],
+    [113, 200, 57],
+    [115, 200, 58],
+    [119, 200, 60],
+    [159, 200, 80],
+    [0, 40, 0],
+    [40, 40, 100],
+    [0, 0, 0],
+    [23, 0, 0],
+    [23, -40, 0],
+    [Number.NaN, 40, 0],
+    [23, Number.NaN, 0],
+    [Number.POSITIVE_INFINITY, 40, 0],
+    [23, Number.POSITIVE_INFINITY, 0],
+    [Number.NEGATIVE_INFINITY, 40, 0],
+  ];
+  for (const [correctCount, totalCount, expected] of boundaryCases) {
+    assert.equal(
+      scorePercent(correctCount, totalCount),
+      expected,
+      `scorePercent(${correctCount}, ${totalCount}) should equal ${expected}`,
+    );
+  }
+
+  // formatLauncherReadiness
+  const launcherReadiness = formatLauncherReadiness(
+    [{ course: "zero-total", due: 2 }],
+    [
+      { course: "boundary-40", score: 23, total: 40 },
+      { course: "boundary-200", score: 113, total: 200 },
+      { course: "zero-total", score: 0, total: 0 },
+      { course: "nan-score", score: "not-a-number", total: 40 },
+    ],
+  );
+  assert.deepEqual(launcherReadiness["boundary-40"], { due: 0, latestPercent: 58 });
+  assert.deepEqual(launcherReadiness["boundary-200"], { due: 0, latestPercent: 57 });
+  assert.deepEqual(launcherReadiness["zero-total"], { due: 2, latestPercent: null });
+  assert.deepEqual(launcherReadiness["nan-score"], { due: 0, latestPercent: 0 });
+
+  // computeGuestCourseReadiness
+  const makeGuestProjection = (id: string, correctCount: number, totalCount: number) => ({
+    id,
+    course: "pharmacy-practice-iii",
+    dueDrill: false,
+    submittedAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    flags: [] as string[],
+    questions: Array.from({ length: totalCount }, (_, idx) => ({
+      id: `${id}-q-${idx + 1}`,
+      answered: true,
+      correct: idx < correctCount,
+      flagged: false,
+    })),
+  });
+  assert.equal(
+    computeGuestCourseReadiness([makeGuestProjection("g-23-40", 23, 40)], 1_700_000_001_000)?.latestPercent,
+    58,
+  );
+  assert.equal(
+    computeGuestCourseReadiness([makeGuestProjection("g-46-80", 46, 80)], 1_700_000_001_000)?.latestPercent,
+    58,
+  );
+  assert.equal(
+    computeGuestCourseReadiness([makeGuestProjection("g-zero", 0, 0)], 1_700_000_001_000),
+    undefined,
+  );
+
+  // objectives-mastery helpers (including MASTERY_THRESHOLD=80 and CAUTION_THRESHOLD=60 boundaries)
+  assert.equal(objectiveAccuracy({ correct: 23, answered: 40 }), 58);
+  assert.equal(objectiveAccuracy({ correct: 0, answered: 0 }), null);
+  assert.equal(objectiveStatus({ correct: 159, answered: 200 }), "mastered");
+  assert.equal(accuracyTone(objectiveAccuracy({ correct: 159, answered: 200 })), "good");
+  assert.equal(objectiveStatus({ correct: 119, answered: 200 }), "needs-review");
+  assert.equal(accuracyTone(objectiveAccuracy({ correct: 119, answered: 200 })), "caution");
+  assert.equal(accuracyTone(objectiveAccuracy({ correct: 23, answered: 40 })), "danger");
+
+  const masteryItems = [
+    { id: "OBJ-1", topic: "Boundary Topic", title: "Half-up 57.5%", answered: 40, correct: 23, drillAvailable: true },
+    { id: "OBJ-2", topic: "Boundary Topic", title: "Unpracticed", answered: 0, correct: 0, drillAvailable: true },
+  ];
+  const courseMastery = summarizeCourseMastery(masteryItems);
+  assert.equal(courseMastery.overallAccuracy, 58);
+  assert.equal(summarizeCourseMastery([masteryItems[1]]).overallAccuracy, null);
+
+  const topicGroups = buildTopicGroups(
+    Array.from({ length: 40 }, (_, idx) => ({
+      id: `COV-${idx + 1}`,
+      topic: "Coverage Topic",
+      title: `Objective ${idx + 1}`,
+      answered: idx < 23 ? 1 : 0,
+      correct: idx < 23 ? 1 : 0,
+      drillAvailable: true,
+    })),
+    "all",
+    "",
+  );
+  assert.equal(topicGroups[0]?.coveragePct, 58);
+  assert.equal(topicGroups[0]?.accuracyPct, 100);
+
+  const accuracyGroups = buildTopicGroups(masteryItems, "all", "");
+  assert.equal(accuracyGroups[0]?.accuracyPct, 58);
+  assert.equal(buildTopicGroups([masteryItems[1]], "all", "")[0]?.accuracyPct, null);
+
+  const attemptObjectives = summarizeAttemptObjectives([
+    { id: "AO-1", topic: "Topic A", title: "Exact 57.5%", correct: 23, total: 40 },
+    { id: "AO-2", topic: "Topic B", title: "Exact 79.5%", correct: 159, total: 200 },
+    { id: "AO-3", topic: "Topic C", title: "Exact 59.5%", correct: 119, total: 200 },
+    { id: "AO-4", topic: "Topic D", title: "Zero total", correct: 0, total: 0 },
+  ]);
+  const byTopic = new Map(attemptObjectives.groups.map((group) => [group.topic, group]));
+  assert.equal(byTopic.get("Topic A")?.pct, 58);
+  assert.equal(byTopic.get("Topic A")?.objectives[0]?.pct, 58);
+  assert.equal(byTopic.get("Topic B")?.pct, 80);
+  assert.equal(byTopic.get("Topic B")?.tone, "good");
+  assert.equal(byTopic.get("Topic B")?.weakCount, 0);
+  assert.equal(byTopic.get("Topic C")?.pct, 60);
+  assert.equal(byTopic.get("Topic C")?.tone, "caution");
+  assert.equal(byTopic.get("Topic D")?.pct, 0);
+
+  // ReviewHistory static markup
+  const reviewHtml = renderToStaticMarkup(
+    React.createElement(ReviewHistory, {
+      attempts: [
+        {
+          id: "att-23-40",
+          version: "V1",
+          customExamId: null,
+          title: "Boundary 23/40",
+          mode: "exam",
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          deadline: null,
+          submittedAt: 1_700_000_000_000,
+          score: 23,
+          answered: 40,
+          total: 40,
+        },
+        {
+          id: "att-zero",
+          version: "V1",
+          customExamId: null,
+          title: "Zero Total",
+          mode: "exam",
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          deadline: null,
+          submittedAt: 1_700_000_000_000,
+          score: null,
+          answered: 0,
+          total: 0,
+        },
+      ],
+      action: () => null,
+    }),
+  );
+  assert.match(reviewHtml, /<span class="meta-pill">58%<\/span>/);
+  assert.equal((reviewHtml.match(/<span class="meta-pill">/g) ?? []).length, 1);
 }
 
 console.log(

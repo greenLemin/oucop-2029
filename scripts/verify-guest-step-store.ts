@@ -271,7 +271,7 @@ registerHooks({
       return {
         shortCircuit: true,
         format: "module",
-        source: "export async function getAccount() { return null; }",
+        source: "export async function getAccount() { return null; } export const getApiAccount = getAccount;",
       };
     }
     return nextLoad(url, context);
@@ -1540,6 +1540,17 @@ try {
   const loggedErrors: unknown[][] = [];
   const origConsoleError = console.error;
   console.error = (...args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string") {
+          loggedErrors.push([parsed.event, parsed]);
+          return;
+        }
+      } catch {
+        // Fall through to raw args.
+      }
+    }
     loggedErrors.push(args);
   };
   try {

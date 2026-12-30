@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 "use client";
-import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { DrillPool, DrillQuestionProgress } from "@/lib/finals/drill-pool";
 import type { CustomSettings } from "@/lib/finals/custom-types";
@@ -31,6 +30,10 @@ import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { QuickDrillsPanel, type QuickDrillLaunchConfig } from "./QuickDrillsPanel";
 import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
 
+const LazyStudyDeskPanel = lazy(() =>
+  import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })),
+);
+
 type Section = PracticeTool | "review";
 
 type RetryAction =
@@ -40,7 +43,7 @@ type RetryAction =
   | { kind: "quick-drill"; config: QuickDrillLaunchConfig }
   | { kind: "calculation-drill" }
   | { kind: "spaced"; batchSize?: number }
-  | { kind: "queued" }
+  | { kind: "queued"; batchSize?: number }
   | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
 
 type PracticeError = { message: string; retry: RetryAction };
@@ -484,19 +487,20 @@ export function GuestPractice({
     }
   };
 
-  const startQueuedReview = async () => {
+  const startQueuedReview = async (batchSize: number = DEFAULT_REVIEW_BATCH_SIZE) => {
     if (busy || !filteredReview.length) return;
     setBusy(true);
     setError(undefined);
     try {
-      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+      const limit = clampReviewBatchSize(batchSize);
+      const sources = filteredReview.slice(0, limit).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
       const item = await startGuestReview(course, sources, currentBanks);
       setError(undefined);
       openAttempt(item.id);
     } catch {
       setError({
         message: "Unable to open these questions. Your original results are still saved.",
-        retry: { kind: "queued" },
+        retry: { kind: "queued", batchSize },
       });
     } finally {
       setBusy(false);
@@ -537,7 +541,7 @@ export function GuestPractice({
     else if (retry.kind === "quick-drill") startQuickDrill(retry.config);
     else if (retry.kind === "calculation-drill") startCalculationDrill();
     else if (retry.kind === "spaced") void startSpacedReview(retry.batchSize);
-    else if (retry.kind === "queued") void startQueuedReview();
+    else if (retry.kind === "queued") void startQueuedReview(retry.batchSize);
     else {
       const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
       void applyGuestFlag(current, retry.flagged);
@@ -773,7 +777,7 @@ export function GuestPractice({
         reviewClock={reviewClock}
         busy={busy}
         flagDisabled={loadingHistory || Boolean(flaggingId)}
-        onStartQueuedReview={() => void startQueuedReview()}
+        onStartQueuedReview={(batchSize) => void startQueuedReview(batchSize)}
         onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
         onToggleFlag={(row) => {
           const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
@@ -813,21 +817,24 @@ export function GuestPractice({
         }
       />
       </>}
-      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
-        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk
-          course={course}
-          coverage={objectiveCoverage}
-          misses={reviewSignals}
-          study={study}
-          hasDrills={hasDrills}
-          customOnly={customOnly}
-          initialSection={deskIntent}
-          dueQuestionCount={dueItems.length}
-          spacedReviewBusy={busy}
-          onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
-        />
-      </>)}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : (
+        <Suspense fallback={<Notice>Loading study desk…</Notice>}>
+          <LazyStudyDeskPanel
+            course={course}
+            coverage={objectiveCoverage}
+            misses={reviewSignals}
+            study={study}
+            documents={documents}
+            clock={reviewClock}
+            hasDrills={hasDrills}
+            customOnly={customOnly}
+            initialSection={deskIntent}
+            dueQuestionCount={dueItems.length}
+            spacedReviewBusy={busy}
+            onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
+          />
+        </Suspense>
+      ))}
       <div>
         {reviewSection === "objectives" && (
           <>

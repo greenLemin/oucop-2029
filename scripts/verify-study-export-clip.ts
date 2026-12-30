@@ -223,20 +223,55 @@ assert.equal(richTsvLines[1]!.split("\t")[1], "Formula: CL = k_e × V_d<br>Use t
 assert.equal(richTsvLines[2]!.split("\t")[0], "'=SUM(A1:A2)");
 assert.equal(richTsvLines[2]!.split("\t")[1], "'@HYPERLINK(\"x\")");
 
-// 3c. Citation ID round-trip through sanitizeStudySources
+// 3c. Citation ID and excerpt round-trip through sanitizeStudySources
 assert.deepEqual(
   sanitizeStudySources([
-    { id: " S1 ", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { id: "S1", label: "Duplicate S1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
-    { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+    {
+      id: " S1 ",
+      label: "PK Lecture 1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "  Clearance equals elimination rate divided by plasma concentration.  ",
+    },
+    {
+      id: "S2",
+      label: "PK Lecture 2",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "   ",
+    },
+    {
+      id: "S1",
+      label: "Duplicate S1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "Should be deduplicated",
+    },
+    {
+      label: "Legacy source",
+      href: "/api/finals/pharmacokinetics/file/doc-2#page=3",
+    },
+    {
+      id: "S3",
+      label: "Bounded excerpt",
+      href: "/api/finals/pharmacokinetics/file/doc-3#page=4",
+      excerpt: "x".repeat(1200),
+    },
   ]),
   [
-    { id: "S1", label: "PK Lecture 1", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
+    {
+      id: "S1",
+      label: "PK Lecture 1",
+      href: "/api/finals/pharmacokinetics/file/doc-1#page=2",
+      excerpt: "Clearance equals elimination rate divided by plasma concentration.",
+    },
     { id: "S2", label: "PK Lecture 2", href: "/api/finals/pharmacokinetics/file/doc-1#page=2" },
     { label: "Legacy source", href: "/api/finals/pharmacokinetics/file/doc-2#page=3" },
+    {
+      id: "S3",
+      label: "Bounded excerpt",
+      href: "/api/finals/pharmacokinetics/file/doc-3#page=4",
+      excerpt: "x".repeat(1000),
+    },
   ],
-  "sanitizeStudySources must preserve optional citation IDs and keep legacy sources without id intact",
+  "sanitizeStudySources must preserve optional citation IDs and bounded excerpts while keeping legacy sources intact",
 );
 
 // 4. Mistake notes exports (CSV & Markdown)
@@ -392,22 +427,40 @@ const markdownStudyItems: StudyItem[] = [
   },
 ];
 
+const studyFixture = {
+  items: [...markdownStudyItems, ...sampleCards, futureCard, suspendedCard, ...sampleNotes],
+  itemsById: new Map(),
+  ready: true,
+  retryableError: false,
+  status: "",
+  syncRevision: 0,
+  save: () => true,
+  saveMany: () => true,
+  patch: () => true,
+  remove: () => true,
+  retry: () => {},
+};
+
+const closedStudyDeskHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    study: studyFixture,
+  }),
+);
+assert.equal(closedStudyDeskHtml.includes("<strong>loading dose</strong>"), false, "Closed upcoming disclosure must not mount ChatMarkdown for future cards");
+assert.equal(closedStudyDeskHtml.includes("<strong>trough</strong>"), false, "Closed upcoming disclosure must not mount ChatMarkdown");
+assert.equal(closedStudyDeskHtml.includes("<h2>Key Rules</h2>"), false, "Closed saved guides disclosure must not mount ChatMarkdown");
+assert.equal(closedStudyDeskHtml.includes("Old warfarin protocol"), false, "Closed suspended disclosure must not mount suspended card rows");
+
 const studyDeskHtml = renderToStaticMarkup(
   React.createElement(StudyDesk, {
     course: "pharmacokinetics",
     coverage: [],
     misses: [],
-    study: {
-      items: [...markdownStudyItems, ...sampleCards, futureCard, suspendedCard, ...sampleNotes],
-      itemsById: new Map(),
-      ready: true,
-      retryableError: false,
-      status: "",
-      syncRevision: 0,
-      save: () => true,
-      remove: () => true,
-      retry: () => {},
-    },
+    initialOpenSections: { upcoming: true, suspended: true, saved: true },
+    study: studyFixture,
   }),
 );
 
@@ -438,6 +491,47 @@ assert.ok(suspendedSlice.includes("Old warfarin protocol"), "Suspended row rende
 assert.ok(suspendedSlice.includes(">Edit<"), "Suspended row renders Edit button");
 assert.ok(suspendedSlice.includes(">Resume<"), "Suspended row renders Resume button");
 assert.ok(suspendedSlice.includes(">Delete<"), "Suspended row renders Delete button");
+
+// Separate Due practice questions section when 0 due flashcards and 12 due questions
+const dueQuestionsDeskHtml = renderToStaticMarkup(
+  React.createElement(StudyDesk, {
+    course: "pharmacokinetics",
+    coverage: [],
+    misses: [],
+    dueQuestionCount: 12,
+    onStartSpacedReview: () => {},
+    study: {
+      items: [futureCard],
+      itemsById: new Map([[futureCard.id, futureCard]]),
+      ready: true,
+      retryableError: false,
+      status: "",
+      syncRevision: 0,
+      save: () => true,
+      saveMany: () => true,
+      patch: () => true,
+      remove: () => true,
+      retry: () => {},
+    },
+  }),
+);
+const dueSectionStart = dueQuestionsDeskHtml.indexOf("Due practice questions");
+const flashcardsSummaryStart = dueQuestionsDeskHtml.indexOf("Review flashcards · 0 due");
+const cardWorkspaceStart = dueQuestionsDeskHtml.indexOf("cardWorkspace");
+assert.ok(dueSectionStart > 0, "StudyDesk renders Due practice questions section when dueQuestionCount > 0");
+assert.ok(flashcardsSummaryStart > dueSectionStart, "Due practice questions section renders outside Review flashcards disclosure");
+assert.ok(
+  dueQuestionsDeskHtml.includes("No flashcards due right now."),
+  "Flashcard disclosure shows No flashcards due right now. when 0 flashcards are due",
+);
+assert.ok(
+  dueQuestionsDeskHtml.includes("Start due questions (5 of 12)"),
+  "Due practice questions section renders Start due questions button with batch size",
+);
+assert.ok(
+  cardWorkspaceStart > 0 && !dueQuestionsDeskHtml.slice(cardWorkspaceStart).includes("Start due questions"),
+  "cardWorkspace does not embed any due-question launcher",
+);
 
 const studyDeskSource = fs.readFileSync(path.join(root, "components/finals/StudyDesk.tsx"), "utf8");
 assert.match(

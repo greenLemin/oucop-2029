@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { importStudy, remapGuestStudyHrefs } from "../components/finals/useStudy";
+import { readFileSync } from "node:fs";
+import {
+  applyStudyPatchQueue,
+  importStudy,
+  isStudyRetryableError,
+  mergeStudyPlan,
+  remapGuestStudyHrefs,
+  syncStudyCourse,
+  type StudyItemPatch,
+} from "../components/finals/useStudy";
 import {
   findMistakeNote,
   hasMistakeNoteContent,
@@ -869,6 +878,304 @@ for (const fixture of fixtures) {
   assert.equal(clampReviewBatchSize(25), 25);
   assert.equal(clampReviewBatchSize(99), 25);
   assert.equal(clampReviewBatchSize(12.5), 5);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 10: Pending older-timestamp local rows, study-plan merges, and canonical match
+// ---------------------------------------------------------------------------
+{
+  const now = Date.now();
+
+  // 10a. Pending older-timestamp non-plan items (card & mistake note) are NOT overwritten by newer remote rows.
+  const olderCard: StudyItem = {
+    id: "card-offline-1",
+    kind: "card",
+    title: "Offline edited card front",
+    body: "Offline edited card back",
+    streak: 2,
+    updatedAt: now - 60_000,
+  };
+  const newerRemoteCard: StudyItem = {
+    id: "card-offline-1",
+    kind: "card",
+    title: "Remote card front",
+    body: "Remote card back",
+    streak: 1,
+    updatedAt: now - 5_000,
+  };
+  const olderNote: StudyItem = {
+    id: "mistake:pk-v1-q12",
+    kind: "note",
+    title: "Clearance question",
+    body: "Offline edited mistake note",
+    category: "Calculation",
+    updatedAt: now - 60_000,
+  };
+  const newerRemoteNote: StudyItem = {
+    id: "mistake:pk-v1-q12",
+    kind: "note",
+    title: "Clearance question",
+    body: "Remote mistake note",
+    category: "Recall gap",
+    updatedAt: now - 5_000,
+  };
+
+  await withMockEnv([newerRemoteCard, newerRemoteNote], async ({ db, posted }) => {
+    db.seed(account, course, olderCard, true);
+    db.seed(account, course, olderNote, true);
+
+    const result = await syncStudyCourse(course);
+    assert.equal(posted.length, 0, "conflicting older non-plan pending items must not be blindly uploaded");
+    assert.equal(result.uploaded, 0);
+    assert.equal(result.conflicts, 2, "both conflicting pending non-plan items report conflicts");
+    assert.equal(
+      isStudyRetryableError(result.status),
+      true,
+      `conflicting non-plan sync must return retryable status (got "${result.status}")`,
+    );
+
+    const savedCard = db.rows.get(entryKey(account, course, olderCard.id));
+    assert.deepEqual(savedCard?.item, olderCard, "pending older card must not be overwritten by newer remote copy");
+    assert.equal(savedCard?.pending, true, "conflicting pending older card must remain pending");
+
+    const savedNote = db.rows.get(entryKey(account, course, olderNote.id));
+    assert.deepEqual(savedNote?.item, olderNote, "pending older mistake note must not be overwritten by newer remote copy");
+    assert.equal(savedNote?.pending, true, "conflicting pending older mistake note must remain pending");
+  });
+
+  // 10b. Pending older-timestamp local entry matching remote by canonicalStudyItem clears pending without conflict.
+  const matchingLocal: StudyItem = {
+    updatedAt: now - 50_000,
+    category: "Calculation",
+    body: "Same canonical body",
+    title: "Same title",
+    kind: "note",
+    id: "mistake:pk-v1-match",
+  };
+  const matchingRemote: StudyItem = {
+    id: "mistake:pk-v1-match",
+    kind: "note",
+    title: "Same title",
+    body: "Same canonical body",
+    category: "Calculation",
+    updatedAt: now - 1_000,
+  };
+
+  await withMockEnv([matchingRemote], async ({ db, posted }) => {
+    db.seed(account, course, matchingLocal, true);
+
+    const result = await syncStudyCourse(course);
+    assert.equal(posted.length, 0, "canonical match does not require upload");
+    assert.equal(result.conflicts, 0, "canonical match must not report a conflict");
+    assert.equal(result.status, "Synced");
+
+    const saved = db.rows.get(entryKey(account, course, matchingLocal.id));
+    assert.equal(saved?.pending, false, "canonical match must clear pending to false");
+    assert.equal(saved?.item.updatedAt, matchingRemote.updatedAt);
+  });
+
+  // 10c. Pending older-timestamp study-plan merges defined local fields with newer remote plan and uploads within 5m bound.
+  const remotePlan: StudyItem = {
+    id: "study-plan",
+    kind: "plan",
+    title: "Study plan",
+    body: "",
+    examDate: "2026-05-10",
+    minutes: 30,
+    completed: ["OBJ-1:30:0", "OBJ-1:30:1"],
+    updatedAt: now + 60_000, // remote clock 60s ahead of local
+  };
+  const localOlderPlan: StudyItem = {
+    id: "study-plan",
+    kind: "plan",
+    title: "Study plan",
+    body: "",
+    examDate: "2026-05-20",
+    // minutes intentionally undefined to confirm remote minutes is preserved
+    completed: ["OBJ-1:30:1", "OBJ-1:30:2"],
+    updatedAt: now - 30_000,
+  };
+
+  await withMockEnv([remotePlan], async ({ db, posted }) => {
+    db.seed(account, course, localOlderPlan, true);
+
+    const beforeSync = Date.now();
+    const result = await syncStudyCourse(course);
+    const afterSync = Date.now();
+
+    assert.equal(result.conflicts, 0, "study-plan merge must not report a conflict");
+    assert.equal(result.uploaded, 1, "merged study-plan must be uploaded");
+    assert.equal(result.status, "Synced");
+    assert.equal(posted.length, 1);
+
+    const uploadedPlan = posted[0]!.items[0]!;
+    assert.equal(uploadedPlan.id, "study-plan");
+    assert.equal(uploadedPlan.examDate, "2026-05-20", "defined local examDate wins");
+    assert.equal(uploadedPlan.minutes, 30, "undefined local minutes preserves remote minutes");
+    assert.deepEqual(
+      uploadedPlan.completed,
+      ["OBJ-1:30:0", "OBJ-1:30:1", "OBJ-1:30:2"],
+      "completed steps must be the deduplicated union of remote and local",
+    );
+    assert.ok(
+      uploadedPlan.updatedAt > remotePlan.updatedAt,
+      "merged plan updatedAt must exceed remote updatedAt so server ON CONFLICT updates",
+    );
+    assert.ok(
+      uploadedPlan.updatedAt <= afterSync + 300_000 && uploadedPlan.updatedAt >= beforeSync,
+      "merged plan updatedAt must stay within the 5-minute server future clock bound",
+    );
+
+    const storedPlan = db.rows.get(entryKey(account, course, "study-plan"));
+    assert.equal(storedPlan?.pending, false, "merged study-plan marked synced after POST confirms saved === 1");
+    assert.deepEqual(storedPlan?.item, uploadedPlan);
+  });
+
+  // 10d. mergeStudyPlan clamps updatedAt to now + 300_000 even when remote timestamp exceeds 5-minute future bound.
+  {
+    const fixedNow = 1_760_000_000_000;
+    const farFutureRemote: StudyItem = {
+      id: "study-plan",
+      kind: "plan",
+      title: "Study plan",
+      body: "",
+      examDate: "2026-05-10",
+      minutes: 20,
+      completed: ["step-a"],
+      updatedAt: fixedNow + 600_000,
+    };
+    const localPlan: StudyItem = {
+      id: "study-plan",
+      kind: "plan",
+      title: "Study plan",
+      body: "",
+      examDate: "2026-05-15",
+      minutes: 45,
+      completed: ["step-b"],
+      updatedAt: fixedNow - 10_000,
+    };
+    const merged = mergeStudyPlan(farFutureRemote, localPlan, fixedNow);
+    assert.equal(merged.examDate, "2026-05-15");
+    assert.equal(merged.minutes, 45);
+    assert.deepEqual(merged.completed, ["step-a", "step-b"]);
+    assert.equal(
+      merged.updatedAt,
+      fixedNow + 300_000,
+      "mergeStudyPlan must never exceed the 5-minute server future clock bound",
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 11: Pre-ready functional patch queue replay preserves hydrated server fields
+// ---------------------------------------------------------------------------
+{
+  const hydratedPlan: StudyItem = {
+    id: "study-plan",
+    kind: "plan",
+    title: "Study plan",
+    body: "",
+    examDate: "2026-05-10",
+    minutes: 45,
+    completed: ["OBJ-1:45:0", "OBJ-1:45:1"],
+    updatedAt: 1_760_000_000_000,
+  };
+  const hydratedItems = new Map<string, StudyItem>([["study-plan", hydratedPlan]]);
+
+  // Simulate calling setPlan({ examDate }) while study.ready === false.
+  const queue = new Map<string, StudyItemPatch[]>([
+    [
+      "study-plan",
+      [
+        (current) => ({
+          id: "study-plan",
+          kind: "plan",
+          title: "Study plan",
+          body: "",
+          ...current,
+          examDate: "2026-06-01",
+          updatedAt: 1_760_000_005_000,
+        }),
+      ],
+    ],
+  ]);
+
+  const replayed = applyStudyPatchQueue(hydratedItems, queue);
+  assert.equal(replayed.length, 1);
+  assert.equal(replayed[0]!.examDate, "2026-06-01", "queued examDate patch applied");
+  assert.equal(replayed[0]!.minutes, 45, "hydrated server minutes preserved");
+  assert.deepEqual(
+    replayed[0]!.completed,
+    ["OBJ-1:45:0", "OBJ-1:45:1"],
+    "hydrated server completed steps preserved",
+  );
+
+  // Chained pre-ready patches for the same item compose in order on top of hydrated state.
+  const chainedQueue = new Map<string, StudyItemPatch[]>([
+    [
+      "study-plan",
+      [
+        (current) => ({
+          id: "study-plan",
+          kind: "plan",
+          title: "Study plan",
+          body: "",
+          ...current,
+          examDate: "2026-06-02",
+          updatedAt: 1_760_000_006_000,
+        }),
+        (current) => ({
+          id: "study-plan",
+          kind: "plan",
+          title: "Study plan",
+          body: "",
+          ...current,
+          completed: [...(current?.completed ?? []), "OBJ-1:45:2"],
+          updatedAt: 1_760_000_007_000,
+        }),
+      ],
+    ],
+  ]);
+  const chainedReplayed = applyStudyPatchQueue(hydratedItems, chainedQueue);
+  assert.equal(chainedReplayed.length, 1);
+  assert.equal(chainedReplayed[0]!.examDate, "2026-06-02");
+  assert.equal(chainedReplayed[0]!.minutes, 45);
+  assert.deepEqual(chainedReplayed[0]!.completed, ["OBJ-1:45:0", "OBJ-1:45:1", "OBJ-1:45:2"]);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 12: StudyDesk patch queue and MistakeNoteDrawer unload flush wiring
+// ---------------------------------------------------------------------------
+{
+  const studyDeskSource = readFileSync("components/finals/StudyDesk.tsx", "utf8");
+  const mistakeNoteSource = readFileSync("components/finals/MistakeNoteControls.tsx", "utf8");
+  assert.match(
+    mistakeNoteSource,
+    /window\.addEventListener\('pagehide',\s*handlePageHide\)/,
+    "MistakeNoteDrawer must register a pagehide listener to flush debounced notes on unload",
+  );
+  assert.match(
+    mistakeNoteSource,
+    /document\.addEventListener\('visibilitychange',\s*handleVisibilityChange\)/,
+    "MistakeNoteDrawer must register a visibilitychange listener to flush debounced notes when hidden",
+  );
+  assert.match(
+    mistakeNoteSource,
+    /document\.visibilityState === 'hidden'[\s\S]{0,80}flushPendingSync\(\)/,
+    "MistakeNoteDrawer visibilitychange handler must flush pendingRef.current when hidden",
+  );
+  assert.match(
+    studyDeskSource,
+    /study\.patch\('study-plan',\s*\(current\)\s*=>\s*\(\{[\s\S]{0,200}\.\.\.current,[\s\S]{0,80}\.\.\.patch/,
+    "StudyDesk.setPlan must queue functional patches via study.patch against hydrated current plan",
+  );
+
+  const studyRouteSource = readFileSync("app/api/finals/[course]/study/route.ts", "utf8");
+  assert.match(
+    studyRouteSource,
+    /excerpt:\s*z\.string\(\)\.max\(1000\)\.optional\(\)/,
+    "POST /api/finals/[course]/study schema must allow optional excerpt capped at 1000 chars",
+  );
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");

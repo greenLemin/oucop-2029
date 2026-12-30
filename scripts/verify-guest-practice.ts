@@ -3539,6 +3539,14 @@ function pause() {
       [qFlagged.id],
       "guest Flagged pool matches flagged items",
     );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qFlagged, qMissed, qUnseen], course.data.objectives, "mixed", [], {
+        pool: "all",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qUnseen.id, qMissed.id, qFlagged.id],
+      "guest drill ranking orders unanswered before missed before correct, matching signed-in ranking",
+    );
     const guestPoolItems = guestDrillPoolItems([qUnseen, qMissed, qFlagged], [], guestProgress);
     assert.equal(guestPoolItems.length, 3);
     assert.equal(guestPoolItems.filter((item) => !item.answered).length, 1);

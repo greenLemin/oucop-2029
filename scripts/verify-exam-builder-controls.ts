@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import path from "node:path";
-import { filterObjectivesByTopic } from "../components/finals/ExamBuilderControls";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ExamBuilderControls,
+  filterObjectivesByTopic,
+} from "../components/finals/ExamBuilderControls";
 import { findCourse } from "../lib/finals/catalog";
-import { eligibleTemplates } from "../lib/finals/calculation-templates";
+import { eligibleTemplates, templateCapacity } from "../lib/finals/calculation-templates";
 import {
   calculationObjectives,
   calculationTemplates,
@@ -17,6 +23,7 @@ import {
   commitNumericDraft,
   numericDraftValue,
   previewNumericDraft,
+  resolveCalculationAvailability,
   type BlueprintSettings,
   type NumericDraft,
 } from "../lib/finals/exam-builder-state";
@@ -435,6 +442,416 @@ assert.equal(
     /ready=\{availability\?\.available === true\}/,
     "GuestAIExams gates builder form strictly on availability?.available === true",
   );
+}
+
+// 10. Scope-filtered calculation templates and domain-constrained templateCapacity / settingsIssue
+{
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+  const { settingsIssue } = await import("../lib/finals/custom-generator");
+
+  const pk = findCourse("pharmacokinetics");
+  assert.ok(pk, "pharmacokinetics course exists");
+  const l1Objectives = finalObjectives(pk.data).filter(({ id }) => id === "L1-LO5" || id === "L1-LO3");
+
+  // Teaching page filtering: l1-slides page 19 allows vancomycin-auc-mic, excludes p. 32 & p. 37 templates.
+  const pageScopedData = {
+    ...pk.data,
+    finalScope: {
+      ...(pk.data.finalScope ?? { excludedObjectiveIds: [], teaching: {}, topics: [] }),
+      teaching: { "l1-slides": [19] },
+    },
+  };
+  const scopedTemplates = eligibleTemplates("pharmacokinetics", l1Objectives, pageScopedData);
+  assert.deepEqual(
+    scopedTemplates.map(({ id }) => id),
+    ["vancomycin-auc-mic"],
+    "eligibleTemplates filters out templates whose sourceRefs fall outside finalScope.teaching pages",
+  );
+
+  // Domain-constrained capacity: vancomycin-elimination-rate requires c1 > c2 and t2 > t1.
+  const elimTemplate = eligibleTemplates("pharmacokinetics", finalObjectives(pk.data)).find(
+    ({ id }) => id === "vancomycin-elimination-rate",
+  );
+  assert.ok(elimTemplate, "vancomycin-elimination-rate template exists");
+  assert.equal(
+    templateCapacity({
+      ...elimTemplate,
+      inputs: [
+        { id: "c1", unit: "mg/L", min: 18, max: 20, step: 1 },
+        { id: "c2", unit: "mg/L", min: 18, max: 20, step: 1 },
+        { id: "t1", unit: "h", min: 1, max: 1, step: 1 },
+        { id: "t2", unit: "h", min: 5, max: 5, step: 1 },
+      ],
+    }),
+    3,
+    "templateCapacity counts only domain-valid tuples where c1 > c2 (3 of 9 raw combinations)",
+  );
+  assert.equal(
+    templateCapacity({
+      ...elimTemplate,
+      inputs: [
+        { id: "c1", unit: "mg/L", min: 10, max: 12, step: 1 },
+        { id: "c2", unit: "mg/L", min: 15, max: 17, step: 1 },
+        { id: "t1", unit: "h", min: 1, max: 1, step: 1 },
+        { id: "t2", unit: "h", min: 5, max: 5, step: 1 },
+      ],
+    }),
+    0,
+    "templateCapacity returns 0 when no tuple satisfies template domain constraints",
+  );
+  assert.equal(
+    templateCapacity(elimTemplate, 5),
+    5,
+    "templateCapacity stops early once the requested limit is reached",
+  );
+  assert.equal(templateCapacity(elimTemplate, 0), 0, "templateCapacity returns 0 for non-positive limit");
+
+  // settingsIssue enforces finalScope.teaching page limits and exact calculation capacity.
+  const baseScope = { user: "u1", course: "pharmacokinetics", courseTitle: pk.title, data: pageScopedData };
+  assert.match(
+    settingsIssue(baseScope, {
+      total: 5,
+      multipleChoice: 4,
+      calculations: 1,
+      mode: "study",
+      focus: { kind: "objectives", ids: ["L1-LO5"] },
+    }) ?? "",
+    /No supported calculation formulas/,
+    "settingsIssue rejects calculations when finalScope.teaching excludes all template pages for the focus",
+  );
+
+  // Allowing only l1-slides p. 32 leaves vancomycin-continuous-auc (25 valid values: 16..28 step 0.5).
+  const singleTemplateData = {
+    ...pk.data,
+    finalScope: {
+      ...(pk.data.finalScope ?? { excludedObjectiveIds: [], teaching: {}, topics: [] }),
+      teaching: { "l1-slides": [32] },
+    },
+  };
+  const singleScope = { user: "u1", course: "pharmacokinetics", courseTitle: pk.title, data: singleTemplateData };
+  assert.equal(
+    settingsIssue(singleScope, {
+      total: 25,
+      multipleChoice: 0,
+      calculations: 25,
+      mode: "study",
+      focus: { kind: "objectives", ids: ["L1-LO5"] },
+    }),
+    null,
+    "settingsIssue accepts calculations up to exact scope-filtered template capacity",
+  );
+  assert.match(
+    settingsIssue(singleScope, {
+      total: 26,
+      multipleChoice: 0,
+      calculations: 26,
+      mode: "study",
+      focus: { kind: "objectives", ids: ["L1-LO5"] },
+    }) ?? "",
+    /too few unique calculation variants/i,
+    "settingsIssue rejects calculations exceeding scope-filtered template capacity",
+  );
+}
+
+// 11. Centralized calculation fallback state, plain-language copy, and inline ExamBuilderControls rendering
+{
+  // Available state preserves requested calculations and hides fallback notice
+  const available = resolveCalculationAvailability({
+    total: 34,
+    requestedCalculations: 11,
+    focusCanCalculate: true,
+    selectionCanCalculate: true,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.deepEqual(available, {
+    canCalculate: true,
+    showCalculations: true,
+    requestedCalculations: 11,
+    calculations: 11,
+    multipleChoice: 23,
+    reason: "available",
+    notice: null,
+  });
+
+  // Available state clamps requested calculations to total
+  const clampedAvailable = resolveCalculationAvailability({
+    total: 5,
+    requestedCalculations: 11,
+    focusCanCalculate: true,
+    selectionCanCalculate: true,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(clampedAvailable.calculations, 5);
+  assert.equal(clampedAvailable.multipleChoice, 0);
+  assert.equal(clampedAvailable.notice, null);
+
+  // customOnly hides calculations and never shows fallback notice
+  const customOnlyState = resolveCalculationAvailability({
+    total: 10,
+    requestedCalculations: 4,
+    focusCanCalculate: true,
+    selectionCanCalculate: true,
+    hasDocumentFilters: true,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+    customOnly: true,
+  });
+  assert.equal(customOnlyState.canCalculate, false);
+  assert.equal(customOnlyState.showCalculations, false);
+  assert.equal(customOnlyState.calculations, 0);
+  assert.equal(customOnlyState.multipleChoice, 10);
+  assert.equal(customOnlyState.reason, "custom-only");
+  assert.equal(customOnlyState.notice, null);
+
+  // Loading capabilities hides calculations and suppresses fallback notice
+  const loadingState = resolveCalculationAvailability({
+    total: 10,
+    requestedCalculations: 4,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: false,
+  });
+  assert.equal(loadingState.reason, "loading");
+  assert.equal(loadingState.showCalculations, false);
+  assert.equal(loadingState.calculations, 0);
+  assert.equal(loadingState.multipleChoice, 10);
+  assert.equal(loadingState.notice, null);
+
+  // Empty selection hides calculations and suppresses fallback notice
+  const emptySelectionState = resolveCalculationAvailability({
+    total: 10,
+    requestedCalculations: 4,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: false,
+    hasSelection: false,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(emptySelectionState.reason, "no-selection");
+  assert.equal(emptySelectionState.showCalculations, false);
+  assert.equal(emptySelectionState.calculations, 0);
+  assert.equal(emptySelectionState.multipleChoice, 10);
+  assert.equal(emptySelectionState.notice, null);
+
+  // Non-calculation focus with requestedCalculations === 0 suppresses fallback notice
+  const focusUnsupportedZero = resolveCalculationAvailability({
+    total: 10,
+    requestedCalculations: 0,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(focusUnsupportedZero.reason, "focus-unsupported");
+  assert.equal(focusUnsupportedZero.showCalculations, false);
+  assert.equal(focusUnsupportedZero.calculations, 0);
+  assert.equal(focusUnsupportedZero.multipleChoice, 10);
+  assert.equal(focusUnsupportedZero.notice, null);
+
+  // Non-calculation focus with non-zero requestedCalculations falls back to MC-only with plain-language notice
+  const focusUnsupportedFallback = resolveCalculationAvailability({
+    total: 15,
+    requestedCalculations: 5,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(focusUnsupportedFallback.reason, "focus-unsupported");
+  assert.equal(focusUnsupportedFallback.showCalculations, false);
+  assert.equal(focusUnsupportedFallback.calculations, 0);
+  assert.equal(focusUnsupportedFallback.multipleChoice, 15);
+  assert.ok(focusUnsupportedFallback.notice, "focus fallback shows inline notice");
+  assert.match(focusUnsupportedFallback.notice, /multiple-choice questions only/i);
+  assert.doesNotMatch(focusUnsupportedFallback.notice, /\bmix\b|template|clamp/i);
+
+  // Document filters excluding calculation formulas show document-filter notice (for both 0 and >0 requested)
+  for (const requested of [0, 6]) {
+    const docFilterFallback = resolveCalculationAvailability({
+      total: 20,
+      requestedCalculations: requested,
+      focusCanCalculate: true,
+      selectionCanCalculate: false,
+      hasDocumentFilters: true,
+      hasSelection: true,
+      capabilitiesLoaded: true,
+    });
+    assert.equal(docFilterFallback.reason, "document-filters");
+    assert.equal(docFilterFallback.showCalculations, false);
+    assert.equal(docFilterFallback.calculations, 0);
+    assert.equal(docFilterFallback.multipleChoice, 20);
+    assert.ok(docFilterFallback.notice, "document-filter fallback shows inline notice");
+    assert.match(docFilterFallback.notice, /document filters exclude calculation formulas/i);
+    assert.match(docFilterFallback.notice, /multiple-choice questions only/i);
+    assert.match(docFilterFallback.notice, /clear filters/i);
+    assert.doesNotMatch(docFilterFallback.notice, /\bmix\b|template|clamp/i);
+  }
+
+  // Document filters on a non-calculation focus classify as focus-unsupported (not document-filters)
+  const docFilterOnNonCalcFocus = resolveCalculationAvailability({
+    total: 10,
+    requestedCalculations: 3,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: true,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(docFilterOnNonCalcFocus.reason, "focus-unsupported");
+
+  // Switching from simulation preset to a non-calculation focus and back restores requested calculations
+  const sim = applyBlueprintPreset(
+    "pharmacokinetics",
+    { total: 5, multipleChoice: 5, calculations: 0, mode: "study", focus: { kind: "all" } },
+    "simulation",
+    [],
+  );
+  const preservedRequestedCalculations = sim.calculations;
+  assert.equal(preservedRequestedCalculations, 11);
+
+  const narrowedFallback = resolveCalculationAvailability({
+    total: sim.total,
+    requestedCalculations: preservedRequestedCalculations,
+    focusCanCalculate: false,
+    selectionCanCalculate: false,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(narrowedFallback.calculations, 0);
+  assert.equal(narrowedFallback.multipleChoice, 34);
+  assert.equal(narrowedFallback.reason, "focus-unsupported");
+  assert.ok(narrowedFallback.notice);
+
+  const restoredEligible = resolveCalculationAvailability({
+    total: sim.total,
+    requestedCalculations: preservedRequestedCalculations,
+    focusCanCalculate: true,
+    selectionCanCalculate: true,
+    hasDocumentFilters: false,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  assert.equal(restoredEligible.calculations, 11);
+  assert.equal(restoredEligible.multipleChoice, 23);
+  assert.equal(restoredEligible.showCalculations, true);
+  assert.equal(restoredEligible.notice, null);
+
+  // SSR render of ExamBuilderControls verifies hidden calculation input and inline note placement
+  const baseControlProps = {
+    course: "pharmacokinetics",
+    objectives: [
+      { id: "L1-LO1", topic: "Concepts", title: "Explain bioavailability" },
+      { id: "L1-LO5", topic: "Vancomycin", title: "Calculate vancomycin AUC" },
+    ] satisfies Objective[],
+    documents: [
+      { id: "doc-1", title: "Lecture 1 Slides", group: "Lectures", kind: "slide", pages: 20 },
+    ],
+    scope: "lectures" as const,
+    ids: ["Concepts"],
+    documentIds: [],
+    total: 15,
+    calculations: 0,
+    difficulty: "mixed" as const,
+    limit: 50,
+    onScopeChange: () => {},
+    onToggleId: () => {},
+    onToggleDocument: () => {},
+    onClearFilters: () => {},
+    onTotalChange: () => {},
+    onCalculationsChange: () => {},
+    onDifficultyChange: () => {},
+  };
+
+  const focusFallbackHtml = renderToStaticMarkup(
+    React.createElement(ExamBuilderControls, {
+      ...baseControlProps,
+      showCalculations: focusUnsupportedFallback.showCalculations,
+      calculationAvailability: focusUnsupportedFallback,
+    }),
+  );
+  assert.doesNotMatch(
+    focusFallbackHtml,
+    /Calculation questions/,
+    "Calculation questions input is hidden during focus fallback",
+  );
+  assert.match(focusFallbackHtml, /15 multiple choice/);
+  const mixSummaryIdx = focusFallbackHtml.indexOf("builder-mix-summary");
+  const calcNoteIdx = focusFallbackHtml.indexOf("builder-calculation-note");
+  assert.ok(
+    mixSummaryIdx > 0 && calcNoteIdx > mixSummaryIdx,
+    "Fallback guidance renders directly below builder-mix-summary",
+  );
+  assert.ok(
+    focusFallbackHtml.includes(focusUnsupportedFallback.notice!),
+    "Focus fallback notice text renders inside ExamBuilderControls",
+  );
+  assert.doesNotMatch(focusFallbackHtml, /Adjust your selection or mix/i);
+
+  const docFilterFallback = resolveCalculationAvailability({
+    total: 15,
+    requestedCalculations: 4,
+    focusCanCalculate: true,
+    selectionCanCalculate: false,
+    hasDocumentFilters: true,
+    hasSelection: true,
+    capabilitiesLoaded: true,
+  });
+  const docFilterHtml = renderToStaticMarkup(
+    React.createElement(ExamBuilderControls, {
+      ...baseControlProps,
+      documentIds: ["doc-1"],
+      showCalculations: docFilterFallback.showCalculations,
+      calculationAvailability: docFilterFallback,
+    }),
+  );
+  assert.doesNotMatch(docFilterHtml, /Calculation questions/);
+  assert.ok(docFilterHtml.includes(docFilterFallback.notice!));
+
+  const availableHtml = renderToStaticMarkup(
+    React.createElement(ExamBuilderControls, {
+      ...baseControlProps,
+      calculations: 5,
+      showCalculations: available.showCalculations,
+      calculationAvailability: available,
+    }),
+  );
+  assert.match(availableHtml, /Calculation questions/);
+  assert.doesNotMatch(availableHtml, /builder-calculation-note/);
+
+  // Both parent builders wire resolveCalculationAvailability and contain no duplicate warning blocks
+  for (const file of ["components/finals/CustomExams.tsx", "components/finals/GuestAIExams.tsx"]) {
+    const src = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+    assert.match(src, /resolveCalculationAvailability\(/, `${file} uses shared resolveCalculationAvailability`);
+    assert.match(
+      src,
+      /calculationAvailability=\{calculationAvailability\}/,
+      `${file} passes calculationAvailability to ExamBuilderControls`,
+    );
+    assert.doesNotMatch(
+      src,
+      /Adjust your selection or mix/i,
+      `${file} removes contradictory mix-adjustment warning`,
+    );
+    assert.doesNotMatch(
+      src,
+      /Selected document filters exclude/i,
+      `${file} removes duplicate document-filter warning`,
+    );
+  }
 }
 
 console.log(

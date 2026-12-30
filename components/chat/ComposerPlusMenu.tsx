@@ -22,6 +22,18 @@ type Props = {
   disabled?: boolean;
 };
 
+export function formatSourceMenuBadge(
+  focusedSourceCount: number,
+  evidenceOnly: boolean,
+): string | null {
+  if (focusedSourceCount > 0 && evidenceOnly) {
+    return `${focusedSourceCount} · Only`;
+  }
+  if (focusedSourceCount > 0) return String(focusedSourceCount);
+  if (evidenceOnly) return "Only";
+  return null;
+}
+
 export function ComposerPlusMenu({
   courseTitle,
   activeSkillCount,
@@ -39,6 +51,11 @@ export function ComposerPlusMenu({
     align: "start",
     itemSelector: "button.chat-menu-item:not(:disabled)",
   });
+
+  const sourceMenuBadge = formatSourceMenuBadge(
+    focusedSourceCount,
+    evidenceOnly,
+  );
 
   return (
     <div className="chat-plus-wrap">
@@ -112,10 +129,8 @@ export function ComposerPlusMenu({
             <strong>Focus on specific sources</strong>
             <small>{courseTitle ? "Search this course’s materials" : "All courses are searched automatically"}</small>
           </span>
-          {(focusedSourceCount > 0 || evidenceOnly) && (
-            <span className="chat-menu-badge">
-              {focusedSourceCount > 0 ? focusedSourceCount : "Only"}
-            </span>
+          {sourceMenuBadge && (
+            <span className="chat-menu-badge">{sourceMenuBadge}</span>
           )}
         </button>
 
