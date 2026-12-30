@@ -636,6 +636,7 @@ const baseOptions = {
 
 // Scenario D: Tutor cards mode with lowercase [s1] canonicalizes to [S1] and retains the card
 {
+  let collectCall = 0;
   activeScenario = {
     history: [{ id: "u1", role: "user", text: "Make flashcards", status: "complete" }],
     evidence: [
@@ -647,14 +648,35 @@ const baseOptions = {
       },
     ],
     contextHistory: [],
-    stream: async (_messages, callbacks) => {
-      await callbacks.delta(
-        [
+    stream: async () => {
+      throw new Error("Tutor cards mode should use buffered collectCompletion, not streamCompletion");
+    },
+    collect: async () => {
+      collectCall += 1;
+      if (collectCall === 1) {
+        return [
           "What is clearance? :: Volume of plasma cleared per unit time [s1]",
           "Unverified card :: Should be dropped [S99]",
-        ].join("\n"),
-      );
-      return { finish: "stop" };
+        ].join("\n");
+      }
+      return JSON.stringify({
+        checks: [
+          {
+            index: 0,
+            supported: true,
+            contradicted: false,
+            source: "s1",
+            quote: "Clearance is the volume of plasma cleared of drug per unit time.",
+          },
+          {
+            index: 1,
+            supported: true,
+            contradicted: false,
+            source: "S1",
+            quote: "Clearance is the volume of plasma cleared of drug per unit time.",
+          },
+        ],
+      });
     },
     saved: [],
   };

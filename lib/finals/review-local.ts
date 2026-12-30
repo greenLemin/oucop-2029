@@ -1,7 +1,7 @@
 import type { StudyItem } from "./study-items";
 import type { ReviewItem } from "./types";
 
-const CONFIDENCE_PREFIX = "confidence:";
+export const CONFIDENCE_PREFIX = "confidence:";
 const ATTEMPT_QUERY_RE = /[?&]attempt=([^&#]+)/;
 
 function confidenceAttemptId(href?: string): string {

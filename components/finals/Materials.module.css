@@ -144,6 +144,197 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bookmarksStrip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.bookmarksHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.bookmarksToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--target-wcag, 1.5rem);
+  padding: 0.25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bookmarksToggle:hover {
+  color: var(--ink);
+}
+
+.bookmarksToggle:focus-visible,
+.bookmarksFilterBtn:focus-visible,
+.bookmarkJumpBtn:focus-visible,
+.bookmarkRemoveBtn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.bookmarksChevron {
+  flex-shrink: 0;
+}
+
+.bookmarksChevronCollapsed {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bookmarksChevron {
+    transition: transform var(--motion-state-change);
+  }
+}
+
+.bookmarksCountPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bookmarksFilterBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-wcag, 1.5rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bookmarksFilterBtn:hover {
+  border-color: var(--accent-line);
+  color: var(--ink);
+}
+
+.bookmarksFilterBtnActive {
+  border-color: var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.bookmarkChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.bookmarkChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.bookmarkChipActive {
+  border-color: var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.bookmarkJumpBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--target-wcag, 1.5rem);
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bookmarkJumpBtn svg {
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+
+.bookmarkJumpBtn:hover {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.bookmarkChipText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookmarkRemoveBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: var(--target-wcag, 1.5rem);
+  min-height: var(--target-wcag, 1.5rem);
+  padding: 0.25rem;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bookmarkRemoveBtn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.docMetaLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.bookmarkCountBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .materials :global(.excerpt-card) {
   border-radius: var(--radius-lg);
 }
@@ -197,6 +388,26 @@
 }
 .studyNav :global(.app-popover-item) {
   min-height: var(--target-min, 2.75rem);
+}
+.studyModeDisabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.studyNav :global(.app-popover-item[aria-disabled="true"]):hover {
+  background: transparent;
+}
+.compareNote {
+  margin: 0;
+  padding: 0.25rem 0.5rem 0;
+  color: var(--muted);
+  font-size: var(--type-label-sm);
+  line-height: 1.4;
+}
+@media (forced-colors: active) {
+  .studyModeDisabled {
+    color: GrayText;
+    opacity: 1;
+  }
 }
 .studyForm {
   display: grid;

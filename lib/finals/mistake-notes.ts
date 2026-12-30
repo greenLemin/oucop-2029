@@ -1,5 +1,5 @@
 import { courseLink } from "./links";
-import { safeStudyLink, type StudyItem } from "./study-items";
+import { safeStudyLink, type StudyItem, type StudySource } from "./study-items";
 
 export const MISTAKE_NOTE_PREFIX = "mistake:";
 
@@ -295,13 +295,14 @@ export function resolveMistakeNoteHref(
 }
 
 const MAX_SOURCE_ID_LENGTH = 24;
+const MAX_SOURCE_EXCERPT_LENGTH = 1000;
 
 export function sanitizeStudySources(
-  sources: { id?: string; label: string; href: string }[] | undefined,
-): { id?: string; label: string; href: string }[] | undefined {
+  sources: StudySource[] | undefined,
+): StudySource[] | undefined {
   if (!sources?.length) return undefined;
   const seen = new Set<string>();
-  const cleaned: { id?: string; label: string; href: string }[] = [];
+  const cleaned: StudySource[] = [];
   for (const source of sources) {
     const safeHref = sanitizeStudyHref(source.href);
     if (!safeHref) continue;
@@ -310,7 +311,16 @@ export function sanitizeStudySources(
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     const label = (source.label || "Source").trim().slice(0, MAX_SOURCE_LABEL_LENGTH) || "Source";
-    cleaned.push(rawId ? { id: rawId, label, href: safeHref } : { label, href: safeHref });
+    const excerpt =
+      typeof source.excerpt === "string"
+        ? source.excerpt.trim().slice(0, MAX_SOURCE_EXCERPT_LENGTH)
+        : "";
+    cleaned.push({
+      ...(rawId ? { id: rawId } : {}),
+      label,
+      href: safeHref,
+      ...(excerpt ? { excerpt } : {}),
+    });
     if (cleaned.length >= MAX_STUDY_SOURCES) break;
   }
   return cleaned.length ? cleaned : undefined;

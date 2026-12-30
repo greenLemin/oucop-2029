@@ -20,6 +20,7 @@ type Props = {
   initialStatus: SignInStatusCode | null;
   initialTokenHash: string;
   returnTo: string;
+  guestHref: string;
   guestLabel: string;
 };
 
@@ -58,6 +59,7 @@ export function SignInForm({
   initialStatus,
   initialTokenHash,
   returnTo,
+  guestHref,
   guestLabel,
 }: Props) {
   const [mode, setMode] = useState<SignInMode>(initialMode);
@@ -90,6 +92,19 @@ export function SignInForm({
     const cleanUrl = `${window.location.pathname}${window.location.search}`;
     if (hashType === "recovery" && accessToken) {
       window.history.replaceState(null, "", cleanUrl);
+      void fetch("/signin", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          action: "stash_recovery",
+          recovery_access_token: accessToken,
+        }).toString(),
+      }).catch(() => {
+        // React state retains recoveryAccessToken for immediate submission if stashing fails.
+      });
       queueMicrotask(() => {
         pendingFocusHeadingRef.current = true;
         setRecoveryAccessToken(accessToken);
@@ -354,7 +369,7 @@ export function SignInForm({
           )}
         </div>
 
-        <a href={returnTo} className={styles.guestLink}>
+        <a href={guestHref} className={styles.guestLink}>
           {guestLabel}
         </a>
       </main>

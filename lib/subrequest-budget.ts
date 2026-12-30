@@ -97,7 +97,6 @@ const meteredBucketMethods = new Set([
   "delete",
   "list",
   "createMultipartUpload",
-  "resumeMultipartUpload",
 ]);
 const meteredMultipartMethods = new Set(["uploadPart", "complete", "abort"]);
 
@@ -134,6 +133,19 @@ export function meteredBucket<T extends object>(value: T): T {
         typeof property === "string" &&
         typeof member === "function"
       ) {
+        if (property === "resumeMultipartUpload") {
+          return (...args: unknown[]) => {
+            const result = Reflect.apply(
+              member as (...values: unknown[]) => unknown,
+              target,
+              args,
+            );
+            if (result && typeof (result as PromiseLike<unknown>).then === "function")
+              return (result as Promise<object>).then((upload) => meteredMultipart(upload));
+            if (result && typeof result === "object") return meteredMultipart(result);
+            return result;
+          };
+        }
         if (meteredBucketMethods.has(property)) {
           return (...args: unknown[]) => {
             trackSubrequest();
@@ -142,7 +154,7 @@ export function meteredBucket<T extends object>(value: T): T {
               target,
               args,
             );
-            if (property === "createMultipartUpload" || property === "resumeMultipartUpload") {
+            if (property === "createMultipartUpload") {
               if (result && typeof (result as PromiseLike<unknown>).then === "function")
                 return (result as Promise<object>).then((upload) => meteredMultipart(upload));
               if (result && typeof result === "object") return meteredMultipart(result);
