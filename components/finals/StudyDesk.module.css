@@ -515,6 +515,106 @@
   gap: 0.75rem;
 }
 
+.speechBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.speechControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.disclosureBody .speechPlayBtn,
+.disclosureBody .speechAutoBtn,
+.disclosureBody .guideSpeechBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 500;
+}
+
+.disclosureBody .speechPlayBtn:hover:not(:disabled),
+.disclosureBody .speechAutoBtn:hover:not(:disabled),
+.disclosureBody .guideSpeechBtn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.disclosureBody .speechBtnActive {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.disclosureBody .speechBtnActive:hover:not(:disabled) {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.speechRateGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.disclosureBody .speechRateBtn {
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-mono-code);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.disclosureBody .speechRateBtn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.disclosureBody .speechRateBtn[aria-pressed="true"] {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.disclosureBody .speechPlayBtn:focus-visible,
+.disclosureBody .speechAutoBtn:focus-visible,
+.disclosureBody .speechRateBtn:focus-visible,
+.disclosureBody .guideSpeechBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
 .activeCard {
   padding: 1.25rem 1.25rem;
   border: 0;
