@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,8 @@ async function runWorkerObservabilityTests() {
   );
 
   let failAuthWithStatus: number | null = null;
+  let failRestCoursesWithStatus: number | null = null;
+  let failRpcWithStatus: number | null = null;
   let dropAuthConnections = false;
   let failStudyBatch = false;
 
@@ -41,6 +43,16 @@ async function runWorkerObservabilityTests() {
       return;
     }
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname === "/rest/v1/courses" && failRestCoursesWithStatus !== null) {
+      res.writeHead(failRestCoursesWithStatus, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "supabase down internal-secret-xyz" }));
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/rest/v1/rpc/") && failRpcWithStatus !== null) {
+      res.writeHead(failRpcWithStatus, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "rpc unavailable" }));
+      return;
+    }
     if (failAuthWithStatus !== null) {
       res.writeHead(failAuthWithStatus, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ msg: "upstream auth outage" }));
@@ -72,6 +84,69 @@ async function runWorkerObservabilityTests() {
             success: true,
           })),
         ),
+      );
+      return;
+    }
+    if (reqUrl.pathname === "/rest/v1/rpc/schema_parity_status" && req.method === "POST") {
+      for await (const chunk of req) void chunk;
+      const contract = JSON.parse(
+        readFileSync(new URL("../lib/schema-parity-contract.json", import.meta.url), "utf8"),
+      ) as {
+        expectedMigrations: Array<{ version: string }>;
+        expectedOutOfBandRemoteMigrations: Record<string, string>;
+        requiredRpcs: Array<{ schema: string; name: string; argTypes: string[] }>;
+        requiredColumns: Array<{
+          schema: string;
+          table: string;
+          column: string;
+          dataType?: string;
+          isGenerated?: string;
+        }>;
+        requiredIndexes: Array<{
+          schema: string;
+          table: string;
+          name: string;
+          accessMethod?: string;
+        }>;
+      };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          extensions: ["btree_gin", "plpgsql", "vector"],
+          schemas: ["information_schema", "pg_catalog", "public", "study", "supabase_migrations"],
+          roles: ["anon", "authenticated", "service_role"],
+          migrationsTableExists: true,
+          appliedMigrations: [
+            ...contract.expectedMigrations.map((m) => m.version),
+            ...Object.keys(contract.expectedOutOfBandRemoteMigrations),
+          ],
+          functions: contract.requiredRpcs.map((rpc) => ({
+            schema: rpc.schema,
+            name: rpc.name,
+            signature: `${rpc.schema}.${rpc.name}(${rpc.argTypes.join(",")})`,
+            argTypes: [...rpc.argTypes],
+            argCount: rpc.argTypes.length,
+            serviceRoleExecute: true,
+            anonExecute: false,
+            authenticatedExecute: false,
+            publicExecute: false,
+          })),
+          columns: contract.requiredColumns.map((col) => ({
+            schema: col.schema,
+            table: col.table,
+            column: col.column,
+            dataType: col.dataType ?? "text",
+            isGenerated: col.isGenerated ?? "NEVER",
+          })),
+          indexes: contract.requiredIndexes.map((idx) => ({
+            schema: idx.schema,
+            table: idx.table,
+            name: idx.name,
+            isValid: true,
+            isReady: true,
+            accessMethod: idx.accessMethod ?? "btree",
+          })),
+        }),
       );
       return;
     }
@@ -112,6 +187,7 @@ async function runWorkerObservabilityTests() {
         SUPABASE_URL: mockSupabaseUrl,
         SUPABASE_SECRET_KEY: "test-secret-key",
         SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+        APP_VERSION: "2026.12.28-test",
       },
     }),
   );
@@ -215,16 +291,82 @@ async function runWorkerObservabilityTests() {
       }
     }
 
-    // 7. Scheduled runs with SENTRY_DSN unset succeed cleanly
+    // 7. GET and HEAD /api/health return 200 JSON with Cache-Control: no-store and zero DB calls
+    {
+      failRestCoursesWithStatus = 503;
+      const getRes = await mf.dispatchFetch(`${workerOrigin}/api/health`);
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers.get("cache-control"), "no-store");
+      const healthBody = (await getRes.json()) as Record<string, unknown>;
+      assert.equal(healthBody.ok, true);
+      assert.equal(healthBody.status, "ok");
+      assert.equal(healthBody.version, "2026.12.28-test");
+      assert.equal(typeof healthBody.timestamp, "string");
+
+      const headRes = await mf.dispatchFetch(`${workerOrigin}/api/health`, {
+        method: "HEAD",
+      });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get("cache-control"), "no-store");
+      assert.equal(await headRes.text(), "");
+      failRestCoursesWithStatus = null;
+    }
+
+    // 8. GET /api/ready returns 200 when Supabase & R2 respond, and 503 redacted JSON when degraded
+    {
+      const okRes = await mf.dispatchFetch(`${workerOrigin}/api/ready`);
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get("cache-control"), "no-store");
+      const okBody = (await okRes.json()) as {
+        ok: boolean;
+        status: string;
+        checks: { supabase: { ok: boolean; status: string }; r2: { ok: boolean; status: string } };
+      };
+      assert.equal(okBody.ok, true);
+      assert.equal(okBody.status, "ready");
+      assert.deepEqual(okBody.checks, {
+        supabase: { ok: true, status: "ok" },
+        r2: { ok: true, status: "ok" },
+      });
+
+      failRestCoursesWithStatus = 503;
+      const degradedRes = await mf.dispatchFetch(`${workerOrigin}/api/ready`);
+      assert.equal(degradedRes.status, 503);
+      assert.equal(degradedRes.headers.get("cache-control"), "no-store");
+      const degradedText = await degradedRes.text();
+      assert.ok(!degradedText.includes("internal-secret-xyz"));
+      const degradedBody = JSON.parse(degradedText) as typeof okBody;
+      assert.equal(degradedBody.ok, false);
+      assert.equal(degradedBody.status, "degraded");
+      assert.deepEqual(degradedBody.checks, {
+        supabase: { ok: false, status: "error" },
+        r2: { ok: true, status: "ok" },
+      });
+      failRestCoursesWithStatus = null;
+    }
+
+    // 9. Scheduled runs with SENTRY_DSN unset succeed when healthy and throw when GC has errors
     {
       const worker = await mf.getWorker();
       const hourly = await worker.scheduled({ cron: "0 * * * *" });
       assert.equal(hourly.outcome, "ok", "hourly scheduled run must succeed when SENTRY_DSN is unset");
       const daily = await worker.scheduled({ cron: "15 3 * * *" });
       assert.equal(daily.outcome, "ok", "daily scheduled run must succeed when SENTRY_DSN is unset");
+
+      failRpcWithStatus = 500;
+      try {
+        const scheduledRes = await worker.scheduled({ cron: "0 * * * *" });
+        assert.equal(
+          scheduledRes.outcome,
+          "exception",
+          "scheduled() must throw so Cloudflare Cron records failure when storage GC has errors",
+        );
+      } finally {
+        failRpcWithStatus = null;
+      }
     }
 
-    // 8. Built Worker emits Sentry check-ins for 0 * * * * only when SENTRY_DSN is configured
+    // 10. Built Worker emits Sentry check-ins for 0 * * * * only when SENTRY_DSN is configured
     {
       const receivedCheckIns: Array<Record<string, unknown>> = [];
       const mockSentry = http.createServer((req, res) => {
@@ -307,12 +449,12 @@ async function runWorkerObservabilityTests() {
           "completion check-in must correlate with in_progress check_in_id",
         );
 
-        // Hourly cron with GC step failure must emit in_progress followed by error
+        // Hourly cron with GC step failure must emit in_progress followed by error and throw
         receivedCheckIns.length = 0;
         failStudyBatch = true;
         try {
           const hourlyErr = await worker.scheduled({ cron: "0 * * * *" });
-          assert.equal(hourlyErr.outcome, "ok");
+          assert.equal(hourlyErr.outcome, "exception");
         } finally {
           failStudyBatch = false;
         }
@@ -327,7 +469,7 @@ async function runWorkerObservabilityTests() {
     }
 
     console.log(
-      "All built-Worker X-Request-Id propagation, sanitization, auth error, concurrent isolation, and Sentry cron check-in checks passed.",
+      "All built-Worker X-Request-Id, /api/health, /api/ready, scheduled() fail-fast, and Sentry cron check-in checks passed.",
     );
   } finally {
     await mf.dispose();

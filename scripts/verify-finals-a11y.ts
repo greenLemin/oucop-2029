@@ -50,6 +50,7 @@ let readCourseViewCookie: typeof import("../lib/finals/course-view").readCourseV
 let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCourseViewCookie;
 
 let Materials: typeof import("../components/finals/Materials").Materials;
+let StudyMenu: typeof import("../components/finals/Materials").StudyMenu;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
 let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
 let QuestionReportAdmin: typeof import("../components/finals/QuestionReportAdmin").QuestionReportAdmin;
@@ -110,6 +111,7 @@ try {
   formatCourseViewCookie = courseViewMod.formatCourseViewCookie;
 
   Materials = materialsMod.Materials;
+  StudyMenu = materialsMod.StudyMenu;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
   QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
   QuestionReportAdmin = questionReportAdminMod.QuestionReportAdmin;
@@ -1544,6 +1546,133 @@ assert.doesNotMatch(
   /<p\s+className="sr-only"\s+role="status">/,
   "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
 );
+
+// 10b-ii. StudyMenu states: native mode anchors with live page sync, and Compare mode disabled links + note
+{
+  const studyDocs = [
+    {
+      id: "doc-1",
+      title: "Vancomycin Dosing Slides",
+      group: "Vancomycin",
+      kind: "slide" as const,
+      pages: 24,
+    },
+    {
+      id: "doc-2",
+      title: "Renal Clearance Handout",
+      group: "Clearance",
+      kind: "handout" as const,
+      pages: 8,
+    },
+  ];
+
+  const defaultMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+    }),
+  );
+  for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+    assert.match(
+      defaultMenuHtml,
+      new RegExp(`href="/courses/pharmacokinetics\\?view=tutor&amp;document=doc-1&amp;mode=${mode}"`),
+      `default StudyMenu must render native anchor href for mode=${mode}`,
+    );
+  }
+  assert.doesNotMatch(
+    defaultMenuHtml,
+    /aria-disabled="true"/,
+    "default StudyMenu must not disable mode links when compare is empty",
+  );
+  assert.match(defaultMenuHtml, />Open Tutor<\/button>/, "default StudyMenu submit button reads Open Tutor");
+  assert.doesNotMatch(
+    defaultMenuHtml,
+    /Comparing two PDFs opens Compare mode\./,
+    "default StudyMenu omits Compare mode note",
+  );
+
+  const pagedMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialPage: "10",
+    }),
+  );
+  for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+    assert.match(
+      pagedMenuHtml,
+      new RegExp(`href="/courses/pharmacokinetics\\?view=tutor&amp;document=doc-1&amp;mode=${mode}&amp;page=10"`),
+      `paged StudyMenu must sync valid page=10 into mode=${mode} href`,
+    );
+  }
+
+  const outOfRangeMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialPage: "999",
+    }),
+  );
+  assert.doesNotMatch(
+    outOfRangeMenuHtml,
+    /&amp;page=999/,
+    "StudyMenu must omit out-of-range page numbers from mode hrefs",
+  );
+
+  const compareMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialCompare: "doc-2",
+    }),
+  );
+  const disabledModeLinks = Array.from(
+    compareMenuHtml.matchAll(/<a\b[^>]*aria-disabled="true"[^>]*>/g),
+  );
+  assert.equal(
+    disabledModeLinks.length,
+    5,
+    "Compare mode StudyMenu must mark all five single-document mode links aria-disabled=\"true\"",
+  );
+  for (const [tag] of disabledModeLinks) {
+    assert.equal(
+      getAttr(tag, "href"),
+      undefined,
+      "disabled Compare mode links must omit href so they are non-interactive",
+    );
+    assert.equal(
+      getAttr(tag, "role"),
+      "link",
+      "disabled Compare mode links must expose role=\"link\"",
+    );
+  }
+  assert.match(
+    compareMenuHtml,
+    /Comparing two PDFs opens Compare mode\./,
+    "Compare mode StudyMenu must render plain-language Compare mode note",
+  );
+  assert.match(
+    compareMenuHtml,
+    />Compare in Tutor<\/button>/,
+    "Compare mode StudyMenu submit button must read Compare in Tutor",
+  );
+
+  const materialsCss = read("components/finals/Materials.module.css");
+  assert.match(
+    materialsCss,
+    /\.studyNav\s*:global\(\.app-popover-item\)\s*\{[^}]*min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    "StudyMenu mode items must preserve 2.75rem minimum touch target",
+  );
+  assert.match(
+    materialsCss,
+    /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.studyModeDisabled\s*\{[\s\S]*color:\s*GrayText/,
+    "StudyMenu disabled mode links must define forced-colors GrayText styling",
+  );
+}
 
 // 10c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
 const examBuilderHtml = renderToStaticMarkup(
