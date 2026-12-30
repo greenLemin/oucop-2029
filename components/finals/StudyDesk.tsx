@@ -896,6 +896,7 @@ export default function StudyDesk({
 }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
+  const dueQuestionsHeadingId = useId();
   const cardAnswerIdPrefix = useId();
   const cardEditorIdPrefix = useId();
   const cardComposerIdPrefix = useId();
@@ -1597,6 +1598,51 @@ export default function StudyDesk({
           )}
         </div>
       )}
+      {dueQuestionCount > 0 && onStartSpacedReview && (
+        <section className={styles.dueQuestionsSection} aria-labelledby={dueQuestionsHeadingId}>
+          <div className={styles.dueQuestionsHeader}>
+            <h3 id={dueQuestionsHeadingId} className={styles.dueQuestionsHeading}>
+              Due practice questions
+            </h3>
+            <p className={styles.dueQuestionsSummary}>
+              {dueQuestionCount} practice {dueQuestionCount === 1 ? 'question' : 'questions'} due for spaced review.
+            </p>
+          </div>
+          <div className={styles.batchRow}>
+            <div className={styles.batchGroup}>
+              <span className={styles.batchLabel}>Batch size</span>
+              <div
+                className={styles.batchControl}
+                role="group"
+                aria-label="Due practice questions batch size"
+              >
+                {REVIEW_BATCH_SIZES.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    className={styles.batchOption}
+                    aria-pressed={batchSize === size}
+                    disabled={spacedReviewBusy}
+                    onClick={() => setBatchSize(size)}
+                  >
+                    {size}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              className={styles.dueQuestionsLaunch}
+              disabled={spacedReviewBusy}
+              onClick={() => onStartSpacedReview(batchSize)}
+            >
+              {spacedReviewBusy
+                ? 'Starting…'
+                : `Start due questions (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount})`}
+            </button>
+          </div>
+        </section>
+      )}
       <div className={styles.disclosureGroup}>
         <details className={styles.disclosure} open={activeOpenSections.plan}>
           <summary
@@ -1703,7 +1749,7 @@ export default function StudyDesk({
               toggleSection('cards');
             }}
           >
-            <span>Review cards · {due.length} due</span>
+            <span>Review flashcards · {due.length} due</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
@@ -1723,7 +1769,7 @@ export default function StudyDesk({
                 </button>
               </div>
             )}
-            <div className={styles.exportBar} role="group" aria-label="Export and import review cards">
+            <div className={styles.exportBar} role="group" aria-label="Export and import review flashcards">
               <button
                 type="button"
                 className={styles.exportBtn}
@@ -1761,7 +1807,7 @@ export default function StudyDesk({
             <div className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
-                  {due.length > 0 ? `Card 1 of ${due.length}` : 'No cards due right now.'}
+                  {due.length > 0 ? `Flashcard 1 of ${due.length}` : 'No flashcards due right now.'}
                 </span>
                 <div className={styles.cardToolbarActions}>
                   <button
@@ -2300,42 +2346,6 @@ export default function StudyDesk({
                       saveDisabled={!study.ready}
                     />
                   )}
-                </div>
-              )}
-
-              {dueQuestionCount > 0 && onStartSpacedReview && (
-                <div className={styles.batchRow}>
-                  <div className={styles.batchGroup}>
-                    <span className={styles.batchLabel}>Spaced review batch size</span>
-                    <div
-                      className={styles.batchControl}
-                      role="group"
-                      aria-label="Spaced review batch size"
-                    >
-                      {REVIEW_BATCH_SIZES.map((size) => (
-                        <button
-                          key={size}
-                          type="button"
-                          className={styles.batchOption}
-                          aria-pressed={batchSize === size}
-                          disabled={spacedReviewBusy}
-                          onClick={() => setBatchSize(size)}
-                        >
-                          {size}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.batchLaunch}
-                    disabled={spacedReviewBusy}
-                    onClick={() => onStartSpacedReview(batchSize)}
-                  >
-                    {spacedReviewBusy
-                      ? 'Starting…'
-                      : `Start spaced review (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount} due)`}
-                  </button>
                 </div>
               )}
             </div>
