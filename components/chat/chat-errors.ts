@@ -30,6 +30,23 @@ export function isAuthExpiredError(error: unknown): boolean {
   );
 }
 
+export function isTransientAuthOutageError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  return (
+    "status" in error && (error as { status?: unknown }).status === 503
+  );
+}
+
+export function shouldClearPendingSend(options: {
+  authExpired: boolean;
+  retryTag?: string;
+  preservePendingSend?: boolean;
+}): boolean {
+  if (options.authExpired) return true;
+  if (options.retryTag === "send") return false;
+  return !options.preservePendingSend;
+}
+
 export function fallbackStatusError(
   status: number,
   defaultMessage = "Request failed",

@@ -7,6 +7,7 @@ export type Thread = {
   id: string;
   title: string;
   headId?: string;
+  activeRunId?: string | null;
   updatedAt: string;
   threadSkillIds?: string[];
 };
@@ -26,7 +27,7 @@ export type QuizAttempt = {
     correct: boolean;
     answer: number;
     rationale: string;
-    source?:{label:string;href:string;excerpt?:string};
+    source?:{id?:string;label:string;href:string;excerpt?:string};
   }[];
 };
 

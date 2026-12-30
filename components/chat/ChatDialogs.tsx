@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
 import {
@@ -81,7 +81,7 @@ function RenameThreadForm({
   );
 }
 
-export function RenameThreadDialog({
+export const RenameThreadDialog = memo(function RenameThreadDialog({
   thread,
   onClose,
   onSave,
@@ -113,9 +113,9 @@ export function RenameThreadDialog({
       ) : null}
     </NativeModalDialog>
   );
-}
+});
 
-export function ConfirmDialog({
+export const ConfirmDialog = memo(function ConfirmDialog({
   open,
   title,
   message,
@@ -143,9 +143,9 @@ export function ConfirmDialog({
       onConfirm={onConfirm}
     />
   );
-}
+});
 
-export function SkillsDialog({
+export const SkillsDialog = memo(function SkillsDialog({
   open,
   onClose,
   skills,
@@ -538,9 +538,9 @@ export function SkillsDialog({
       )}
     </NativeModalDialog>
   );
-}
+});
 
-export function SourcesDialog({
+export const SourcesDialog = memo(function SourcesDialog({
   courseTitle,
   open,
   onClose,
@@ -864,7 +864,7 @@ export function SourcesDialog({
       </div>
     </NativeModalDialog>
   );
-}
+});
 
 export function mergeSourceIds(currentIds: string[], addIds: string[]): string[] {
   const seen = new Set<string>();
@@ -923,7 +923,7 @@ export function applySourceSelectionUpdate({
   }
 }
 
-export function FilesDialog({
+export const FilesDialog = memo(function FilesDialog({
   open,
   onClose,
   attachments,
@@ -1044,9 +1044,9 @@ export function FilesDialog({
       </div>
     </NativeModalDialog>
   );
-}
+});
 
-export function SummaryDialog({
+export const SummaryDialog = memo(function SummaryDialog({
   checkpoint,
   onClose,
 }: {
@@ -1098,9 +1098,9 @@ export function SummaryDialog({
       )}
     </NativeModalDialog>
   );
-}
+});
 
-export function ModelStatusDialog({
+export const ModelStatusDialog = memo(function ModelStatusDialog({
   open,
   onClose,
   models,
@@ -1192,4 +1192,4 @@ export function ModelStatusDialog({
       </div>
     </NativeModalDialog>
   );
-}
+});

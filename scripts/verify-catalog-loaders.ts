@@ -395,7 +395,7 @@ type CatalogModule = {
     scope: { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string },
     input: { attemptId: string; qid: string; category: "answer_key" | "rationale" | "wording" | "citation" },
   ): Promise<{ id: string; status: string; detail: string | null }>;
-  retryQuestionReport(id: string): Promise<{ id: string; status: string; detail: string | null }>;
+  retryQuestionReport(id: string, expectedUpdatedAt: number): Promise<{ id: string; status: string; detail: string | null }>;
   probeBuilderProfile(
     user: string, profileName: "primary" | "alternate", signal: AbortSignal, clientIp?: string, cycle?: number,
   ): Promise<{ profile: string; valid: boolean; stages: string[]; streak: number; eligible: boolean }>;
@@ -1187,7 +1187,7 @@ try {
     const waitUntilTasks: Promise<unknown>[] = [];
     const retried = await runWithWaitUntil(
       (task) => waitUntilTasks.push(task),
-      () => retryQuestionReport(reportRow.id),
+      () => retryQuestionReport(reportRow.id, reportRow.updated_at),
     );
     assert.equal(retried.status, "pending", "retryQuestionReport returns pending immediately");
     assert.equal(waitUntilTasks.length, 1, "retryQuestionReport schedules processReport via waitUntil");
@@ -1572,7 +1572,20 @@ try {
     // Force cache expiry to test transient R2 error path.
     const origError = console.error;
     const errorLogs: unknown[][] = [];
-    console.error = (...args: unknown[]) => { errorLogs.push(args); };
+    console.error = (...args: unknown[]) => {
+      if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+        try {
+          const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+          if (typeof parsed.event === "string") {
+            errorLogs.push([parsed.event, parsed]);
+            return;
+          }
+        } catch {
+          // Fall through to raw args.
+        }
+      }
+      errorLogs.push(args);
+    };
     try {
       Date.now = () => realNowHealth() + 90_000;
       healthFailList = true;
