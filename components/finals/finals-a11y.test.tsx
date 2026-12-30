@@ -9,6 +9,7 @@ import { ChatMarkdown } from "@/components/chat/ChatMarkdown";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import CitationDrawer from "@/components/finals/CitationDrawer";
 import { ExamBuilderControls } from "@/components/finals/ExamBuilderControls";
+import { QuestionStem } from "@/components/finals/Exam";
 import { LabValuesDrawer } from "@/components/finals/LabValuesDrawer";
 import { Materials, StudyMenu } from "@/components/finals/Materials";
 import { MistakeNoteDrawer } from "@/components/finals/MistakeNoteControls";
@@ -1643,6 +1644,72 @@ describe("StudyDesk shortcuts toggle, shared store, workspace scoping, and focus
     );
     expect(studyDeskCssSource).toMatch(
       /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+    );
+  });
+});
+
+describe("Exam QuestionStem keyboard highlight controls & popover focus-exit dismissal (WCAG 2.1.1 / 2.4.11)", () => {
+  it("renders keyboard-focusable <mark> highlights that open the highlight popover on Enter/Space", async () => {
+    const user = userEvent.setup();
+    const onRemoveHighlights = vi.fn();
+
+    render(
+      <QuestionStem
+        questionId="q-a11y-1"
+        text="Calculate vancomycin clearance from steady-state trough."
+        highlights={{ "p:0": [{ start: 10, end: 20 }] }}
+        onAddHighlights={() => {}}
+        onRemoveHighlights={onRemoveHighlights}
+      />,
+    );
+
+    const mark = screen.getByRole("button", { name: /vancomycin/i });
+    expect(mark.tagName).toBe("MARK");
+    expect(mark.getAttribute("tabindex")).toBe("0");
+
+    mark.focus();
+    await user.keyboard("{Enter}");
+
+    const popover = await screen.findByRole("group", { name: "Text highlight actions" });
+    const removeButton = within(popover).getByRole("button", { name: /remove/i });
+    expect(removeButton.hasAttribute("disabled")).toBe(false);
+
+    await user.click(removeButton);
+    expect(onRemoveHighlights).toHaveBeenCalledTimes(1);
+    expect(onRemoveHighlights).toHaveBeenCalledWith("q-a11y-1", [
+      { segmentKey: "p:0", range: { start: 10, end: 20 }, maxLength: 56 },
+    ]);
+  });
+
+  it("retains .stemHighlight:focus-visible tokens and popover focus-exit wiring in Exam.tsx", () => {
+    const examSource = readSource("components/finals/Exam.tsx");
+    const examCssSource = readSource("components/finals/Exam.module.css");
+
+    const markMatch = examSource.match(/<mark\b[\s\S]*?>[\s\S]*?<\/mark>/);
+    expect(markMatch).not.toBeNull();
+    const markMarkup = markMatch![0];
+    expect(markMarkup).toMatch(/\btabIndex=\{0\}/);
+    expect(markMarkup).toMatch(/\brole="button"/);
+    expect(markMarkup).toMatch(/\baria-label=\{`[^`]*\$\{part\.text\}[^`]*`\}/);
+    expect(markMarkup).toMatch(/\bonKeyDown=\{/);
+
+    expect(examCssSource).toMatch(
+      /\.stemHighlight:focus-visible\s*\{[\s\S]*?outline:\s*var\(--focus-ring-width,\s*2px\)\s+solid\s+var\(--focus\);[\s\S]*?outline-offset:\s*var\(--focus-ring-offset,\s*2px\);[\s\S]*?\}/,
+    );
+    expect(examSource).toMatch(
+      /import\s*\{[\s\S]*?\bresolvePopoverFocusExit\b[\s\S]*?\bshouldDismissDeferredFocusExit\b[\s\S]*?\}\s*from\s*"@\/hooks\/use-anchored-popover"/,
+    );
+    expect(examSource).toMatch(
+      /ref=\{clipFallbackMenuRef\}[\s\S]*?className=\{styles\.clipFallbackMenu\}/,
+    );
+    expect(examSource).toMatch(
+      /const handleFallbackFocusOut = \(event: FocusEvent\) => \{[\s\S]*?resolvePopoverFocusExit\([\s\S]*?shouldDismissDeferredFocusExit\([\s\S]*?setClipFallbackQuestion\(null\)/,
+    );
+    expect(examSource).toMatch(
+      /ref=\{highlightPopoverRef\}[\s\S]*?className=\{styles\.highlightPopover\}/,
+    );
+    expect(examSource).toMatch(
+      /const handleFocusOut = \(event: FocusEvent\) => \{[\s\S]*?resolvePopoverFocusExit\([\s\S]*?shouldDismissDeferredFocusExit\(/,
     );
   });
 });
