@@ -188,6 +188,22 @@ export const CLIENT_STORAGE_REGISTRY: readonly StorageKeyEntry[] = [
     description: "Review queue batch size preference",
   },
   {
+    id: "speech-rate",
+    area: "localStorage",
+    category: "device_ui_preference",
+    match: "exact",
+    key: "oucop-finals-speech-rate",
+    description: "Study Desk read-aloud speech rate preference",
+  },
+  {
+    id: "speech-auto-read",
+    area: "localStorage",
+    category: "device_ui_preference",
+    match: "exact",
+    key: "oucop-finals-speech-auto-read",
+    description: "Study Desk read-aloud auto-read preference",
+  },
+  {
     id: "client-tab-id",
     area: "sessionStorage",
     category: "device_ui_preference",

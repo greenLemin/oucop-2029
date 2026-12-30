@@ -14,6 +14,7 @@ on:
       - "hooks/**"
       - "worker/**"
       - "data/**"
+      - "scripts/push-supabase-migrations.mjs"
       - "scripts/verify-r2-lifecycle.mjs"
       - "scripts/verify-live-ai-and-parity.mjs"
       - "package.json"
@@ -75,6 +76,13 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-client
           fi
+
+      - name: Preflight production Supabase parity credentials and tools
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: node scripts/push-supabase-migrations.mjs --preflight-only --mode=parity
 
       - name: Verify live Supabase schema parity (read-only)
         env:
@@ -168,20 +176,13 @@ jobs:
             sudo apt-get install -y postgresql-client
           fi
 
-      - name: Validate production Supabase credentials
+      - name: Validate production Supabase credentials and tools
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-        run: |
-          missing=()
-          [ -n "$SUPABASE_ACCESS_TOKEN" ] || missing+=("SUPABASE_ACCESS_TOKEN")
-          [ -n "$SUPABASE_DB_PASSWORD" ] || missing+=("SUPABASE_DB_PASSWORD")
-          [ -n "$SUPABASE_PROJECT_REF" ] || missing+=("SUPABASE_PROJECT_REF")
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "Error: Missing required production environment secrets: ${missing[*]}" >&2
-            exit 1
-          fi
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: node scripts/push-supabase-migrations.mjs --preflight-only --mode=push
 
       - name: Link Supabase project and preview migration plan (--include-all)
         env:
