@@ -256,7 +256,7 @@ const baseShortcutCtx = {
   canGoNext: true,
 };
 
-// Post-submit review allows ArrowLeft, ArrowRight, and F (unless flagBusy or shortcuts off), never A-E or C
+// Post-submit review allows ArrowLeft, ArrowRight, and F (unless flagBusy or shortcuts off), never A-E or Enter
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowLeft" }), { type: "prev" });
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowRight" }), { type: "next" });
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "f" }), { type: "flag-review" });
@@ -265,22 +265,29 @@ assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasRevie
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowRight", shortcutsEnabled: false }), { type: "next" });
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "a" }), null);
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "c", canCheck: true }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "Enter", answerComplete: true, canCheck: true }), null);
 
-// Active study mode: C selects choice C when answer is incomplete, checks when complete, and does nothing when shortcuts off
+// Active study mode: C always selects choice C (when selection allowed), Enter checks when complete and checkable
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: false }), { type: "select", choice: "C" });
-assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true }), { type: "check" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true }), { type: "select", choice: "C" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false }), { type: "select", choice: "C" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, shortcutsEnabled: false }), null);
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, repeat: true }), null);
-// Completed study MCQ never falls through to selecting C when check is unavailable (checkingQid/gradingDeferred)
-assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false }), null);
-assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", answerComplete: true, canCheck: true }), { type: "check" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", answerComplete: false, canCheck: true }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", answerComplete: true, canCheck: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", answerComplete: true, canCheck: true, shortcutsEnabled: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", answerComplete: true, canCheck: true, repeat: true }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "Enter", hasReview: true, answerComplete: true, canCheck: true }), null);
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: false, canSelect: false }), null);
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: true }), { type: "select", choice: "A" });
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "f" }), { type: "flag-active" });
 
-// Active exam mode: C selects choice C even when complete (if selection allowed); F flags
+// Active exam mode: C selects choice C even when complete (if selection allowed); Enter does nothing; F flags
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: true }), { type: "select", choice: "C" });
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "Enter", answerComplete: true, canCheck: true }), null);
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "f" }), { type: "flag-active" });
 
 // 5b. ArrowLeft/ArrowRight shortcut parity with resolveExamNavigation across active filtered subsets and auto-fallback
@@ -343,11 +350,11 @@ assert.equal(
 );
 assert.equal(
   formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "study", hasReview: false, hasFields: false }),
-  "Keys: A–E select, C check, arrows navigate, F flag",
+  "Keys: A–E select, Enter check, arrows navigate, F flag",
 );
 assert.equal(
   formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "study", hasReview: false, hasFields: true }),
-  "Keys: arrows navigate, C check, F flag",
+  "Keys: arrows navigate, Enter check, F flag",
 );
 assert.equal(
   formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "exam", hasReview: false, hasFields: false }),
