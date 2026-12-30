@@ -1,3 +1,4 @@
+import { logError } from "../observability/logger";
 import { courseExamVersions, hydrateCourseData, isInactiveCourseStub } from "./catalog";
 import { listCoursePdfKeys } from "./files";
 import { pdfObjectKey } from "./pdf-serving";
@@ -40,7 +41,7 @@ export async function healthExamsUnavailable(course: string, data: CourseData, v
     if (!keys) return false;
     return requiredKeys.some((key) => !keys.has(key));
   } catch (error) {
-    console.error("health_exams_availability_check_failed", {
+    logError("health_exams_availability_check_failed", {
       course,
       version: version ?? null,
       name: error instanceof Error ? error.name : "Unknown",

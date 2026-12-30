@@ -124,6 +124,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           <ChatDesk
             key={course}
             owner={false}
+            accountId={user?.userId}
             embedded
             returnTo={returnTo}
             tutor={{

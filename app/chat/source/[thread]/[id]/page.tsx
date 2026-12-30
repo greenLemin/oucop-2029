@@ -5,6 +5,7 @@ import { getAccount } from "@/app/account";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { chatAllowed } from "@/lib/chat/access";
 import { db } from "@/lib/finals/db";
+import { logError } from "@/lib/observability/logger";
 
 export const dynamic = "force-dynamic";
 type Props = {
@@ -40,7 +41,7 @@ export default async function SourcePage({ params, searchParams }: Props) {
       .bind(id, thread, user.userId, user.userId)
       .first<{ name: string; mime_type: string }>();
   } catch (error) {
-    console.error("chat_source_file_error", {
+    logError("chat_source_file_error", {
       name: error instanceof Error ? error.name : "Unknown",
     });
     throw new Error("Could not load this private source.");
@@ -55,7 +56,7 @@ export default async function SourcePage({ params, searchParams }: Props) {
         .bind(chunk, id)
         .first<{ content: string; locator: string | null }>();
     } catch (error) {
-      console.error("chat_source_chunk_error", {
+      logError("chat_source_chunk_error", {
         name: error instanceof Error ? error.name : "Unknown",
       });
       partUnavailable = true;

@@ -17,9 +17,14 @@ import {
   toAttemptIdMap,
   TransientMergeError,
 } from "@/lib/finals/guest-merge";
-type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
+import {
+  openStudyDb,
+  STUDY_GUEST_OWNER,
+  STUDY_SCOPE_INDEX,
+  STUDY_STORE_NAME,
+  type StudyEntry,
+} from "@/lib/finals/study-db";
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
-const guest="guest";
 const MAX_STUDY_BATCH_ITEMS=20;
 const MAX_STUDY_BATCH_BYTES=500_000;
 const MAX_SERVER_FUTURE_SKEW_MS=300_000;
@@ -74,84 +79,51 @@ export function applyStudyPatchQueue(
   return results;
 }
 
-function openStudyDb():Promise<IDBDatabase>{
-  return new Promise((resolve,reject)=>{
-    const open=indexedDB.open("finals-study-v1",1);
-    open.onupgradeneeded=()=>{
-      const db=open.result;
-      if(!db.objectStoreNames.contains("items"))
-        db.createObjectStore("items",{keyPath:"key"}).createIndex("scope",["owner","course"]);
-    };
-    open.onerror=()=>reject(open.error);
-    open.onsuccess=()=>resolve(open.result);
-  });
-}
 async function store<T>(mode:IDBTransactionMode, fn:(s:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
   const db=await openStudyDb();
   return new Promise<T>((resolve,reject)=>{
-    const tx=db.transaction("items",mode),r=fn(tx.objectStore("items"));
+    const tx=db.transaction(STUDY_STORE_NAME,mode),r=fn(tx.objectStore(STUDY_STORE_NAME));
     tx.oncomplete=()=>{db.close();resolve(r.result)};
     tx.onerror=()=>{db.close();reject(tx.error)};
     tx.onabort=()=>{db.close();reject(tx.error)};
   });
 }
-async function listCourseScopes(owner:string,course:string):Promise<{local:Entry[];imports:Entry[]}>{
+async function listCourseScopes(owner:string,course:string):Promise<{local:StudyEntry[];imports:StudyEntry[]}>{
   const db=await openStudyDb();
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction("items","readonly"),scopeIndex=tx.objectStore("items").index("scope");
-    let local:Entry[]=[],imports:Entry[]=[];
+    const tx=db.transaction(STUDY_STORE_NAME,"readonly"),scopeIndex=tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
+    let local:StudyEntry[]=[],imports:StudyEntry[]=[];
     const localReq=scopeIndex.getAll([owner,course]);
-    localReq.onsuccess=()=>{local=(localReq.result as Entry[]|undefined)??[]};
-    const importsReq=scopeIndex.getAll([guest,course]);
-    importsReq.onsuccess=()=>{imports=(importsReq.result as Entry[]|undefined)??[]};
+    localReq.onsuccess=()=>{local=(localReq.result as StudyEntry[]|undefined)??[]};
+    const importsReq=scopeIndex.getAll([STUDY_GUEST_OWNER,course]);
+    importsReq.onsuccess=()=>{imports=(importsReq.result as StudyEntry[]|undefined)??[]};
     tx.oncomplete=()=>{db.close();resolve({local,imports})};
     tx.onerror=()=>{db.close();reject(tx.error)};
     tx.onabort=()=>{db.close();reject(tx.error)};
   });
 }
-async function putMany(entries:Entry[]):Promise<void>{
+async function putMany(entries:StudyEntry[]):Promise<void>{
   if(!entries.length)return;
   const db=await openStudyDb();
   return new Promise<void>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     for(const entry of entries)itemsStore.put(entry);
     tx.oncomplete=()=>{db.close();resolve()};
     tx.onerror=()=>{db.close();reject(tx.error)};
     tx.onabort=()=>{db.close();reject(tx.error)};
   });
 }
-async function deleteGuestEntriesIfUnchanged(entries:Entry[]):Promise<number>{
-  if(!entries.length)return 0;
-  const db=await openStudyDb();
-  return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
-    let deleted=0;
-    for(const entry of entries){
-      const r=itemsStore.get(entry.key);
-      r.onsuccess=()=>{
-        const current=r.result as Entry|undefined;
-        if(current&&current.item.updatedAt===entry.item.updatedAt){
-          itemsStore.delete(entry.key);
-          deleted++;
-        }
-      };
-    }
-    tx.oncomplete=()=>{db.close();resolve(deleted)};
-    tx.onerror=()=>{db.close();reject(tx.error)};
-    tx.onabort=()=>{db.close();reject(tx.error)};
-  });
-}
-async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<number>{
+async function commitSavedBatch(upserts:StudyEntry[],guestDeletes:StudyEntry[]):Promise<number>{
   if(!upserts.length&&!guestDeletes.length)return 0;
   const db=await openStudyDb();
   return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     let deleted=0;
     for(const entry of upserts)itemsStore.put(entry);
     for(const entry of guestDeletes){
       const r=itemsStore.get(entry.key);
       r.onsuccess=()=>{
-        const current=r.result as Entry|undefined;
+        const current=r.result as StudyEntry|undefined;
         if(current&&current.item.updatedAt===entry.item.updatedAt){
           itemsStore.delete(entry.key);
           deleted++;
@@ -163,7 +135,7 @@ async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<nu
     tx.onabort=()=>{db.close();reject(tx.error)};
   });
 }
-const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
+const list=(owner:string,course:string):Promise<StudyEntry[]>=>store("readonly",s=>s.index(STUDY_SCOPE_INDEX).getAll([owner,course]));
 
 export async function readGuestStudySummary(
   courseIds: readonly string[],
@@ -172,13 +144,13 @@ export async function readGuestStudySummary(
   if (typeof indexedDB === "undefined" || !courseIds.length) return {};
   const db = await openStudyDb();
   return new Promise<Record<string, CourseStudySummary>>((resolve, reject) => {
-    const tx = db.transaction("items", "readonly");
-    const scopeIndex = tx.objectStore("items").index("scope");
+    const tx = db.transaction(STUDY_STORE_NAME, "readonly");
+    const scopeIndex = tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
     const summary: Record<string, CourseStudySummary> = {};
     for (const courseId of courseIds) {
-      const req = scopeIndex.getAll([guest, courseId]);
+      const req = scopeIndex.getAll([STUDY_GUEST_OWNER, courseId]);
       req.onsuccess = () => {
-        const entries = (req.result as Entry[] | undefined) ?? [];
+        const entries = (req.result as StudyEntry[] | undefined) ?? [];
         let examDate: string | null = null;
         let minutes: number | null = null;
         let dueCards = 0;
@@ -227,10 +199,10 @@ export async function readMultiCourseGuestItems(
   });
 }
 const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
-  if(owner===guest)markLocalGuestDataPresent();
+  if(owner===STUDY_GUEST_OWNER)markLocalGuestDataPresent();
   return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
 };
-const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
+const visible=(entries:StudyEntry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
 function canonicalStudyItem(item:StudyItem):string{
   const rest:Record<string,unknown>={...item};
   delete rest.updatedAt;
@@ -279,13 +251,13 @@ export async function remapGuestStudyHrefs(
   if(!idMap.size)return 0;
   const db=await openStudyDb();
   return new Promise<number>((resolve,reject)=>{
-    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    const tx=db.transaction(STUDY_STORE_NAME,"readwrite"),itemsStore=tx.objectStore(STUDY_STORE_NAME);
     let updated=0;
     const req=itemsStore.getAll();
     req.onsuccess=()=>{
-      const rows=(req.result as Entry[]|undefined)??[];
+      const rows=(req.result as StudyEntry[]|undefined)??[];
       for(const entry of rows){
-        if(entry.owner!==guest||!entry.item.href)continue;
+        if(entry.owner!==STUDY_GUEST_OWNER||!entry.item.href)continue;
         const nextHref=remapAttemptHref(entry.item.href,idMap);
         if(nextHref===entry.item.href)continue;
         itemsStore.put({...entry,item:{...entry.item,href:nextHref}});
@@ -318,7 +290,7 @@ async function sync(
       throw new TransientMergeError(interruptedMessage);
     }
     if(r.status===404){
-      const guestEntries=await list(guest,course);
+      const guestEntries=await list(STUDY_GUEST_OWNER,course);
       if(!ready)return {status:"Sync delayed",account:null,imported:0,uploaded:0,rejected:guestEntries.length,conflicts:0,deferred:0,errors:[],transientErrors:[]};
       throw new PermanentMergeError("Study sync is unavailable for this course.",404);
     }
@@ -336,7 +308,7 @@ async function sync(
       throw new TransientMergeError("Study sync could not be confirmed. Remaining items are safe in this browser.");
     }
     if(!page.account){
-      if(ready)ready(guest,visible(await list(guest,course)));
+      if(ready)ready(STUDY_GUEST_OWNER,visible(await list(STUDY_GUEST_OWNER,course)));
       return {status:"Saved on this device",account:null,imported:0,uploaded:0,rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
     }
     if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
@@ -348,16 +320,16 @@ async function sync(
   const {local,imports}=await listCourseScopes(owner,course);
   const idMap=toAttemptIdMap(options?.attemptIdMap);
   const deferAttemptIds=options?.deferAttemptIds;
-  const guestById=new Map<string,Entry>();
+  const guestById=new Map<string,StudyEntry>();
   const localById=new Map(local.map(e=>[e.item.id,e]));
 
   let imported=0,uploaded=0,rejected=0,conflicts=0,deferred=0,hasFailure=false;
   const errors:string[]=[],transientErrors:string[]=[];
-  const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
+  const conflictMessage=(fromGuest:boolean,guestEntry:StudyEntry|undefined)=>fromGuest||guestEntry
     ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
     : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
 
-  const remoteUpserts:Entry[]=[];
+  const remoteUpserts:StudyEntry[]=[];
   const pending=new Map<string,{item:StudyItem;fromGuest:boolean}>();
   for(const item of remote.values()){
     const localEntry=localById.get(item.id);
@@ -405,7 +377,7 @@ async function sync(
       pending.set(entry.item.id,{item:entry.item,fromGuest:false});
     }
   }
-  const duplicateGuestEntries:Entry[]=[];
+  const duplicateGuestEntries:StudyEntry[]=[];
   for(const entry of imports){
     const referencedAttemptId=extractAttemptIdFromHref(entry.item.href);
     if(referencedAttemptId&&deferAttemptIds?.has(referencedAttemptId)){
@@ -435,11 +407,11 @@ async function sync(
     }
   }
   if(duplicateGuestEntries.length){
-    const removed=await deleteGuestEntriesIfUnchanged(duplicateGuestEntries);
+    const removed=await commitSavedBatch([],duplicateGuestEntries);
     if(removed>0)onGuestItemRemoved?.(removed);
   }
 
-  type PendingUpload={id:string;item:StudyItem;fromGuest:boolean;guestEntry:Entry|undefined};
+  type PendingUpload={id:string;item:StudyItem;fromGuest:boolean;guestEntry:StudyEntry|undefined};
   const pendingList:PendingUpload[]=[...pending.entries()].map(([id,{item,fromGuest}])=>({
     id,
     item,
@@ -496,8 +468,8 @@ async function sync(
         transientErrors.push("Study sync returned an unexpected response. Remaining items are safe in this browser.");
         return;
       }
-      const upserts:Entry[]=[];
-      const guestDeletes:Entry[]=[];
+      const upserts:StudyEntry[]=[];
+      const guestDeletes:StudyEntry[]=[];
       let batchImported=0,batchUploaded=0;
       for(let i=0;i<batch.length;i++){
         const entry=batch[i]!;
@@ -581,8 +553,8 @@ export function syncStudyCourse(course:string,onGuestItemRemoved?:(count:number)
   return serialize(course,()=>sync(course,undefined,onGuestItemRemoved,options));
 }
 export async function importStudy(onGuestItemRemoved?:(count:number)=>void,options?:StudyImportOptions):Promise<StudyImportResult>{
-  const rows=await store("readonly",s=>s.getAll()) as Entry[];
-  const courses=[...new Set(rows.filter(e=>e.owner===guest).map(e=>e.course))];
+  const rows=await store("readonly",s=>s.getAll()) as StudyEntry[];
+  const courses=[...new Set(rows.filter(e=>e.owner===STUDY_GUEST_OWNER).map(e=>e.course))];
   let imported=0,rejected=0,conflicts=0,deferred=0;
   const errors:string[]=[],transientErrors:string[]=[];
   const importedCourses=new Set<string>();
@@ -616,25 +588,39 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void,optio
     courses:[...importedCourses],
   };
 }
+export const STUDY_AUTH_OUTAGE_STATUS="Account verification unavailable. Retry to sync.";
+
 const RETRYABLE_STUDY_ERROR_STATUSES=new Set([
   "Study storage unavailable. Reload to retry.",
   "Saved locally · retry when online",
   "Could not save. Check device storage.",
   "Sync delayed",
+  STUDY_AUTH_OUTAGE_STATUS,
 ]);
 
 export function isStudyRetryableError(status:string):boolean{
   return RETRYABLE_STUDY_ERROR_STATUSES.has(status.trim());
 }
 
+export function studySyncErrorStatus(ownerId:string,cause:unknown):string{
+  if(ownerId)return "Saved locally · retry when online";
+  if(cause instanceof TransientMergeError&&cause.status===503)return STUDY_AUTH_OUTAGE_STATUS;
+  return "Study storage unavailable. Reload to retry.";
+}
+
+export const STUDY_ITEMS_UPDATED_EVENT = "oucop:study-items-updated";
+let nextStudyInstanceId = 1;
+
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const retryableError=isStudyRetryableError(status);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const instanceIdRef=useRef<number>(0);
   const queued=useRef(new Map<string,StudyItemPatch[]>());
   const itemsByIdRef=useRef(itemsById);
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
+  const saveManyRef=useRef<(batch:StudyItem[])=>boolean>(()=>false);
   const refresh=useCallback(()=>{
     if(!course)return;
     const revision=dirty.current;
@@ -644,18 +630,27 @@ export function useStudy(course:string){
     })).then(result=>{
       if(result.uploaded>0)setSyncRevision(count=>count+1);
       if(revision===dirty.current)setStatus(result.status);
-    }).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
+    }).catch((cause:unknown)=>setStatus(studySyncErrorStatus(owner.current,cause)));
   },[course]);
   useEffect(()=>{
+    if(!instanceIdRef.current)instanceIdRef.current=nextStudyInstanceId++;
     const onGuestMerge=(event:Event)=>{
       if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
+    };
+    const onStudyItemsUpdated=(event:Event)=>{
+      const detail=(event as CustomEvent<{course?:string;sourceId?:number}>).detail;
+      if(detail?.course===course&&detail.sourceId!==instanceIdRef.current){
+        refresh();
+      }
     };
     refresh();
     window.addEventListener("online",refresh);
     window.addEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+    window.addEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     return ()=>{
       window.removeEventListener("online",refresh);
       window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+      window.removeEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     };
   },[course,refresh]);
   const retry=useCallback(()=>{
@@ -675,9 +670,47 @@ export function useStudy(course:string){
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
+      if(typeof window!=="undefined"){
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+      }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
-      if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+    }).catch(()=>setStatus("Could not save. Check device storage."));
+    return true;
+  }
+  function saveMany(batch:StudyItem[]):boolean{
+    if(!batch.length)return true;
+    if(!owner.current){
+      for(const item of batch)queued.current.set(item.id,[()=>item]);
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    const revision=++dirty.current,account=owner.current,now=Date.now();
+    const deduped=new Map<string,StudyItem>();
+    for(const item of batch){
+      queued.current.delete(item.id);
+      const prevUpdatedAt=deduped.get(item.id)?.updatedAt??itemsByIdRef.current.get(item.id)?.updatedAt??0;
+      deduped.set(item.id,{...item,updatedAt:Math.max(now,prevUpdatedAt+1)});
+    }
+    const nextItems=[...deduped.values()];
+    setItems(prev=>[...nextItems,...prev.filter(i=>!deduped.has(i.id))].filter(i=>!i.deleted));
+    setStatus("Saving…");
+    if(account===STUDY_GUEST_OWNER)markLocalGuestDataPresent();
+    const entries:StudyEntry[]=nextItems.map(item=>({
+      key:key(account,course,item.id),
+      owner:account,
+      course,
+      item,
+      pending:true,
+    }));
+    void serialize(course,()=>putMany(entries)).then(()=>{
+      if(typeof window!=="undefined"){
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+      }
+      if(dirty.current!==revision)return;
+      setStatus("Saved on this device");
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
@@ -696,6 +729,7 @@ export function useStudy(course:string){
   useEffect(()=>{
     itemsByIdRef.current=itemsById;
     saveRef.current=save;
+    saveManyRef.current=saveMany;
   });
   useEffect(()=>{
     if(!ready)return;
@@ -703,7 +737,8 @@ export function useStudy(course:string){
     const snapshot=new Map(queued.current);
     queued.current.clear();
     const replayed=applyStudyPatchQueue(itemsByIdRef.current,snapshot);
-    for(const item of replayed)saveRef.current(item);
+    if(replayed.length===1)saveRef.current(replayed[0]!);
+    else if(replayed.length>1)saveManyRef.current(replayed);
   },[ready]);
   function remove(id:string):boolean{
     if(!owner.current){
@@ -712,9 +747,9 @@ export function useStudy(course:string){
     }
     const item=itemsById.get(id);
     if(!item)return false;
-    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
+    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined,occlusion:undefined});
   }
-  return {items,itemsById,save,patch,remove,status,ready,retryableError,retry,syncRevision};
+  return {items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision};
 }
 
 const DEFAULT_ACTIVE_COURSE_IDS: readonly string[] = activeCourses.map((course) => course.id);
