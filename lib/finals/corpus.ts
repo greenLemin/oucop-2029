@@ -1400,6 +1400,8 @@ function rankWorkspaceCandidates(
   selected: ReadonlySet<string> | undefined,
   requestedPage: number,
   hint: boolean,
+  ranSemantic = false,
+  allowBroadFallback = false,
 ): WorkspaceEvidenceResult[] {
   const totalCorpusPages = scope.data.documents.reduce((sum, doc) => sum + doc.pages, 0);
   const candidates = buildCandidates(candidateRows, totalCorpusPages);
@@ -1424,9 +1426,16 @@ function rankWorkspaceCandidates(
       if (terms.length <= 3 && page.headLower.includes(term) && term.length > 4) score += weight;
     }
     score += hits * hits / Math.max(terms.length, 1);
-    if (requestedPage === page.page && (selected || score > 0)) score += 12;
-    score += page.score * 140;
-    if (!score && !selected) return [];
+    const meaning = ranSemantic && page.semanticSimilarity !== null
+      ? Math.max(0, page.semanticSimilarity - SEMANTIC_SIMILARITY_BASELINE) * SEMANTIC_MEANING_SCALE
+      : 0;
+    const matchedRequestedPage =
+      requestedPage > 0 &&
+      requestedPage === page.page &&
+      (Boolean(selected) || hits > 0 || meaning >= MIN_SEMANTIC_MEANING);
+    if (matchedRequestedPage) score += 12;
+    score += meaning;
+    if (!hits && !matchedRequestedPage && meaning < MIN_SEMANTIC_MEANING && !(allowBroadFallback && selected?.size)) return [];
     return [{ page, document, score }];
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
   const counts = new Map<string, number>();
@@ -1448,6 +1457,7 @@ export async function retrieveWorkspaceCourseEvidence(
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
   tutorPrompt?: string,
   knownRevision?: string | null,
+  options?: { allowBroadFallback?: boolean },
 ) {
   signal.throwIfAborted();
   if (knownRevision === null) throw new FinalsError("Course index unavailable.", 503);
@@ -1458,6 +1468,9 @@ export async function retrieveWorkspaceCourseEvidence(
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
   const selectedDocs = selected ? [...selected] : undefined;
+  const allowBroadFallback = Boolean(selectedDocs?.length && options?.allowBroadFallback);
+  const queryVector = workspaceQueryVector(embedding);
+  const ranSemantic = Boolean(queryVector?.length);
   const allowedPurposes = selectedDocs
     ? selectedSearchPurposes(selectedDocs.map((id) => documents.get(id)?.kind), hint)
     : undefined;
@@ -1501,17 +1514,17 @@ export async function retrieveWorkspaceCourseEvidence(
     const candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords,
-      vector: workspaceQueryVector(embedding),
+      vector: queryVector,
       docIds: eligibleDocIds,
       limit: 60,
       allowedPurposes,
       requestedPage: requestedPage > 0 ? requestedPage : undefined,
-      includeScopedFallback: Boolean(selectedDocs?.length),
+      includeScopedFallback: allowBroadFallback,
       respectFinalScope: !selectedDocs,
       signal,
     });
     signal.throwIfAborted();
-    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, ranSemantic, allowBroadFallback);
     return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
   }
 
@@ -1533,12 +1546,12 @@ export async function retrieveWorkspaceCourseEvidence(
     : searchCandidatePages({
         course: scope.course,
         keywords: ftsQuery(ftsTerms(query).slice(0, 16)),
-        vector: workspaceQueryVector(embedding),
+        vector: queryVector,
         docIds: eligibleDocIds,
         limit: 60,
         allowedPurposes,
         requestedPage: requestedPage > 0 ? requestedPage : undefined,
-        includeScopedFallback: Boolean(selectedDocs?.length),
+        includeScopedFallback: allowBroadFallback,
         respectFinalScope: !selectedDocs,
         signal,
       });
@@ -1546,7 +1559,7 @@ export async function retrieveWorkspaceCourseEvidence(
   const [revision, candidateRows] = await Promise.all([revisionPromise, candidatesPromise]);
   signal.throwIfAborted();
   if (!revision) throw new FinalsError("Course index unavailable.", 503);
-  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+  const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, ranSemantic, allowBroadFallback);
   return passages;
 }
 
@@ -1566,6 +1579,8 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   const terms = askTerms(query).slice(0, 24);
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
   const keywords = ftsQuery(ftsTerms(query).slice(0, 16));
+  const queryVector = workspaceQueryVector(embedding);
+  const ranSemantic = Boolean(queryVector?.length);
   const docIdsByCourse = new Map(scopes.map((scope) => [
     scope.course,
     scope.data.documents.filter((doc) =>
@@ -1576,7 +1591,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   const candidates = await workspaceHybridCandidates({
     courseIds: scopes.map((scope) => scope.course),
     keywords,
-    vector: workspaceQueryVector(embedding),
+    vector: queryVector,
     docIdsByCourse,
     allowedPurposes: [...DEFAULT_SEARCH_PURPOSES],
     requestedPage: requestedPage > 0 ? requestedPage : undefined,
@@ -1593,7 +1608,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   for (const scope of scopes) {
     result.set(
       scope.course,
-      rankWorkspaceCandidates(scope, byCourse.get(scope.course) ?? [], terms, undefined, requestedPage, hint),
+      rankWorkspaceCandidates(scope, byCourse.get(scope.course) ?? [], terms, undefined, requestedPage, hint, ranSemantic, false),
     );
   }
   return result;

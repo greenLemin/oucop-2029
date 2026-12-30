@@ -18,6 +18,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Layers,
   Quote,
   RotateCw,
   X,
@@ -56,6 +57,7 @@ import {
 import { type CitationRequest } from "./citation-drawer-context";
 import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
 import { PdfPageCanvas } from "./PdfPageCanvas";
+import { OcclusionComposer } from "./OcclusionComposer";
 import { useStudy } from "./useStudy";
 import styles from "./CitationDrawer.module.css";
 
@@ -147,6 +149,55 @@ const ZOOM_STEP = 15;
 
 const pageTextCache = new LruCache<string, PageTextResponse>(DEFAULT_PAGE_TEXT_CACHE_LIMIT);
 
+function DrawerOcclusionPanel({
+  course,
+  documentId,
+  documentTitle,
+  page,
+  totalPages,
+  onSaved,
+  onCancel,
+}: {
+  course: string;
+  documentId: string;
+  documentTitle: string;
+  page: number;
+  totalPages: number | null;
+  onSaved: (count: number) => void;
+  onCancel: () => void;
+}) {
+  const study = useStudy(course);
+  const [saveError, setSaveError] = useState("");
+
+  return (
+    <div className={styles.occlusionPanel}>
+      {saveError && (
+        <div className={styles.recoveryNotice} role="alert" style={{ marginBottom: "0.75rem" }}>
+          <span>{saveError}</span>
+        </div>
+      )}
+      <OcclusionComposer
+        course={course}
+        fixedSlide={{ documentId, documentTitle, page, totalPages }}
+        saveDisabled={!study.ready}
+        onSaveCards={(cards) => {
+          let savedCount = 0;
+          for (const card of cards) {
+            if (study.save(card)) savedCount++;
+          }
+          if (savedCount === 0) {
+            setSaveError("Could not save occlusion cards yet. Wait for study storage or retry.");
+            return;
+          }
+          setSaveError("");
+          onSaved(savedCount);
+        }}
+        onCancel={onCancel}
+      />
+    </div>
+  );
+}
+
 export type CitationDrawerProps = {
   activeCitation: CitationRequest;
   currentPage: number;
@@ -212,6 +263,15 @@ export default function CitationDrawer({
     message: string;
   } | null>(null);
   const [studyAnnouncementState, setStudyAnnouncementState] = useState<{
+    nonce: number;
+    message: string;
+  } | null>(null);
+  const [occlusionState, setOcclusionState] = useState<{
+    nonce: number;
+    page: number;
+    open: boolean;
+  } | null>(null);
+  const [occlusionNotice, setOcclusionNotice] = useState<{
     nonce: number;
     message: string;
   } | null>(null);
@@ -469,6 +529,10 @@ export default function CitationDrawer({
 
   const activePdfUnavailable =
     pdfUnavailable?.nonce === openNonce && pdfUnavailable.key === docKey ? pdfUnavailable : null;
+  const creatingOcclusion =
+    occlusionState?.nonce === openNonce && occlusionState.page === currentPage && occlusionState.open;
+  const activeOcclusionNotice =
+    occlusionNotice?.nonce === openNonce ? occlusionNotice.message : "";
   const resolvedTitle =
     activePageText?.data?.title || activeCitation.label || "Course document";
   const pdfBaseUrl = sourceLink(activeCitation.course, {
@@ -728,27 +792,47 @@ export default function CitationDrawer({
 
         <div className={styles.utilityActions}>
           {tab === "pdf" && (
-            <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                disabled={zoom <= MIN_ZOOM}
-                onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <span className={styles.zoomLabel}>{zoom}%</span>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                disabled={zoom >= MAX_ZOOM}
-                onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-            </div>
+            <>
+              {!activePdfUnavailable && (
+                <button
+                  type="button"
+                  className={styles.occlusionBtn}
+                  aria-expanded={creatingOcclusion}
+                  onClick={() => {
+                    setOcclusionNotice(null);
+                    setOcclusionState({
+                      nonce: openNonce,
+                      page: currentPage,
+                      open: !creatingOcclusion,
+                    });
+                  }}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>{creatingOcclusion ? "Close occlusion" : "Create occlusion card"}</span>
+                </button>
+              )}
+              <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
+                <button
+                  type="button"
+                  className={styles.zoomBtn}
+                  disabled={zoom <= MIN_ZOOM}
+                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
+                  aria-label="Zoom out"
+                >
+                  −
+                </button>
+                <span className={styles.zoomLabel}>{zoom}%</span>
+                <button
+                  type="button"
+                  className={styles.zoomBtn}
+                  disabled={zoom >= MAX_ZOOM}
+                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
+                  aria-label="Zoom in"
+                >
+                  +
+                </button>
+              </div>
+            </>
           )}
           <button
             type="button"
@@ -835,6 +919,19 @@ export default function CitationDrawer({
           </div>
         )}
 
+        {activeOcclusionNotice && (
+          <div className={styles.occlusionNotice} role="status" aria-live="polite">
+            <span>{activeOcclusionNotice}</span>
+            <button
+              type="button"
+              className={styles.retryBtnSecondary}
+              onClick={() => setOcclusionNotice(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <div
           id="citation-panel-pdf"
           role="tabpanel"
@@ -857,6 +954,22 @@ export default function CitationDrawer({
                 </button>
               </div>
             </div>
+          ) : creatingOcclusion ? (
+            <DrawerOcclusionPanel
+              course={activeCitation.course}
+              documentId={activeCitation.documentId}
+              documentTitle={resolvedTitle}
+              page={currentPage}
+              totalPages={resolvedTotalPages}
+              onSaved={(count) => {
+                setOcclusionState(null);
+                setOcclusionNotice({
+                  nonce: openNonce,
+                  message: `Saved ${count} occlusion ${count === 1 ? "card" : "cards"} to Study desk.`,
+                });
+              }}
+              onCancel={() => setOcclusionState(null)}
+            />
           ) : (
             <PdfPageCanvas
               pdfUrl={pdfBaseUrl}

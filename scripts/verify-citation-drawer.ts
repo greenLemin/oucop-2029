@@ -412,6 +412,62 @@ assert.equal(
     "l5-beers-criteria-2023 page 3 highlights mixed soft-wrap and compound hyphens",
   );
 
+  // Corpus & synthetic highlight parity for vulgar fractions adjacent to digits and super/subscripts
+  const l6Page39 = pkBank.pages.find((p) => p.documentId === "l6-slides" && p.page === 39);
+  const kidsPage5 = pp3Bank.pages.find(
+    (p) => p.documentId === "l5-kids-beers-assignment" && p.page === 5,
+  );
+  assert.ok(l6Page39, "l6-slides page 39 exists in data/pharmacokinetics.json");
+  assert.ok(kidsPage5, "l5-kids-beers-assignment page 5 exists in data/pharmacy-practice-iii.json");
+
+  const d5Query = "D5½NS 20 mL/hr IV";
+  assert.equal(quoteMatchesSource(l6Page39.text, d5Query, { caseInsensitive: true }), true);
+  const d5Ranges = findHighlightRanges(l6Page39.text, d5Query);
+  assertValidRanges(l6Page39.text, d5Ranges);
+  assert.deepEqual(
+    d5Ranges.map((r) => l6Page39.text.slice(r.start, r.end)),
+    ["D5½NS 20 mL/hr IV"],
+    "l6-slides page 39 highlights verbatim D5½NS",
+  );
+  assert.equal(quoteMatchesSource(l6Page39.text, "D51/2NS 20 mL/hr IV", { caseInsensitive: true }), false);
+  assert.deepEqual(findHighlightRanges(l6Page39.text, "D51/2NS 20 mL/hr IV"), []);
+  assert.deepEqual(findHighlightRanges(l6Page39.text, "D51⁄2NS 20 mL/hr IV"), []);
+
+  const egfrQuery = "eGFR 48 mL/min/1.73 m²";
+  assert.equal(quoteMatchesSource(kidsPage5.text, egfrQuery, { caseInsensitive: true }), true);
+  const egfrRanges = findHighlightRanges(kidsPage5.text, egfrQuery);
+  assertValidRanges(kidsPage5.text, egfrRanges);
+  assert.deepEqual(
+    egfrRanges.map((r) => kidsPage5.text.slice(r.start, r.end)),
+    ["eGFR 48 mL/min/1.73 m²"],
+    "l5-kids-beers-assignment page 5 highlights verbatim 1.73 m²",
+  );
+  assert.equal(
+    quoteMatchesSource(kidsPage5.text, "eGFR 48 mL/min/1.73 m2", { caseInsensitive: true }),
+    false,
+  );
+  assert.deepEqual(findHighlightRanges(kidsPage5.text, "eGFR 48 mL/min/1.73 m2"), []);
+
+  const superscriptSource =
+    "Administer 10 µL of ½-strength solution when 𝐶max is 10² to 10⁻³ at 0.5 h⁻¹.";
+  const mathItalicRanges = findHighlightRanges(
+    superscriptSource,
+    "10 μL of 1/2-strength solution when Cmax is 10² to 10⁻³ at 0.5 h⁻¹",
+  );
+  assertValidRanges(superscriptSource, mathItalicRanges);
+  assert.deepEqual(
+    mathItalicRanges.map((r) => superscriptSource.slice(r.start, r.end)),
+    ["10 µL of ½-strength solution when 𝐶max is 10² to 10⁻³ at 0.5 h⁻¹"],
+    "highlights micro sign, standalone fraction, math italic surrogate pair, and exact superscripts",
+  );
+  for (const alteredSuperscript of ["102 to 10⁻³", "10² to 10-3", "0.5 h-1"]) {
+    assert.equal(
+      quoteMatchesSource(superscriptSource, alteredSuperscript, { caseInsensitive: true }),
+      false,
+    );
+    assert.deepEqual(findHighlightRanges(superscriptSource, alteredSuperscript), []);
+  }
+
   // Suspended-hyphen negative & positive parity (raw and single-line compacted).
   const suspendedSingleLine = "Compare short- and long-acting agents in middle- to late-stage disease.";
   const suspendedMultiline = "Compare short- and long-\nacting agents in middle- to late-\nstage disease.";

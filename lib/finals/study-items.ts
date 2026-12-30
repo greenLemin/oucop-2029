@@ -1,8 +1,26 @@
 export type StudySource = { id?: string; label: string; href: string; excerpt?: string };
 
+export type OcclusionMask = {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+};
+
+export type StudyOcclusion = {
+  documentId: string;
+  page: number;
+  mode: "hide_all_guess_one";
+  activeMaskId: string;
+  masks: OcclusionMask[];
+};
+
 export type StudyItem = {
   id:string; kind:"card"|"guide"|"quiz"|"note"|"plan"|"bookmark"; title:string; body:string;
   href?:string; sources?:StudySource[]; objectiveIds?:string[];
+  occlusion?:StudyOcclusion;
   dueAt?:number; streak?:number; ease?:number; intervalDays?:number; lapses?:number; lastReviewedAt?:number;
   suspended?:boolean; category?:string; confidence?:number;
   completed?:string[]; examDate?:string; minutes?:number; updatedAt:number; deleted?:boolean;

@@ -584,15 +584,15 @@ export function studySyncErrorStatus(ownerId:string,cause:unknown):string{
   return "Study storage unavailable. Reload to retry.";
 }
 
-const STUDY_LOCAL_CHANGE_EVENT="oucop:study-local-change";
-let nextStudyInstanceId=1;
+export const STUDY_ITEMS_UPDATED_EVENT = "oucop:study-items-updated";
+let nextStudyInstanceId = 1;
 
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const retryableError=isStudyRetryableError(status);
-  const [instanceId]=useState(()=>nextStudyInstanceId++);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const instanceIdRef=useRef<number>(0);
   const queued=useRef(new Map<string,StudyItemPatch[]>());
   const itemsByIdRef=useRef(itemsById);
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
@@ -609,13 +609,14 @@ export function useStudy(course:string){
     }).catch((cause:unknown)=>setStatus(studySyncErrorStatus(owner.current,cause)));
   },[course]);
   useEffect(()=>{
+    if(!instanceIdRef.current)instanceIdRef.current=nextStudyInstanceId++;
     const onGuestMerge=(event:Event)=>{
       if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
     };
-    const onLocalChange=(event:Event)=>{
+    const onStudyItemsUpdated=(event:Event)=>{
       if(!course)return;
-      const detail=(event as CustomEvent<{course?:string;instanceId?:number;account?:string}>).detail;
-      if(!detail||detail.course!==course||detail.instanceId===instanceId)return;
+      const detail=(event as CustomEvent<{course?:string;sourceId?:number;account?:string}>).detail;
+      if(!detail||detail.course!==course||detail.sourceId===instanceIdRef.current)return;
       const account=detail.account||owner.current;
       if(!account){
         refresh();
@@ -631,13 +632,13 @@ export function useStudy(course:string){
     refresh();
     window.addEventListener("online",refresh);
     window.addEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
-    window.addEventListener(STUDY_LOCAL_CHANGE_EVENT,onLocalChange);
+    window.addEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     return ()=>{
       window.removeEventListener("online",refresh);
       window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
-      window.removeEventListener(STUDY_LOCAL_CHANGE_EVENT,onLocalChange);
+      window.removeEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     };
-  },[course,instanceId,refresh]);
+  },[course,refresh]);
   const retry=useCallback(()=>{
     if(!course)return;
     setStatus("Loading…");
@@ -656,8 +657,8 @@ export function useStudy(course:string){
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
       if(typeof window!=="undefined"){
-        window.dispatchEvent(new CustomEvent(STUDY_LOCAL_CHANGE_EVENT,{
-          detail:{course,instanceId,account},
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{
+          detail:{course,sourceId:instanceIdRef.current,account},
         }));
       }
       if(dirty.current!==revision)return;
@@ -693,8 +694,8 @@ export function useStudy(course:string){
     }));
     void serialize(course,()=>putMany(entries)).then(()=>{
       if(typeof window!=="undefined"){
-        window.dispatchEvent(new CustomEvent(STUDY_LOCAL_CHANGE_EVENT,{
-          detail:{course,instanceId,account},
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{
+          detail:{course,sourceId:instanceIdRef.current,account},
         }));
       }
       if(dirty.current!==revision)return;
@@ -736,7 +737,7 @@ export function useStudy(course:string){
     }
     const item=itemsById.get(id);
     if(!item)return false;
-    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
+    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined,occlusion:undefined});
   }
   return {items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision};
 }

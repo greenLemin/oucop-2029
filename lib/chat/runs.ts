@@ -612,6 +612,11 @@ async function startRunWithinBudget(
         const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
         query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
       }
+      const preference = run.input.preferences;
+      const wantsQuiz = Boolean(
+        !run.input.drillQuizId &&
+          (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text)),
+      );
       const [context] = await Promise.all([
         retrieveContext({
           course: tutor?.course,
@@ -626,6 +631,8 @@ async function startRunWithinBudget(
             ? run.input.sourceIds
             : selectedSources(precursor?.citations ?? []),
           evidenceOnly: Boolean(run.input.evidenceOnly),
+          studyMode: preference?.mode,
+          broadFallback: wantsQuiz,
           credential: registry.key,
           embedding: registry.embedding,
           model,
@@ -656,7 +663,6 @@ async function startRunWithinBudget(
         href,
         excerpt: text.slice(0, 1250),
       }));
-      const preference=run.input.preferences;
       const contextText = systemPrompt({
         tutor,
         study: Boolean(run.input.study),
@@ -712,7 +718,6 @@ async function startRunWithinBudget(
 
       let checkQuizEligibility = false;
       let createdQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
-      const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
       if (comparisonMissing){
         text="I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";
