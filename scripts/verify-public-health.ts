@@ -118,6 +118,7 @@ async function verifyBackfillPublicHealthScores() {
       "supabase/migrations/202612180017_finals_custom_exams_summary_json.sql",
       "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
       "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql",
+      "supabase/migrations/202612180035_admin_audit_and_corpus_revisions.sql",
     ]) {
       await pg.exec(await readFile(path.join(root, migration), "utf8"));
     }
@@ -137,6 +138,28 @@ async function verifyBackfillPublicHealthScores() {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (url.startsWith("https://fixture.supabase.co/rest/v1/admin_content_audit_log") && (init?.method ?? "GET").toUpperCase() === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> | Record<string, unknown>[];
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        for (const row of rows) {
+          await pg.query(
+            `INSERT INTO public.admin_content_audit_log
+              (actor_id, action, course_id, target_id, previous_revision, new_revision, status, metadata)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+            [
+              row.actor_id,
+              row.action,
+              row.course_id ?? null,
+              row.target_id ?? null,
+              row.previous_revision ?? null,
+              row.new_revision ?? null,
+              row.status,
+              JSON.stringify(row.metadata ?? {}),
+            ],
+          );
+        }
+        return new Response(null, { status: 201 });
       }
       return originalFetch(input, init);
     }) as typeof fetch;
@@ -328,6 +351,23 @@ async function verifyBackfillPublicHealthScores() {
     assert.equal(page1.skipped, 1);
     assert.deepEqual(page1.skippedIds, [idMissingCustom]);
     assert.equal(page1.next, uuid(25));
+
+    // Verify admin audit log entry was persisted for regrade-php-q11
+    const auditRows = (
+      await pg.query<{
+        actor_id: string;
+        action: string;
+        course_id: string | null;
+        status: string;
+        metadata: Record<string, unknown>;
+      }>("SELECT actor_id, action, course_id, status, metadata FROM public.admin_content_audit_log")
+    ).rows;
+    assert.equal(auditRows.length, 1);
+    assert.equal(auditRows[0]?.actor_id, "owner-user");
+    assert.equal(auditRows[0]?.action, "regrade-php-q11");
+    assert.equal(auditRows[0]?.course_id, "public-health-policy");
+    assert.equal(auditRows[0]?.status, "succeeded");
+    assert.deepEqual(auditRows[0]?.metadata, { scanned: 25, updated: 24, skipped: 1, hasMore: true });
 
     // Verify finals_attempts scores in page 1
     const attemptScores = new Map(

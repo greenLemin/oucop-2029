@@ -1,7 +1,16 @@
 import { backfillPublicHealthScores } from "@/lib/finals/attempts";
 import { findCourse, findDocument } from "@/lib/finals/catalog";
-import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
-import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch, retrieveEvidence } from "@/lib/finals/corpus";
+import { config, errorResponse, FinalsError, isFinalsError, json, requireOwner } from "@/lib/finals/db";
+import {
+  corpusStatus,
+  embeddingProbe,
+  importCorpus,
+  indexEmbeddingBatch,
+  listCourseCorpusRevisions,
+  retrieveEvidence,
+  rollbackCorpus,
+} from "@/lib/finals/corpus";
+import { listAdminAuditLog, recordAdminAuditEvent, type AdminAuditAction } from "@/lib/finals/admin-audit";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
 import {
   decideQuestionReport,
@@ -20,6 +29,37 @@ import { courseProbeQuestion } from "@/lib/finals/probe";
 import { checkRuntimeSchemaParity } from "@/lib/schema-parity";
 
 export const dynamic = "force-dynamic";
+
+function parsePositiveLimit(params: URLSearchParams, label: string): number | undefined {
+  const rawLimit = params.get("limit")?.trim();
+  if (!rawLimit) return undefined;
+  if (!/^\d+$/.test(rawLimit)) throw new FinalsError(`Invalid ${label}.`, 400);
+  const parsed = Number.parseInt(rawLimit, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new FinalsError(`Invalid ${label}.`, 400);
+  }
+  return parsed;
+}
+
+async function auditFailedAttempt(input: {
+  actorId: string;
+  action: AdminAuditAction;
+  courseId?: string | null;
+  targetId?: string | null;
+  newRevision?: string | null;
+  error: unknown;
+}) {
+  const errorStatus = isFinalsError(input.error) ? input.error.status : 503;
+  await recordAdminAuditEvent({
+    actorId: input.actorId,
+    action: input.action,
+    courseId: input.courseId,
+    targetId: input.targetId,
+    newRevision: input.newRevision,
+    status: "failed",
+    metadata: { errorStatus },
+  }).catch(() => {});
+}
 
 async function access(request: Request) {
   if (config.FINALS_MAINTENANCE !== "true") throw new FinalsError("Maintenance is closed.", 404);
@@ -57,15 +97,8 @@ function parseReportListOptions(params: URLSearchParams): ListQuestionReportsOpt
   const cursor = params.get("cursor")?.trim();
   if (cursor) options.cursor = cursor;
 
-  const rawLimit = params.get("limit")?.trim();
-  if (rawLimit) {
-    if (!/^\d+$/.test(rawLimit)) throw new FinalsError("Invalid page size.", 400);
-    const parsedLimit = Number.parseInt(rawLimit, 10);
-    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
-      throw new FinalsError("Invalid page size.", 400);
-    }
-    options.limit = parsedLimit;
-  }
+  const parsedLimit = parsePositiveLimit(params, "page size");
+  if (parsedLimit !== undefined) options.limit = parsedLimit;
 
   const rawStatus = params.get("status")?.trim();
   if (rawStatus) {
@@ -102,6 +135,19 @@ export async function GET(request: Request) {
       if (!document) throw new FinalsError("This course file is unavailable.", 404);
       return json({ files: [{ id: document.id, verified: await verifyStoredPdf(course.id, document) }] });
     }
+    if (search.get("view") === "audit-log") {
+      await requireOwner(request);
+      const course = search.get("course")?.trim() || undefined;
+      const limit = parsePositiveLimit(search, "audit log limit");
+      return json(await listAdminAuditLog({ course, limit, signal: request.signal }));
+    }
+    if (search.get("view") === "corpus-revisions") {
+      await requireOwner(request);
+      const course = findCourse(search.get("course") ?? "");
+      if (!course) throw new FinalsError("This course is unavailable.", 404);
+      const limit = parsePositiveLimit(search, "revision history limit");
+      return json(await listCourseCorpusRevisions(course.id, { limit, signal: request.signal }));
+    }
     if (search.get("view") === "schema-parity") {
       await requireOwner(request);
       const report = await checkRuntimeSchemaParity({ signal: request.signal });
@@ -123,19 +169,34 @@ export async function POST(request: Request) {
       const owner = await requireOwner(request);
       if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId, request.signal));
       const id = reportId(params);
-      if (action === "rollback-question-report") {
-        return json(await rollbackQuestionReport(id));
+      try {
+        let result;
+        if (action === "rollback-question-report") {
+          result = await rollbackQuestionReport(id, owner.userId);
+        } else {
+          const expectedUpdatedAt = parseTimestampParam(params, "expectedUpdatedAt", true);
+          if (action === "retry-question-report") {
+            result = await retryQuestionReport(id, expectedUpdatedAt, request.signal);
+          } else if (action === "approve-question-report") {
+            const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", true);
+            result = await decideQuestionReport(id, true, expectedUpdatedAt, proposalCreatedAt, owner.userId);
+          } else {
+            const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", false);
+            result = await decideQuestionReport(id, false, expectedUpdatedAt, proposalCreatedAt, owner.userId);
+          }
+        }
+        await recordAdminAuditEvent({
+          actorId: owner.userId,
+          action,
+          targetId: id,
+          status: "succeeded",
+          metadata: { reportStatus: result.status },
+        });
+        return json(result);
+      } catch (error) {
+        await auditFailedAttempt({ actorId: owner.userId, action, targetId: id, error });
+        throw error;
       }
-      const expectedUpdatedAt = parseTimestampParam(params, "expectedUpdatedAt", true);
-      if (action === "retry-question-report") {
-        return json(await retryQuestionReport(id, expectedUpdatedAt, request.signal));
-      }
-      if (action === "approve-question-report") {
-        const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", true);
-        return json(await decideQuestionReport(id, true, expectedUpdatedAt, proposalCreatedAt));
-      }
-      const proposalCreatedAt = parseTimestampParam(params, "proposalCreatedAt", false);
-      return json(await decideQuestionReport(id, false, expectedUpdatedAt, proposalCreatedAt));
     }
     if (action === "builder-probe") {
       const owner = await requireOwner(request);
@@ -149,10 +210,35 @@ export async function POST(request: Request) {
         request.headers.get("cf-connecting-ip") ?? undefined, cycle));
     }
     if (action === "regrade-php-q11") {
-      await requireOwner(request);
+      const owner = await requireOwner(request);
       const cursor = params.get("cursor");
       if (cursor && !/^[0-9a-f-]{36}$/i.test(cursor)) throw new FinalsError("Invalid results cursor.");
-      return json(await backfillPublicHealthScores(cursor ?? undefined));
+      try {
+        const result = await backfillPublicHealthScores(cursor ?? undefined);
+        await recordAdminAuditEvent({
+          actorId: owner.userId,
+          action: "regrade-php-q11",
+          courseId: "public-health-policy",
+          targetId: cursor ?? null,
+          status: "succeeded",
+          metadata: {
+            scanned: result.scanned,
+            updated: result.updated,
+            skipped: result.skipped,
+            hasMore: result.next !== null,
+          },
+        });
+        return json(result);
+      } catch (error) {
+        await auditFailedAttempt({
+          actorId: owner.userId,
+          action: "regrade-php-q11",
+          courseId: "public-health-policy",
+          targetId: cursor ?? null,
+          error,
+        });
+        throw error;
+      }
     }
     const { search, course, user } = await access(request);
     if (search.get("action") === "probe") {
@@ -167,17 +253,102 @@ export async function POST(request: Request) {
       if (reply.status !== "grounded" || !reply.sources?.length) throw new FinalsError("The model did not return a grounded answer with a verified citation.", 503);
       return json(reply);
     }
-    if (search.get("action") === "import-corpus")
-      return json(await importCorpus({ course: course.id, data: course.data, customOnly: course.customOnly }, request));
+    if (search.get("action") === "import-corpus") {
+      try {
+        const result = await importCorpus(
+          { course: course.id, data: course.data, customOnly: course.customOnly },
+          request,
+          user.userId,
+        );
+        await recordAdminAuditEvent({
+          actorId: user.userId,
+          action: "import-corpus",
+          courseId: course.id,
+          previousRevision: result.previousRevision,
+          newRevision: result.revision,
+          status: "succeeded",
+          metadata: { documents: result.documents, pages: result.pages },
+        });
+        return json(result);
+      } catch (error) {
+        await auditFailedAttempt({ actorId: user.userId, action: "import-corpus", courseId: course.id, error });
+        throw error;
+      }
+    }
+    if (search.get("action") === "rollback-corpus") {
+      const revision = search.get("revision")?.trim() ?? "";
+      try {
+        const result = await rollbackCorpus(
+          { course: course.id, data: course.data, customOnly: course.customOnly },
+          revision,
+          user.userId,
+        );
+        await recordAdminAuditEvent({
+          actorId: user.userId,
+          action: "rollback-corpus",
+          courseId: course.id,
+          previousRevision: result.previousRevision,
+          newRevision: result.revision,
+          status: "succeeded",
+          metadata: { documents: result.documents, pages: result.pages },
+        });
+        return json(result);
+      } catch (error) {
+        await auditFailedAttempt({
+          actorId: user.userId,
+          action: "rollback-corpus",
+          courseId: course.id,
+          newRevision: /^[0-9a-f]{64}$/.test(revision) ? revision : null,
+          error,
+        });
+        throw error;
+      }
+    }
     if (search.get("action") === "probe-embedding") {
       await recordCall(user.userId, "diagnostic");
       return json(await embeddingProbe());
     }
-    if (search.get("action") === "embed-corpus") return json(await indexEmbeddingBatch(course.id));
+    if (search.get("action") === "embed-corpus") {
+      try {
+        const result = await indexEmbeddingBatch(course.id);
+        await recordAdminAuditEvent({
+          actorId: user.userId,
+          action: "embed-corpus",
+          courseId: course.id,
+          status: "succeeded",
+          metadata: result
+            ? { chunks: result.chunks, embedded: result.embedded, vectorReady: result.vectorReady }
+            : {},
+        });
+        return json(result);
+      } catch (error) {
+        await auditFailedAttempt({ actorId: user.userId, action: "embed-corpus", courseId: course.id, error });
+        throw error;
+      }
+    }
     const document = findDocument(course.data, search.get("file") ?? "");
     if (!document) throw new FinalsError("This course file is unavailable.", 404);
-    await importPdf(course.id, document, request);
-    return json({ id: document.id, available: true });
+    try {
+      await importPdf(course.id, document, request);
+      await recordAdminAuditEvent({
+        actorId: user.userId,
+        action: "upload-pdf",
+        courseId: course.id,
+        targetId: document.id,
+        status: "succeeded",
+        metadata: { pages: document.pages, bytes: document.bytes },
+      });
+      return json({ id: document.id, available: true });
+    } catch (error) {
+      await auditFailedAttempt({
+        actorId: user.userId,
+        action: "upload-pdf",
+        courseId: course.id,
+        targetId: document.id,
+        error,
+      });
+      throw error;
+    }
   } catch (error) {
     return errorResponse(error);
   }

@@ -772,6 +772,7 @@ export async function decideQuestionReport(
   approve: boolean,
   expectedUpdatedAt: number,
   expectedProposalCreatedAt?: number,
+  actorId?: string,
 ) {
   if (!Number.isSafeInteger(expectedUpdatedAt) || expectedUpdatedAt < 0) {
     throw new FinalsError("Invalid expectedUpdatedAt.", 400);
@@ -841,9 +842,10 @@ export async function decideQuestionReport(
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID();
   const now = nextTimestamp(currentUpdatedAt);
+  const actor = actorId?.trim() || null;
   const [, updatedRes] = await db().batch([
-    db().prepare(`INSERT INTO finals_question_corrections (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
-      SELECT ?,course,subject,question_id,based_on,id,?,?,?,? FROM finals_question_reports r
+    db().prepare(`INSERT INTO finals_question_corrections (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at,actor_id)
+      SELECT ?,course,subject,question_id,based_on,id,?,?,?,?,? FROM finals_question_reports r
       WHERE r.id=? AND r.status='needs_owner' AND r.updated_at=? AND r.based_on=?
         AND EXISTS (SELECT 1 FROM finals_report_proposals p WHERE p.report_id=r.id AND p.created_at=?)
         AND r.based_on=COALESCE(
@@ -855,6 +857,7 @@ export async function decideQuestionReport(
         JSON.stringify(proposal.revision),
         JSON.stringify(proposal.proofs),
         now,
+        actor,
         id,
         expectedUpdatedAt,
         proposal.basedOn,
@@ -874,19 +877,20 @@ export async function decideQuestionReport(
   return publicReport(result);
 }
 
-export async function rollbackQuestionReport(id: string) {
+export async function rollbackQuestionReport(id: string, actorId?: string) {
   const report = await findReport(id);
   const correctionId = crypto.randomUUID();
   const now = nextTimestamp(report.updated_at);
+  const actor = actorId?.trim() || null;
   if (report.status !== "corrected") throw new FinalsError("This report has no active correction to roll back.", 409);
   const [, updatedRes] = await db().batch([
     db().prepare(`INSERT INTO finals_question_corrections
-      (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
-      SELECT ?,c.course,c.subject,c.question_id,c.id,NULL,c.revision,c.prior,'[]',?
+      (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at,actor_id)
+      SELECT ?,c.course,c.subject,c.question_id,c.id,NULL,c.revision,c.prior,'[]',?,?
       FROM finals_question_corrections c WHERE c.report_id=? AND c.seq=(
         SELECT MAX(p.seq) FROM finals_question_corrections p
         WHERE p.course=c.course AND p.subject=c.subject AND p.question_id=c.question_id)
-      ON CONFLICT DO NOTHING`).bind(correctionId, now, id),
+      ON CONFLICT DO NOTHING`).bind(correctionId, now, actor, id),
     db().prepare(`UPDATE finals_question_reports SET status='rolled_back',updated_at=?,detail=?
       WHERE id=? AND EXISTS(SELECT 1 FROM finals_question_corrections WHERE id=?) RETURNING *`)
       .bind(now, "The owner restored the prior version.", id, correctionId),
