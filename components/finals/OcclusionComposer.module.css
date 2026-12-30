@@ -1,0 +1,277 @@
+.composer {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.controlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.docField {
+  flex: 1 1 14rem;
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.docSelect,
+.textInput,
+.noteInput {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--type-body-sm);
+  font-weight: 400;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.noteInput {
+  min-height: 4rem;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.pageControls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.pageInput {
+  width: 3.5rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pageTotal {
+  font-size: var(--type-label-md);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+}
+
+.toolBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.toolBtnDanger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+  background: transparent;
+}
+
+.toolBtnDanger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+.primaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--accent-fill);
+  border-radius: var(--radius-md);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: var(--type-label-lg);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primaryBtn:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.toolBtn:focus-visible,
+.primaryBtn:focus-visible,
+.docSelect:focus-visible,
+.textInput:focus-visible,
+.noteInput:focus-visible,
+.pageInput:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.stageToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--type-label-md);
+  color: var(--muted);
+}
+
+.stageActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.canvasStage {
+  width: 100%;
+  max-height: 28rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.pdfError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--caution) 35%, var(--line));
+  background: var(--caution-bg);
+  color: var(--ink);
+  font-size: var(--type-body-sm);
+}
+
+.maskList {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.maskRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.maskRowSelected {
+  border-color: var(--caution);
+  background: color-mix(in srgb, var(--caution-bg) 45%, var(--surface));
+}
+
+.maskBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border-radius: var(--radius-pill);
+  background: var(--muted);
+  color: var(--surface);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.maskBadgeSelected {
+  background: var(--caution);
+  color: var(--surface);
+}
+
+.maskLabelInput {
+  flex: 1 1 10rem;
+  min-width: 0;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--type-body-sm);
+}
+
+.maskNudgeGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.fieldsGrid {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.footerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}

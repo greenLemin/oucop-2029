@@ -103,5 +103,11 @@ declare namespace Cloudflare {
     // Optional observability and alerting settings
     ALERT_WEBHOOK_URL?: string;
     APP_VERSION?: string;
+
+    // Optional Sentry Worker error reporting and release metadata bindings
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
+    SENTRY_DSN?: string;
+    SENTRY_ENVIRONMENT?: string;
+    SENTRY_RELEASE?: string;
   }
 }

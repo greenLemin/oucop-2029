@@ -1,11 +1,15 @@
+import type { BatchItem } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaBatchGate,
   quotaLockScopeForTier,
   quotaPolicyForTier,
+  quotaTierForOwner,
   type ChatQuotaTier,
   type QuotaSql,
 } from "./guest-limits";
@@ -334,25 +338,43 @@ export async function uploadAttachment(
     });
   } catch (error) {
     await settleCleanup(async () => {
-      await db().batch([
+      const cleanupBatch: BatchItem[] = [];
+      if (policy) {
+        cleanupBatch.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
+      }
+      cleanupBatch.push(
+        quotaBatchGate(
+          db()
+            .prepare(
+              "SELECT 1 AS ok FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
+            )
+            .bind(id, user),
+        ),
         db()
           .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
           .bind(id),
         db()
-          .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
+          .prepare(
+            "DELETE FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'",
+          )
           .bind(id, user),
-      ]);
-      try {
-        await bucket().delete(key);
-      } catch (cleanupError) {
-        console.warn("chat_upload_r2_cleanup_failed", {
-          attachmentId: id,
-          objectKey: key,
-          error:
-            cleanupError instanceof Error
-              ? cleanupError.message
-              : String(cleanupError),
-        });
+      );
+      const cleanupResults = await db().batch(cleanupBatch);
+      const deletedAttachment =
+        Number(cleanupResults[cleanupResults.length - 1]?.meta.changes ?? 0) > 0;
+      if (deletedAttachment) {
+        try {
+          await bucket().delete(key);
+        } catch (cleanupError) {
+          logWarn("chat_upload_r2_cleanup_failed", {
+            attachmentId: id,
+            objectKey: key,
+            error:
+              cleanupError instanceof Error
+                ? cleanupError.message
+                : String(cleanupError),
+          });
+        }
       }
     });
     throw error;
@@ -587,13 +609,32 @@ export async function deleteAttachment(
   const keepSession = Boolean(
     upload && upload.state !== "complete" && upload.upload_id,
   );
-  const statements = [
+  const ownerTier = quotaTierForOwner(user);
+  const statements: BatchItem[] = [];
+  if (ownerTier) {
+    statements.push(guestQuotaLock(quotaLockScopeForTier(ownerTier)));
+  }
+  statements.push(
+    quotaBatchGate(
+      db()
+        .prepare(
+          "SELECT 1 AS ok FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
+        )
+        .bind(id, thread, user),
+    ),
     db()
       .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
       .bind(id),
     db()
       .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
       .bind(id),
+    ...(keepSession
+      ? []
+      : [
+          db()
+            .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
+            .bind(id),
+        ]),
     db()
       .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
       .bind(id),
@@ -602,15 +643,7 @@ export async function deleteAttachment(
         "DELETE FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
       )
       .bind(id, thread, user),
-  ];
-  if (!keepSession)
-    statements.splice(
-      2,
-      0,
-      db()
-        .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
-        .bind(id),
-    );
+  );
   await cleanupAttachmentAfterBatch({
     attachmentId: id,
     objectKey: row.object_key,

@@ -21,6 +21,7 @@ import {
   DAILY_CRON,
   runStorageGc,
   SAFE_SUBREQUEST_BUDGET,
+  type StorageGcBatchItem,
   type StorageGcBucket,
   type StorageGcDb,
   type StorageGcLogger,
@@ -87,10 +88,14 @@ function createStubDb(options?: {
     prepare(sql: string) {
       return new StubStatement(execute, sql);
     },
-    async batch<T = Record<string, unknown>>(items: StubStatement[]) {
+    async batch<T = Record<string, unknown>>(items: StorageGcBatchItem<StubStatement>[]) {
       const out: StudyStatementResult<T>[] = [];
       for (const item of items) {
-        out.push(await item.all<T>());
+        if ("lockKey" in item) {
+          out.push({ results: [], meta: { changes: 0 }, success: true });
+        } else {
+          out.push(await item.all<T>());
+        }
       }
       return out;
     },

@@ -287,7 +287,7 @@ const closedNoDueHtml = renderToStaticMarkup(
     study: makeStudy(hiddenHeavyItems),
   }),
 );
-assert.ok(closedNoDueHtml.includes("Review cards · 0 due"), "Closed StudyDesk must show 0 due cards count");
+assert.ok(closedNoDueHtml.includes("Review flashcards · 0 due"), "Closed StudyDesk must show 0 due cards count");
 assert.ok(closedNoDueHtml.includes("Upcoming cards · 10"), "Closed StudyDesk must show upcoming count");
 assert.ok(closedNoDueHtml.includes("Suspended cards · 10"), "Closed StudyDesk must show suspended count");
 assert.ok(closedNoDueHtml.includes("Saved guides and quizzes · 10"), "Closed StudyDesk must show saved guides count");
@@ -315,7 +315,7 @@ const closedPlanHtml = renderToStaticMarkup(
     study: makeStudy([dueCard, ...hiddenHeavyItems]),
   }),
 );
-assert.ok(closedPlanHtml.includes("Review cards · 1 due"), "Plan-first StudyDesk must show due card count in summary");
+assert.ok(closedPlanHtml.includes("Review flashcards · 1 due"), "Plan-first StudyDesk must show due card count in summary");
 assert.equal(closedPlanHtml.includes("due prompt"), false, "Closed cards disclosure must not mount active card ChatMarkdown");
 assert.equal(closedPlanHtml.includes("chat-markdown"), false, "Plan-first StudyDesk with closed disclosures must not mount ChatMarkdown");
 
@@ -745,11 +745,11 @@ try {
     `Expected 10 ChatMarkdown mounts after opening Saved guides, got ${spyMarkdownRenders}`,
   );
 
-  // Open Review cards disclosure and click + New card, then simulate 10 keystrokes in Front/Back.
+  // Open Review flashcards disclosure and click + New card, then simulate 10 keystrokes in Front/Back.
   const cardsSummary = container.querySelectorAll(
-    (el) => el.tagName === "SUMMARY" && el.textContent.includes("Review cards"),
+    (el) => el.tagName === "SUMMARY" && el.textContent.includes("Review flashcards"),
   )[0];
-  assert.ok(cardsSummary, "Review cards summary must be present");
+  assert.ok(cardsSummary, "Review flashcards summary must be present");
   await act(async () => {
     clickElement(cardsSummary);
   });

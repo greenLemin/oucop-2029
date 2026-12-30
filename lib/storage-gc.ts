@@ -20,6 +20,8 @@ export const CORPUS_SNAPSHOT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 export const SAFE_SUBREQUEST_BUDGET = 45;
 // The catalog fallback loader performs two Supabase queries in parallel.
 export const CATALOG_LOADER_SUBREQUESTS = 2;
+// The lightweight course-revision loader queries only courses(id, manifest, revision).
+export const COURSE_REVISION_LOADER_SUBREQUESTS = 1;
 
 export const STEP_SUBREQUEST_CAPS = {
   ai: 3,
@@ -62,10 +64,21 @@ export interface StudyPreparedStatement {
   first<T = Record<string, unknown>>(column?: string): Promise<T | null>;
 }
 
+export type StorageGcBatchLock = { readonly lockKey: string };
+
+export type StorageGcBatchItem<S extends StudyPreparedStatement = StudyPreparedStatement> =
+  | S
+  | StorageGcBatchLock;
+
 export interface StorageGcDb<S extends StudyPreparedStatement = StudyPreparedStatement> {
   prepare(sql: string): S;
-  batch<T = Record<string, unknown>>(items: S[]): Promise<StudyStatementResult<T>[]>;
+  batch<T = Record<string, unknown>>(
+    items: StorageGcBatchItem<S>[],
+  ): Promise<StudyStatementResult<T>[]>;
 }
+
+const GUEST_CHAT_QUOTA_LOCK: StorageGcBatchLock = { lockKey: "quota:guest-chat" };
+const TUTOR_ACCOUNT_QUOTA_LOCK: StorageGcBatchLock = { lockKey: "quota:tutor-account" };
 
 export type StorageGcR2ListOptions = R2ListOptions & {
   include?: Array<"httpMetadata" | "customMetadata">;
@@ -138,9 +151,30 @@ export type CatalogDocumentSnapshot = {
   revisions?: Record<string, string> | CatalogDocumentRevisionRecord[];
 };
 
+export type CatalogDocumentLoaderOptions = {
+  revisionCourseIds?: string[];
+};
+
 export type CatalogDocumentLoader = (
   courseIds: string[],
+  options?: CatalogDocumentLoaderOptions,
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
+
+export type CourseRevisionRecord = {
+  id?: unknown;
+  course?: unknown;
+  manifest?: unknown;
+  revision?: unknown;
+};
+
+export type CourseRevisionSnapshot = {
+  manifests: Record<string, string> | CatalogDocumentManifestRecord[];
+  revisions: Record<string, string> | CatalogDocumentRevisionRecord[];
+};
+
+export type CourseRevisionLoader = (
+  courseIds: string[],
+) => Promise<CourseRevisionSnapshot | CourseRevisionRecord[]>;
 
 export interface SweepExpiredAiAdmissionsParams {
   now: number;
@@ -166,6 +200,7 @@ export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedS
   bucket: StorageGcBucket;
   sweepExpiredAiAdmissions: SweepExpiredAiAdmissionsRpc;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
+  loadCourseRevisions?: CourseRevisionLoader;
 }
 
 export interface StorageGcOptions {
@@ -280,8 +315,14 @@ export function resolveGcMode(cron?: string, explicitMode?: StorageGcMode): Stor
   return "full";
 }
 
-type CatalogDocumentShape = { id?: unknown; sha256?: unknown };
+type CatalogDocumentShape = { id?: unknown; sha256?: unknown; pages?: unknown };
 type CatalogEntryShape = { data?: { documents?: unknown; revision?: unknown } };
+
+export type BundledCourseManifestDocument = {
+  id: string;
+  sha256: string;
+  pages: number;
+};
 
 export interface ActiveFinalsCatalogSource {
   courses: ReadonlyArray<{ id: string }>;
@@ -294,6 +335,8 @@ export interface FinalsPdfAllowlistResult {
   emptyCourses: Set<string>;
   incompleteCourses: Set<string>;
   protectedPrefixes: Set<string>;
+  coursesMissingRevision: Set<string>;
+  bundledManifestDocuments: Map<string, BundledCourseManifestDocument[]>;
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
@@ -321,6 +364,8 @@ export function buildActiveFinalsPdfAllowlist(
   const emptyCourses = new Set<string>();
   const incompleteCourses = new Set<string>();
   const protectedPrefixes = new Set<string>();
+  const coursesMissingRevision = new Set<string>();
+  const bundledManifestDocuments = new Map<string, BundledCourseManifestDocument[]>();
 
   for (const course of catalog.courses) {
     const prefix = `finals/${course.id}/`;
@@ -334,15 +379,26 @@ export function buildActiveFinalsPdfAllowlist(
     }
 
     let complete = true;
+    let manifestValid = true;
     const keys: string[] = [];
+    const manifestDocs: BundledCourseManifestDocument[] = [];
+    const seenIds = new Set<string>();
     for (const document of documents) {
       const id = typeof document.id === "string" ? document.id.trim() : "";
       const sha256 = typeof document.sha256 === "string" ? document.sha256.trim() : "";
       if (!id || id.includes("/") || !SHA256_PATTERN.test(sha256)) {
         complete = false;
+        manifestValid = false;
         continue;
       }
       keys.push(`finals/${course.id}/${id}/${sha256}.pdf`);
+      const pages = typeof document.pages === "number" ? document.pages : Number(document.pages);
+      if (!Number.isInteger(pages) || pages <= 0 || seenIds.has(id)) {
+        manifestValid = false;
+      } else {
+        seenIds.add(id);
+        manifestDocs.push({ id, sha256, pages });
+      }
     }
 
     let snapshot: string | undefined;
@@ -365,15 +421,146 @@ export function buildActiveFinalsPdfAllowlist(
     if (snapshot) {
       snapshots.add(snapshot);
       allowlist.add(snapshot);
+    } else if (manifestValid && manifestDocs.length > 0) {
+      coursesMissingRevision.add(course.id);
+      bundledManifestDocuments.set(course.id, manifestDocs);
     }
   }
 
-  return { allowlist, snapshots, emptyCourses, incompleteCourses, protectedPrefixes };
+  return {
+    allowlist,
+    snapshots,
+    emptyCourses,
+    incompleteCourses,
+    protectedPrefixes,
+    coursesMissingRevision,
+    bundledManifestDocuments,
+  };
 }
 
 async function sha256HexText(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function computeCatalogManifestDigest(
+  rows: ReadonlyArray<BundledCourseManifestDocument>,
+): Promise<string> {
+  const identity = [...rows]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((row) => [row.id, row.sha256, row.pages]);
+  return sha256HexText(JSON.stringify(identity));
+}
+
+function parseManifestMap(rawManifests: unknown): Map<string, string> {
+  const manifests = new Map<string, string>();
+  if (Array.isArray(rawManifests)) {
+    for (const item of rawManifests) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const course =
+        typeof record.id === "string"
+          ? record.id
+          : typeof record.course === "string"
+            ? record.course
+            : "";
+      const manifest = typeof record.manifest === "string" ? record.manifest.trim().toLowerCase() : "";
+      if (course && manifest) manifests.set(course, manifest);
+    }
+  } else if (rawManifests && typeof rawManifests === "object") {
+    for (const [course, value] of Object.entries(rawManifests as Record<string, unknown>)) {
+      if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
+    }
+  }
+  return manifests;
+}
+
+function parseRevisionMap(rawRevisions: unknown): Map<string, string> {
+  const revisions = new Map<string, string>();
+  if (Array.isArray(rawRevisions)) {
+    for (const item of rawRevisions) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const course =
+        typeof record.id === "string"
+          ? record.id
+          : typeof record.course === "string"
+            ? record.course
+            : "";
+      const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
+      if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
+    }
+  } else if (rawRevisions && typeof rawRevisions === "object") {
+    for (const [course, value] of Object.entries(rawRevisions as Record<string, unknown>)) {
+      if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
+        revisions.set(course, value.trim().toLowerCase());
+      }
+    }
+  }
+  return revisions;
+}
+
+async function resolveLoadedCourseRevisions(
+  snapshot: unknown,
+  courseIds: readonly string[],
+  bundledManifestDocuments: ReadonlyMap<string, ReadonlyArray<BundledCourseManifestDocument>>,
+  logger: StorageGcLogger,
+): Promise<Map<string, string>> {
+  const snapshots = new Map<string, string>();
+  const requested = new Set(courseIds);
+  if (requested.size === 0) return snapshots;
+
+  if (!snapshot || typeof snapshot !== "object") {
+    logger.warn("storage_gc_course_revisions_unverified", {
+      reason: "unstructured_result",
+      courses: [...requested],
+    });
+    return snapshots;
+  }
+
+  let manifests: Map<string, string>;
+  let revisions: Map<string, string>;
+  if (Array.isArray(snapshot)) {
+    manifests = parseManifestMap(snapshot);
+    revisions = parseRevisionMap(snapshot);
+  } else {
+    const raw = snapshot as { manifests?: unknown; revisions?: unknown };
+    if (
+      !raw.manifests ||
+      typeof raw.manifests !== "object" ||
+      !raw.revisions ||
+      typeof raw.revisions !== "object"
+    ) {
+      logger.warn("storage_gc_course_revisions_unverified", {
+        reason: "missing_manifests_or_revisions",
+        courses: [...requested],
+      });
+      return snapshots;
+    }
+    manifests = parseManifestMap(raw.manifests);
+    revisions = parseRevisionMap(raw.revisions);
+  }
+
+  for (const course of requested) {
+    const rows = bundledManifestDocuments.get(course);
+    if (!rows?.length) continue;
+    const manifest = manifests.get(course);
+    if (!manifest) continue;
+    const revision = revisions.get(course);
+    if (!revision) continue;
+    const computed = await computeCatalogManifestDigest(rows);
+    if (computed !== manifest) continue;
+    snapshots.set(course, activeFinalsSnapshotKey(course, revision));
+  }
+
+  const unresolved = [...requested].filter((course) => !snapshots.has(course));
+  if (unresolved.length) {
+    logger.warn("storage_gc_course_revisions_unverified", {
+      reason: "partial_or_mismatched_result",
+      courses: unresolved,
+    });
+  }
+  return snapshots;
 }
 
 async function resolveLoadedCatalogKeys(
@@ -401,48 +588,8 @@ async function resolveLoadedCatalogKeys(
     return { keys, snapshots };
   }
 
-  const manifests = new Map<string, string>();
-  if (Array.isArray(raw.manifests)) {
-    for (const item of raw.manifests) {
-      if (!item || typeof item !== "object") continue;
-      const record = item as Record<string, unknown>;
-      const course =
-        typeof record.id === "string"
-          ? record.id
-          : typeof record.course === "string"
-            ? record.course
-            : "";
-      const manifest = typeof record.manifest === "string" ? record.manifest.trim().toLowerCase() : "";
-      if (course && manifest) manifests.set(course, manifest);
-    }
-  } else {
-    for (const [course, value] of Object.entries(raw.manifests as Record<string, unknown>)) {
-      if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
-    }
-  }
-
-  const revisions = new Map<string, string>();
-  const parseRevisionRecord = (record: Record<string, unknown>) => {
-    const course =
-      typeof record.id === "string"
-        ? record.id
-        : typeof record.course === "string"
-          ? record.course
-          : "";
-    const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
-    if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
-  };
-  if (Array.isArray(raw.revisions)) {
-    for (const item of raw.revisions) {
-      if (item && typeof item === "object") parseRevisionRecord(item as Record<string, unknown>);
-    }
-  } else if (raw.revisions && typeof raw.revisions === "object") {
-    for (const [course, value] of Object.entries(raw.revisions as Record<string, unknown>)) {
-      if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
-        revisions.set(course, value.trim().toLowerCase());
-      }
-    }
-  }
+  const manifests = parseManifestMap(raw.manifests);
+  const revisions = parseRevisionMap(raw.revisions);
 
   type LoadedDocument = { id: string; sha256: string; pages: number; r2_key: string };
   const grouped = new Map<string, LoadedDocument[]>();
@@ -484,10 +631,7 @@ async function resolveLoadedCatalogKeys(
     if (!manifest) continue;
     const revision = revisions.get(course);
     if (!revision) continue;
-    const identity = [...rows]
-      .sort((left, right) => left.id.localeCompare(right.id))
-      .map((row) => [row.id, row.sha256, row.pages]);
-    const computed = await sha256HexText(JSON.stringify(identity));
+    const computed = await computeCatalogManifestDigest(rows);
     if (computed !== manifest) continue;
     keys.set(course, rows.map((row) => row.r2_key));
     snapshots.set(course, activeFinalsSnapshotKey(course, revision));
@@ -879,14 +1023,18 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             cutoff,
           ),
       );
-      const lockedResults = await db.batch<{ attachment_id: string }>(claimStatements);
+      const lockedResults = await db.batch<{ attachment_id: string }>([
+        GUEST_CHAT_QUOTA_LOCK,
+        TUTOR_ACCOUNT_QUOTA_LOCK,
+        ...claimStatements,
+      ]);
       const lockedRows: Array<{
         row: AbandonedUploadSessionRow;
         leaseToken: string;
       }> = [];
       for (let index = 0; index < candidates.length; index++) {
         const row = candidates[index];
-        const result = lockedResults[index];
+        const result = lockedResults[index + 2];
         if (!row || !result?.results?.length) continue;
         lockedRows.push({ row, leaseToken: claimedTokens[index] ?? token });
       }
@@ -1044,11 +1192,15 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         resultsOrder.push({ kind: "restore", row });
       }
       if (statements.length && budget.tryConsume(1)) {
-        const results = await db.batch(statements);
-        for (let index = 0; index < results.length; index++) {
+        const results = await db.batch([
+          GUEST_CHAT_QUOTA_LOCK,
+          TUTOR_ACCOUNT_QUOTA_LOCK,
+          ...statements,
+        ]);
+        for (let index = 0; index < resultsOrder.length; index++) {
           const order = resultsOrder[index];
           if (!order) continue;
-          const changes = Number(results[index]?.meta.changes ?? 0);
+          const changes = Number(results[index + 2]?.meta.changes ?? 0);
           if (order.kind === "parts") partsDeleted += changes;
           else if (order.kind === "session") sessionsDeleted += changes;
           else if (order.kind === "attachment") attachmentsDeleted += changes;
@@ -1154,9 +1306,13 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             );
             order.push("dependent");
           }
-          const results = await db.batch(statements);
-          for (let index = 0; index < results.length; index++) {
-            const changes = Number(results[index]?.meta.changes ?? 0);
+          const results = await db.batch([
+            GUEST_CHAT_QUOTA_LOCK,
+            TUTOR_ACCOUNT_QUOTA_LOCK,
+            ...statements,
+          ]);
+          for (let index = 0; index < order.length; index++) {
+            const changes = Number(results[index + 2]?.meta.changes ?? 0);
             const kind = order[index];
             if (kind === "attachment") attachmentsDeleted += changes;
             else if (kind === "parts") partsDeleted += changes;
@@ -1403,10 +1559,13 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
           .bind(candidate.id, candidate.owner_id),
       );
     }
-    const prepareResults = await db.batch<Record<string, unknown>>(prepareStatements);
+    const prepareResults = await db.batch<Record<string, unknown>>([
+      GUEST_CHAT_QUOTA_LOCK,
+      ...prepareStatements,
+    ]);
     for (let index = 0; index < candidates.length; index++) {
       const candidate = candidates[index];
-      const base = index * 6;
+      const base = 1 + index * 6;
       const reserved = prepareResults[base + 3]?.results ?? [];
       if (!reserved.length) continue;
       const keyRows = (prepareResults[base + 4]?.results ?? []) as Array<{ object_key: string }>;
@@ -1453,67 +1612,79 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
     );
     const restoreThreads = claimed.filter((thread) => !readyThreads.includes(thread));
     if (budget.tryConsume(1)) {
-      const deleteStatements: S[] = [];
-      const resultsOrder: Array<"other" | "attachments" | "thread" | "skills" | "restore"> = [];
+      const deleteStatements: StorageGcBatchItem<S>[] = [GUEST_CHAT_QUOTA_LOCK];
+      const resultsOrder: Array<
+        | { kind: "lock" | "other" | "attachments" | "skills" | "restore" }
+        | { kind: "thread"; threadId: string }
+      > = [{ kind: "lock" }];
+      const ownedDeletingGuard =
+        "AND EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting')";
       for (const thread of readyThreads) {
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?)",
+              `DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete'",
+              `DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete' ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         for (const upload of thread.uploads) {
           deleteStatements.push(
             db
               .prepare(
-                "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ?",
+                `UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ? ${ownedDeletingGuard}`,
               )
-              .bind(upload.lease_token, now, upload.attachment_id, upload.upload_id),
+              .bind(
+                upload.lease_token,
+                now,
+                upload.attachment_id,
+                upload.upload_id,
+                thread.id,
+                thread.ownerId,
+              ),
           );
-          resultsOrder.push("other");
+          resultsOrder.push({ kind: "other" });
         }
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)",
+              `DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         deleteStatements.push(
           db
             .prepare(
-              "DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?)",
+              `DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?) ${ownedDeletingGuard}`,
             )
-            .bind(thread.id),
+            .bind(thread.id, thread.id, thread.ownerId),
         );
-        resultsOrder.push("other");
+        resultsOrder.push({ kind: "other" });
         for (const table of [
           "chat_history_vectors",
           "chat_messages",
@@ -1523,9 +1694,11 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
           "chat_checkpoints",
         ] as const) {
           deleteStatements.push(
-            db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).bind(thread.id),
+            db
+              .prepare(`DELETE FROM ${table} WHERE thread_id = ? ${ownedDeletingGuard}`)
+              .bind(thread.id, thread.id, thread.ownerId),
           );
-          resultsOrder.push(table === "chat_attachments" ? "attachments" : "other");
+          resultsOrder.push({ kind: table === "chat_attachments" ? "attachments" : "other" });
         }
         deleteStatements.push(
           db
@@ -1534,7 +1707,7 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
             )
             .bind(thread.id, thread.ownerId),
         );
-        resultsOrder.push("thread");
+        resultsOrder.push({ kind: "thread", threadId: thread.id });
       }
       for (const thread of restoreThreads) {
         deleteStatements.push(
@@ -1544,43 +1717,53 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
             )
             .bind(thread.id, thread.ownerId),
         );
-        resultsOrder.push("restore");
+        resultsOrder.push({ kind: "restore" });
       }
       deleteStatements.push(
         db.prepare(deleteOrphanSkillsSql).bind(GUEST_CHAT_OWNER_LIKE, cutoff),
       );
-      resultsOrder.push("skills");
+      resultsOrder.push({ kind: "skills" });
 
+      const deletedThreadIds = new Set<string>();
       try {
         const deleteResults = await db.batch(deleteStatements);
         skillsSwept = true;
         for (let index = 0; index < deleteResults.length; index++) {
           const changes = Number(deleteResults[index]?.meta.changes ?? 0);
-          const kind = resultsOrder[index];
-          if (kind === "thread") threadsDeleted += changes;
-          else if (kind === "attachments") attachmentsDeleted += changes;
-          else if (kind === "skills") skillsDeleted += changes;
+          const entry = resultsOrder[index];
+          if (!entry) continue;
+          if (entry.kind === "thread") {
+            threadsDeleted += changes;
+            if (changes > 0) deletedThreadIds.add(entry.threadId);
+          } else if (entry.kind === "attachments") {
+            attachmentsDeleted += changes;
+          } else if (entry.kind === "skills") {
+            skillsDeleted += changes;
+          }
         }
       } catch (error) {
         if (budget.tryConsume(1)) {
           await db
-            .batch(
-              claimed.map((thread) =>
+            .batch([
+              GUEST_CHAT_QUOTA_LOCK,
+              ...claimed.map((thread) =>
                 db
                   .prepare(
                     "UPDATE chat_threads SET active_run_id = NULL WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting'",
                   )
                   .bind(thread.id, thread.ownerId),
               ),
-            )
+            ])
             .catch(() => {});
         }
         throw error;
       }
 
-      const allUploads = readyThreads.flatMap((thread) =>
-        thread.uploads.map((upload) => ({ ...upload, threadId: thread.id })),
-      );
+      const allUploads = readyThreads
+        .filter((thread) => deletedThreadIds.has(thread.id))
+        .flatMap((thread) =>
+          thread.uploads.map((upload) => ({ ...upload, threadId: thread.id })),
+        );
       const abortedUploads: Array<{ attachment_id: string; lease_token: string }> = [];
       for (const upload of allUploads) {
         if (!budget.tryConsume(1)) break;
@@ -1615,11 +1798,11 @@ export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
   }
 
   if (!skillsSwept && budget.tryConsume(1)) {
-    const skillResult = await db
-      .prepare(deleteOrphanSkillsSql)
-      .bind(GUEST_CHAT_OWNER_LIKE, cutoff)
-      .run();
-    skillsDeleted += Number(skillResult.meta.changes ?? 0);
+    const [, skillResult] = await db.batch([
+      GUEST_CHAT_QUOTA_LOCK,
+      db.prepare(deleteOrphanSkillsSql).bind(GUEST_CHAT_OWNER_LIKE, cutoff),
+    ]);
+    skillsDeleted += Number(skillResult?.meta.changes ?? 0);
   }
 
   return { threadsDeleted, attachmentsDeleted, uploadsAborted, skillsDeleted, errors };
@@ -1933,6 +2116,7 @@ export interface ReconcileFinalsOptions<S extends StudyPreparedStatement = Study
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
+  loadCourseRevisions?: CourseRevisionLoader;
   catalog?: ActiveFinalsCatalogSource;
   db?: StorageGcDb<S>;
   now?: number;
@@ -1960,11 +2144,15 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
     for (const snapshot of built.snapshots) snapshots.add(snapshot);
     for (const prefix of built.protectedPrefixes) protectedPrefixes.add(prefix);
     const unresolved = new Set(built.emptyCourses);
+    const missingRevisions = new Set(built.coursesMissingRevision);
 
     if (unresolved.size > 0 && options?.loadCatalogDocumentKeys) {
       if (budget.tryConsume(CATALOG_LOADER_SUBREQUESTS)) {
         try {
-          const snapshot = await options.loadCatalogDocumentKeys([...unresolved]);
+          const snapshot = await options.loadCatalogDocumentKeys(
+            [...unresolved],
+            missingRevisions.size > 0 ? { revisionCourseIds: [...missingRevisions] } : undefined,
+          );
           const resolved = await resolveLoadedCatalogKeys(snapshot, [...unresolved], logger);
           for (const [course, keys] of resolved.keys) {
             for (const key of keys) allowlist.add(key);
@@ -1976,15 +2164,63 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
             unresolved.delete(course);
             protectedPrefixes.delete(`finals/${course}/`);
           }
+          if (missingRevisions.size > 0) {
+            const resolvedRevisions = await resolveLoadedCourseRevisions(
+              snapshot,
+              [...missingRevisions],
+              built.bundledManifestDocuments,
+              logger,
+            );
+            for (const snapshotKey of resolvedRevisions.values()) {
+              snapshots.add(snapshotKey);
+              allowlist.add(snapshotKey);
+            }
+          }
         } catch (error) {
           logger.warn("storage_gc_catalog_keys_load_failed", {
             courses: [...built.emptyCourses],
             name: error instanceof Error ? error.name : "Unknown",
           });
+          if (missingRevisions.size > 0) {
+            logger.warn("storage_gc_course_revisions_load_failed", {
+              courses: [...missingRevisions],
+              name: error instanceof Error ? error.name : "Unknown",
+            });
+          }
         }
       } else {
         logger.warn("storage_gc_catalog_keys_budget_exhausted", {
           courses: [...unresolved],
+        });
+        if (missingRevisions.size > 0) {
+          logger.warn("storage_gc_course_revisions_budget_exhausted", {
+            courses: [...missingRevisions],
+          });
+        }
+      }
+    } else if (missingRevisions.size > 0 && options?.loadCourseRevisions) {
+      if (budget.tryConsume(COURSE_REVISION_LOADER_SUBREQUESTS)) {
+        try {
+          const revisionSnapshot = await options.loadCourseRevisions([...missingRevisions]);
+          const resolvedRevisions = await resolveLoadedCourseRevisions(
+            revisionSnapshot,
+            [...missingRevisions],
+            built.bundledManifestDocuments,
+            logger,
+          );
+          for (const snapshotKey of resolvedRevisions.values()) {
+            snapshots.add(snapshotKey);
+            allowlist.add(snapshotKey);
+          }
+        } catch (error) {
+          logger.warn("storage_gc_course_revisions_load_failed", {
+            courses: [...missingRevisions],
+            name: error instanceof Error ? error.name : "Unknown",
+          });
+        }
+      } else {
+        logger.warn("storage_gc_course_revisions_budget_exhausted", {
+          courses: [...missingRevisions],
         });
       }
     }
@@ -2645,6 +2881,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
             finalsAllowlist: options.finalsAllowlist,
             finalsSnapshots: options.finalsSnapshots,
             loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
+            loadCourseRevisions: deps.loadCourseRevisions,
             db: deps.db,
             now: startedAt,
             cursorContext,

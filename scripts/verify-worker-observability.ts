@@ -35,6 +35,7 @@ async function runWorkerObservabilityTests() {
   let failRestCoursesWithStatus: number | null = null;
   let failRpcWithStatus: number | null = null;
   let dropAuthConnections = false;
+  let failStudyBatch = false;
 
   const mockSupabase = http.createServer(async (req, res) => {
     if (dropAuthConnections) {
@@ -60,6 +61,40 @@ async function runWorkerObservabilityTests() {
     if (reqUrl.pathname === "/auth/v1/user") {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (reqUrl.pathname === "/rest/v1/rpc/study_batch") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (failStudyBatch) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "simulated study_batch failure" }));
+        return;
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+        statements?: unknown[];
+      };
+      const count = Array.isArray(parsed.statements) ? parsed.statements.length : 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          Array.from({ length: count }, () => ({
+            results: [],
+            meta: { changes: 0 },
+            success: true,
+          })),
+        ),
+      );
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/rest/v1/rpc/")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/rest/v1/")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify([]));
       return;
     }
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -247,21 +282,131 @@ async function runWorkerObservabilityTests() {
       failRestCoursesWithStatus = null;
     }
 
-    // 9. scheduled() records exception outcome when runStorageGc finishes with errors > 0
+    // 9. Scheduled runs with SENTRY_DSN unset succeed when healthy and throw when GC has errors
     {
+      const worker = await mf.getWorker();
+      const hourly = await worker.scheduled({ cron: "0 * * * *" });
+      assert.equal(hourly.outcome, "ok", "hourly scheduled run must succeed when SENTRY_DSN is unset");
+      const daily = await worker.scheduled({ cron: "15 3 * * *" });
+      assert.equal(daily.outcome, "ok", "daily scheduled run must succeed when SENTRY_DSN is unset");
+
       failRpcWithStatus = 500;
-      const fetcher = await mf.getWorker();
-      const scheduledRes = await fetcher.scheduled({ cron: "0 * * * *" });
-      assert.equal(
-        scheduledRes.outcome,
-        "exception",
-        "scheduled() must throw so Cloudflare Cron records failure when storage GC has errors",
+      try {
+        const scheduledRes = await worker.scheduled({ cron: "0 * * * *" });
+        assert.equal(
+          scheduledRes.outcome,
+          "exception",
+          "scheduled() must throw so Cloudflare Cron records failure when storage GC has errors",
+        );
+      } finally {
+        failRpcWithStatus = null;
+      }
+    }
+
+    // 10. Built Worker emits Sentry check-ins for 0 * * * * only when SENTRY_DSN is configured
+    {
+      const receivedCheckIns: Array<Record<string, unknown>> = [];
+      const mockSentry = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          const lines = body.split("\n").filter((line) => line.trim().length > 0);
+          for (let i = 0; i < lines.length; i += 1) {
+            try {
+              const parsed = JSON.parse(lines[i]) as Record<string, unknown>;
+              if (parsed.type === "check_in" && i + 1 < lines.length) {
+                receivedCheckIns.push(
+                  JSON.parse(lines[i + 1]) as Record<string, unknown>,
+                );
+              }
+            } catch {
+              // Ignore non-JSON envelope lines.
+            }
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ id: "ok" }));
+        });
+      });
+
+      await new Promise<void>((resolve) => mockSentry.listen(0, "127.0.0.1", resolve));
+      const sentryAddr = mockSentry.address();
+      assert.ok(sentryAddr && typeof sentryAddr === "object");
+      const mockSentryDsn = `http://public@127.0.0.1:${sentryAddr.port}/4512677644140545`;
+
+      const mfSentry = new Miniflare(
+        convertV4MiniflareOptions({
+          modulesRoot: distServerDir,
+          modules,
+          compatibilityDate: "2026-05-15",
+          compatibilityFlags: ["nodejs_compat"],
+          r2Buckets: ["COURSE_PDFS"],
+          bindings: {
+            SUPABASE_URL: mockSupabaseUrl,
+            SUPABASE_SECRET_KEY: "test-secret-key",
+            SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+            FINALS_STORAGE_GC_DRY_RUN: "true",
+            SENTRY_DSN: mockSentryDsn,
+            SENTRY_ENVIRONMENT: "test",
+            SENTRY_RELEASE: "oucop-2029@miniflare-test",
+          },
+        }),
       );
-      failRpcWithStatus = null;
+
+      try {
+        await mfSentry.ready;
+        const worker = await mfSentry.getWorker();
+
+        // Daily cron must emit zero check-ins
+        const daily = await worker.scheduled({ cron: "15 3 * * *" });
+        assert.equal(daily.outcome, "ok");
+        assert.equal(
+          receivedCheckIns.length,
+          0,
+          "daily 15 3 * * * cron must emit zero Sentry check-ins",
+        );
+
+        // Hourly cron must emit in_progress followed by ok for storage-gc-hourly
+        const hourly = await worker.scheduled({ cron: "0 * * * *" });
+        assert.equal(hourly.outcome, "ok");
+        assert.equal(
+          receivedCheckIns.length,
+          2,
+          `expected 2 check-ins (in_progress + ok) for hourly cron, got ${receivedCheckIns.length}`,
+        );
+        assert.equal(receivedCheckIns[0].monitor_slug, "storage-gc-hourly");
+        assert.equal(receivedCheckIns[0].status, "in_progress");
+        assert.equal(receivedCheckIns[0].release, "oucop-2029@miniflare-test");
+        assert.equal(receivedCheckIns[1].monitor_slug, "storage-gc-hourly");
+        assert.equal(receivedCheckIns[1].status, "ok");
+        assert.equal(receivedCheckIns[1].release, "oucop-2029@miniflare-test");
+        assert.equal(
+          receivedCheckIns[1].check_in_id,
+          receivedCheckIns[0].check_in_id,
+          "completion check-in must correlate with in_progress check_in_id",
+        );
+
+        // Hourly cron with GC step failure must emit in_progress followed by error and throw
+        receivedCheckIns.length = 0;
+        failStudyBatch = true;
+        try {
+          const hourlyErr = await worker.scheduled({ cron: "0 * * * *" });
+          assert.equal(hourlyErr.outcome, "exception");
+        } finally {
+          failStudyBatch = false;
+        }
+        assert.equal(receivedCheckIns.length, 2);
+        assert.equal(receivedCheckIns[0].status, "in_progress");
+        assert.equal(receivedCheckIns[1].status, "error");
+        assert.equal(receivedCheckIns[1].check_in_id, receivedCheckIns[0].check_in_id);
+      } finally {
+        await mfSentry.dispose();
+        await new Promise<void>((resolve) => mockSentry.close(() => resolve()));
+      }
     }
 
     console.log(
-      "All built-Worker X-Request-Id, /api/health, /api/ready, and scheduled() fail-fast checks passed.",
+      "All built-Worker X-Request-Id, /api/health, /api/ready, scheduled() fail-fast, and Sentry cron check-in checks passed.",
     );
   } finally {
     await mf.dispose();
