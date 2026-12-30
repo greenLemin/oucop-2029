@@ -270,7 +270,14 @@ type BundleApi = {
   }>;
   startAttempt: (
     scope: { user: string; course: string; data: CourseData },
-    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged" | "due" | "unsure"; minutes?: number },
+    input: {
+      id: string;
+      mode: "exam" | "study";
+      focus?: string;
+      reviewFilter?: "all" | "missed" | "flagged" | "due" | "unsure";
+      minutes?: number;
+      batchSize?: number;
+    },
   ) => Promise<{ id: string; title: string; questions: { id: string }[] }>;
   objectiveCoverage: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     objectives: { id: string; correct: number; total: number }[];
@@ -461,6 +468,48 @@ try {
   assert.ok(sr.subrequests <= 4, `Expected startAttempt(review) steady-state <= 4 RPCs, got ${sr.subrequests}`);
   assert.equal(sr.result.title, "Review drill");
   assert.equal(sr.result.questions.length, 3, "missed filter selects only missed questions");
+
+  // 1b-batch. Steady-state startAttempt (review drill with explicit batchSize)
+  const startReviewBatchId = crypto.randomUUID();
+  const srBatch = await measure(() =>
+    api.startAttempt(steadyScope, {
+      id: startReviewBatchId,
+      mode: "study",
+      focus: "review",
+      reviewFilter: "missed",
+      batchSize: 2,
+    }),
+  );
+  assert.ok(srBatch.subrequests <= 4, `Expected startAttempt(review, batchSize) steady-state <= 4 RPCs, got ${srBatch.subrequests}`);
+  assert.equal(srBatch.result.title, "Review drill");
+  assert.equal(srBatch.result.questions.length, 2, "explicit batchSize limits review drill question count");
+
+  // 1b-http-batch. HTTP POST /api/finals/[course] applies batchSize to focus: "review"
+  authState.userId = steadyUser;
+  const httpReviewBatchId = crypto.randomUUID();
+  const httpReviewBatchRes = await api.finalsPOST(
+    new Request(`http://localhost/api/finals/${course}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+      },
+      body: JSON.stringify({
+        action: "start",
+        id: httpReviewBatchId,
+        mode: "study",
+        focus: "review",
+        reviewFilter: "all",
+        batchSize: 2,
+      }),
+    }),
+    { params: Promise.resolve({ course }) },
+  );
+  assert.equal(httpReviewBatchRes.status, 200, "POST /api/finals/[course] accepts batchSize for focus='review'");
+  const httpReviewBatchBody = (await httpReviewBatchRes.json()) as { id: string; title: string; questions: { id: string }[] };
+  assert.equal(httpReviewBatchBody.id, httpReviewBatchId);
+  assert.equal(httpReviewBatchBody.title, "Review drill");
+  assert.equal(httpReviewBatchBody.questions.length, 2, "HTTP focus='review' respects explicit batchSize");
 
   // 1c. Steady-state startAttempt (idempotent retry with existing id)
   const srIdem = await measure(() =>
@@ -786,6 +835,51 @@ try {
     3,
     `Expected fallback reviewQueue (60 missing attempt IDs across 2 chunks) to take 3 study_batch RPCs (init + reconcile/list + 1 batched fallback), got ${fallbackRun.studyBatches.length}`,
   );
+
+  // 7b-batch. focus="review" with batchSize=10 returns 10 items, while omitting batchSize defaults to 15
+  const batchUser = "user-review-batch";
+  const batchQuestions = allV1.slice(0, 20);
+  assert.equal(batchQuestions.length, 20, "V1 must have at least 20 questions for batching check");
+  const batchAttemptId = crypto.randomUUID();
+  await seedAttempt({
+    id: batchAttemptId,
+    user: batchUser,
+    version: "V1",
+    questions: batchQuestions,
+    answers: Object.fromEntries(batchQuestions.map((q) => [q.id, wrongChoice(q)])),
+    submittedAt: now - 2 * day,
+    reviewSynced: 1,
+  });
+  for (let i = 0; i < batchQuestions.length; i++) {
+    await seedReviewState({
+      user: batchUser,
+      questionId: batchQuestions[i].id,
+      attemptId: batchAttemptId,
+      missed: 1,
+      flagged: 0,
+      dueAt: now - day + i,
+      lastSubmissionAt: now - 2 * day + i,
+    });
+  }
+  const batchScope = { user: batchUser, course, data: fullCourseData };
+  const reviewBatch10 = await api.startAttempt(batchScope, {
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
+    reviewFilter: "all",
+    batchSize: 10,
+  });
+  assert.equal(reviewBatch10.title, "Review drill");
+  assert.equal(reviewBatch10.questions.length, 10, "focus='review' with batchSize=10 returns at most 10 questions");
+
+  const reviewDefault15 = await api.startAttempt(batchScope, {
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
+    reviewFilter: "all",
+  });
+  assert.equal(reviewDefault15.title, "Review drill");
+  assert.equal(reviewDefault15.questions.length, 15, "focus='review' without batchSize defaults to 15 questions");
 
   // =========================================================================
   // 7b. Signed-in Unsure confidence ratings in reviewQueue & reviewFilter="unsure"
