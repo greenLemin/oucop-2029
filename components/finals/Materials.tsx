@@ -4,6 +4,11 @@ import { useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Bookmark, ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
+import {
+  buildMaterialTutorHref,
+  shouldOpenMaterialGroup,
+  type MaterialTutorMode,
+} from "@/lib/finals/course-navigation";
 import { countBookmarksByDocument, listPdfBookmarks } from "@/lib/finals/pdf-study";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -49,35 +54,48 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
-function StudyMenu({
+const STUDY_MODES: ReadonlyArray<{ mode: MaterialTutorMode; label: string }> = [
+  { mode: "ask", label: "Ask" },
+  { mode: "guide", label: "Study guide" },
+  { mode: "quiz", label: "Quiz me" },
+  { mode: "cards", label: "Flashcards" },
+  { mode: "teach", label: "Teach-back" },
+];
+
+export function StudyMenu({
   course,
   doc,
   documents,
+  initialPage = "",
+  initialCompare = "",
 }: {
   course: string;
   doc: DocumentSummary;
   documents: DocumentSummary[];
+  initialPage?: string;
+  initialCompare?: string;
 }) {
   const router = useRouter();
   const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
-  const [page, setPage] = useState("");
-  const [compare, setCompare] = useState("");
-  const tutorHref = (mode: string) =>
-    `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+  const [page, setPage] = useState(initialPage);
+  const [compare, setCompare] = useState(initialCompare);
+  const isComparing = Boolean(compare);
   const compareOptions = documents.filter(
     (other) => other.id !== doc.id && !["exam", "exam-key", "assignment-key"].includes(other.kind),
   );
 
   function onSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    const params = new URLSearchParams();
-    params.set("view", "tutor");
-    params.append("document", doc.id);
-    const trimmedPage = page.trim();
-    if (trimmedPage) params.set("page", trimmedPage);
-    if (compare) params.append("document", compare);
+    const href = buildMaterialTutorHref({
+      course,
+      documentId: doc.id,
+      mode: isComparing ? undefined : "ask",
+      page,
+      maxPages: doc.pages,
+      compareDocumentId: compare || undefined,
+    });
     close();
-    router.push(`/courses/${encodeURIComponent(course)}?${params.toString()}`);
+    router.push(href);
   }
 
   return (
@@ -105,12 +123,40 @@ function StudyMenu({
       >
         <nav aria-label={`Study actions for ${doc.title}`} className={styles.studyNav}>
           <div className={styles.studyModes}>
-            <a className="app-popover-item" href={tutorHref("ask")} onClick={close}>Ask</a>
-            <a className="app-popover-item" href={tutorHref("guide")} onClick={close}>Study guide</a>
-            <a className="app-popover-item" href={tutorHref("quiz")} onClick={close}>Quiz me</a>
-            <a className="app-popover-item" href={tutorHref("cards")} onClick={close}>Flashcards</a>
-            <a className="app-popover-item" href={tutorHref("teach")} onClick={close}>Teach-back</a>
+            {STUDY_MODES.map(({ mode, label }) =>
+              isComparing ? (
+                <a
+                  key={mode}
+                  role="link"
+                  aria-disabled="true"
+                  className={`app-popover-item ${styles.studyModeDisabled}`}
+                  onClick={(event) => event.preventDefault()}
+                >
+                  {label}
+                </a>
+              ) : (
+                <a
+                  key={mode}
+                  className="app-popover-item"
+                  href={buildMaterialTutorHref({
+                    course,
+                    documentId: doc.id,
+                    mode,
+                    page,
+                    maxPages: doc.pages,
+                  })}
+                  onClick={close}
+                >
+                  {label}
+                </a>
+              ),
+            )}
           </div>
+          {isComparing && (
+            <p className={styles.compareNote}>
+              Comparing two PDFs opens Compare mode.
+            </p>
+          )}
           <hr className="app-popover-sep" />
           <form className={styles.studyForm} onSubmit={onSubmit}>
             <label>
@@ -138,7 +184,9 @@ function StudyMenu({
                 ))}
               </select>
             </label>
-            <button type="submit" className="button secondary small">Open Tutor</button>
+            <button type="submit" className="button secondary small">
+              {isComparing ? "Compare in Tutor" : "Open Tutor"}
+            </button>
           </form>
         </nav>
       </div>
@@ -430,7 +478,12 @@ export function Materials({ course, documents }: { course: string; documents: Do
               <details
                 className="material-group"
                 key={group}
-                open={Boolean(normalized) || pairExams || group === groups[0]}
+                open={shouldOpenMaterialGroup({
+                  searchQuery: normalized,
+                  groupFilter,
+                  pairExams,
+                  isFirstGroup: group === groups[0],
+                })}
               >
                 <summary>
                   <strong>{group}</strong>
