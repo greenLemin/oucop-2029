@@ -16,12 +16,14 @@ import {
   writeTimerHiddenPreference,
 } from "../components/finals/TimeRemaining";
 import {
+  buildMaterialTutorHref,
   deriveExamAttemptState,
   ensureReviewViewHref,
   examDocumentTitle,
   examFocusAfterAttemptState,
   resolveActiveCourseTab,
   resolveCourseWorkspaceKind,
+  shouldOpenMaterialGroup,
   shouldRewriteReviewView,
 } from "../lib/finals/course-navigation";
 import {
@@ -910,4 +912,150 @@ assert.match(examSource, /footerCta === "submit"[\s\S]*Submit \{isExam \? "exam"
 assert.match(examSource, /<FilterStatusRegion message=\{activeFilterDrainNotice \|\| navFilterStatus\} \/>/);
 assert.match(examCss, /\.navFilters button:disabled\s*\{/);
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, active filter triage, and confidence bar checks passed.");
+// 19. Material group disclosure helper and StudyMenu Tutor URL builder.
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  false,
+  "non-first topic group stays collapsed when unfiltered and unsearched",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "Vancomycin",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  true,
+  "selecting a specific Material group auto-expands the group",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "vancomycin",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  true,
+  "active search query auto-expands matching groups",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "   ",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  false,
+  "whitespace-only search query does not auto-expand non-first groups",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: true,
+    isFirstGroup: false,
+  }),
+  true,
+  "paired exam groups stay expanded",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: true,
+  }),
+  true,
+  "first group in catalog stays expanded",
+);
+
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "quiz",
+    page: "10",
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=quiz&page=10",
+  "valid page preserves mode and page in Tutor URL",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "ask",
+    page: "1",
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=ask&page=1",
+  "lower boundary page 1 is included",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "cards",
+    page: 24,
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=cards&page=24",
+  "upper boundary maxPages is included",
+);
+for (const invalidPage of ["", "   ", "0", "-5", "25", "10.5", "abc", "1e1", 0, -1, 25, Number.NaN]) {
+  assert.equal(
+    buildMaterialTutorHref({
+      course: "pharmacokinetics",
+      documentId: "vanc-slides",
+      mode: "guide",
+      page: invalidPage,
+      maxPages: 24,
+    }),
+    "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=guide",
+    `invalid or out-of-range page (${String(invalidPage)}) is omitted`,
+  );
+}
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "quiz",
+    page: "10",
+    maxPages: 24,
+    compareDocumentId: "renal-handout",
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&document=renal-handout&page=10",
+  "compare document appends second document, omits single-doc mode, and preserves valid page",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "ask",
+    page: "99",
+    maxPages: 24,
+    compareDocumentId: "renal-handout",
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&document=renal-handout",
+  "compare document omits out-of-range page",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pk 101",
+    documentId: "doc/a",
+    mode: "teach",
+  }),
+  "/courses/pk%20101?view=tutor&document=doc%2Fa&mode=teach",
+  "course path and document query parameters are URL-encoded",
+);
+
+const materialsSource = source("../components/finals/Materials.tsx");
+assert.match(materialsSource, /shouldOpenMaterialGroup\(/);
+assert.match(materialsSource, /buildMaterialTutorHref\(/);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, active filter triage, confidence bar, and Materials StudyMenu checks passed.");
