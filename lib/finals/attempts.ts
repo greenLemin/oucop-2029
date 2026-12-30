@@ -1539,10 +1539,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
     const dueLimit = clampReviewBatchSize(input.batchSize);
+    const reviewLimit = input.batchSize !== undefined ? clampReviewBatchSize(input.batchSize) : 15;
     const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
+      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, reviewLimit),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));

@@ -64,7 +64,7 @@ type RetryAction =
   | { kind: "quick-drill"; config: QuickDrillLaunchConfig }
   | { kind: "calculation-drill" }
   | { kind: "spaced"; batchSize?: number }
-  | { kind: "queued" }
+  | { kind: "queued"; batchSize?: number }
   | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
 
 type PracticeError = { message: string; retry: RetryAction };
@@ -514,12 +514,13 @@ export function GuestPractice({
     }
   };
 
-  const startQueuedReview = async () => {
+  const startQueuedReview = async (batchSize: number = DEFAULT_REVIEW_BATCH_SIZE) => {
     if (busy || !filteredReview.length) return;
     setBusy(true);
     setError(undefined);
     try {
-      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+      const limit = clampReviewBatchSize(batchSize);
+      const sources = filteredReview.slice(0, limit).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
       const { startGuestReview } = await loadGuestStore();
       const item = await startGuestReview(course, sources, currentBanks);
       setError(undefined);
@@ -527,7 +528,7 @@ export function GuestPractice({
     } catch {
       setError({
         message: "Unable to open these questions. Your original results are still saved.",
-        retry: { kind: "queued" },
+        retry: { kind: "queued", batchSize },
       });
     } finally {
       setBusy(false);
@@ -569,7 +570,7 @@ export function GuestPractice({
     else if (retry.kind === "quick-drill") startQuickDrill(retry.config);
     else if (retry.kind === "calculation-drill") startCalculationDrill();
     else if (retry.kind === "spaced") void startSpacedReview(retry.batchSize);
-    else if (retry.kind === "queued") void startQueuedReview();
+    else if (retry.kind === "queued") void startQueuedReview(retry.batchSize);
     else {
       const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
       void applyGuestFlag(current, retry.flagged);
@@ -819,7 +820,7 @@ export function GuestPractice({
             reviewClock={reviewClock}
             busy={busy}
             flagDisabled={loadingHistory || Boolean(flaggingId)}
-            onStartQueuedReview={() => void startQueuedReview()}
+            onStartQueuedReview={(batchSize) => void startQueuedReview(batchSize)}
             onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
             onToggleFlag={(row) => {
               const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
