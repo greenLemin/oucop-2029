@@ -50,6 +50,7 @@ let readCourseViewCookie: typeof import("../lib/finals/course-view").readCourseV
 let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCourseViewCookie;
 
 let Materials: typeof import("../components/finals/Materials").Materials;
+let StudyMenu: typeof import("../components/finals/Materials").StudyMenu;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
 let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
 let QuestionReportAdmin: typeof import("../components/finals/QuestionReportAdmin").QuestionReportAdmin;
@@ -110,6 +111,7 @@ try {
   formatCourseViewCookie = courseViewMod.formatCourseViewCookie;
 
   Materials = materialsMod.Materials;
+  StudyMenu = materialsMod.StudyMenu;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
   QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
   QuestionReportAdmin = questionReportAdminMod.QuestionReportAdmin;
@@ -539,28 +541,37 @@ assert.ok(
   "latest score in list view must link to ?view=review&section=history",
 );
 
-// 5b. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
-const myNoteFieldMatches = Array.from(
-  studyDeskSource.matchAll(
+// 5b. StudyDesk, MistakeNoteControls & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const mistakeNoteControlsSource = read("components/finals/MistakeNoteControls.tsx");
+const myNoteFieldMatches = [
+  ...studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{(?:styles|noteStyles)\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+  ...mistakeNoteControlsSource.matchAll(
     /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
   ),
-);
+];
 assert.ok(
   myNoteFieldMatches.length >= 2,
-  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+  `expected at least 2 "My note" textarea labels across StudyDesk.tsx and MistakeNoteControls.tsx, found ${myNoteFieldMatches.length}`,
 );
 for (const [, textareaAttrs] of myNoteFieldMatches) {
   assert.doesNotMatch(
     textareaAttrs,
     /\baria-label\s*=/,
-    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+    'StudyDesk/MistakeNoteControls "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
   );
 }
-assert.doesNotMatch(
-  studyDeskSource,
-  /aria-label=["']Edit mistake note["']/,
-  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
-);
+for (const [label, src] of [
+  ["StudyDesk.tsx", studyDeskSource],
+  ["MistakeNoteControls.tsx", mistakeNoteControlsSource],
+] as const) {
+  assert.doesNotMatch(
+    src,
+    /aria-label=["']Edit mistake note["']/,
+    `${label} must not override "My note" with aria-label="Edit mistake note"`,
+  );
+}
 
 const examSource = read("components/finals/Exam.tsx");
 const shortcutToggleMatch =
@@ -1536,6 +1547,133 @@ assert.doesNotMatch(
   "Materials must replace the conditional excerpt <p role=\"status\"> with a persistent StatusAnnouncer",
 );
 
+// 10b-ii. StudyMenu states: native mode anchors with live page sync, and Compare mode disabled links + note
+{
+  const studyDocs = [
+    {
+      id: "doc-1",
+      title: "Vancomycin Dosing Slides",
+      group: "Vancomycin",
+      kind: "slide" as const,
+      pages: 24,
+    },
+    {
+      id: "doc-2",
+      title: "Renal Clearance Handout",
+      group: "Clearance",
+      kind: "handout" as const,
+      pages: 8,
+    },
+  ];
+
+  const defaultMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+    }),
+  );
+  for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+    assert.match(
+      defaultMenuHtml,
+      new RegExp(`href="/courses/pharmacokinetics\\?view=tutor&amp;document=doc-1&amp;mode=${mode}"`),
+      `default StudyMenu must render native anchor href for mode=${mode}`,
+    );
+  }
+  assert.doesNotMatch(
+    defaultMenuHtml,
+    /aria-disabled="true"/,
+    "default StudyMenu must not disable mode links when compare is empty",
+  );
+  assert.match(defaultMenuHtml, />Open Tutor<\/button>/, "default StudyMenu submit button reads Open Tutor");
+  assert.doesNotMatch(
+    defaultMenuHtml,
+    /Comparing two PDFs opens Compare mode\./,
+    "default StudyMenu omits Compare mode note",
+  );
+
+  const pagedMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialPage: "10",
+    }),
+  );
+  for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+    assert.match(
+      pagedMenuHtml,
+      new RegExp(`href="/courses/pharmacokinetics\\?view=tutor&amp;document=doc-1&amp;mode=${mode}&amp;page=10"`),
+      `paged StudyMenu must sync valid page=10 into mode=${mode} href`,
+    );
+  }
+
+  const outOfRangeMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialPage: "999",
+    }),
+  );
+  assert.doesNotMatch(
+    outOfRangeMenuHtml,
+    /&amp;page=999/,
+    "StudyMenu must omit out-of-range page numbers from mode hrefs",
+  );
+
+  const compareMenuHtml = renderToStaticMarkup(
+    React.createElement(StudyMenu, {
+      course: "pharmacokinetics",
+      doc: studyDocs[0],
+      documents: studyDocs,
+      initialCompare: "doc-2",
+    }),
+  );
+  const disabledModeLinks = Array.from(
+    compareMenuHtml.matchAll(/<a\b[^>]*aria-disabled="true"[^>]*>/g),
+  );
+  assert.equal(
+    disabledModeLinks.length,
+    5,
+    "Compare mode StudyMenu must mark all five single-document mode links aria-disabled=\"true\"",
+  );
+  for (const [tag] of disabledModeLinks) {
+    assert.equal(
+      getAttr(tag, "href"),
+      undefined,
+      "disabled Compare mode links must omit href so they are non-interactive",
+    );
+    assert.equal(
+      getAttr(tag, "role"),
+      "link",
+      "disabled Compare mode links must expose role=\"link\"",
+    );
+  }
+  assert.match(
+    compareMenuHtml,
+    /Comparing two PDFs opens Compare mode\./,
+    "Compare mode StudyMenu must render plain-language Compare mode note",
+  );
+  assert.match(
+    compareMenuHtml,
+    />Compare in Tutor<\/button>/,
+    "Compare mode StudyMenu submit button must read Compare in Tutor",
+  );
+
+  const materialsCss = read("components/finals/Materials.module.css");
+  assert.match(
+    materialsCss,
+    /\.studyNav\s*:global\(\.app-popover-item\)\s*\{[^}]*min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    "StudyMenu mode items must preserve 2.75rem minimum touch target",
+  );
+  assert.match(
+    materialsCss,
+    /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.studyModeDisabled\s*\{[\s\S]*color:\s*GrayText/,
+    "StudyMenu disabled mode links must define forced-colors GrayText styling",
+  );
+}
+
 // 10c. ExamBuilderControls pre-mounts empty FilterStatusRegion nodes for focus search and teaching materials
 const examBuilderHtml = renderToStaticMarkup(
   React.createElement(ExamBuilderControls, {
@@ -1810,6 +1948,234 @@ assert.match(
     reportAdminSource,
     /<FilterStatusRegion\s+message=\{reportFilterStatus\}\s*\/>/,
     "QuestionReportAdmin must render a persistent FilterStatusRegion bound to reportFilterStatus",
+  );
+}
+
+// 11. StudyDesk shortcuts toggle, shared persisted store, workspace scoping, and reveal/grade focus transfer (WCAG 2.1.4 / 2.4.3)
+{
+  const examShortcutsMod = await importFromRoot("lib/finals/exam-shortcuts.ts");
+  const {
+    EXAM_SHORTCUTS_CHANGE_EVENT,
+    EXAM_SHORTCUTS_STORAGE_KEY,
+    getDefaultShortcutPreference,
+    readShortcutPreference,
+    subscribeShortcutPreference,
+    writeShortcutPreference,
+  } = examShortcutsMod;
+
+  assert.equal(getDefaultShortcutPreference(), true, "shortcut preference defaults to enabled");
+  assert.equal(readShortcutPreference(), true, "SSR/node readShortcutPreference defaults to enabled");
+
+  // Exercise shared store persistence, event subscription, and blocked-localStorage fallback
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  try {
+    const store = new Map<string, string>();
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const mockWindow = {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (event: { type: string }) => {
+        for (const fn of listeners.get(event.type) ?? []) fn(event);
+        return true;
+      },
+    };
+    (globalThis as { window?: unknown }).window = mockWindow;
+
+    let notifications = 0;
+    const unsubscribe = subscribeShortcutPreference(() => {
+      notifications += 1;
+    });
+
+    writeShortcutPreference(false);
+    assert.equal(store.get(EXAM_SHORTCUTS_STORAGE_KEY), "off", "disabling shortcuts persists 'off'");
+    assert.equal(readShortcutPreference(), false, "readShortcutPreference reflects persisted 'off'");
+    assert.equal(notifications, 1, "writeShortcutPreference dispatches change event");
+
+    writeShortcutPreference(true);
+    assert.equal(store.has(EXAM_SHORTCUTS_STORAGE_KEY), false, "enabling shortcuts clears storage key");
+    assert.equal(readShortcutPreference(), true, "readShortcutPreference reflects enabled state");
+    assert.equal(notifications, 2, "re-enabling shortcuts notifies subscribers");
+
+    // Storage blocked (private browsing): falls back to in-memory preference
+    mockWindow.localStorage.getItem = () => {
+      throw new Error("storage blocked");
+    };
+    mockWindow.localStorage.setItem = () => {
+      throw new Error("storage blocked");
+    };
+    mockWindow.localStorage.removeItem = () => {
+      throw new Error("storage blocked");
+    };
+
+    writeShortcutPreference(false);
+    assert.equal(
+      readShortcutPreference(),
+      false,
+      "readShortcutPreference falls back to in-memory false when localStorage throws",
+    );
+    writeShortcutPreference(true);
+    assert.equal(
+      readShortcutPreference(),
+      true,
+      "readShortcutPreference falls back to in-memory true when localStorage throws",
+    );
+
+    unsubscribe();
+    assert.equal(
+      listeners.get(EXAM_SHORTCUTS_CHANGE_EVENT)?.size ?? 0,
+      0,
+      "unsubscribeShortcutPreference cleans up change listener",
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+
+  // SSR checks on StudyDesk rendered with a due card (studyDeskHtml from section 2)
+  const studyDeskToggleMatch =
+    /<button\b[^>]*class="shortcutToggle"[^>]*>[\s\S]*?<\/button>/.exec(studyDeskHtml);
+  assert.ok(studyDeskToggleMatch, "StudyDesk must render .shortcutToggle button for due card");
+  const studyDeskToggleHtml = studyDeskToggleMatch[0];
+  assert.equal(
+    getAttr(studyDeskToggleHtml, "aria-pressed"),
+    "true",
+    "StudyDesk .shortcutToggle must default to aria-pressed=\"true\"",
+  );
+  assert.ok(
+    getAttr(studyDeskToggleHtml, "title"),
+    "StudyDesk .shortcutToggle must expose a descriptive title attribute",
+  );
+  assert.equal(
+    stripTags(studyDeskToggleHtml),
+    "Shortcuts",
+    'StudyDesk .shortcutToggle visible text must be "Shortcuts" without duplicate On/Off text',
+  );
+  assert.ok(
+    !studyDeskToggleHtml.includes("aria-hidden"),
+    "StudyDesk .shortcutToggle must omit aria-hidden state text children",
+  );
+  assert.ok(
+    studyDeskHtml.includes("Space to flip · 1–4 to grade · Z to undo"),
+    "StudyDesk must render active shortcut hint text when shortcuts are enabled",
+  );
+
+  // Source guardrails on StudyDesk.tsx, Exam.tsx, and StudyDesk.module.css
+  assert.match(
+    studyDeskSource,
+    /useSyncExternalStore\(\s*subscribeShortcutPreference,\s*readShortcutPreference,\s*getDefaultShortcutPreference,?\s*\)/,
+    "StudyDesk.tsx must subscribe to the shared shortcut preference store via useSyncExternalStore",
+  );
+  assert.match(
+    examSource,
+    /from\s+["']@\/lib\/finals\/exam-shortcuts["']/,
+    "Exam.tsx must import the shared shortcut store from lib/finals/exam-shortcuts",
+  );
+  assert.doesNotMatch(
+    examSource,
+    /function\s+readShortcutPreference\s*\(/,
+    "Exam.tsx must not duplicate readShortcutPreference locally",
+  );
+  assert.match(
+    studyDeskSource,
+    /<div\s+ref=\{cardWorkspaceRef\}\s+className=\{styles\.cardWorkspace\}>/,
+    "StudyDesk.tsx must attach cardWorkspaceRef to .cardWorkspace",
+  );
+  assert.match(
+    studyDeskSource,
+    /if\s*\(!shortcutsEnabled\s*\|\|\s*event\.repeat\)\s*return;/,
+    "StudyDesk.tsx keydown listener must exit early when !shortcutsEnabled or event.repeat",
+  );
+  assert.match(
+    studyDeskSource,
+    /workspace\.contains\(event\.target\)[\s\S]*workspace\.contains\(document\.activeElement\)/,
+    "StudyDesk.tsx keydown listener must scope shortcuts to cardWorkspaceRef.current",
+  );
+  assert.match(
+    studyDeskSource,
+    /isEditableElement\(event\.target\)\s*\|\|\s*isEditableElement\(document\.activeElement\)/,
+    "StudyDesk.tsx must retain isEditableElement guards",
+  );
+  assert.match(
+    studyDeskSource,
+    /event\.target\.closest\(['"]button, a, summary['"]\)/,
+    "StudyDesk.tsx must retain native button/a/summary Space guard",
+  );
+  assert.match(
+    studyDeskSource,
+    /aria-keyshortcuts=\{shortcutsEnabled \? 'Space' : undefined\}/,
+    "StudyDesk.tsx Reveal answer button must conditionally set aria-keyshortcuts",
+  );
+  assert.match(
+    studyDeskSource,
+    /aria-keyshortcuts=\{shortcutsEnabled \? 'z' : undefined\}/,
+    "StudyDesk.tsx Undo button must conditionally set aria-keyshortcuts",
+  );
+  for (const key of ["1", "2", "3", "4"]) {
+    assert.match(
+      studyDeskSource,
+      new RegExp(`aria-keyshortcuts=\\{shortcutsEnabled \\? '${key}' : undefined\\}`),
+      `StudyDesk.tsx rating button ${key} must conditionally set aria-keyshortcuts`,
+    );
+    assert.match(
+      studyDeskSource,
+      new RegExp(`\\{shortcutsEnabled && <kbd className=\\{styles\\.ratingKey\\}[^>]*>${key}<\\/kbd>\\}`),
+      `StudyDesk.tsx must hide <kbd> keycap ${key} when shortcutsEnabled is false`,
+    );
+  }
+  assert.match(
+    studyDeskSource,
+    /Single-key shortcuts off/,
+    "StudyDesk.tsx .shortcutHint must display 'Single-key shortcuts off' when disabled",
+  );
+  assert.match(
+    studyDeskSource,
+    /ref=\{revealButtonRef\}/,
+    "StudyDesk.tsx must attach revealButtonRef to Reveal answer button",
+  );
+  assert.match(
+    studyDeskSource,
+    /ref=\{firstRatingButtonRef\}/,
+    "StudyDesk.tsx must attach firstRatingButtonRef to Again button",
+  );
+  assert.match(
+    studyDeskSource,
+    /firstRatingButtonRef\.current\?\.focus\(\)/,
+    "StudyDesk.tsx must transfer focus to firstRatingButtonRef on card reveal",
+  );
+  assert.match(
+    studyDeskSource,
+    /revealButtonRef\.current[\s\S]*undoButtonRef\.current\?\.focus\(\)/,
+    "StudyDesk.tsx must transfer focus to revealButtonRef or undoButtonRef after grading",
+  );
+
+  const studyDeskCssSource = read("components/finals/StudyDesk.module.css");
+  assert.match(
+    studyDeskCssSource,
+    /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    "StudyDesk.module.css .shortcutToggle must enforce min-height: var(--target-min, 2.75rem)",
+  );
+  assert.match(
+    studyDeskCssSource,
+    /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
+    'StudyDesk.module.css .shortcutToggle[aria-pressed="true"] must apply pressed accent background token',
   );
 }
 

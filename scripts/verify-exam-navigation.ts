@@ -16,12 +16,14 @@ import {
   writeTimerHiddenPreference,
 } from "../components/finals/TimeRemaining";
 import {
+  buildMaterialTutorHref,
   deriveExamAttemptState,
   ensureReviewViewHref,
   examDocumentTitle,
   examFocusAfterAttemptState,
   resolveActiveCourseTab,
   resolveCourseWorkspaceKind,
+  shouldOpenMaterialGroup,
   shouldRewriteReviewView,
 } from "../lib/finals/course-navigation";
 import {
@@ -35,6 +37,12 @@ import {
   STICKY_CHROME_SKIP_SELECTOR,
   computeFocusClearanceDelta,
 } from "../lib/finals/exam-focus-clearance";
+import {
+  formatActiveFilterClearedMessage,
+  formatQuestionSubsetSuffix,
+  resolveActiveFilterTargetIndex,
+  resolveExamNavigation,
+} from "../lib/finals/exam-navigation";
 import { countStudyDeskBadge, type StudyItem } from "../lib/finals/study-items";
 
 // 1. Post-submit lifecycle: exit exam focus, switch title/tab to Review, and
@@ -507,9 +515,9 @@ try {
   });
 
   try {
-    const [examMod, studyDeskMod] = await Promise.all([
+    const [examMod, mistakeNoteMod] = await Promise.all([
       import("../components/finals/Exam"),
-      import("../components/finals/StudyDesk"),
+      import("../components/finals/MistakeNoteControls"),
     ]);
 
     // Round-trip non-empty scratchpad notes under exam-scratchpad:<attemptId>
@@ -546,17 +554,17 @@ try {
 
     // Non-destructive carry-over into MistakeNoteDrawer.
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("", "  Check renal adjustment  "),
+      mistakeNoteMod.mergeScratchpadIntoNote("", "  Check renal adjustment  "),
       "Check renal adjustment",
       "empty mistake note receives trimmed scratchpad content",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("Forgot to convert mL/min", "Check renal adjustment"),
+      mistakeNoteMod.mergeScratchpadIntoNote("Forgot to convert mL/min", "Check renal adjustment"),
       "Forgot to convert mL/min\n\nCheck renal adjustment",
       "existing saved note is preserved when copying scratchpad content",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote(
+      mistakeNoteMod.mergeScratchpadIntoNote(
         "Forgot to convert mL/min\n\nCheck renal adjustment",
         "Check renal adjustment",
       ),
@@ -564,13 +572,13 @@ try {
       "copying scratchpad twice does not duplicate text",
     );
     assert.equal(
-      studyDeskMod.mergeScratchpadIntoNote("Keep existing", "   "),
+      mistakeNoteMod.mergeScratchpadIntoNote("Keep existing", "   "),
       "Keep existing",
       "whitespace-only scratchpad leaves existing note unchanged",
     );
 
     const drawerWithScratchpadHtml = renderToStaticMarkup(
-      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+      React.createElement(mistakeNoteMod.MistakeNoteDrawer, {
         questionId: "q1",
         stem: "Calculate loading dose",
         scratchpadText: "  LD = Cp * Vd\nCp = 10 mg/L  ",
@@ -601,7 +609,7 @@ try {
     );
 
     const drawerWithoutScratchpadHtml = renderToStaticMarkup(
-      React.createElement(studyDeskMod.MistakeNoteDrawer, {
+      React.createElement(mistakeNoteMod.MistakeNoteDrawer, {
         questionId: "q1",
         stem: "Calculate loading dose",
         scratchpadText: "   ",
@@ -661,11 +669,11 @@ assert.match(
   /\.scratchpadReadOnly\s*\{[\s\S]*?white-space:\s*pre-wrap;[\s\S]*?resize:\s*none;/,
   "Exam.module.css styles .scratchpadReadOnly with preserved line breaks and no resize handle",
 );
-const studyDeskCss = source("../components/finals/StudyDesk.module.css");
+const mistakeNoteControlsCss = source("../components/finals/MistakeNoteControls.module.css");
 assert.match(
-  studyDeskCss,
+  mistakeNoteControlsCss,
   /\.noteScratchpadText\s*\{[\s\S]*?max-height:\s*[^;]+;[\s\S]*?overflow-y:\s*auto;[\s\S]*?white-space:\s*pre-wrap;/,
-  "StudyDesk.module.css styles .noteScratchpadText with preserved line breaks and bounded vertical scrolling",
+  "MistakeNoteControls.module.css styles .noteScratchpadText with preserved line breaks and bounded vertical scrolling",
 );
 
 const bookshelfSource = source("../components/finals/Bookshelf.tsx");
@@ -704,4 +712,350 @@ assert.match(
   /\.confidenceChip\s*\{[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\);[\s\S]*border-radius:\s*var\(--radius-md,\s*10px\);/,
 );
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, and confidence bar checks passed.");
+// 18. Active exam triage filters, auto-fallback, heading subset context, and footer CTA resolution.
+// Scenario: Student on Q5 (index 4) of a 10-question exam flags Q2 (index 1) and selects Flagged 1.
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "flagged", matchingIndices: [1], currentIndex: 4 }),
+  1,
+  "selecting a non-empty active filter outside current question jumps to first match",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "flagged", matchingIndices: [1, 4], currentIndex: 4 }),
+  null,
+  "selecting a non-empty active filter containing current question keeps current question active",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "all", matchingIndices: [0, 1, 2], currentIndex: 4 }),
+  null,
+  "resetting to all keeps current question active",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "partial", matchingIndices: [], currentIndex: 4 }),
+  null,
+  "empty active filter never jumps",
+);
+
+// Single-item active subset (Q2 of 10, Flagged 1): never swaps Next for Submit; shows Show all questions.
+const singleFlaggedNav = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [1],
+});
+assert.equal(singleFlaggedNav.effectiveActiveFilter, "flagged");
+assert.equal(singleFlaggedNav.didFallbackToAll, false);
+assert.equal(singleFlaggedNav.activeIndex, 0);
+assert.equal(singleFlaggedNav.canGoPrev, false);
+assert.equal(singleFlaggedNav.canGoNext, false);
+assert.equal(singleFlaggedNav.isLastInShown, true);
+assert.equal(singleFlaggedNav.footerCta, "show-all", "single-item active filter renders Show all questions instead of Submit");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: singleFlaggedNav.effectiveActiveFilter,
+    activeIndex: singleFlaggedNav.activeIndex,
+    shownCount: singleFlaggedNav.shownCount,
+  }),
+  " · flagged 1 of 1",
+);
+
+// Single-item active subset on the last question of the exam (Q10 of 10) still renders Show all questions, not Submit.
+const lastQuestionFlaggedNav = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 9,
+  activeFilter: "flagged",
+  shownIndices: [9],
+});
+assert.equal(lastQuestionFlaggedNav.footerCta, "show-all", "active filtered subset never renders footer Submit even on Q10");
+
+// Multi-item active subset (Q2, Q5 of 10): first item gets Next, last item gets Show all questions.
+const multiFlaggedFirst = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [1, 4],
+});
+assert.equal(multiFlaggedFirst.canGoPrev, false);
+assert.equal(multiFlaggedFirst.canGoNext, true);
+assert.equal(multiFlaggedFirst.nextIndex, 4);
+assert.equal(multiFlaggedFirst.footerCta, "next");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: "flagged",
+    activeIndex: multiFlaggedFirst.activeIndex,
+    shownCount: multiFlaggedFirst.shownCount,
+  }),
+  " · flagged 1 of 2",
+);
+
+const multiFlaggedLast = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 4,
+  activeFilter: "flagged",
+  shownIndices: [1, 4],
+});
+assert.equal(multiFlaggedLast.canGoPrev, true);
+assert.equal(multiFlaggedLast.prevIndex, 1);
+assert.equal(multiFlaggedLast.canGoNext, false);
+assert.equal(multiFlaggedLast.footerCta, "show-all");
+
+// Empty active subset auto-fallback (draining the last flagged or unanswered item mid-exam on Q2 of 10).
+const drainedMidExam = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [],
+});
+assert.equal(drainedMidExam.effectiveActiveFilter, "all", "empty active subset falls back to all");
+assert.equal(drainedMidExam.didFallbackToAll, true);
+assert.equal(drainedMidExam.canGoPrev, true);
+assert.equal(drainedMidExam.prevIndex, 0);
+assert.equal(drainedMidExam.canGoNext, true);
+assert.equal(drainedMidExam.nextIndex, 2);
+assert.equal(drainedMidExam.footerCta, "next", "auto-fallback mid-exam restores Next question instead of Submit");
+assert.equal(
+  formatActiveFilterClearedMessage("flagged", 10),
+  "No flagged questions remaining. Showing all 10 questions.",
+);
+assert.equal(
+  formatActiveFilterClearedMessage("unanswered", 1),
+  "No unanswered questions remaining. Showing all 1 question.",
+);
+
+// Off-filter current question while other items remain in the active subset (answered Q2 while Q5 still unanswered).
+const offFilterActive = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "unanswered",
+  shownIndices: [4],
+});
+assert.equal(offFilterActive.activeIndex, -1);
+assert.equal(offFilterActive.canGoPrev, true);
+assert.equal(offFilterActive.canGoNext, true);
+assert.equal(offFilterActive.nextIndex, 4);
+assert.equal(offFilterActive.footerCta, "next");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: "unanswered",
+    activeIndex: offFilterActive.activeIndex,
+    shownCount: offFilterActive.shownCount,
+  }),
+  " · 1 unanswered left",
+);
+
+// Active All filter at Q2 and Q10 of 10: Q2 renders Next, Q10 renders Submit.
+const allMidExam = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "all",
+  shownIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+});
+assert.equal(allMidExam.canGoPrev, true);
+assert.equal(allMidExam.canGoNext, true);
+assert.equal(allMidExam.footerCta, "next");
+
+const allFinalQuestion = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 9,
+  activeFilter: "all",
+  shownIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+});
+assert.equal(allFinalQuestion.canGoPrev, true);
+assert.equal(allFinalQuestion.canGoNext, false);
+assert.equal(allFinalQuestion.isLastInShown, true);
+assert.equal(allFinalQuestion.footerCta, "submit", "All filter on final question renders Submit");
+
+// Submitted review mode preserves Next / Finish review and heading suffix behavior.
+const submittedLastMissed = resolveExamNavigation({
+  submitted: true,
+  totalQuestions: 10,
+  currentIndex: 4,
+  activeFilter: "all",
+  shownIndices: [1, 4],
+});
+assert.equal(submittedLastMissed.canGoPrev, true);
+assert.equal(submittedLastMissed.prevIndex, 1);
+assert.equal(submittedLastMissed.canGoNext, false);
+assert.equal(submittedLastMissed.isLastInShown, true);
+assert.equal(submittedLastMissed.footerCta, "finish-review");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: true,
+    resultFilter: "missed",
+    activeFilter: "all",
+    activeIndex: submittedLastMissed.activeIndex,
+    shownCount: submittedLastMissed.shownCount,
+  }),
+  " · missed 2 of 2",
+);
+
+// Verify Exam.tsx and Exam.module.css wire active filter disabling, jump handler, subset heading, and footer Show all questions CTA.
+assert.match(examSource, /resolveExamNavigation\(\{/);
+assert.match(examSource, /disabled=\{key !== "all" && count === 0 && effectiveActiveFilter !== key\}/);
+assert.match(examSource, /onClick=\{\(\) => selectActiveFilter\(key\)\}/);
+assert.match(examSource, /formatQuestionSubsetSuffix\(\{/);
+assert.match(examSource, /footerCta === "show-all"[\s\S]*Show all questions/);
+assert.match(examSource, /footerCta === "submit"[\s\S]*Submit \{isExam \? "exam" : "drill"\}/);
+assert.match(examSource, /<FilterStatusRegion message=\{activeFilterDrainNotice \|\| navFilterStatus\} \/>/);
+assert.match(examCss, /\.navFilters button:disabled\s*\{/);
+
+// 19. Material group disclosure helper and StudyMenu Tutor URL builder.
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  false,
+  "non-first topic group stays collapsed when unfiltered and unsearched",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "Vancomycin",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  true,
+  "selecting a specific Material group auto-expands the group",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "vancomycin",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  true,
+  "active search query auto-expands matching groups",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "   ",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: false,
+  }),
+  false,
+  "whitespace-only search query does not auto-expand non-first groups",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: true,
+    isFirstGroup: false,
+  }),
+  true,
+  "paired exam groups stay expanded",
+);
+assert.equal(
+  shouldOpenMaterialGroup({
+    searchQuery: "",
+    groupFilter: "all",
+    pairExams: false,
+    isFirstGroup: true,
+  }),
+  true,
+  "first group in catalog stays expanded",
+);
+
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "quiz",
+    page: "10",
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=quiz&page=10",
+  "valid page preserves mode and page in Tutor URL",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "ask",
+    page: "1",
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=ask&page=1",
+  "lower boundary page 1 is included",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "cards",
+    page: 24,
+    maxPages: 24,
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=cards&page=24",
+  "upper boundary maxPages is included",
+);
+for (const invalidPage of ["", "   ", "0", "-5", "25", "10.5", "abc", "1e1", 0, -1, 25, Number.NaN]) {
+  assert.equal(
+    buildMaterialTutorHref({
+      course: "pharmacokinetics",
+      documentId: "vanc-slides",
+      mode: "guide",
+      page: invalidPage,
+      maxPages: 24,
+    }),
+    "/courses/pharmacokinetics?view=tutor&document=vanc-slides&mode=guide",
+    `invalid or out-of-range page (${String(invalidPage)}) is omitted`,
+  );
+}
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "quiz",
+    page: "10",
+    maxPages: 24,
+    compareDocumentId: "renal-handout",
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&document=renal-handout&page=10",
+  "compare document appends second document, omits single-doc mode, and preserves valid page",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pharmacokinetics",
+    documentId: "vanc-slides",
+    mode: "ask",
+    page: "99",
+    maxPages: 24,
+    compareDocumentId: "renal-handout",
+  }),
+  "/courses/pharmacokinetics?view=tutor&document=vanc-slides&document=renal-handout",
+  "compare document omits out-of-range page",
+);
+assert.equal(
+  buildMaterialTutorHref({
+    course: "pk 101",
+    documentId: "doc/a",
+    mode: "teach",
+  }),
+  "/courses/pk%20101?view=tutor&document=doc%2Fa&mode=teach",
+  "course path and document query parameters are URL-encoded",
+);
+
+const materialsSource = source("../components/finals/Materials.tsx");
+assert.match(materialsSource, /shouldOpenMaterialGroup\(/);
+assert.match(materialsSource, /buildMaterialTutorHref\(/);
+
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, active filter triage, confidence bar, and Materials StudyMenu checks passed.");
