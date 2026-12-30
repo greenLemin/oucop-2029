@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 "use client";
-import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { DrillPool, DrillQuestionProgress } from "@/lib/finals/drill-pool";
 import type { CustomSettings } from "@/lib/finals/custom-types";
@@ -30,6 +29,10 @@ import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { QuickDrillsPanel, type QuickDrillLaunchConfig } from "./QuickDrillsPanel";
 import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
+
+const LazyStudyDeskPanel = lazy(() =>
+  import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })),
+);
 
 type Section = PracticeTool | "review";
 
@@ -814,22 +817,24 @@ export function GuestPractice({
         }
       />
       </>}
-      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
-        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-        <StudyDesk
-          course={course}
-          coverage={objectiveCoverage}
-          misses={reviewSignals}
-          study={study}
-          documents={documents}
-          hasDrills={hasDrills}
-          customOnly={customOnly}
-          initialSection={deskIntent}
-          dueQuestionCount={dueItems.length}
-          spacedReviewBusy={busy}
-          onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
-        />
-      </>)}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : (
+        <Suspense fallback={<Notice>Loading study desk…</Notice>}>
+          <LazyStudyDeskPanel
+            course={course}
+            coverage={objectiveCoverage}
+            misses={reviewSignals}
+            study={study}
+            documents={documents}
+            clock={reviewClock}
+            hasDrills={hasDrills}
+            customOnly={customOnly}
+            initialSection={deskIntent}
+            dueQuestionCount={dueItems.length}
+            spacedReviewBusy={busy}
+            onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
+          />
+        </Suspense>
+      ))}
       <div>
         {reviewSection === "objectives" && (
           <>

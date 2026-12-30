@@ -22,7 +22,16 @@ import {
   resolveAuthErrorStatus,
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
-import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
+import {
+  isDryRunEnabled,
+  runStorageGc,
+  SAFE_SUBREQUEST_BUDGET,
+  type StorageGcSummary,
+} from "../lib/storage-gc";
+import {
+  CRON_ALERT_SUBREQUEST_RESERVE,
+  handleStorageGcResult,
+} from "../lib/cron-alert";
 import { runScheduledSchemaParityCheck } from "../lib/schema-parity";
 import {
   createStorageGcLogger,
@@ -720,12 +729,13 @@ const worker = {
     const task = runWithCronTelemetry(
       { runId, cron: controller.cron, startedAtMs: Date.now() },
       async () => {
+        const gcLogger = createStorageGcLogger();
         attachSentryCronContext(env);
-        await withStorageGcCronCheckIn(
+        const summary: StorageGcSummary = await withStorageGcCronCheckIn(
           {
             cron: controller.cron,
             env,
-            isOk: (summary) => summary.errors === 0,
+            isOk: (gcSummary) => gcSummary.errors === 0,
           },
           async () => {
             const parityPromise = runScheduledSchemaParityCheck({
@@ -822,7 +832,11 @@ const worker = {
                 {
                   cron: controller.cron,
                   dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-                  logger: createStorageGcLogger(),
+                  limits: {
+                    maxSubrequestsPerRun:
+                      SAFE_SUBREQUEST_BUDGET - CRON_ALERT_SUBREQUEST_RESERVE,
+                  },
+                  logger: gcLogger,
                 },
               );
             } finally {
@@ -830,9 +844,14 @@ const worker = {
             }
           },
         );
+        await handleStorageGcResult({
+          summary,
+          webhookUrl: env.ALERT_WEBHOOK_URL,
+          logger: gcLogger,
+        });
       },
     );
-    ctx.waitUntil(task);
+    ctx.waitUntil(task.catch(() => undefined));
     await task;
   },
 };
