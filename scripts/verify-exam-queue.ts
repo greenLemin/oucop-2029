@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
+  clearExamDraftQueue,
+  examDraftStorageKey,
   ExamSaveQueue,
   applySaveResponse,
   ensureExamQueueDrained,
   isSaveAttemptAck,
+  readExamDraftQueue,
+  reconcileExamDraftQueue,
   shouldAutoRetryTransientSave,
+  shouldBlockExamNavigation,
+  writeExamDraftQueue,
   type ExamQueueSnapshot,
+  type StorageLike,
 } from "../components/finals/exam-save-queue";
 import {
   isAbortError,
@@ -814,7 +822,7 @@ async function testPauseReasonsKeepConflictExpiredAndPermanentDistinctFromTransi
   assert.equal(expiredSnapshot?.paused, true);
   assert.equal(expiredSnapshot?.pauseReason, "expired");
 
-  // 3. Non-retryable HTTP error (e.g. 401) -> pauseReason === "error"
+  // 3. HTTP 401 -> pauseReason === "auth-expired" (distinct from generic non-retryable "error")
   let authSnapshot: ExamQueueSnapshot | undefined;
   const authQueue = new ExamSaveQueue({
     attemptId: "att-1",
@@ -831,7 +839,28 @@ async function testPauseReasonsKeepConflictExpiredAndPermanentDistinctFromTransi
   authQueue.enqueue({ qid: "q1", answer: "D" });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(authSnapshot?.paused, true);
-  assert.equal(authSnapshot?.pauseReason, "error");
+  assert.equal(authSnapshot?.pauseReason, "auth-expired");
+  assert.equal(authSnapshot?.hasPending, true, "HTTP 401 retains pending mutations for post-sign-in replay");
+  assert.equal(shouldAutoRetryTransientSave(authSnapshot!, true), false, "auth-expired never auto-retries on online event");
+
+  // 4. Non-401 non-retryable HTTP error (e.g. 400) -> pauseReason === "error"
+  let badRequestSnapshot: ExamQueueSnapshot | undefined;
+  const badRequestQueue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: async () => {
+      throw requestError("Invalid answer payload.", 400, false);
+    },
+    onAttempt: () => {},
+    onStateChange: (snapshot) => {
+      badRequestSnapshot = snapshot;
+    },
+    formatError: messageFrom,
+  });
+  badRequestQueue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  badRequestQueue.enqueue({ qid: "q1", answer: "D" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(badRequestSnapshot?.paused, true);
+  assert.equal(badRequestSnapshot?.pauseReason, "error");
 }
 
 async function testStalledFinalSyncTimesOutRestoresFrontAndReplays() {
@@ -1026,8 +1055,10 @@ async function testClientPostDataDefaultTimeoutAndMessageFormatting() {
 
   const originalFetch = globalThis.fetch;
   let capturedSignal: AbortSignal | null | undefined;
+  let capturedKeepalive: boolean | undefined;
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     capturedSignal = init?.signal;
+    capturedKeepalive = init?.keepalive;
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -1037,9 +1068,184 @@ async function testClientPostDataDefaultTimeoutAndMessageFormatting() {
     const res = await postData<{ ok: boolean }>("pharmacokinetics", { action: "submit", id: "att-1", revision: 0 });
     assert.deepEqual(res, { ok: true });
     assert.ok(capturedSignal instanceof AbortSignal, "postData attaches a default AbortSignal when signal is omitted");
+    assert.equal(capturedKeepalive, undefined, "regular postData does not set keepalive");
+
+    const unloadRes = await postData<{ ok: boolean }>(
+      "pharmacokinetics",
+      { action: "save", id: "att-1", revision: 0, qid: "q3", answer: { f1: "42" } },
+      undefined,
+      { keepalive: true },
+    );
+    assert.deepEqual(unloadRes, { ok: true });
+    assert.equal(capturedKeepalive, true, "postData passes keepalive: true when requested");
+    assert.equal(capturedSignal, undefined, "keepalive postData omits default timeout AbortSignal");
   } finally {
     globalThis.fetch = originalFetch;
   }
+}
+
+function makeMemoryStorage(): StorageLike & { store: Map<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    store,
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+  };
+}
+
+async function testDurableDraftQueueStorageIsolationAndReconciliation() {
+  const storage = makeMemoryStorage();
+
+  // 1. User-scoped isolation: Student A, Student B, and Guest never see each other's drafts.
+  writeExamDraftQueue(storage, "student-a", {
+    attemptId: "att-1",
+    baseRevision: 1,
+    pendingQuestions: { q1: { answer: "B" } },
+    draft: { qid: "q3", values: { f1: "125" } },
+  });
+  assert.notEqual(
+    examDraftStorageKey("student-a", "att-1"),
+    examDraftStorageKey("student-b", "att-1"),
+  );
+  assert.notEqual(
+    examDraftStorageKey("student-a", "att-1"),
+    examDraftStorageKey("guest", "att-1"),
+  );
+  assert.equal(readExamDraftQueue(storage, "student-b", "att-1"), null, "student B cannot read student A drafts");
+  assert.equal(readExamDraftQueue(storage, "guest", "att-1"), null, "guest mode cannot read student A drafts");
+  const studentARead = readExamDraftQueue(storage, "student-a", "att-1");
+  assert.ok(studentARead, "student A reads their own persisted draft queue");
+  assert.deepEqual(studentARead.pendingQuestions, { q1: { answer: "B" } });
+  assert.deepEqual(studentARead.draft, { qid: "q3", values: { f1: "125" } });
+
+  // 2. Reconcile on reload at same revision -> replays both pending mutation and written draft.
+  const sameRevAttempt = makeAttempt({ revision: 1 });
+  const sameRevReconciled = reconcileExamDraftQueue(studentARead, sameRevAttempt, "student-a");
+  assert.equal(sameRevReconciled.shouldClear, false);
+  assert.deepEqual(sameRevReconciled.draft, { qid: "q3", values: { f1: "125" } });
+  assert.equal(sameRevReconciled.enqueueItems.length, 2);
+  assert.deepEqual(sameRevReconciled.enqueueItems[0], { qid: "q1", answer: "B" });
+  assert.deepEqual(sameRevReconciled.enqueueItems[1], { qid: "q3", answer: { f1: "125" } });
+
+  // 3. Reconcile when server already confirmed answers -> clears storage and enqueues nothing.
+  const confirmedAttempt = makeAttempt({
+    revision: 3,
+    answers: { q1: "B", q3: { f1: "125" } },
+  });
+  const confirmedReconciled = reconcileExamDraftQueue(studentARead, confirmedAttempt, "student-a");
+  assert.equal(confirmedReconciled.shouldClear, true);
+  assert.equal(confirmedReconciled.enqueueItems.length, 0);
+  assert.equal(confirmedReconciled.draft, undefined);
+
+  // 4. Stale tab protection: when server revision advanced AND has a newer confirmed answer on q1,
+  //    stale q1 is discarded while unanswered q3 draft is still safely recovered.
+  const advancedAttempt = makeAttempt({
+    revision: 4,
+    answers: { q1: "D" },
+  });
+  const advancedReconciled = reconcileExamDraftQueue(studentARead, advancedAttempt, "student-a");
+  assert.equal(advancedReconciled.shouldClear, false);
+  assert.equal(
+    advancedReconciled.enqueueItems.some((item) => item.qid === "q1"),
+    false,
+    "stale tab must not silently overwrite newer confirmed server answer",
+  );
+  assert.deepEqual(advancedReconciled.draft, { qid: "q3", values: { f1: "125" } });
+  assert.deepEqual(advancedReconciled.enqueueItems, [{ qid: "q3", answer: { f1: "125" } }]);
+
+  // 5. Submitted or expired attempts discard stored drafts cleanly.
+  const submittedReconciled = reconcileExamDraftQueue(
+    studentARead,
+    makeAttempt({ revision: 2, submittedAt: Date.now() }),
+    "student-a",
+  );
+  assert.equal(submittedReconciled.shouldClear, true);
+  assert.equal(submittedReconciled.enqueueItems.length, 0);
+
+  clearExamDraftQueue(storage, "student-a", "att-1");
+  assert.equal(readExamDraftQueue(storage, "student-a", "att-1"), null);
+
+  // 6. Quota / private browsing storage errors degrade safely without throwing.
+  const throwingStorage: StorageLike = {
+    getItem: () => {
+      throw new Error("SecurityError");
+    },
+    setItem: () => {
+      throw new Error("QuotaExceededError");
+    },
+    removeItem: () => {
+      throw new Error("SecurityError");
+    },
+  };
+  assert.equal(readExamDraftQueue(throwingStorage, "student-a", "att-1"), null);
+  writeExamDraftQueue(throwingStorage, "student-a", {
+    attemptId: "att-1",
+    baseRevision: 0,
+    pendingQuestions: { q1: { answer: "A" } },
+  });
+  clearExamDraftQueue(throwingStorage, "student-a", "att-1");
+
+  // 7. Queue exportPendingState includes in-flight mutation and peekKeepalivePayload returns single batch.
+  const deferred = createDeferred<Attempt>();
+  const queue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: () => deferred.promise,
+    onAttempt: () => {},
+    onStateChange: () => {},
+    formatError: messageFrom,
+  });
+  queue.syncAttempt(makeAttempt({ revision: 2 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "A" });
+  queue.enqueue({ qid: "q2", answer: "C" });
+  const exported = queue.exportPendingState();
+  assert.deepEqual(exported.pendingQuestions.q1, { answer: "A" });
+  assert.deepEqual(exported.pendingQuestions.q2, { answer: "C" });
+  const keepaliveBatch = queue.peekKeepalivePayload({ qid: "q3", answer: { f1: "99" } });
+  assert.deepEqual(keepaliveBatch, {
+    action: "save",
+    id: "att-1",
+    revision: 2,
+    qid: "q3",
+    answer: { f1: "99" },
+  });
+}
+
+async function testAuthExpiredNavigationUnblockingAndExamWiring() {
+  // 1. Navigation guard helper unblocks all navigation when authExpired is true.
+  assert.equal(
+    shouldBlockExamNavigation({ isActiveTimedExam: true, hasUnsavedWork: true, authExpired: true }),
+    false,
+    "auth-expired unblocks navigation even during active timed exam with unsaved work",
+  );
+  assert.equal(
+    shouldBlockExamNavigation({ isActiveTimedExam: false, hasUnsavedWork: true, authExpired: true }),
+    false,
+    "auth-expired unblocks navigation when untimed exam has unsaved work",
+  );
+  assert.equal(
+    shouldBlockExamNavigation({ isActiveTimedExam: false, hasUnsavedWork: true, authExpired: false }),
+    true,
+    "normal unsaved work still guards exit",
+  );
+  assert.equal(
+    shouldBlockExamNavigation({ isActiveTimedExam: true, hasUnsavedWork: false, authExpired: false }),
+    true,
+    "active timed exam still guards exit when signed in",
+  );
+
+  // 2. Exam.tsx source wiring for pagehide, visibilitychange, keepalive, and sign-in recovery link.
+  const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
+  assert.match(examSource, /window\.addEventListener\("pagehide"/, "Exam.tsx listens for pagehide");
+  assert.match(examSource, /document\.addEventListener\("visibilitychange"/, "Exam.tsx listens for visibilitychange");
+  assert.match(examSource, /\{\s*keepalive:\s*true\s*\}/, "Exam.tsx flushes unload draft with keepalive: true");
+  assert.match(examSource, /accountSignInPath\(/, "Exam.tsx builds sign-in recovery link with accountSignInPath");
+  assert.match(examSource, /pauseReason === "auth-expired"/, "Exam.tsx detects auth-expired pause reason");
+  assert.match(examSource, /if \(authExpired\) return;/, "Exam.tsx click interceptor unblocks links during auth expiry");
 }
 
 function testApplySaveResponseHelper() {
@@ -1387,4 +1593,6 @@ await testStalledFinalSyncTimesOutRestoresFrontAndReplays();
 await testPauseReasonsKeepConflictExpiredAndPermanentDistinctFromTransient();
 await testOnlineAutoRetryCoversPauseAfterOnlineEvent();
 await testClientPostDataDefaultTimeoutAndMessageFormatting();
+await testDurableDraftQueueStorageIsolationAndReconciliation();
+await testAuthExpiredNavigationUnblockingAndExamWiring();
 console.log("ExamSaveQueue verification passed.");

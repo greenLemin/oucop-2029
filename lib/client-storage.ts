@@ -23,6 +23,7 @@ export const TUTOR_SYNC_CHECKED_STORAGE_KEY = "p2-tutor-sync-checked";
 export const EXAM_STRUCK_STORAGE_PREFIX = "exam-struck:";
 export const EXAM_SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
 export const EXAM_HIGHLIGHTS_STORAGE_PREFIX = "exam-highlights:";
+export const EXAM_DRAFT_STORAGE_PREFIX = "exam-draft-queue:";
 
 /**
  * Canonical classification of every browser storage key used by P2 Finals.
@@ -126,6 +127,14 @@ export const CLIENT_STORAGE_REGISTRY: readonly StorageKeyEntry[] = [
     match: "prefix",
     key: EXAM_HIGHLIGHTS_STORAGE_PREFIX,
     description: "Exam question stem text highlights",
+  },
+  {
+    id: "exam-draft-queue",
+    area: "sessionStorage",
+    category: "account_continuity",
+    match: "prefix",
+    key: EXAM_DRAFT_STORAGE_PREFIX,
+    description: "Pending exam save queue mutations and written drafts",
   },
 
   // Guest state — preserved across sign-out
@@ -323,6 +332,7 @@ const ACCOUNT_CONTINUITY_SESSION_PREFIXES = [
   EXAM_STRUCK_STORAGE_PREFIX,
   EXAM_SCRATCHPAD_STORAGE_PREFIX,
   EXAM_HIGHLIGHTS_STORAGE_PREFIX,
+  EXAM_DRAFT_STORAGE_PREFIX,
 ] as const;
 
 export function isAccountContinuityKey(

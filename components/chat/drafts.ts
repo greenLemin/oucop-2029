@@ -20,7 +20,7 @@ export type ThreadDraft = {
   selectedAttachments: string[];
 };
 
-export type StoredDraft = Omit<ThreadDraft, "files" | "editing" | "editStash">;
+export type StoredDraft = Omit<ThreadDraft, "files">;
 
 export function beginEditDraft(
   current: {
@@ -119,15 +119,33 @@ export function hasDraftContent(d: ThreadDraft) {
   );
 }
 
+/**
+ * Moves the unsent "new" chat draft onto the thread that was just created for it.
+ * Dropping the "new" key stops a reload from creating a duplicate thread, while the
+ * carried entry keeps the prompt recoverable if the follow-up run request fails
+ * (HTTP 401, transient 5xx, dropped connection).
+ */
+export function carryNewDraftToThread(
+  drafts: Map<string, ThreadDraft>,
+  createdThreadId: string,
+  liveSnapshot?: ThreadDraft,
+): boolean {
+  const carried = drafts.get("new") ?? liveSnapshot;
+  drafts.delete("new");
+  if (!carried || !hasDraftContent(carried)) {
+    return false;
+  }
+  drafts.set(createdThreadId, carried);
+  return true;
+}
+
 export function toStoredDraft(draft: ThreadDraft): StoredDraft {
-  const text = draft.editing ? (draft.editStash?.text ?? "") : draft.text;
-  const studyContext = draft.editing
-    ? draft.editStash?.studyContext
-    : draft.studyContext;
   return {
-    text,
+    text: draft.text,
     preferences: draft.preferences,
-    studyContext,
+    studyContext: draft.studyContext,
+    editing: draft.editing,
+    ...(draft.editing && draft.editStash ? { editStash: draft.editStash } : {}),
     skillIds: draft.skillIds,
     ...(draft.threadSkillIds?.length
       ? { threadSkillIds: draft.threadSkillIds }
@@ -144,7 +162,7 @@ export function serializeThreadDrafts(
   const serializable: Record<string, StoredDraft> = {};
   for (const [key, draft] of drafts) {
     const stored = toStoredDraft(draft);
-    if (hasDraftContent({ ...stored, files: [], editing: null })) {
+    if (hasDraftContent({ ...stored, files: [] })) {
       serializable[key] = stored;
     }
   }
@@ -247,12 +265,33 @@ export function restoreThreadDrafts(
               (item): item is string => typeof item === "string",
             )
           : [];
+        const restoredEditing =
+          typeof draft.editing === "string" && draft.editing.length > 0
+            ? draft.editing
+            : null;
+        const rawStash = draft.editStash;
+        const restoredEditStash: EditDraftStash | undefined =
+          restoredEditing &&
+          rawStash &&
+          typeof rawStash === "object" &&
+          typeof rawStash.text === "string"
+            ? {
+                text: rawStash.text,
+                ...(rawStash.studyContext &&
+                typeof rawStash.studyContext === "object" &&
+                typeof rawStash.studyContext.label === "string" &&
+                typeof rawStash.studyContext.context === "string"
+                  ? { studyContext: rawStash.studyContext }
+                  : {}),
+              }
+            : undefined;
         next.set(key, {
           text: draft.text,
           files: [],
           preferences: draft.preferences ?? initialPreferences(),
           studyContext: draft.studyContext,
-          editing: null,
+          editing: restoredEditing,
+          ...(restoredEditStash ? { editStash: restoredEditStash } : {}),
           skillIds: Array.isArray(draft.skillIds) ? draft.skillIds : [],
           ...(restoredThreadSkillIds.length
             ? { threadSkillIds: restoredThreadSkillIds }
@@ -269,4 +308,99 @@ export function restoreThreadDrafts(
     /* ignore malformed storage */
   }
   return next;
+}
+
+export type ComparablePendingSend = {
+  runId: string;
+  prompt: string;
+  direct: boolean;
+  editing: string | null;
+  extra: Record<string, unknown>;
+  studyContext?: Message["studyContext"];
+  model: string;
+  effort: string;
+  study: boolean;
+  quiz: boolean;
+  preferences: Preferences;
+  skillIds: string[];
+  threadSkillIds: string[];
+  sourceIds: string[];
+  evidenceOnly: boolean;
+  ocr: boolean;
+  selectedAttachmentIds: string[];
+  threadId?: string;
+  uploadSignatures?: string[];
+};
+
+export function uploadSignatures(
+  files: ReadonlyArray<Pick<File, "name" | "size" | "lastModified">>,
+): string[] {
+  return files.map((file) => `${file.name}:${file.size}:${file.lastModified}`);
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function sameOptionalStudyContext(
+  a?: Message["studyContext"],
+  b?: Message["studyContext"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.label === b.label && a.context === b.context;
+}
+
+function samePreferences(a: Preferences, b: Preferences): boolean {
+  return (
+    a.mode === b.mode &&
+    a.depth === b.depth &&
+    a.count === b.count &&
+    a.difficulty === b.difficulty
+  );
+}
+
+function sameExtraRecord(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  const keysA = Object.keys(a).filter((key) => a[key] !== undefined).sort();
+  const keysB = Object.keys(b).filter((key) => b[key] !== undefined).sort();
+  if (!sameStringArray(keysA, keysB)) return false;
+  return keysA.every((key) => a[key] === b[key]);
+}
+
+export function isMatchingPendingSend(
+  previous: ComparablePendingSend | null | undefined,
+  next: Omit<ComparablePendingSend, "runId">,
+): previous is ComparablePendingSend {
+  if (!previous || !previous.runId) return false;
+  return (
+    previous.prompt === next.prompt &&
+    previous.direct === next.direct &&
+    (previous.threadId ?? undefined) === (next.threadId ?? undefined) &&
+    previous.editing === next.editing &&
+    sameExtraRecord(previous.extra, next.extra) &&
+    sameOptionalStudyContext(previous.studyContext, next.studyContext) &&
+    previous.model === next.model &&
+    previous.effort === next.effort &&
+    previous.study === next.study &&
+    previous.quiz === next.quiz &&
+    samePreferences(previous.preferences, next.preferences) &&
+    sameStringArray(previous.skillIds, next.skillIds) &&
+    sameStringArray(previous.threadSkillIds, next.threadSkillIds) &&
+    sameStringArray(previous.sourceIds, next.sourceIds) &&
+    previous.evidenceOnly === next.evidenceOnly &&
+    previous.ocr === next.ocr &&
+    sameStringArray(previous.selectedAttachmentIds, next.selectedAttachmentIds) &&
+    sameStringArray(previous.uploadSignatures ?? [], next.uploadSignatures ?? [])
+  );
+}
+
+export function resolveResendRunId(
+  previous: ComparablePendingSend | null | undefined,
+  next: Omit<ComparablePendingSend, "runId">,
+  createId: () => string = () => crypto.randomUUID(),
+): string {
+  return isMatchingPendingSend(previous, next) ? previous.runId : createId();
 }

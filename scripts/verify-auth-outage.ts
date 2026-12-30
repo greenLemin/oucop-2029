@@ -756,7 +756,7 @@ async function verifyExamSaveQueueOutagePreservation() {
   assert.equal(queue.getSnapshot().hasPending, false);
   queue.dispose();
 
-  // Contrast: HTTP 401 (non-retryable) pauses as "error" and does not auto-retry
+  // Contrast: HTTP 401 (non-retryable) pauses as "auth-expired" and does not auto-retry
   const expiredQueue = new ExamSaveQueue({
     attemptId: "att-401",
     mutate: async () => {
@@ -776,7 +776,7 @@ async function verifyExamSaveQueueOutagePreservation() {
   expiredQueue.enqueue({ qid: "q1", answer: "B" });
   await expiredQueue.drain();
   const expiredSnap = expiredQueue.getSnapshot();
-  assert.equal(expiredSnap.pauseReason, "error");
+  assert.equal(expiredSnap.pauseReason, "auth-expired");
   assert.equal(shouldAutoRetryTransientSave(expiredSnap, true), false);
   expiredQueue.dispose();
 }
