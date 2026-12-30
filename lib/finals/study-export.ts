@@ -4,6 +4,7 @@ import {
   sanitizeObjectiveIds,
   sanitizeStudySources,
 } from "./mistake-notes";
+import { formatOcclusionCardBack, formatOcclusionCardFront } from "./occlusion";
 import type { StudyItem } from "./study-items";
 
 const FORMULA_PREFIX_RX = /^[\s]*[=+\-@]/;
@@ -134,8 +135,8 @@ export function formatCardsCsv(items: readonly StudyItem[]): string {
   const rows: string[][] = [["Front", "Back", "Sources", "Objectives"]];
   for (const card of cards) {
     rows.push([
-      normalizeCardExportText(card.title),
-      normalizeCardExportText(card.body),
+      normalizeCardExportText(card.occlusion ? formatOcclusionCardFront(card) : card.title),
+      normalizeCardExportText(card.occlusion ? formatOcclusionCardBack(card) : card.body),
       sourceLabels(card).join("; "),
       objectiveTags(card).join("; "),
     ]);
@@ -148,8 +149,8 @@ export function formatCardsAnkiTsv(items: readonly StudyItem[]): string {
   const rows: string[][] = [["Front", "Back", "Sources", "Objectives"]];
   for (const card of cards) {
     rows.push([
-      normalizeCardExportText(card.title),
-      normalizeCardExportText(card.body),
+      normalizeCardExportText(card.occlusion ? formatOcclusionCardFront(card) : card.title),
+      normalizeCardExportText(card.occlusion ? formatOcclusionCardBack(card) : card.body),
       sourceLabels(card).join("; "),
       objectiveTags(card).join(" "),
     ]);

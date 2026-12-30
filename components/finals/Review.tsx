@@ -7,7 +7,7 @@ import {
   hasPendingLocalConfidenceForFilter,
   mergeReviewItemsWithLocalConfidence,
 } from "@/lib/finals/review-local";
-import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
+import type { AttemptSummary, DocumentSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
 import { ReviewNavigation, useReviewNavigation, type ReviewFilter } from "./ReviewNavigation";
@@ -43,8 +43,8 @@ type ReviewData = {
 };
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
-export function Review({ customOnly, hasPreset, hasDrills, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[];
+export function Review({ customOnly, hasPreset, hasDrills, course, objectives, documents }: {
+  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[]; documents?: DocumentSummary[];
 }) {
   const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
@@ -247,7 +247,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
       : "";
   const unsureSyncBlocked = !isOnline || studySyncFailed || Boolean(activeSyncError);
 
-  async function handleStartQueuedReview() {
+  async function handleStartQueuedReview(batchSize: number) {
     if (start.busy || syncingReview) return;
     setSyncError(null);
     const needsSync = hasPendingLocalConfidenceForFilter(
@@ -289,7 +289,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         setSyncingReview(false);
       }
     }
-    await start.start({ mode: "study", focus: "review", reviewFilter: filter });
+    await start.start({ mode: "study", focus: "review", reviewFilter: filter, batchSize });
   }
 
   async function handleRetrySync() {
@@ -347,7 +347,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         reviewClock={reviewClock}
         busy={start.busy || syncingReview}
         flagDisabled={reviewLoading || Boolean(flaggingId)}
-        onStartQueuedReview={() => void handleStartQueuedReview()}
+        onStartQueuedReview={(batchSize) => void handleStartQueuedReview(batchSize)}
         onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
         onToggleFlag={(item) => void toggleFlag(item)}
         unsureSyncBlocked={unsureSyncBlocked}
@@ -388,6 +388,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           coverage={coverage}
           misses={reviewItems}
           study={study}
+          documents={documents}
           clock={reviewClock}
           hasDrills={canDrill}
           customOnly={customOnly}
