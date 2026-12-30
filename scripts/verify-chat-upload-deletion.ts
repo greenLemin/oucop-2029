@@ -43,6 +43,7 @@ interface TestBucketState {
   streamChunkSize: number;
   failNextDbBatch: Error | null;
   failNextSessionInsert: Error | null;
+  onBeforeDbBatch: ((items: SqliteStatement[]) => void) | null;
   events: string[];
 }
 
@@ -65,6 +66,7 @@ const bucketState: TestBucketState = {
   streamChunkSize: 0,
   failNextDbBatch: null,
   failNextSessionInsert: null,
+  onBeforeDbBatch: null,
   events: [],
 };
 
@@ -89,6 +91,7 @@ function resetBucketState() {
   bucketState.streamChunkSize = 0;
   bucketState.failNextDbBatch = null;
   bucketState.failNextSessionInsert = null;
+  bucketState.onBeforeDbBatch = null;
   bucketState.events.length = 0;
 }
 
@@ -288,6 +291,7 @@ const mockStudy = {
   prepare: (sql: string) => new SqliteStatement(sql),
   batch: async <T = Record<string, unknown>>(items: SqliteStatement[]) => {
     trackSubrequest();
+    bucketState.onBeforeDbBatch?.(items);
     if (bucketState.failNextDbBatch) {
       const err = bucketState.failNextDbBatch;
       bucketState.failNextDbBatch = null;
@@ -520,7 +524,7 @@ registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: "export async function getAccount() { return null; }",
+        source: "export async function getAccount() { return null; } export const getApiAccount = getAccount;",
       };
     }
     return nextLoad(url, context);
@@ -2068,6 +2072,236 @@ for (const [idx, err] of missingErrors.entries()) {
   } finally {
     console.warn = origWarn;
   }
+}
+
+// 13. Owner-mismatch cleanup no-ops: transferred threads/attachments keep DB children, upload sessions, and R2 objects intact
+{
+  const guestOwner = "tutor:pharmacokinetics:guest:race-guest-1";
+  const accountOwner = "tutor:pharmacokinetics:account:race-student-1";
+
+  // 13a. deleteThread owner mismatch before delete batch skips child deletes, multipart abort, and R2 delete
+  resetBucketState();
+  const threadRace = "thread-owner-race-1";
+  const attRace = "att-owner-race-1";
+  const keyRace = "guest-chat/race/att-owner-race-1";
+  const shardKeyRace = "guest-chat/race/att-owner-race-1-shard-0";
+  const now = Date.now();
+  sqlite
+    .prepare(
+      "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Race Thread', ?, ?)",
+    )
+    .run(threadRace, guestOwner, now, now);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_messages (id, thread_id, role, text, status, created_at) VALUES ('m-race-1', ?, 'user', 'hi', 'complete', ?)",
+    )
+    .run(threadRace, now);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'notes.pdf', 'application/pdf', 128, ?, 'ready', ?)",
+    )
+    .run(attRace, threadRace, guestOwner, keyRace, now);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES ('c-race-1', ?, 0, 'chunk', '{}')",
+    )
+    .run(attRace);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_vector_shards (id, attachment_id, object_key) VALUES ('vs-race-1', ?, ?)",
+    )
+    .run(attRace, shardKeyRace);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, 'up-owner-race', 'open', ?, NULL, NULL)",
+    )
+    .run(attRace, now - UPLOAD_LEASE_MS - 5000);
+  bucketState.existingKeys.add(keyRace);
+  bucketState.existingKeys.add(shardKeyRace);
+
+  bucketState.onBeforeDbBatch = (items) => {
+    const isDeleteBatch = items.some(
+      (item) => typeof item.sql === "string" && item.sql.includes("DELETE FROM chat_threads"),
+    );
+    if (isDeleteBatch) {
+      sqlite.prepare("UPDATE chat_threads SET owner_id=? WHERE id=?").run(accountOwner, threadRace);
+      sqlite.prepare("UPDATE chat_attachments SET user_id=? WHERE id=?").run(accountOwner, attRace);
+    }
+  };
+  await deleteThread(guestOwner, threadRace);
+  bucketState.onBeforeDbBatch = null;
+
+  assert.equal(
+    sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(threadRace)?.owner_id,
+    accountOwner,
+    "transferred thread must survive deleteThread owner mismatch",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE thread_id=?").get(threadRace)?.n,
+    1,
+    "transferred thread messages must survive deleteThread owner mismatch",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_attachments WHERE id=?").get(attRace)?.n,
+    1,
+    "transferred attachment must survive deleteThread owner mismatch",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_attachment_chunks WHERE attachment_id=?").get(attRace)?.n,
+    1,
+    "transferred chunks must survive deleteThread owner mismatch",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_vector_shards WHERE attachment_id=?").get(attRace)?.n,
+    1,
+    "transferred shards must survive deleteThread owner mismatch",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT state FROM chat_upload_sessions WHERE attachment_id=?").get(attRace)?.state,
+    "open",
+    "transferred upload session must remain open",
+  );
+  assert.equal(bucketState.aborted.length, 0, "deleteThread must skip multipart abort on owner mismatch");
+  assert.equal(bucketState.deleted.length, 0, "deleteThread must skip R2 delete on owner mismatch");
+
+  // 13b. cleanupRejectedCompletion (429 in completeMultipart) skips child deletes, abort, and R2 delete on owner mismatch
+  resetBucketState();
+  const threadMpRace = "thread-mp-owner-race";
+  const attMpRace = "att-mp-owner-race";
+  const keyMpRace = "guest-chat/race/att-mp-owner-race";
+  sqlite
+    .prepare(
+      "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'MP Race', ?, ?)",
+    )
+    .run(threadMpRace, guestOwner, now, now);
+  // Seed 5 ready files for guestOwner so assertCompletionQuota rejects with 429
+  for (let i = 0; i < 5; i++) {
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, ?, 'application/pdf', 100, ?, 'ready', ?)",
+      )
+      .run(`mp-quota-fill-${i}`, threadMpRace, guestOwner, `f${i}.pdf`, `guest-chat/fill/${i}`, now);
+  }
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'big.pdf', 'application/pdf', 128, ?, 'uploading', ?)",
+    )
+    .run(attMpRace, threadMpRace, guestOwner, keyMpRace, now);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, 'up-mp-owner-race', 'open', ?, NULL, NULL)",
+    )
+    .run(attMpRace, now);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_upload_parts (attachment_id, part_number, etag) VALUES (?, 1, 'etag-1')",
+    )
+    .run(attMpRace);
+  sqlite
+    .prepare(
+      "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES ('c-mp-race', ?, 0, 'chunk', '{}')",
+    )
+    .run(attMpRace);
+  bucketState.existingKeys.add(keyMpRace);
+
+  bucketState.onBeforeDbBatch = (items) => {
+    const isCleanupClaim = items.some(
+      (item) => typeof item.sql === "string" && item.sql.includes("SET state='deleting'"),
+    );
+    if (isCleanupClaim) {
+      sqlite.prepare("UPDATE chat_attachments SET user_id=? WHERE id=?").run(accountOwner, attMpRace);
+    }
+  };
+  await expectStatus(
+    () => completeMultipart(threadMpRace, guestOwner, attMpRace, "guest"),
+    429,
+  );
+  bucketState.onBeforeDbBatch = null;
+
+  assert.equal(
+    sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(attMpRace)?.user_id,
+    accountOwner,
+    "transferred attachment must survive rejected completion cleanup",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_upload_parts WHERE attachment_id=?").get(attMpRace)?.n,
+    1,
+    "transferred upload parts must survive rejected completion cleanup",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_attachment_chunks WHERE attachment_id=?").get(attMpRace)?.n,
+    1,
+    "transferred chunks must survive rejected completion cleanup",
+  );
+  assert.equal(bucketState.aborted.length, 0, "rejected completion must skip abort on owner mismatch");
+  assert.equal(bucketState.deleted.length, 0, "rejected completion must skip R2 delete on owner mismatch");
+
+  // 13c. uploadAttachment catch path skips chunk delete and R2 delete when ownership transferred mid-upload
+  resetBucketState();
+  const threadUpRace = "thread-upload-owner-race";
+  const guestOwner2 = "tutor:pharmacokinetics:guest:race-guest-2";
+  sqlite
+    .prepare(
+      "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Upload Race', ?, ?)",
+    )
+    .run(threadUpRace, guestOwner2, now, now);
+  const bodyBytes = new TextEncoder().encode("hello world");
+  // Trigger failure during indexTextAttachment by making bucket.get return null after put,
+  // and transfer ownership right before the catch cleanup batch executes.
+  let uploadedAttId = "";
+  let uploadedKey = "";
+  bucketState.onBeforeDbBatch = (items) => {
+    const isCatchCleanup = items.some(
+      (item) => typeof item.sql === "string" && item.sql.includes("DELETE FROM chat_attachments WHERE id = ? AND user_id = ? AND status = 'uploading'"),
+    );
+    if (isCatchCleanup && uploadedAttId) {
+      sqlite.prepare("UPDATE chat_attachments SET user_id=? WHERE id=?").run(accountOwner, uploadedAttId);
+    }
+  };
+  const origGet = mockBucket.get;
+  mockBucket.get = async (key: string) => {
+    const row = sqlite
+      .prepare("SELECT id, object_key FROM chat_attachments WHERE object_key=?")
+      .get(key) as { id: string; object_key: string } | undefined;
+    if (row) {
+      uploadedAttId = row.id;
+      uploadedKey = row.object_key;
+      sqlite
+        .prepare("INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES ('c-up-race', ?, 0, 'keep', '{}')")
+        .run(row.id);
+    }
+    return null;
+  };
+  try {
+    const req = new Request("https://example.test/upload?name=notes.txt", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "content-length": String(bodyBytes.byteLength),
+      },
+      body: bodyBytes,
+    });
+    await assert.rejects(() => uploadAttachment(req, threadUpRace, guestOwner2, "guest"), /File not found/);
+  } finally {
+    mockBucket.get = origGet;
+    bucketState.onBeforeDbBatch = null;
+  }
+  assert.ok(uploadedAttId, "uploadAttachment created an attachment row");
+  assert.equal(
+    sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(uploadedAttId)?.user_id,
+    accountOwner,
+    "transferred attachment must survive uploadAttachment catch cleanup",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM chat_attachment_chunks WHERE attachment_id=?").get(uploadedAttId)?.n,
+    1,
+    "transferred chunks must survive uploadAttachment catch cleanup",
+  );
+  assert.equal(
+    bucketState.deleted.includes(uploadedKey),
+    false,
+    "uploadAttachment catch cleanup must skip R2 delete when attachment delete matches 0 rows",
+  );
 }
 
 console.log("Chat upload deletion recovery verification passed.");

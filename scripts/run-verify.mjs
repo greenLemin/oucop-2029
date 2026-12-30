@@ -206,6 +206,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-catalog-loaders.ts"],
   },
   {
+    name: "verify:active-course-chat",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-active-course-chat.ts"],
+  },
+  {
     name: "verify:chat-runs",
     phase: "Phase 1 (offline)",
     bin: "tsx",

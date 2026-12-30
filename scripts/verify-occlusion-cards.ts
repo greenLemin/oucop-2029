@@ -160,7 +160,7 @@ const routeHook = module.registerHooks({
     if (url === "stub:account") {
       return {
         format: "module",
-        source: `export async function getAccount() { return { userId: "student-occ-1" }; }`,
+        source: `export async function getAccount() { return { userId: "student-occ-1" }; }\nexport async function getApiAccount() { return { userId: "student-occ-1" }; }`,
         shortCircuit: true,
       };
     }

@@ -564,15 +564,24 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void,optio
     courses:[...importedCourses],
   };
 }
+export const STUDY_AUTH_OUTAGE_STATUS="Account verification unavailable. Retry to sync.";
+
 const RETRYABLE_STUDY_ERROR_STATUSES=new Set([
   "Study storage unavailable. Reload to retry.",
   "Saved locally · retry when online",
   "Could not save. Check device storage.",
   "Sync delayed",
+  STUDY_AUTH_OUTAGE_STATUS,
 ]);
 
 export function isStudyRetryableError(status:string):boolean{
   return RETRYABLE_STUDY_ERROR_STATUSES.has(status.trim());
+}
+
+export function studySyncErrorStatus(ownerId:string,cause:unknown):string{
+  if(ownerId)return "Saved locally · retry when online";
+  if(cause instanceof TransientMergeError&&cause.status===503)return STUDY_AUTH_OUTAGE_STATUS;
+  return "Study storage unavailable. Reload to retry.";
 }
 
 export const STUDY_ITEMS_UPDATED_EVENT = "oucop:study-items-updated";
@@ -597,7 +606,7 @@ export function useStudy(course:string){
     })).then(result=>{
       if(result.uploaded>0)setSyncRevision(count=>count+1);
       if(revision===dirty.current)setStatus(result.status);
-    }).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
+    }).catch((cause:unknown)=>setStatus(studySyncErrorStatus(owner.current,cause)));
   },[course]);
   useEffect(()=>{
     if(!instanceIdRef.current)instanceIdRef.current=nextStudyInstanceId++;
