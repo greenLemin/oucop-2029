@@ -1,6 +1,10 @@
+import {
+  GUEST_MERGE_BLOCKED_STORAGE_KEY,
+  guestMergeBlockedKey,
+} from "@/lib/client-storage";
 import { STUDY_DB_NAME } from "./study-db";
 
-export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
+export const BLOCKED_STORAGE_KEY = GUEST_MERGE_BLOCKED_STORAGE_KEY;
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
 export { STUDY_DB_NAME };
@@ -356,10 +360,12 @@ function defaultStorage(): StorageLike | null {
 export function readBlockedFingerprint(
   storage: StorageLike | null = defaultStorage(),
   now: number = Date.now(),
+  userId?: string | null,
 ): string | null {
   if (!storage) return null;
+  const key = guestMergeBlockedKey(userId);
   try {
-    const raw = storage.getItem(BLOCKED_STORAGE_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (
@@ -369,18 +375,18 @@ export function readBlockedFingerprint(
       typeof (parsed as { blockedAt?: unknown }).blockedAt !== "number" ||
       !Number.isFinite((parsed as { blockedAt: number }).blockedAt)
     ) {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
       return null;
     }
     const { fingerprint, blockedAt } = parsed as { fingerprint: string; blockedAt: number };
     if (now - blockedAt >= BLOCKED_TTL_MS || blockedAt > now + CLOCK_SKEW_GRACE_MS) {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
       return null;
     }
     return fingerprint;
   } catch {
     try {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
     } catch {
       // ignore storage errors
     }
@@ -392,19 +398,25 @@ export function writeBlockedFingerprint(
   fingerprint: string,
   storage: StorageLike | null = defaultStorage(),
   now: number = Date.now(),
+  userId?: string | null,
 ): void {
   if (!storage || !fingerprint) return;
+  const key = guestMergeBlockedKey(userId);
   try {
-    storage.setItem(BLOCKED_STORAGE_KEY, JSON.stringify({ fingerprint, blockedAt: now }));
+    storage.setItem(key, JSON.stringify({ fingerprint, blockedAt: now }));
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearBlockedFingerprint(storage: StorageLike | null = defaultStorage()): void {
+export function clearBlockedFingerprint(
+  storage: StorageLike | null = defaultStorage(),
+  userId?: string | null,
+): void {
   if (!storage) return;
+  const key = guestMergeBlockedKey(userId);
   try {
-    storage.removeItem(BLOCKED_STORAGE_KEY);
+    storage.removeItem(key);
   } catch {
     // ignore storage errors
   }
@@ -447,6 +459,7 @@ export type GuestDataProbeOptions = {
   storage?: StorageLike | null;
   indexedDB?: Pick<IDBFactory, "databases"> | null;
   now?: number;
+  userId?: string | null;
 };
 
 /**
@@ -467,7 +480,7 @@ export type GuestDataProbeOptions = {
 export async function mightHaveLocalGuestData(options: GuestDataProbeOptions = {}): Promise<boolean> {
   if (options.hasTutorMarker) return true;
   const storage = options.storage !== undefined ? options.storage : defaultStorage();
-  if (readBlockedFingerprint(storage, options.now) !== null) return true;
+  if (readBlockedFingerprint(storage, options.now, options.userId) !== null) return true;
   const marker = readLocalGuestDataMarker(storage);
   if (marker === "present") return true;
   if (marker === "empty") return false;

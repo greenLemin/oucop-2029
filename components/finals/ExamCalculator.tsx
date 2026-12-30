@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -8,10 +9,12 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import Decimal from "decimal.js";
-import { Check, ChevronDown, Copy, Delete, GripVertical, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Delete, GripVertical, Move, Trash2, X } from "lucide-react";
 import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
+import { useNativeDialog } from "@/hooks/use-native-dialog";
 import {
   appendFunctionToken,
   appendMemoryRecall,
@@ -20,7 +23,10 @@ import {
   clearLastEntry,
   evaluateCalculatorExpression,
   formatCalculatorDecimal,
+  getCalculatorDockPosition,
+  getNextCalculatorDockCorner,
   toggleExpressionSign,
+  type CalculatorDockCorner,
   type CalculatorPosition,
 } from "@/lib/finals/calculator-engine";
 import styles from "./ExamCalculator.module.css";
@@ -36,20 +42,85 @@ type HistoryEntry = {
 const MAX_HISTORY = 10;
 const MOBILE_MEDIA_QUERY = "(max-width: 54rem)";
 
+const DOCK_CORNER_LABELS: Record<CalculatorDockCorner, string> = {
+  "bottom-right": "bottom right",
+  "bottom-left": "bottom left",
+  "top-right": "top right",
+  "top-left": "top left",
+};
+
 function subscribeMobileViewport(onChange: () => void): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const media = window.matchMedia(MOBILE_MEDIA_QUERY);
   media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    media.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
 }
 
 const getMobileViewportSnapshot = () =>
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia(MOBILE_MEDIA_QUERY).matches
-    : false;
+  typeof window === "undefined" || typeof window.matchMedia !== "function"
+    ? false
+    : window.matchMedia(MOBILE_MEDIA_QUERY).matches;
 
 const getServerMobileSnapshot = () => false;
 
+function useMobileCalculatorViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeMobileViewport,
+    getMobileViewportSnapshot,
+    getServerMobileSnapshot,
+  );
+}
+
+function MobileCalculatorDialog({
+  titleId,
+  mode,
+  onClose,
+  onKeyDown,
+  children,
+}: {
+  titleId: string;
+  mode: CalculatorMode;
+  onClose: () => void;
+  onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
+  children: ReactNode;
+}) {
+  const { dialogRef, dialogHandlers } = useNativeDialog({
+    open: true,
+    onClose,
+    preventCancel: true,
+  });
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [dialogRef]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={styles.mobileDialog}
+      aria-labelledby={titleId}
+      aria-modal="true"
+      closedby="any"
+      data-exam-calculator="true"
+      data-calculator-mode={mode}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        onKeyDown(event);
+        wrapModalTabFocus(event, dialogRef.current);
+      }}
+      {...dialogHandlers}
+    >
+      {children}
+    </dialog>
+  );
+}
 const DISPLAY_OP: Record<string, string> = {
   "+": " + ",
   "-": " − ",
@@ -64,16 +135,12 @@ export interface ExamCalculatorProps {
   dockRightOffset?: string;
 }
 
-export default function ExamCalculator({
+const ExamCalculator = memo(function ExamCalculator({
   open,
   onClose,
   dockRightOffset,
 }: ExamCalculatorProps) {
-  const isMobile = useSyncExternalStore(
-    subscribeMobileViewport,
-    getMobileViewportSnapshot,
-    getServerMobileSnapshot,
-  );
+  const isMobile = useMobileCalculatorViewport();
   const [mode, setMode] = useState<CalculatorMode>("scientific");
   const [expression, setExpression] = useState("");
   const [display, setDisplay] = useState("0");
@@ -84,12 +151,15 @@ export default function ExamCalculator({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [position, setPosition] = useState<CalculatorPosition | null>(null);
+  const [dockCorner, setDockCorner] = useState<CalculatorDockCorner>("bottom-right");
+  const [dockAnnouncement, setDockAnnouncement] = useState("");
   const [dragging, setDragging] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const historyIdCounter = useRef(1);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastInputWasKeyboardExprRef = useRef(false);
+  const closeDispatchedRef = useRef(false);
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -103,15 +173,23 @@ export default function ExamCalculator({
   const historyListId = useId();
   const titleId = useId();
 
-  // Focus the calculator dialog when opened
+  const handleClose = useCallback(() => {
+    if (!open || closeDispatchedRef.current) return;
+    closeDispatchedRef.current = true;
+    onClose();
+  }, [onClose, open]);
+
+  // Reset close guard and focus the desktop calculator dialog when opened
   useEffect(() => {
     if (!open) return;
+    closeDispatchedRef.current = false;
     lastInputWasKeyboardExprRef.current = false;
+    if (isMobile) return;
     const raf = requestAnimationFrame(() => {
       rootRef.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(raf);
-  }, [open]);
+  }, [open, isMobile]);
 
   // Clean up copy feedback timer
   useEffect(() => {
@@ -445,13 +523,13 @@ export default function ExamCalculator({
     setEvaluated(false);
   }, []);
 
-  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
 
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      handleClose();
       return;
     }
 
@@ -463,9 +541,6 @@ export default function ExamCalculator({
       event.key === "ArrowDown"
     ) {
       lastInputWasKeyboardExprRef.current = false;
-      if (event.key === "Tab" && isMobile) {
-        wrapModalTabFocus(event, rootRef.current);
-      }
       return;
     }
 
@@ -537,10 +612,33 @@ export default function ExamCalculator({
     evaluate,
     handleBackspace,
     handleClearAll,
+    handleClose,
     handlePercent,
-    isMobile,
-    onClose,
   ]);
+
+  const handleCycleDock = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const header = document.querySelector<HTMLElement>(".site-header");
+    const topMargin = header
+      ? Math.max(16, Math.ceil(header.getBoundingClientRect().bottom) + 8)
+      : 16;
+    const nextCorner = getNextCalculatorDockCorner(dockCorner);
+    setDockCorner(nextCorner);
+    setPosition(
+      getCalculatorDockPosition({
+        corner: nextCorner,
+        width: rect.width,
+        height: rect.height,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin: 16,
+        topMargin,
+      }),
+    );
+    setDockAnnouncement(`Calculator docked to ${DOCK_CORNER_LABELS[nextCorner]}`);
+  }, [dockCorner]);
 
   const handleDragPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -595,38 +693,21 @@ export default function ExamCalculator({
   if (!open) return null;
 
   const isScientific = mode === "scientific";
+  const nextDockCorner = getNextCalculatorDockCorner(dockCorner);
   const popoverStyle: CSSProperties | undefined = position
     ? { left: `${position.left}px`, top: `${position.top}px`, right: "auto", bottom: "auto" }
     : dockRightOffset
       ? ({ "--calc-dock-right": dockRightOffset } as CSSProperties)
       : undefined;
 
-  return (
+  const calculatorBody = (
     <>
       <div
-        className={styles.mobileBackdrop}
-        aria-hidden="true"
-        data-exam-calculator-backdrop="true"
-        onClick={onClose}
-      />
-      <div
-        ref={rootRef}
-        className={styles.popover + (dragging ? " " + styles.dragging : "")}
-        style={popoverStyle}
-        role="dialog"
-        aria-labelledby={titleId}
-        aria-modal={isMobile ? "true" : "false"}
-        data-exam-calculator="true"
-        data-calculator-mode={mode}
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-      >
-      <div
         className={styles.header}
-        onPointerDown={handleDragPointerDown}
-        onPointerMove={handleDragPointerMove}
-        onPointerUp={handleDragPointerEnd}
-        onPointerCancel={handleDragPointerEnd}
+        onPointerDown={isMobile ? undefined : handleDragPointerDown}
+        onPointerMove={isMobile ? undefined : handleDragPointerMove}
+        onPointerUp={isMobile ? undefined : handleDragPointerEnd}
+        onPointerCancel={isMobile ? undefined : handleDragPointerEnd}
       >
         <div className={styles.titleGroup}>
           <GripVertical size={15} className={styles.grip} aria-hidden="true" />
@@ -652,15 +733,33 @@ export default function ExamCalculator({
           </button>
         </div>
 
-        <button
-          type="button"
-          className={styles.closeBtn}
-          aria-label="Close calculator"
-          onClick={onClose}
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+        <div className={styles.headerActions}>
+          {!isMobile && (
+            <button
+              type="button"
+              className={styles.dockBtn}
+              aria-label={`Dock calculator to ${DOCK_CORNER_LABELS[nextDockCorner]}`}
+              title={`Dock to ${DOCK_CORNER_LABELS[nextDockCorner]}`}
+              onClick={handleCycleDock}
+            >
+              <Move size={15} aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label="Close calculator"
+            onClick={handleClose}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
       </div>
+
+      <span className={styles.srOnly} role="status" aria-live="polite">
+        {dockAnnouncement}
+      </span>
 
       <div className={styles.displaySection}>
         <div className={styles.displayBox}>
@@ -755,12 +854,12 @@ export default function ExamCalculator({
             <div className={styles.sciRow5}>
               <button type="button" className={styles.sciKey} onClick={() => applyFunctionKey("ln")}>ln</button>
               <button type="button" className={styles.sciKey} onClick={() => applyFunctionKey("log")}>log</button>
-              <button type="button" className={styles.sciKey} aria-label="e to the power of x" onClick={() => applyFunctionKey("exp")}><span>e<sup>x</sup></span></button>
-              <button type="button" className={styles.sciKey} aria-label="10 to the power of x" onClick={() => applyFunctionKey("pow10")}><span>10<sup>x</sup></span></button>
-              <button type="button" className={styles.sciKey} aria-label="x to the power of y" onClick={() => appendOperator("^")}><span>x<sup>y</sup></span></button>
+              <button type="button" className={styles.sciKey} aria-label="ex, e to the power of x" onClick={() => applyFunctionKey("exp")}><span>e<sup>x</sup></span></button>
+              <button type="button" className={styles.sciKey} aria-label="10x, 10 to the power of x" onClick={() => applyFunctionKey("pow10")}><span>10<sup>x</sup></span></button>
+              <button type="button" className={styles.sciKey} aria-label="xy, x to the power of y" onClick={() => appendOperator("^")}><span>x<sup>y</sup></span></button>
             </div>
             <div className={styles.sciRow4}>
-              <button type="button" className={styles.sciKey} aria-label="Reciprocal 1 divided by x" onClick={() => applyFunctionKey("inv")}>1/x</button>
+              <button type="button" className={styles.sciKey} aria-label="1/x, reciprocal" onClick={() => applyFunctionKey("inv")}>1/x</button>
               <button type="button" className={styles.sciKey} aria-label="Left parenthesis" onClick={() => appendParen("(")}>(</button>
               <button type="button" className={styles.sciKey} aria-label="Right parenthesis" onClick={() => appendParen(")")}>)</button>
               <button type="button" className={styles.sciKey} aria-label="Pi" onClick={() => appendConstant("π")}>π</button>
@@ -769,11 +868,11 @@ export default function ExamCalculator({
         )}
 
         <div className={styles.memoryRow}>
-          <button type="button" className={styles.memKey} aria-label="Memory clear" onClick={handleMemoryClear}>MC</button>
-          <button type="button" className={styles.memKey} aria-label="Memory recall" disabled={memory === null} onClick={handleMemoryRecall}>MR</button>
-          <button type="button" className={styles.memKey} aria-label="Memory add" onClick={handleMemoryAdd}>M+</button>
-          <button type="button" className={styles.memKey} aria-label="Memory subtract" onClick={handleMemorySubtract}>M-</button>
-          <button type="button" className={styles.clearEntryKey} aria-label="Clear entry" onClick={handleClearEntry}>CE</button>
+          <button type="button" className={styles.memKey} aria-label="MC, memory clear" onClick={handleMemoryClear}>MC</button>
+          <button type="button" className={styles.memKey} aria-label="MR, memory recall" disabled={memory === null} onClick={handleMemoryRecall}>MR</button>
+          <button type="button" className={styles.memKey} aria-label="M+, memory add" onClick={handleMemoryAdd}>M+</button>
+          <button type="button" className={styles.memKey} aria-label="M-, memory subtract" onClick={handleMemorySubtract}>M-</button>
+          <button type="button" className={styles.clearEntryKey} aria-label="CE, clear entry" onClick={handleClearEntry}>CE</button>
           <button type="button" className={styles.clearKey} aria-label="Clear all" onClick={handleClearAll}>C</button>
         </div>
 
@@ -811,7 +910,37 @@ export default function ExamCalculator({
           =
         </button>
       </div>
-      </div>
     </>
   );
-}
+  if (isMobile) {
+    return (
+      <MobileCalculatorDialog
+        titleId={titleId}
+        mode={mode}
+        onClose={handleClose}
+        onKeyDown={handleKeyDown}
+      >
+        {calculatorBody}
+      </MobileCalculatorDialog>
+    );
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      className={styles.popover + (dragging ? " " + styles.dragging : "")}
+      style={popoverStyle}
+      role="dialog"
+      aria-labelledby={titleId}
+      aria-modal="false"
+      data-exam-calculator="true"
+      data-calculator-mode={mode}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+    >
+      {calculatorBody}
+    </div>
+  );
+});
+
+export default ExamCalculator;

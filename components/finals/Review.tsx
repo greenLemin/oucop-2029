@@ -7,7 +7,7 @@ import {
   hasPendingLocalConfidenceForFilter,
   mergeReviewItemsWithLocalConfidence,
 } from "@/lib/finals/review-local";
-import type { AttemptSummary, DocumentSummary, Objective, ReviewItem } from "@/lib/finals/types";
+import type { AttemptSummary, AttemptTrend, DocumentSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
 import { ReviewNavigation, useReviewNavigation, type ReviewFilter } from "./ReviewNavigation";
@@ -41,7 +41,7 @@ type ReviewData = {
   importingHistory: boolean;
   coverage: (Objective & { answered: number; correct: number; drillAvailable: boolean })[];
 };
-type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
+type AttemptsData = { attempts: AttemptSummary[]; more: boolean; trend?: AttemptTrend };
 
 export function Review({ customOnly, hasPreset, hasDrills, course, objectives, documents }: {
   customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[]; documents?: DocumentSummary[];
@@ -206,6 +206,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives, d
         const seen = new Set(existing.map((entry) => entry.id));
         return {
           ...next,
+          trend: next.trend ?? current?.trend,
           attempts: [...existing, ...next.attempts.filter((entry) => !seen.has(entry.id))],
         };
       });
@@ -415,7 +416,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives, d
         />
       )}
 
-      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setPagingError(null); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} pagingError={activePagingError} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id, { review: Boolean(entry.submittedAt) }) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : "")}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setPagingError(null); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} trend={history.trend} more={history.more} paging={paging} pagingError={activePagingError} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id, { review: Boolean(entry.submittedAt) }) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : "")}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
     </div>
   </div>;
 }
