@@ -704,7 +704,7 @@ const tutorBranchEnd = coursePageSrc.indexOf("const objectives = finalObjectives
 assert.ok(tutorBranchStart !== -1 && tutorBranchEnd > tutorBranchStart, "CoursePage must have an isTutor branch");
 const tutorBranchSrc = coursePageSrc.slice(tutorBranchStart, tutorBranchEnd);
 assert.ok(tutorBranchSrc.includes("course-tutor-chrome"), "isTutor branch must render .course-tutor-chrome");
-assert.ok(tutorBranchSrc.includes("{user && <GuestMerge />}"), "isTutor branch must mount GuestMerge for signed-in users");
+assert.match(tutorBranchSrc, /\{user && <GuestMerge\b[^>]*userId=\{user\.userId\}[^>]*\/>\}/, "isTutor branch must mount GuestMerge with userId for signed-in users");
 
 assert.ok(guestMergeSrc.includes("registerGuestTutorSyncHost()"), "GuestMerge must register itself as the guest tutor sync host");
 assert.ok(chatDeskSrc.includes("hasGuestTutorSyncHost()"), "ChatDesk must defer sync error reporting when GuestMerge owns sync");

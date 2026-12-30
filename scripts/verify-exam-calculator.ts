@@ -7,12 +7,15 @@ import Decimal from "decimal.js";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  CALCULATOR_DOCK_CORNERS,
   appendFunctionToken,
   appendMemoryRecall,
   backspaceExpression,
   clampCalculatorPosition,
   clearLastEntry,
   evaluateCalculatorExpression,
+  getCalculatorDockPosition,
+  getNextCalculatorDockCorner,
   toggleExpressionSign,
 } from "../lib/finals/calculator-engine";
 import {
@@ -203,7 +206,7 @@ assert.equal(clearLastEntry("10 + (-1.5e-3)"), "10 +");
 assert.equal(clearLastEntry("10 + 2.5E+4"), "10 +");
 assert.equal(clearLastEntry("2e-3 + 1.5e-3"), "2e-3 +");
 
-// 4. Viewport drag clamping
+// 4. Viewport drag clamping & corner docking presets
 assert.deepEqual(
   clampCalculatorPosition({
     left: -100,
@@ -225,6 +228,71 @@ assert.deepEqual(
     viewportHeight: 800,
   }),
   { left: 912, top: 272 },
+);
+
+assert.deepEqual(CALCULATOR_DOCK_CORNERS, ["bottom-right", "bottom-left", "top-right", "top-left"]);
+assert.equal(getNextCalculatorDockCorner("bottom-right"), "bottom-left");
+assert.equal(getNextCalculatorDockCorner("bottom-left"), "top-right");
+assert.equal(getNextCalculatorDockCorner("top-right"), "top-left");
+assert.equal(getNextCalculatorDockCorner("top-left"), "bottom-right");
+
+assert.deepEqual(
+  getCalculatorDockPosition({
+    corner: "bottom-right",
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    margin: 16,
+  }),
+  { left: 904, top: 264 },
+);
+assert.deepEqual(
+  getCalculatorDockPosition({
+    corner: "bottom-left",
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    margin: 16,
+  }),
+  { left: 16, top: 264 },
+);
+assert.deepEqual(
+  getCalculatorDockPosition({
+    corner: "top-right",
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    margin: 16,
+    topMargin: 72,
+  }),
+  { left: 904, top: 72 },
+);
+assert.deepEqual(
+  getCalculatorDockPosition({
+    corner: "top-left",
+    width: 360,
+    height: 520,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    margin: 16,
+    topMargin: 72,
+  }),
+  { left: 16, top: 72 },
+);
+// Constrained viewport clamps corner dock coordinates safely within viewport bounds
+assert.deepEqual(
+  getCalculatorDockPosition({
+    corner: "bottom-right",
+    width: 360,
+    height: 520,
+    viewportWidth: 320,
+    viewportHeight: 480,
+    margin: 16,
+  }),
+  { left: 8, top: 8 },
 );
 
 // 5. CSP safety: zero eval() or new Function()
@@ -270,6 +338,27 @@ assert.match(
 );
 assert.match(examSrc, /data-exam-calculator-trigger="written"/, "Written-answer fieldset must render inline Calculator trigger");
 assert.match(examSrc, /lazy\(\(\) => import\("\.\/ExamCalculator"\)\)/, "ExamCalculator must be lazy-loaded to keep Exam initial chunk lean");
+assert.match(
+  examSrc,
+  /document\.querySelector<HTMLElement>\('\[data-exam-calculator="true"\]'\)/,
+  "Exam.tsx handleFocusIn must account for an open non-modal desktop calculator",
+);
+
+const calcSrc = read("components/finals/ExamCalculator.tsx");
+assert.match(calcSrc, /\buseSyncExternalStore\b/, "ExamCalculator must subscribe to mobile viewport with useSyncExternalStore");
+assert.match(calcSrc, /\buseNativeDialog\b/, "ExamCalculator must use useNativeDialog for mobile modal sheet");
+assert.match(calcSrc, /\bwrapModalTabFocus\b/, "ExamCalculator must trap Tab focus in mobile modal sheet");
+assert.match(calcSrc, /aria-modal="true"/, "Mobile calculator dialog must set aria-modal=\"true\"");
+assert.match(calcSrc, /closedby="any"/, "Mobile calculator dialog must set closedby=\"any\"");
+
+const calcCss = read("components/finals/ExamCalculator.module.css");
+assert.match(calcCss, /\.mobileDialog\s*\{/, "ExamCalculator.module.css must style .mobileDialog");
+assert.match(calcCss, /\.mobileDialog::backdrop\s*\{/, "ExamCalculator.module.css must style .mobileDialog::backdrop");
+assert.match(
+  calcCss,
+  /@media\s*\(max-width:\s*54rem\)[\s\S]*\.dockBtn\s*\{[\s\S]*display:\s*none/,
+  "ExamCalculator.module.css must hide .dockBtn on mobile viewports",
+);
 
 // 8. SSR smoke test of ExamCalculator
 const styleStubHook = module.registerHooks({
@@ -305,9 +394,31 @@ try {
   for (const label of ["MC", "MR", "M+", "M-", "CE", "ln", "log", "1/x", "π"]) {
     assert.ok(openHtml.includes(label), `Expected calculator key "${label}" in rendered markup`);
   }
+  // WCAG 2.2 SC 2.5.3 Label in Name: all nine scientific & memory keys start with their visible text
+  const expectedAccessibleLabels = [
+    "ex, e to the power of x",
+    "10x, 10 to the power of x",
+    "xy, x to the power of y",
+    "1/x, reciprocal",
+    "MC, memory clear",
+    "MR, memory recall",
+    "M+, memory add",
+    "M-, memory subtract",
+    "CE, clear entry",
+  ];
+  for (const ariaLabel of expectedAccessibleLabels) {
+    assert.ok(
+      openHtml.includes(`aria-label="${ariaLabel}"`),
+      `Expected WCAG 2.5.3 aria-label="${ariaLabel}" in rendered markup`,
+    );
+  }
   assert.ok(
-    openHtml.includes('data-exam-calculator-backdrop="true"'),
-    "Open ExamCalculator must render mobile modal backdrop element",
+    openHtml.includes('aria-label="Dock calculator to bottom left"'),
+    "Desktop calculator header must render single-pointer corner dock button",
+  );
+  assert.ok(
+    openHtml.includes('role="status" aria-live="polite"'),
+    "Calculator must render live status region for dock announcements",
   );
 
   const dockedHtml = renderToStaticMarkup(
@@ -326,7 +437,6 @@ try {
 }
 
 // 9. Mobile sheet height/radius/backdrop and desktop docking CSS/Exam wiring checks
-const calcCss = read("components/finals/ExamCalculator.module.css");
 assert.ok(
   calcCss.includes("max-height: min(90dvh, 42rem);"),
   "Mobile ExamCalculator sheet must raise max-height above scientific keypad height",

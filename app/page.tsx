@@ -47,7 +47,7 @@ export default async function Launcher() {
       <main className="frame launcher" id="main-content">
         <h1 className="sr-only">Study library</h1>
         {authUnavailable && <AuthOutageNotice />}
-        {user && <GuestMerge />}
+        {user && <GuestMerge userId={user.userId} />}
         <Bookshelf
           courses={courses}
           signedIn={Boolean(user)}

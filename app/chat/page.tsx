@@ -21,7 +21,7 @@ export default async function ChatPage({ searchParams }: PageProps) {
   return (
     <ChatDesk
       owner={Boolean(user && isOwner(user))}
-      accountId={user?.userId}
+      userId={user?.userId}
       initialThread={initialThread}
     />
   );
