@@ -835,10 +835,12 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__chatFixture;
             export const courses = fixture().courses;
+            export const activeCourses = fixture().courses;
             export const findCourse = (id) => {
               const course = fixture().courses.find((entry) => entry.id === id);
               return course ? { id: course.id, title: course.title, data: course.data } : undefined;
             };
+            export const findActiveCourse = findCourse;
             export const findDocument = (data, id) => data.documents.find((document) => document.id === id);
           `,
           loader: "js",
