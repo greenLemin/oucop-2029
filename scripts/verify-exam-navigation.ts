@@ -37,6 +37,12 @@ import {
   STICKY_CHROME_SKIP_SELECTOR,
   computeFocusClearanceDelta,
 } from "../lib/finals/exam-focus-clearance";
+import {
+  formatActiveFilterClearedMessage,
+  formatQuestionSubsetSuffix,
+  resolveActiveFilterTargetIndex,
+  resolveExamNavigation,
+} from "../lib/finals/exam-navigation";
 import { countStudyDeskBadge, type StudyItem } from "../lib/finals/study-items";
 
 // 1. Post-submit lifecycle: exit exam focus, switch title/tab to Review, and
@@ -706,7 +712,207 @@ assert.match(
   /\.confidenceChip\s*\{[\s\S]*min-height:\s*var\(--target-min,\s*2\.75rem\);[\s\S]*border-radius:\s*var\(--radius-md,\s*10px\);/,
 );
 
-// 18. Material group disclosure helper and StudyMenu Tutor URL builder.
+// 18. Active exam triage filters, auto-fallback, heading subset context, and footer CTA resolution.
+// Scenario: Student on Q5 (index 4) of a 10-question exam flags Q2 (index 1) and selects Flagged 1.
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "flagged", matchingIndices: [1], currentIndex: 4 }),
+  1,
+  "selecting a non-empty active filter outside current question jumps to first match",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "flagged", matchingIndices: [1, 4], currentIndex: 4 }),
+  null,
+  "selecting a non-empty active filter containing current question keeps current question active",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "all", matchingIndices: [0, 1, 2], currentIndex: 4 }),
+  null,
+  "resetting to all keeps current question active",
+);
+assert.equal(
+  resolveActiveFilterTargetIndex({ filter: "partial", matchingIndices: [], currentIndex: 4 }),
+  null,
+  "empty active filter never jumps",
+);
+
+// Single-item active subset (Q2 of 10, Flagged 1): never swaps Next for Submit; shows Show all questions.
+const singleFlaggedNav = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [1],
+});
+assert.equal(singleFlaggedNav.effectiveActiveFilter, "flagged");
+assert.equal(singleFlaggedNav.didFallbackToAll, false);
+assert.equal(singleFlaggedNav.activeIndex, 0);
+assert.equal(singleFlaggedNav.canGoPrev, false);
+assert.equal(singleFlaggedNav.canGoNext, false);
+assert.equal(singleFlaggedNav.isLastInShown, true);
+assert.equal(singleFlaggedNav.footerCta, "show-all", "single-item active filter renders Show all questions instead of Submit");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: singleFlaggedNav.effectiveActiveFilter,
+    activeIndex: singleFlaggedNav.activeIndex,
+    shownCount: singleFlaggedNav.shownCount,
+  }),
+  " · flagged 1 of 1",
+);
+
+// Single-item active subset on the last question of the exam (Q10 of 10) still renders Show all questions, not Submit.
+const lastQuestionFlaggedNav = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 9,
+  activeFilter: "flagged",
+  shownIndices: [9],
+});
+assert.equal(lastQuestionFlaggedNav.footerCta, "show-all", "active filtered subset never renders footer Submit even on Q10");
+
+// Multi-item active subset (Q2, Q5 of 10): first item gets Next, last item gets Show all questions.
+const multiFlaggedFirst = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [1, 4],
+});
+assert.equal(multiFlaggedFirst.canGoPrev, false);
+assert.equal(multiFlaggedFirst.canGoNext, true);
+assert.equal(multiFlaggedFirst.nextIndex, 4);
+assert.equal(multiFlaggedFirst.footerCta, "next");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: "flagged",
+    activeIndex: multiFlaggedFirst.activeIndex,
+    shownCount: multiFlaggedFirst.shownCount,
+  }),
+  " · flagged 1 of 2",
+);
+
+const multiFlaggedLast = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 4,
+  activeFilter: "flagged",
+  shownIndices: [1, 4],
+});
+assert.equal(multiFlaggedLast.canGoPrev, true);
+assert.equal(multiFlaggedLast.prevIndex, 1);
+assert.equal(multiFlaggedLast.canGoNext, false);
+assert.equal(multiFlaggedLast.footerCta, "show-all");
+
+// Empty active subset auto-fallback (draining the last flagged or unanswered item mid-exam on Q2 of 10).
+const drainedMidExam = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [],
+});
+assert.equal(drainedMidExam.effectiveActiveFilter, "all", "empty active subset falls back to all");
+assert.equal(drainedMidExam.didFallbackToAll, true);
+assert.equal(drainedMidExam.canGoPrev, true);
+assert.equal(drainedMidExam.prevIndex, 0);
+assert.equal(drainedMidExam.canGoNext, true);
+assert.equal(drainedMidExam.nextIndex, 2);
+assert.equal(drainedMidExam.footerCta, "next", "auto-fallback mid-exam restores Next question instead of Submit");
+assert.equal(
+  formatActiveFilterClearedMessage("flagged", 10),
+  "No flagged questions remaining. Showing all 10 questions.",
+);
+assert.equal(
+  formatActiveFilterClearedMessage("unanswered", 1),
+  "No unanswered questions remaining. Showing all 1 question.",
+);
+
+// Off-filter current question while other items remain in the active subset (answered Q2 while Q5 still unanswered).
+const offFilterActive = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "unanswered",
+  shownIndices: [4],
+});
+assert.equal(offFilterActive.activeIndex, -1);
+assert.equal(offFilterActive.canGoPrev, true);
+assert.equal(offFilterActive.canGoNext, true);
+assert.equal(offFilterActive.nextIndex, 4);
+assert.equal(offFilterActive.footerCta, "next");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: false,
+    resultFilter: "all",
+    activeFilter: "unanswered",
+    activeIndex: offFilterActive.activeIndex,
+    shownCount: offFilterActive.shownCount,
+  }),
+  " · 1 unanswered left",
+);
+
+// Active All filter at Q2 and Q10 of 10: Q2 renders Next, Q10 renders Submit.
+const allMidExam = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "all",
+  shownIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+});
+assert.equal(allMidExam.canGoPrev, true);
+assert.equal(allMidExam.canGoNext, true);
+assert.equal(allMidExam.footerCta, "next");
+
+const allFinalQuestion = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 9,
+  activeFilter: "all",
+  shownIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+});
+assert.equal(allFinalQuestion.canGoPrev, true);
+assert.equal(allFinalQuestion.canGoNext, false);
+assert.equal(allFinalQuestion.isLastInShown, true);
+assert.equal(allFinalQuestion.footerCta, "submit", "All filter on final question renders Submit");
+
+// Submitted review mode preserves Next / Finish review and heading suffix behavior.
+const submittedLastMissed = resolveExamNavigation({
+  submitted: true,
+  totalQuestions: 10,
+  currentIndex: 4,
+  activeFilter: "all",
+  shownIndices: [1, 4],
+});
+assert.equal(submittedLastMissed.canGoPrev, true);
+assert.equal(submittedLastMissed.prevIndex, 1);
+assert.equal(submittedLastMissed.canGoNext, false);
+assert.equal(submittedLastMissed.isLastInShown, true);
+assert.equal(submittedLastMissed.footerCta, "finish-review");
+assert.equal(
+  formatQuestionSubsetSuffix({
+    submitted: true,
+    resultFilter: "missed",
+    activeFilter: "all",
+    activeIndex: submittedLastMissed.activeIndex,
+    shownCount: submittedLastMissed.shownCount,
+  }),
+  " · missed 2 of 2",
+);
+
+// Verify Exam.tsx and Exam.module.css wire active filter disabling, jump handler, subset heading, and footer Show all questions CTA.
+assert.match(examSource, /resolveExamNavigation\(\{/);
+assert.match(examSource, /disabled=\{key !== "all" && count === 0 && effectiveActiveFilter !== key\}/);
+assert.match(examSource, /onClick=\{\(\) => selectActiveFilter\(key\)\}/);
+assert.match(examSource, /formatQuestionSubsetSuffix\(\{/);
+assert.match(examSource, /footerCta === "show-all"[\s\S]*Show all questions/);
+assert.match(examSource, /footerCta === "submit"[\s\S]*Submit \{isExam \? "exam" : "drill"\}/);
+assert.match(examSource, /<FilterStatusRegion message=\{activeFilterDrainNotice \|\| navFilterStatus\} \/>/);
+assert.match(examCss, /\.navFilters button:disabled\s*\{/);
+
+// 19. Material group disclosure helper and StudyMenu Tutor URL builder.
 assert.equal(
   shouldOpenMaterialGroup({
     searchQuery: "",
@@ -852,4 +1058,4 @@ const materialsSource = source("../components/finals/Materials.tsx");
 assert.match(materialsSource, /shouldOpenMaterialGroup\(/);
 assert.match(materialsSource, /buildMaterialTutorHref\(/);
 
-console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, confidence bar, and Materials StudyMenu checks passed.");
+console.log("Exam navigation, focus clearance, summary target, objective tone, weak-objective actions, CourseWorkspace, timer toggle, scratchpad, review handoff, active filter triage, confidence bar, and Materials StudyMenu checks passed.");
