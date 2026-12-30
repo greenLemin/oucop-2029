@@ -92,16 +92,18 @@ export function getTimerPresentation(seconds: number, timerHidden: boolean) {
         ? "Timer hidden · 0:00"
         : "Timer hidden · <5 min"
       : "Timer hidden";
+    const compactLabel = isUrgent ? (safeSeconds === 0 ? "0:00" : "<5m") : "";
     const ariaLabel = isUrgent
       ? `${visibleLabel} — ${safeSeconds === 0 ? "time ended" : "under 5 minutes remaining"}. Show timer (hiding does not pause the server clock)`
       : "Timer hidden. Show timer (hiding does not pause the server clock)";
-    return { formattedTime, isUrgent, visibleLabel, ariaLabel };
+    return { formattedTime, isUrgent, visibleLabel, compactLabel, ariaLabel };
   }
 
   return {
     formattedTime,
     isUrgent,
     visibleLabel: formattedTime,
+    compactLabel: null,
     ariaLabel: `${formattedTime} remaining${isUrgent ? ", under 5 minutes left" : ""}. Hide timer (hiding does not pause the server clock)`,
   };
 }
@@ -169,7 +171,10 @@ export function TimeRemaining({
           onClick={() => writeTimerHiddenPreference(!timerHidden)}
         >
           <TimerIcon size={14} aria-hidden="true" />
-          <span>{presentation.visibleLabel}</span>
+          <span className="timer-label-full">{presentation.visibleLabel}</span>
+          {timerHidden && presentation.compactLabel && (
+            <span className="timer-label-compact" aria-hidden="true">{presentation.compactLabel}</span>
+          )}
         </button>
       )}
       <StatusAnnouncer srOnly politeness="polite" message={milestones.warningMessage} />

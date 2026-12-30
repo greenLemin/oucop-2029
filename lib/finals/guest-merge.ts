@@ -1,6 +1,10 @@
+import {
+  GUEST_MERGE_BLOCKED_STORAGE_KEY,
+  guestMergeBlockedKey,
+} from "@/lib/client-storage";
 import { STUDY_DB_NAME } from "./study-db";
 
-export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
+export const BLOCKED_STORAGE_KEY = GUEST_MERGE_BLOCKED_STORAGE_KEY;
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const ACCOUNT_ATTEMPT_ID_MAP_KEY = "p2-finals-guest-attempt-map-v1";
 export const GUEST_MERGE_LOCK_NAME = "p2-finals-guest-merge-lock";
@@ -53,6 +57,7 @@ const PERMANENT_HTTP_STATUSES = new Set([400, 403, 404, 409, 413, 422]);
 const RETRY_COOLDOWNS_MS = [1_000, 4_000, 16_000];
 const MAX_RETRY_COOLDOWN_MS = 30_000;
 const CLOCK_SKEW_GRACE_MS = 60_000;
+export const GUEST_MERGE_CLOCK_SKEW_GRACE_MS = CLOCK_SKEW_GRACE_MS;
 
 export type MergeErrorKind = "transient" | "permanent";
 
@@ -347,7 +352,7 @@ export function computeMergeFingerprint(input: MergeFingerprintInput): string {
   }).slice(0, 200_000);
 }
 
-type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function defaultStorage(): StorageLike | null {
   try {
@@ -360,10 +365,12 @@ function defaultStorage(): StorageLike | null {
 export function readBlockedFingerprint(
   storage: StorageLike | null = defaultStorage(),
   now: number = Date.now(),
+  userId?: string | null,
 ): string | null {
   if (!storage) return null;
+  const key = guestMergeBlockedKey(userId);
   try {
-    const raw = storage.getItem(BLOCKED_STORAGE_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (
@@ -373,18 +380,18 @@ export function readBlockedFingerprint(
       typeof (parsed as { blockedAt?: unknown }).blockedAt !== "number" ||
       !Number.isFinite((parsed as { blockedAt: number }).blockedAt)
     ) {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
       return null;
     }
     const { fingerprint, blockedAt } = parsed as { fingerprint: string; blockedAt: number };
     if (now - blockedAt >= BLOCKED_TTL_MS || blockedAt > now + CLOCK_SKEW_GRACE_MS) {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
       return null;
     }
     return fingerprint;
   } catch {
     try {
-      storage.removeItem(BLOCKED_STORAGE_KEY);
+      storage.removeItem(key);
     } catch {
       // ignore storage errors
     }
@@ -396,19 +403,25 @@ export function writeBlockedFingerprint(
   fingerprint: string,
   storage: StorageLike | null = defaultStorage(),
   now: number = Date.now(),
+  userId?: string | null,
 ): void {
   if (!storage || !fingerprint) return;
+  const key = guestMergeBlockedKey(userId);
   try {
-    storage.setItem(BLOCKED_STORAGE_KEY, JSON.stringify({ fingerprint, blockedAt: now }));
+    storage.setItem(key, JSON.stringify({ fingerprint, blockedAt: now }));
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearBlockedFingerprint(storage: StorageLike | null = defaultStorage()): void {
+export function clearBlockedFingerprint(
+  storage: StorageLike | null = defaultStorage(),
+  userId?: string | null,
+): void {
   if (!storage) return;
+  const key = guestMergeBlockedKey(userId);
   try {
-    storage.removeItem(BLOCKED_STORAGE_KEY);
+    storage.removeItem(key);
   } catch {
     // ignore storage errors
   }
@@ -451,6 +464,7 @@ export type GuestDataProbeOptions = {
   storage?: StorageLike | null;
   indexedDB?: Pick<IDBFactory, "databases"> | null;
   now?: number;
+  userId?: string | null;
 };
 
 /**
@@ -471,7 +485,7 @@ export type GuestDataProbeOptions = {
 export async function mightHaveLocalGuestData(options: GuestDataProbeOptions = {}): Promise<boolean> {
   if (options.hasTutorMarker) return true;
   const storage = options.storage !== undefined ? options.storage : defaultStorage();
-  if (readBlockedFingerprint(storage, options.now) !== null) return true;
+  if (readBlockedFingerprint(storage, options.now, options.userId) !== null) return true;
   const marker = readLocalGuestDataMarker(storage);
   if (marker === "present") return true;
   if (marker === "empty") return false;
@@ -672,167 +686,17 @@ export function remapGuestTutorChat<
   return changed ? { ...chat, messages } : chat;
 }
 
-const MAX_ACCOUNT_MAP_ACCOUNTS = 5;
-const MAX_ACCOUNT_MAP_ENTRIES = 200;
-
-type StoredAccountAttemptMapEntry = {
-  updatedAt: number;
-  entries: Array<[string, string]>;
-};
-
-type StoredAccountAttemptMapEnvelope = {
-  accounts: Record<string, StoredAccountAttemptMapEntry>;
-};
-
-function readAccountAttemptMapEnvelope(
-  storage: StorageLike | null,
-  now: number,
-): StoredAccountAttemptMapEnvelope {
-  if (!storage) return { accounts: {} };
-  try {
-    const raw = storage.getItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-    if (!raw) return { accounts: {} };
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || !("accounts" in parsed)) {
-      storage.removeItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-      return { accounts: {} };
-    }
-    const rawAccounts = (parsed as { accounts?: unknown }).accounts;
-    if (!rawAccounts || typeof rawAccounts !== "object" || Array.isArray(rawAccounts)) {
-      storage.removeItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-      return { accounts: {} };
-    }
-    const accounts: Record<string, StoredAccountAttemptMapEntry> = {};
-    for (const [accountId, value] of Object.entries(rawAccounts as Record<string, unknown>)) {
-      if (!accountId || !value || typeof value !== "object" || Array.isArray(value)) continue;
-      const updatedAt = (value as { updatedAt?: unknown }).updatedAt;
-      const entries = (value as { entries?: unknown }).entries;
-      if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || !Array.isArray(entries)) continue;
-      if (now - updatedAt >= ACCOUNT_ATTEMPT_ID_MAP_TTL_MS || updatedAt > now + CLOCK_SKEW_GRACE_MS) continue;
-      const cleanEntries: Array<[string, string]> = [];
-      for (const pair of entries) {
-        if (
-          Array.isArray(pair) &&
-          pair.length === 2 &&
-          typeof pair[0] === "string" &&
-          typeof pair[1] === "string" &&
-          pair[0].length > 0 &&
-          pair[1].length > 0 &&
-          pair[0] !== pair[1]
-        ) {
-          cleanEntries.push([pair[0], pair[1]]);
-        }
-      }
-      if (cleanEntries.length) {
-        accounts[accountId] = { updatedAt, entries: cleanEntries.slice(-MAX_ACCOUNT_MAP_ENTRIES) };
-      }
-    }
-    return { accounts };
-  } catch {
-    try {
-      storage.removeItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-    } catch {
-      // ignore storage errors
-    }
-    return { accounts: {} };
-  }
-}
-
-export function readAccountAttemptIdMap(
-  userId: string | null | undefined,
-  storage: StorageLike | null = defaultStorage(),
-  now: number = Date.now(),
-): Map<string, string> {
-  if (!userId || !storage) return new Map();
-  const envelope = readAccountAttemptMapEnvelope(storage, now);
-  const record = envelope.accounts[userId];
-  return record ? new Map(record.entries) : new Map();
-}
-
-export function writeAccountAttemptIdMap(
-  userId: string | null | undefined,
-  additions: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
-  storage: StorageLike | null = defaultStorage(),
-  now: number = Date.now(),
-): void {
-  if (!userId || !storage) return;
-  const incoming = toAttemptIdMap(additions);
-  if (!incoming.size) return;
-  try {
-    const envelope = readAccountAttemptMapEnvelope(storage, now);
-    const merged = new Map<string, string>(envelope.accounts[userId]?.entries ?? []);
-    for (const [sourceId, targetId] of incoming) {
-      merged.delete(sourceId);
-      merged.set(sourceId, targetId);
-    }
-    const entries = [...merged.entries()].slice(-MAX_ACCOUNT_MAP_ENTRIES);
-    envelope.accounts[userId] = { updatedAt: now, entries };
-    const sortedAccounts = Object.entries(envelope.accounts)
-      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, MAX_ACCOUNT_MAP_ACCOUNTS);
-    storage.setItem(
-      ACCOUNT_ATTEMPT_ID_MAP_KEY,
-      JSON.stringify({ accounts: Object.fromEntries(sortedAccounts) }),
-    );
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export function clearAccountAttemptIdMap(
-  userId?: string | null,
-  storage: StorageLike | null = defaultStorage(),
-  now: number = Date.now(),
-): void {
-  if (!storage) return;
-  try {
-    if (!userId) {
-      storage.removeItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-      return;
-    }
-    const envelope = readAccountAttemptMapEnvelope(storage, now);
-    if (!(userId in envelope.accounts)) return;
-    delete envelope.accounts[userId];
-    if (Object.keys(envelope.accounts).length === 0) {
-      storage.removeItem(ACCOUNT_ATTEMPT_ID_MAP_KEY);
-    } else {
-      storage.setItem(ACCOUNT_ATTEMPT_ID_MAP_KEY, JSON.stringify(envelope));
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export type WebLocksLike = {
-  request<T>(
-    name: string,
-    options: { mode?: "exclusive" | "shared" },
-    callback: () => Promise<T> | T,
-  ): Promise<T>;
-};
-
-export type GuestMergeLockOptions = {
-  locks?: WebLocksLike | null;
-  storage?: StorageLike | null;
-  leaseTtlMs?: number;
-  pollMs?: number;
-  waitTimeoutMs?: number;
-  now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
-  ownerId?: string;
-};
-
-export type GuestMergeLockResult<T> =
-  | { acquired: true; value: T; mechanism: "web-locks" | "local-storage" | "direct" }
-  | { acquired: false; mechanism: "local-storage" };
-
-const DEFAULT_LOCK_LEASE_TTL_MS = 30_000;
-const DEFAULT_LOCK_POLL_MS = 120;
-const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 30_000;
-
 let activeGuestMergeCount = 0;
 
-function readStorageLease(
+export function adjustActiveGuestMergeCount(delta: number): void {
+  activeGuestMergeCount = Math.max(0, activeGuestMergeCount + delta);
+}
+
+export function defaultGuestMergeStorage(): StorageLike | null {
+  return defaultStorage();
+}
+
+export function readGuestMergeStorageLease(
   storage: StorageLike | null,
   now: number,
 ): { owner: string; expiresAt: number } | null {
@@ -863,126 +727,7 @@ export function isGuestMergeActive(
   now: number = Date.now(),
 ): boolean {
   if (activeGuestMergeCount > 0) return true;
-  return readStorageLease(storage, now) !== null;
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function makeLockOwnerId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `lock-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-export async function withGuestMergeLock<T>(
-  fn: () => Promise<T>,
-  options: GuestMergeLockOptions = {},
-): Promise<GuestMergeLockResult<T>> {
-  const locks = options.locks !== undefined
-    ? options.locks
-    : (typeof navigator !== "undefined" && "locks" in navigator
-      ? (navigator.locks as unknown as WebLocksLike | null)
-      : null);
-
-  if (locks && typeof locks.request === "function") {
-    let enteredCallback = false;
-    try {
-      const value = await locks.request(GUEST_MERGE_LOCK_NAME, { mode: "exclusive" }, async () => {
-        enteredCallback = true;
-        activeGuestMergeCount += 1;
-        try {
-          return await fn();
-        } finally {
-          activeGuestMergeCount = Math.max(0, activeGuestMergeCount - 1);
-        }
-      });
-      return { acquired: true, value, mechanism: "web-locks" };
-    } catch (error) {
-      if (enteredCallback) throw error;
-      // Fall back to localStorage lease when Web Locks is unavailable or blocked in this context.
-    }
-  }
-
-  const storage = options.storage !== undefined ? options.storage : defaultStorage();
-  if (!storage) {
-    activeGuestMergeCount += 1;
-    try {
-      return { acquired: true, value: await fn(), mechanism: "direct" };
-    } finally {
-      activeGuestMergeCount = Math.max(0, activeGuestMergeCount - 1);
-    }
-  }
-
-  const leaseTtlMs = Math.max(200, options.leaseTtlMs ?? DEFAULT_LOCK_LEASE_TTL_MS);
-  const pollMs = Math.max(5, options.pollMs ?? DEFAULT_LOCK_POLL_MS);
-  const waitTimeoutMs = Math.max(0, options.waitTimeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS);
-  const getNow = options.now ?? nowMs;
-  const sleep = options.sleep ?? defaultSleep;
-  const owner = options.ownerId ?? makeLockOwnerId();
-  const deadline = getNow() + waitTimeoutMs;
-
-  let acquired = false;
-  while (!acquired) {
-    const currentNow = getNow();
-    const existing = readStorageLease(storage, currentNow);
-    if (!existing || existing.owner === owner) {
-      try {
-        storage.setItem(GUEST_MERGE_LOCK_STORAGE_KEY, JSON.stringify({ owner, expiresAt: currentNow + leaseTtlMs }));
-        const confirmed = readStorageLease(storage, currentNow);
-        if (confirmed?.owner === owner) {
-          acquired = true;
-          break;
-        }
-      } catch {
-        // Storage write unavailable (e.g. quota/private mode): run directly without blocking.
-        activeGuestMergeCount += 1;
-        try {
-          return { acquired: true, value: await fn(), mechanism: "direct" };
-        } finally {
-          activeGuestMergeCount = Math.max(0, activeGuestMergeCount - 1);
-        }
-      }
-    }
-    if (currentNow >= deadline) {
-      return { acquired: false, mechanism: "local-storage" };
-    }
-    await sleep(Math.min(pollMs, Math.max(1, deadline - currentNow)));
-  }
-
-  const renewIntervalMs = Math.max(50, Math.floor(leaseTtlMs / 3));
-  const heartbeat = setInterval(() => {
-    try {
-      const currentNow = getNow();
-      const current = readStorageLease(storage, currentNow);
-      if (!current || current.owner === owner) {
-        storage.setItem(GUEST_MERGE_LOCK_STORAGE_KEY, JSON.stringify({ owner, expiresAt: currentNow + leaseTtlMs }));
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, renewIntervalMs);
-
-  activeGuestMergeCount += 1;
-  try {
-    const value = await fn();
-    return { acquired: true, value, mechanism: "local-storage" };
-  } finally {
-    activeGuestMergeCount = Math.max(0, activeGuestMergeCount - 1);
-    clearInterval(heartbeat);
-    try {
-      const current = readStorageLease(storage, getNow());
-      if (current?.owner === owner) {
-        storage.removeItem(GUEST_MERGE_LOCK_STORAGE_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }
+  return readGuestMergeStorageLease(storage, now) !== null;
 }
 
 export type PendingGuestAttemptsProbeOptions = {

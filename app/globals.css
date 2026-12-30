@@ -928,6 +928,7 @@
     height: auto;
     min-height: 3.5rem;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem 1rem;
@@ -2878,12 +2879,15 @@
 
   .drill-form {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1.25rem;
   }
 
   .drill-section {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
+    min-width: 0;
   }
 
   .drill-section-label {
@@ -3147,6 +3151,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem 0.75rem;
+    min-width: 0;
   }
 
   .drill-mode-toggle {
@@ -4065,6 +4070,10 @@
     display: none;
   }
 
+  .focus-header .exam-mobile-submit {
+    font-size: var(--type-label-lg);
+  }
+
   .save-pill {
     display: inline-flex;
     align-items: center;
@@ -4145,9 +4154,20 @@
 
   .timer-toggle {
     min-height: var(--target-min, 2.75rem);
-    padding: 0.25rem 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-color: var(--control-line);
+    border-radius: var(--radius-md);
+    font-size: var(--type-label-lg);
     cursor: pointer;
     transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
+  }
+
+  .timer-toggle.urgent {
+    border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  }
+
+  .timer-label-compact {
+    display: none;
   }
 
   .timer-toggle:hover {
@@ -5235,6 +5255,7 @@
       flex-wrap: nowrap;
       gap: 0.25rem;
       padding-block: 0.25rem;
+      padding-inline: 0.5rem;
       align-items: center;
     }
 
@@ -5245,8 +5266,13 @@
       gap: 0.25rem;
     }
 
+    .focus-masthead-left:has(.focus-meta-slot:not(:empty)) {
+      gap: 0;
+    }
+
     .focus-masthead-left:has(.focus-meta-slot:not(:empty)) .focus-back-link {
       width: var(--target-min);
+      margin-inline-start: -0.5rem;
       padding-inline: 0;
       justify-content: center;
       flex: none;
@@ -5305,11 +5331,11 @@
     }
 
     .focus-header .save-pill {
-  gap: 0.25rem;
-  font-size: var(--type-label-sm);
+      gap: 0.25rem;
+      font-size: var(--type-label-sm);
     }
 
-    .focus-header .save-pill:not(.is-error) .save-pill-status > span:last-child {
+    .focus-header .save-pill:not(.is-error) {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -5322,26 +5348,46 @@
       min-width: var(--target-min);
       min-height: var(--target-min);
       padding-inline: 0.5rem;
-      font-size: var(--type-label-md);
+      font-size: var(--type-label-sm);
       flex: none;
       white-space: nowrap;
     }
 
     .focus-header .timer {
       padding: 0.25rem 0.5rem;
-      font-size: var(--type-label-md);
+      font-size: var(--type-label-sm);
       flex: none;
     }
 
     .focus-header .timer-toggle {
+      min-width: var(--target-min, 2.75rem);
       min-height: var(--target-min, 2.75rem);
+      justify-content: center;
       padding: 0.25rem 0.5rem;
+    }
+
+    .focus-header .timer-toggle.is-hidden .timer-label-full {
+      display: none;
+    }
+
+    .focus-header .timer-toggle.is-hidden:not(.urgent) {
+      padding-inline: 0;
+      gap: 0;
+    }
+
+    .focus-header .timer-toggle.is-hidden.urgent {
+      padding: 0.25rem 0.25rem;
+    }
+
+    .focus-header .timer-toggle.is-hidden .timer-label-compact {
+      display: inline;
     }
 
     .focus-formula-link {
       min-width: var(--target-min);
       min-height: var(--target-min);
       padding-inline: 0;
+      border-radius: var(--radius-md);
     }
 
     .focus-formula-link span {
@@ -5355,6 +5401,17 @@
 
     .question-panel {
       padding: 1rem;
+    }
+
+    .question-meta-row {
+      gap: 0.5rem;
+    }
+
+    .question-meta-row h2 {
+      white-space: nowrap;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .question-panel .question-stem {
@@ -5561,6 +5618,13 @@
   .today-study-chip:hover {
     border-color: var(--line-strong);
     background: var(--paper-raised);
+  }
+  .today-study-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex: none;
   }
   .button.today-study-action {
     min-height: 2.75rem;
@@ -5815,6 +5879,7 @@
 }
     .today-study-copy { flex: 0 1 auto; }
     .today-study-chip { min-height: 2.25rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .today-study-actions { flex-direction: column; align-items: stretch; width: 100%; }
     .button.today-study-action { width: 100%; justify-content: center; white-space: normal; text-align: center; }
     .skeleton-today-action { width: 100%; }
     .last-result { flex-wrap: wrap; gap: 0.25rem 0.5rem; }

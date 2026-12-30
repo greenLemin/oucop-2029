@@ -4,7 +4,6 @@ import {
   BLOCKED_STORAGE_KEY,
   BLOCKED_TTL_MS,
   classifyHttpStatus,
-  clearAccountAttemptIdMap,
   clearBlockedFingerprint,
   computeMergeFingerprint,
   computeRetryCooldownMs,
@@ -29,7 +28,6 @@ import {
   parseRetryAfterMs,
   PermanentMergeError,
   postMergeJson,
-  readAccountAttemptIdMap,
   readBlockedFingerprint,
   remapAttemptHref,
   remapGuestTutorChat,
@@ -38,11 +36,15 @@ import {
   STUDY_DB_NAME,
   toAttemptIdMap,
   TransientMergeError,
+  writeBlockedFingerprint,
+} from "../lib/finals/guest-merge";
+import {
+  clearAccountAttemptIdMap,
+  readAccountAttemptIdMap,
   type WebLocksLike,
   withGuestMergeLock,
   writeAccountAttemptIdMap,
-  writeBlockedFingerprint,
-} from "../lib/finals/guest-merge";
+} from "../lib/finals/guest-merge-runtime";
 import { importRecordsBatch } from "../components/finals/GuestMerge";
 import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 import { guestAttemptId } from "../lib/finals/guest-import-contract";
@@ -729,7 +731,7 @@ const tutorBranchEnd = coursePageSrc.indexOf("const objectives = finalObjectives
 assert.ok(tutorBranchStart !== -1 && tutorBranchEnd > tutorBranchStart, "CoursePage must have an isTutor branch");
 const tutorBranchSrc = coursePageSrc.slice(tutorBranchStart, tutorBranchEnd);
 assert.ok(tutorBranchSrc.includes("course-tutor-chrome"), "isTutor branch must render .course-tutor-chrome");
-assert.ok(tutorBranchSrc.includes("{user && <GuestMerge />}"), "isTutor branch must mount GuestMerge for signed-in users");
+assert.match(tutorBranchSrc, /\{user && <GuestMerge\b[^>]*userId=\{user\.userId\}[^>]*\/>\}/, "isTutor branch must mount GuestMerge with userId for signed-in users");
 
 assert.ok(guestMergeSrc.includes("registerGuestTutorSyncHost()"), "GuestMerge must register itself as the guest tutor sync host");
 assert.ok(chatDeskSrc.includes("hasGuestTutorSyncHost()"), "ChatDesk must defer sync error reporting when GuestMerge owns sync");

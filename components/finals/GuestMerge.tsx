@@ -11,7 +11,6 @@ import { useRouter } from "next/navigation";
 import type { AcknowledgeBatchResult, GuestAIImportAttempt, GuestExportRecord, GuestTutorChat } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import {
-  clearAccountAttemptIdMap,
   clearBlockedFingerprint,
   computeMergeFingerprint,
   createGuestMergeRetryScheduler,
@@ -24,13 +23,10 @@ import {
   mightHaveLocalGuestData,
   PermanentMergeError,
   postMergeJson,
-  readAccountAttemptIdMap,
   readBlockedFingerprint,
   remapGuestTutorChat,
   resolveGuestMergeBannerState,
   TransientMergeError,
-  withGuestMergeLock,
-  writeAccountAttemptIdMap,
   writeBlockedFingerprint,
 } from "@/lib/finals/guest-merge";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -174,7 +170,7 @@ async function resolveActiveSessionUserId(): Promise<{ signedIn: boolean; userId
   }
 }
 
-export function GuestMerge() {
+export function GuestMerge({ userId }: { userId?: string }) {
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -240,10 +236,10 @@ export function GuestMerge() {
     const loadedGuestStore: { current: typeof import("@/lib/finals/guest-store") | null } = { current: null };
     try {
       const initialTutorMarker = hasGuestTutorMarker();
-      const initialShouldCheck = force || await mightHaveLocalGuestData({ hasTutorMarker: initialTutorMarker });
+      const initialShouldCheck = force || await mightHaveLocalGuestData({ hasTutorMarker: initialTutorMarker, userId });
       if (!initialShouldCheck) {
         try {
-          const tutorResult = await syncGuestTutor({ force });
+          const tutorResult = await syncGuestTutor({ force, userId });
           tutorThreadsImported = tutorResult.threads;
           tutorSkillsImported = tutorResult.skills;
           tutorAnyImported = tutorResult.status === "imported";
@@ -277,11 +273,17 @@ export function GuestMerge() {
         return;
       }
 
+      const {
+        clearAccountAttemptIdMap,
+        readAccountAttemptIdMap,
+        withGuestMergeLock,
+        writeAccountAttemptIdMap,
+      } = await import("@/lib/finals/guest-merge-runtime");
       const lockResult = await withGuestMergeLock(async () => {
         const hasTutorMarker = hasGuestTutorMarker();
-        const shouldCheckGuestStore = force || await mightHaveLocalGuestData({ hasTutorMarker });
+        const shouldCheckGuestStore = force || await mightHaveLocalGuestData({ hasTutorMarker, userId });
         if (!shouldCheckGuestStore) {
-          clearBlockedFingerprint();
+          clearBlockedFingerprint(undefined, userId);
           retryScheduler.current?.reset();
           return;
         }
@@ -317,7 +319,7 @@ export function GuestMerge() {
         setPending(pendingCount);
         setUnimportableCount(initialUnimportableCount);
         if (pendingCount === 0) {
-          clearBlockedFingerprint();
+          clearBlockedFingerprint(undefined, userId);
           retryScheduler.current?.reset();
           if (unimportableAIRecords) {
             setStatus(`${unimportableAIRecords} unfinished AI ${unimportableAIRecords === 1 ? "build remains" : "builds remain"} in this browser because its session expired.`);
@@ -337,7 +339,7 @@ export function GuestMerge() {
           tutorSync: hasTutorMarker,
         });
         currentFingerprint = fingerprint;
-        const blocked = readBlockedFingerprint();
+        const blocked = readBlockedFingerprint(undefined, undefined, userId);
         if (!force && blocked === fingerprint && pendingCount) {
           setErrorKind("permanent");
           setError(pendingCount > 1 || !hasTutorMarker
@@ -346,7 +348,7 @@ export function GuestMerge() {
           return;
         }
 
-        const session = await resolveActiveSessionUserId();
+        const session = userId ? { signedIn: true, userId } : await resolveActiveSessionUserId();
         if (!session.signedIn) {
           setPending(0);
           return;
@@ -354,7 +356,7 @@ export function GuestMerge() {
         const activeUserId = session.userId;
 
         try {
-          const tutorResult = await syncGuestTutor({ force });
+          const tutorResult = await syncGuestTutor({ force, userId: activeUserId ?? userId });
           tutorThreadsImported = tutorResult.threads;
           tutorSkillsImported = tutorResult.skills;
           tutorAnyImported = tutorResult.status === "imported";
@@ -705,14 +707,14 @@ export function GuestMerge() {
             "Some records could not be verified. Their local copies are safe. Retry import or export a backup.";
           setErrorKind("permanent");
           setError(permanentMessage);
-          writeBlockedFingerprint(currentFingerprint);
+          writeBlockedFingerprint(currentFingerprint, undefined, undefined, userId);
         } else if (modifiedNotice) {
-          clearBlockedFingerprint();
+          clearBlockedFingerprint(undefined, userId);
           retryScheduler.current?.reset();
           setErrorKind("transient");
           setError(modifiedNotice);
         } else {
-          clearBlockedFingerprint();
+          clearBlockedFingerprint(undefined, userId);
           if (activeUserId) clearAccountAttemptIdMap(activeUserId);
           retryScheduler.current?.reset();
         }
@@ -728,7 +730,7 @@ export function GuestMerge() {
       const combined = [message, ...transientErrors.filter((item) => !message.includes(item)), ...permanentParts.filter((item) => !message.includes(item))].join(" ");
       setErrorKind("transient");
       setError(combined + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
-      clearBlockedFingerprint();
+      clearBlockedFingerprint(undefined, userId);
       const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
       retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
       if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported || importedCategories.size > 0) {
@@ -738,7 +740,7 @@ export function GuestMerge() {
       running.current = false;
       setSyncing(false);
     }
-  }, [router]);
+  }, [router, userId]);
 
   useEffect(() => {
     const unregisterSyncHost = registerGuestTutorSyncHost();
@@ -774,11 +776,14 @@ export function GuestMerge() {
   }
 
   async function clear() {
-    const { clearGuestBrowserData } = await import("@/lib/finals/guest-store");
+    const [{ clearGuestBrowserData }, { clearAccountAttemptIdMap }] = await Promise.all([
+      import("@/lib/finals/guest-store"),
+      import("@/lib/finals/guest-merge-runtime"),
+    ]);
     await clearGuestBrowserData();
     markLocalGuestDataEmpty();
-    clearGuestTutorMarker();
-    clearBlockedFingerprint();
+    clearGuestTutorMarker(userId);
+    clearBlockedFingerprint(undefined, userId);
     clearAccountAttemptIdMap();
     retryScheduler.current?.reset();
     setPending(0);

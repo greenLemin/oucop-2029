@@ -10,29 +10,49 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/fin
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
 import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
-import { guestDrillPoolItems, selectGuestDrillQuestions, type GuestBank, type GuestDrillBank } from "@/lib/finals/guest-practice";
-import { Exam, type GuestExamTransport } from "./Exam";
+import {
+  guestDrillPoolItems,
+  latestExpiredGuestAttempt,
+  latestStaleExpiredGuestAttempt,
+  selectGuestDrillQuestions,
+  type GuestBank,
+  type GuestDrillBank,
+} from "@/lib/finals/guest-practice";
+import type { GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import { clampReviewBatchSize, DEFAULT_REVIEW_BATCH_SIZE } from "@/lib/finals/review-batch";
-import {
-  guestDashboard, latestExpiredGuestAttempt, latestStaleExpiredGuestAttempt, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
-  verifyGuestAttempt, guestQuestionReportSource,
-} from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
-import { GuestAIExams } from "./GuestAIExams";
+import { CourseViewFallback } from "./CourseViewFallback";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
 import { Notice, PracticeChoices } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
-import { ReviewHistory } from "./ReviewHistory";
-import { ObjectivesMatrix } from "./ObjectivesMatrix";
-import { QuickDrillsPanel, type QuickDrillLaunchConfig } from "./QuickDrillsPanel";
-import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
+import type { QuickDrillLaunchConfig } from "./QuickDrillsPanel";
+import type { ReviewQueueRow } from "./ReviewQueuePanel";
 
-const LazyStudyDeskPanel = lazy(() =>
-  import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })),
-);
+const LazyExam = lazy(() => import("./Exam").then((mod) => ({ default: mod.Exam })));
+const LazyStudyDeskPanel = lazy(() => import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })));
+const LazyGuestAIExams = lazy(() => import("./GuestAIExams").then((mod) => ({ default: mod.GuestAIExams })));
+const LazyReviewHistory = lazy(() => import("./ReviewHistory").then((mod) => ({ default: mod.ReviewHistory })));
+const LazyObjectivesMatrix = lazy(() => import("./ObjectivesMatrix").then((mod) => ({ default: mod.ObjectivesMatrix })));
+const LazyQuickDrillsPanel = lazy(() => import("./QuickDrillsPanel").then((mod) => ({ default: mod.QuickDrillsPanel })));
+const LazyReviewQueuePanel = lazy(() => import("./ReviewQueuePanel").then((mod) => ({ default: mod.ReviewQueuePanel })));
+
+type GuestStoreModule = typeof import("@/lib/finals/guest-store");
+let guestStorePromise: Promise<GuestStoreModule> | null = null;
+function loadGuestStore(): Promise<GuestStoreModule> {
+  if (typeof import.meta.env !== "undefined" && import.meta.env.SSR) {
+    return Promise.reject(new Error("Browser storage is unavailable during server rendering."));
+  }
+  if (!guestStorePromise) {
+    guestStorePromise = import("@/lib/finals/guest-store").catch((cause) => {
+      guestStorePromise = null;
+      throw cause;
+    });
+  }
+  return guestStorePromise;
+}
 
 type Section = PracticeTool | "review";
 
@@ -242,7 +262,9 @@ export function GuestPractice({
     if (selectedId) return;
     let active = true;
     const refresh = () => {
-      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, drillProgress: nextDrillProgress, coverage, staleCount }) => {
+      void loadGuestStore()
+        .then(({ guestDashboard }) => guestDashboard(course, objectives, currentBanks))
+        .then(({ attempts, review, drillProgress: nextDrillProgress, coverage, staleCount }) => {
         if (!active) return;
         setHistory(attempts);
         setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > Date.now())));
@@ -273,6 +295,7 @@ export function GuestPractice({
     setBusy(true); setError(undefined);
     try {
       const bank = await currentBanks.load(version);
+      const { startGuestAttempt } = await loadGuestStore();
       const item = await startGuestAttempt(course, version, bank.questions, mode, minutes ? Number(minutes) : undefined, bank.revision);
       setError(undefined);
       openAttempt(item.id);
@@ -285,6 +308,7 @@ export function GuestPractice({
     if (busy) return;
     setBusy(true); setError(undefined);
     try {
+      const { startGuestAIExam } = await loadGuestStore();
       const item = await startGuestAIExam(course, title, questions, settings.mode, settings.minutes, guestAIId);
       setError(undefined);
       openAttempt(item.id);
@@ -339,6 +363,7 @@ export function GuestPractice({
     try {
       const { questions, bankRevision } = await loadQuestions();
       if (!questions.length) throw new Error("No questions are available for this selection.");
+      const { startGuestDrill } = await loadGuestStore();
       const item = await startGuestDrill(course, title, questions, drillType, { ...options, bankRevision });
       setError(undefined);
       openAttempt(item.id);
@@ -477,6 +502,7 @@ export function GuestPractice({
     try {
       const limit = clampReviewBatchSize(batchSize);
       const sources = dueItems.slice(0, limit).map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      const { startGuestReview } = await loadGuestStore();
       const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
       setError(undefined);
       openAttempt(item.id);
@@ -494,6 +520,7 @@ export function GuestPractice({
     try {
       const limit = clampReviewBatchSize(batchSize);
       const sources = filteredReview.slice(0, limit).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+      const { startGuestReview } = await loadGuestStore();
       const item = await startGuestReview(course, sources, currentBanks);
       setError(undefined);
       openAttempt(item.id);
@@ -513,6 +540,7 @@ export function GuestPractice({
     setError(undefined);
     setFlaggingId(item.question.id);
     try {
+      const { updateGuestAttempt } = await loadGuestStore();
       const updated = await updateGuestAttempt(course, item.attemptId, { qid: item.question.id, flagged }, historicalObjectives);
       if (!updated) throw new Error("Could not update this review flag. Try again.");
       setReviewItems((current) => current.flatMap((row) => row.question.id === item.question.id
@@ -554,16 +582,19 @@ export function GuestPractice({
     return {
       retryMissed: async () => {
         if (gradingState.deferred) throw new Error("Verify the current answer key before retrying missed questions.");
+        const { startGuestReview } = await loadGuestStore();
         const item = await startGuestReview(course, [{ attemptId: selectedId }], currentBanks);
         openAttempt(item.id);
       },
       verify: async () => {
+        const { verifyGuestAttempt } = await loadGuestStore();
         const attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
       load: async () => {
+        const { getGuestAttempt, verifyGuestAttempt } = await loadGuestStore();
         let attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         if (attempt.gradingDeferred && attempt.submittedAt === null) {
@@ -578,6 +609,7 @@ export function GuestPractice({
       },
       mutate: async (body: Record<string, unknown>, signal?: AbortSignal) => {
         const qid = typeof body.qid === "string" ? body.qid : undefined;
+        const { updateGuestAttempt } = await withAbortSignal(loadGuestStore(), signal);
         const attempt = await withAbortSignal(updateGuestAttempt(course, selectedId, {
           qid,
           ...(body.answer !== undefined ? { answer: body.answer as Attempt["answers"][string] } : {}),
@@ -591,6 +623,7 @@ export function GuestPractice({
         return attempt;
       },
       reportQuestion: async ({ qid, category, note }) => {
+        const { guestQuestionReportSource } = await loadGuestStore();
         const source = await guestQuestionReportSource(course, selectedId, qid);
         if (!source) throw new Error("This saved question is no longer available in this browser.");
         const trimmedNote = note?.trim();
@@ -612,9 +645,13 @@ export function GuestPractice({
   const expired = useMemo(() => latestExpiredGuestAttempt(history), [history]);
   const staleExpired = useMemo(() => latestStaleExpiredGuestAttempt(history, reviewClock), [history, reviewClock]);
 
-  if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
-    formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} hasDrills={hasDrills} hasPremade={hasPremade}
-    drillableObjectiveIds={drillableObjectiveIds} guestTransport={transport} />;
+  if (selectedId && transport) return (
+    <Suspense fallback={<CourseViewFallback label="Loading exam…" />}>
+      <LazyExam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
+        formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} hasCatalogDrills={hasCatalogDrills} hasDrills={hasDrills} hasPremade={hasPremade}
+        drillableObjectiveIds={drillableObjectiveIds} guestTransport={transport} />
+    </Suspense>
+  );
 
   // Prefer a resumable session, then the latest submission, just like the account picker.
   const versionActivity = history.filter(item => item.version && (item.submittedAt || !item.deadline || item.deadline > reviewClock))
@@ -725,100 +762,106 @@ export function GuestPractice({
       </section>}
 
     {section !== "review" && aiActivated && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams
-        key={course}
-        documents={documents}
-        coverage={objectiveCoverage}
-        course={course}
-        objectives={objectives}
-        customOnly={customOnly}
-        attempts={history}
-        onLaunch={launchAIExam}
-        onResumeAttempt={resumeGuestAttempt}
-        onViewResult={viewGuestResult}
-        onRenamed={handleGuestAIRenamed}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined}
-      />
+      <Suspense fallback={<CourseViewFallback label="Loading AI exams…" />}>
+        <LazyGuestAIExams
+          key={course}
+          documents={documents}
+          coverage={objectiveCoverage}
+          course={course}
+          objectives={objectives}
+          customOnly={customOnly}
+          attempts={history}
+          onLaunch={launchAIExam}
+          onResumeAttempt={resumeGuestAttempt}
+          onViewResult={viewGuestResult}
+          onRenamed={handleGuestAIRenamed}
+          onPremade={hasPremade ? () => chooseSection("premade") : undefined}
+        />
+      </Suspense>
     </div>}
 
     {section === "drills" && hasDrills && (
-      <QuickDrillsPanel
-        hasCatalogDrills={hasCatalogDrills}
-        objectives={objectives}
-        drillableObjectiveIds={drillableObjectiveIds}
-        calculationTopics={calculationTopics}
-        drillItems={drillItems}
-        drillPoolLoading={drillPoolLoading}
-        initialObjectiveId={initialObjectiveId}
-        onClearInitialObjective={() => setInitialObjectiveId(undefined)}
-        calculationFocus={calculationFocus}
-        onCalculationFocusChange={setCalculationFocus}
-        busy={busy}
-        onStartQuickDrill={startQuickDrill}
-        onStartCalculationDrill={startCalculationDrill}
-      />
+      <Suspense fallback={<CourseViewFallback label="Loading quick drills…" />}>
+        <LazyQuickDrillsPanel
+          hasCatalogDrills={hasCatalogDrills}
+          objectives={objectives}
+          drillableObjectiveIds={drillableObjectiveIds}
+          calculationTopics={calculationTopics}
+          drillItems={drillItems}
+          drillPoolLoading={drillPoolLoading}
+          initialObjectiveId={initialObjectiveId}
+          onClearInitialObjective={() => setInitialObjectiveId(undefined)}
+          calculationFocus={calculationFocus}
+          onCalculationFocusChange={setCalculationFocus}
+          busy={busy}
+          onStartQuickDrill={startQuickDrill}
+          onStartCalculationDrill={startCalculationDrill}
+        />
+      </Suspense>
     )}
 
     {section === "review" && <>
       <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
-      {reviewSection === "queue" && <>
-      <ReviewQueuePanel
-        course={course}
-        customOnly={customOnly}
-        hasDrills={hasDrills}
-        headingId="guest-review-title"
-        description="Missed, flagged, unsure, and due questions from your completed attempts stay in this browser."
-        items={reviewQueueRows}
-        dueCount={dueItems.length}
-        hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}
-        objectives={historicalObjectives}
-        filter={filter}
-        onFilterChange={(next) => navigate("queue", next)}
-        reviewClock={reviewClock}
-        busy={busy}
-        flagDisabled={loadingHistory || Boolean(flaggingId)}
-        onStartQueuedReview={(batchSize) => void startQueuedReview(batchSize)}
-        onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
-        onToggleFlag={(row) => {
-          const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
-          if (match) void toggleGuestFlag(match);
-        }}
-        reviewAnswerHref={(row) =>
-          courseLink(course) +
-          "?view=review&attempt=" +
-          encodeURIComponent(row.attemptId) +
-          "&question=" +
-          encodeURIComponent(row.id) +
-          "&section=queue&filter=" +
-          filter
-        }
-        study={study}
-        loading={loadingHistory}
-        banner={
-          staleReviewCount > 0 && !staleDismissed ? (
-            <div style={{ marginTop: ".75rem" }}>
-              <Notice>
-                <span className="notice-layout">
-                  <span>
-                    {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
-                  </span>
-                  <span className="notice-actions">
-                    <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
-                      {loadingHistory ? "Retrying…" : "Try again"}
-                    </button>
-                    <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
-                      Dismiss
-                    </button>
-                  </span>
-                </span>
-              </Notice>
-            </div>
-          ) : undefined
-        }
-      />
-      </>}
+      {reviewSection === "queue" && (
+        <Suspense fallback={<CourseViewFallback label="Loading review queue…" />}>
+          <LazyReviewQueuePanel
+            course={course}
+            customOnly={customOnly}
+            hasDrills={hasDrills}
+            headingId="guest-review-title"
+            description="Missed, flagged, unsure, and due questions from your completed attempts stay in this browser."
+            items={reviewQueueRows}
+            dueCount={dueItems.length}
+            hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}
+            objectives={historicalObjectives}
+            filter={filter}
+            onFilterChange={(next) => navigate("queue", next)}
+            reviewClock={reviewClock}
+            busy={busy}
+            flagDisabled={loadingHistory || Boolean(flaggingId)}
+            onStartQueuedReview={(batchSize) => void startQueuedReview(batchSize)}
+            onStartSpacedReview={(batchSize) => void startSpacedReview(batchSize)}
+            onToggleFlag={(row) => {
+              const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
+              if (match) void toggleGuestFlag(match);
+            }}
+            reviewAnswerHref={(row) =>
+              courseLink(course) +
+              "?view=review&attempt=" +
+              encodeURIComponent(row.attemptId) +
+              "&question=" +
+              encodeURIComponent(row.id) +
+              "&section=queue&filter=" +
+              filter
+            }
+            study={study}
+            loading={loadingHistory}
+            banner={
+              staleReviewCount > 0 && !staleDismissed ? (
+                <div style={{ marginTop: ".75rem" }}>
+                  <Notice>
+                    <span className="notice-layout">
+                      <span>
+                        {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+                      </span>
+                      <span className="notice-actions">
+                        <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
+                          {loadingHistory ? "Retrying…" : "Try again"}
+                        </button>
+                        <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
+                          Dismiss
+                        </button>
+                      </span>
+                    </span>
+                  </Notice>
+                </div>
+              ) : undefined
+            }
+          />
+        </Suspense>
+      )}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : (
-        <Suspense fallback={<Notice>Loading study desk…</Notice>}>
+        <Suspense fallback={<CourseViewFallback label="Loading study desk…" />}>
           <LazyStudyDeskPanel
             course={course}
             coverage={objectiveCoverage}
@@ -854,24 +897,30 @@ export function GuestPractice({
                 </Notice>
               </div>
             )}
-            <ObjectivesMatrix
-              course={course}
-              items={objectiveCoverage}
-              canPracticeDrill={hasDrills}
-              busy={busy}
-              customOnly={customOnly}
-              showStudyPlan
-              onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
-              headingId="guest-objectives-title"
-              onPractice={startQuickDrill}
-            />
+            <Suspense fallback={<CourseViewFallback label="Loading objectives…" />}>
+              <LazyObjectivesMatrix
+                course={course}
+                items={objectiveCoverage}
+                canPracticeDrill={hasDrills}
+                busy={busy}
+                customOnly={customOnly}
+                showStudyPlan
+                onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
+                headingId="guest-objectives-title"
+                onPractice={startQuickDrill}
+              />
+            </Suspense>
           </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => {
-          const needsRetry = Boolean(entry.needsRefresh && (entry.submittedAt || (entry.deadline !== null && reviewClock > 0 && entry.deadline <= reviewClock)));
-          return <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{needsRetry ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>;
-        }} />}
+        {reviewSection === "history" && (
+          <Suspense fallback={<CourseViewFallback label="Loading history…" />}>
+            <LazyReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => {
+              const needsRetry = Boolean(entry.needsRefresh && (entry.submittedAt || (entry.deadline !== null && reviewClock > 0 && entry.deadline <= reviewClock)));
+              return <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{needsRetry ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>;
+            }} />
+          </Suspense>
+        )}
       </div>
     </>}
   </div>;
