@@ -1,4 +1,5 @@
 import { database } from "@/db";
+import { logError, logWarn } from "../observability/logger";
 import { config, FinalsError } from "./db";
 
 export type AdmissionInput = { user: string; pool: string; clientIp?: string };
@@ -129,7 +130,7 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_pool: input.pool,
   });
   if (error) {
-    console.error("admit_ai_call", {
+    logError("admit_ai_call", {
       callId,
       pool: input.pool,
       code: error.code,
@@ -139,7 +140,7 @@ export async function admitProviderCall(input: AdmissionInput) {
   const outcome = data as { admitted?: boolean; scope?: string; kind?: string } | null;
   if (!outcome?.admitted) {
     const retryAfter = admissionDenialRetryAfter(outcome?.kind, now, windowStart);
-    console.warn("finals_ai_admission_denied", {
+    logWarn("finals_ai_admission_denied", {
       callId,
       pool: input.pool,
       scope: outcome?.scope ?? "unknown",
@@ -159,7 +160,7 @@ export async function releaseProviderCall(callId: string) {
         p_call_id: callId,
       });
       if (error) {
-        console.error("release_ai_call", {
+        logError("release_ai_call", {
           callId,
           attempt: attempt + 1,
           code: error.code,
@@ -191,7 +192,7 @@ export async function admitRateScopes(input: {
     p_expires_at: input.expiresAt,
   });
   if (error) {
-    console.error("admit_rate_scopes", {
+    logError("admit_rate_scopes", {
       callId,
       scopes: input.scopes.map((entry) => summarizeScopeKey(entry.scope_key)),
       code: error.code,
@@ -254,7 +255,7 @@ async function admitChatWrite(options: {
   });
   if (!outcome?.admitted) {
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
-    console.warn(options.deniedEvent, {
+    logWarn(options.deniedEvent, {
       callId,
       pool: options.pool,
       scope: outcome?.scope?.split(":")[1] ?? "unknown",
@@ -341,7 +342,7 @@ export async function admitGuestStepClaim(input: { clientIp?: string }) {
     const retryAfter = hitDay
       ? Math.max(1, Math.ceil((dayWindowStart + guestStepDayWindowMs - now) / 1000))
       : Math.max(1, Math.ceil((minuteWindowStart + windowMs - now) / 1000));
-    console.warn("finals_guest_step_claim_denied", {
+    logWarn("finals_guest_step_claim_denied", {
       callId,
       pool: "anonymous",
       scope: ipKey ? "ip" : "ip-missing",

@@ -1,6 +1,6 @@
 import { choices, type Choice } from "./types";
 
-// Single-key exam shortcuts (A-E select, C check, F flag) are opt-out per WCAG 2.1.4.
+// Single-key exam shortcuts (A-E select, Enter check, F flag) are opt-out per WCAG 2.1.4.
 // They are ignored whenever focus is inside a form control or interactive
 // element so native keyboard behaviour (for example radio-group arrow keys)
 // is preserved.
@@ -45,6 +45,47 @@ export function isExamShortcutBlockedTarget(target: EventTarget | ShortcutTarget
 
 export function parseShortcutPreference(value: string | null | undefined): boolean {
   return value !== "off";
+}
+
+let shortcutPreferenceFallback: boolean | null = null;
+
+export function getDefaultShortcutPreference(): boolean {
+  return true;
+}
+
+export function readShortcutPreference(): boolean {
+  if (shortcutPreferenceFallback !== null) return shortcutPreferenceFallback;
+  if (typeof window === "undefined") return getDefaultShortcutPreference();
+  try {
+    return parseShortcutPreference(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY));
+  } catch {
+    return getDefaultShortcutPreference();
+  }
+}
+
+export function writeShortcutPreference(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (enabled) window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
+    else window.localStorage.setItem(EXAM_SHORTCUTS_STORAGE_KEY, "off");
+    shortcutPreferenceFallback = null;
+  } catch {
+    shortcutPreferenceFallback = enabled;
+  }
+  window.dispatchEvent(new Event(EXAM_SHORTCUTS_CHANGE_EVENT));
+}
+
+export function subscribeShortcutPreference(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === EXAM_SHORTCUTS_STORAGE_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  };
 }
 
 export type ExamShortcutAction =
@@ -92,12 +133,11 @@ export function resolveExamShortcut(ctx: ExamShortcutContext): ExamShortcutActio
 
   if (ctx.submitted) return null;
 
-  if (upper === "C" && ctx.mode === "study" && !ctx.hasReview) {
-    // Once a study-mode MCQ answer is complete, C means check only; never fall
-    // through to selecting choice C while a check is unavailable or in flight.
+  if (ctx.key === "Enter" && ctx.mode === "study" && !ctx.hasReview) {
     if (ctx.answerComplete) {
       return ctx.canCheck ? { type: "check" } : null;
     }
+    return null;
   }
 
   if (!ctx.hasFields && !ctx.hasReview && ctx.canSelect) {
@@ -121,8 +161,8 @@ export function formatExamShortcutHint(opts: {
   if (opts.submitted || opts.hasReview) return "Keys: arrows navigate, F flag";
   if (opts.mode === "study") {
     return opts.hasFields
-      ? "Keys: arrows navigate, C check, F flag"
-      : "Keys: A–E select, C check, arrows navigate, F flag";
+      ? "Keys: arrows navigate, Enter check, F flag"
+      : "Keys: A–E select, Enter check, arrows navigate, F flag";
   }
   return opts.hasFields
     ? "Keys: arrows navigate, F flag"

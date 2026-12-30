@@ -162,213 +162,6 @@
   border-color: var(--line-strong);
 }
 
-.noteToggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.25rem;
-  min-height: var(--target-min, 2.75rem);
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: var(--type-label-md);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.noteToggle:hover {
-  background: var(--paper-raised);
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.noteToggleActive,
-.noteToggle[aria-expanded="true"] {
-  color: var(--accent-ink);
-  background: var(--accent-tint);
-  border-color: var(--accent-line);
-}
-
-.noteDrawer {
-  grid-column: 1 / -1;
-  margin-top: .45rem;
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
-  background: var(--surface-subtle);
-}
-
-.noteGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 0.75rem 1rem;
-  align-items: start;
-}
-
-.noteGridWithSource {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
-}
-
-.noteSource {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  align-self: end;
-}
-
-.noteSourceLink {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-height: var(--target-min, 2.75rem);
-  padding: 0.25rem 0.25rem;
-  border: 0;
-  background: transparent;
-  color: var(--accent-ink);
-  font: inherit;
-  font-size: var(--type-label-md);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.noteSourceLink:hover {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.noteField {
-  display: grid;
-  gap: 0.25rem;
-  margin: 0;
-  font-size: var(--type-label-md);
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.noteField select,
-.noteField textarea {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-height: var(--target-min, 2.75rem);
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-md);
-  font: inherit;
-  font-size: var(--type-body-sm);
-  font-weight: 400;
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.noteField textarea {
-  min-height: 4.5rem;
-  resize: vertical;
-  line-height: 1.45;
-}
-
-.noteLoading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.75rem;
-  margin-top: .65rem;
-  font-size: var(--type-label-md);
-  color: var(--muted);
-}
-
-.noteRetry {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--target-min, 2.75rem);
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.noteRetry:hover {
-  background: var(--paper-raised);
-  border-color: var(--line-strong);
-}
-
-.noteScratchpadRow {
-  display: grid;
-  gap: .5rem;
-  margin-top: .65rem;
-}
-
-.noteScratchpadPreview {
-  display: grid;
-  gap: 0.25rem;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-}
-
-.noteScratchpadLabel {
-  font-size: var(--type-label-sm);
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.noteScratchpadText {
-  margin: 0;
-  max-height: 6.5rem;
-  overflow-y: auto;
-  font-size: var(--type-body-sm);
-  line-height: 1.45;
-  color: var(--ink);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.noteScratchpadAction {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  justify-self: start;
-  min-height: var(--target-min, 2.75rem);
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--type-label-md);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.noteScratchpadAction:hover:not(:disabled) {
-  background: var(--paper-raised);
-  border-color: var(--line-strong);
-}
-
-.noteScratchpadAction:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus);
-  outline-offset: var(--focus-ring-offset, 2px);
-}
-
-.noteScratchpadAction:disabled {
-  opacity: .65;
-  cursor: default;
-}
-
 .desk {
   display: grid;
   gap: 0.5rem;
@@ -610,9 +403,216 @@
   color: var(--muted);
 }
 
+.composerModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  justify-self: start;
+}
+
+.disclosureBody .composerModeBtn {
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+}
+
+.disclosureBody .composerModeBtn:hover {
+  color: var(--ink);
+}
+
+.disclosureBody .composerModeBtn[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.occlusionCardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.9rem;
+}
+
+.occlusionCardSource {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.occlusionCardStage {
+  width: 100%;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.occlusionFallback {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--caution) 35%, var(--line));
+  border-radius: var(--radius-md);
+  background: var(--caution-bg);
+  color: var(--ink);
+  font-size: var(--type-body-sm);
+}
+
+.occlusionFallbackRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.occlusionFallbackText {
+  margin: 0;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.occlusionMaskAnswer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: var(--type-body-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.occlusionMaskBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border-radius: var(--radius-pill);
+  background: var(--caution);
+  color: var(--surface);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .cardStage {
   display: grid;
   gap: 0.75rem;
+}
+
+.speechBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.speechControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.disclosureBody .speechPlayBtn,
+.disclosureBody .speechAutoBtn,
+.disclosureBody .guideSpeechBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 500;
+}
+
+.disclosureBody .speechPlayBtn:hover:not(:disabled),
+.disclosureBody .speechAutoBtn:hover:not(:disabled),
+.disclosureBody .guideSpeechBtn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.disclosureBody .speechBtnActive {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.disclosureBody .speechBtnActive:hover:not(:disabled) {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.speechRateGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.disclosureBody .speechRateBtn {
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-mono-code);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.disclosureBody .speechRateBtn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.disclosureBody .speechRateBtn[aria-pressed="true"] {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.disclosureBody .speechPlayBtn:focus-visible,
+.disclosureBody .speechAutoBtn:focus-visible,
+.disclosureBody .speechRateBtn:focus-visible,
+.disclosureBody .guideSpeechBtn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
 }
 
 .activeCard {
@@ -778,11 +778,67 @@
   color: var(--good);
 }
 
+.shortcutControls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+}
+
 .disclosureBody .shortcutHint {
   margin: 0;
   font-size: var(--type-label-sm);
   color: var(--muted);
   text-align: center;
+}
+
+.disclosureBody .shortcutToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.disclosureBody .shortcutToggle::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid currentColor;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.disclosureBody .shortcutToggle:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--surface-subtle);
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"]::before {
+  background: currentColor;
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"]:hover {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
 }
 
 .dueQuestionsSection {
@@ -2128,15 +2184,6 @@
 
   .ribbonSep {
     display: none;
-  }
-
-  .noteGrid,
-  .noteGridWithSource {
-    grid-template-columns: 1fr;
-  }
-
-  .noteSource {
-    justify-content: flex-start;
   }
 }
 

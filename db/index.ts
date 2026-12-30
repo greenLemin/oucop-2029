@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { AuthClient } from "@supabase/auth-js";
 import { PostgrestClient } from "@supabase/postgrest-js";
 import { trackedFetch } from "../lib/subrequest-budget";
+import { logError } from "../lib/observability/logger";
 import { getSupabaseAbortContext } from "../lib/worker-context";
 
 export function normalizeSupabaseBaseUrl(url: string): string {
@@ -332,7 +333,7 @@ async function batch<T = Record<string, unknown>>(
   signal?.throwIfAborted();
   const { data, error } = result;
   if (error) {
-    console.error("study_batch", error.code);
+    logError("study_batch", { code: error.code });
     const wrapped = Error(error.message) as Error & { code?: string };
     if (error.code) wrapped.code = error.code;
     throw wrapped;

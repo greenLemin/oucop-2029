@@ -325,8 +325,13 @@
   line-height: 1.2;
 }
 
-.navFilters button:hover {
+.navFilters button:hover:not(:disabled) {
   color: var(--ink);
+}
+
+.navFilters button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .navFilters button[aria-pressed="true"] {

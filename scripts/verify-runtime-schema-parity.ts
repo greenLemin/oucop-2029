@@ -70,6 +70,7 @@ const {
   REQUIRED_COLUMNS,
   REQUIRED_INDEXES,
   REQUIRED_RPCS,
+  SchemaParityDriftError,
   checkRuntimeSchemaParity,
   runScheduledSchemaParityCheck,
 } = await import("../lib/schema-parity");
@@ -277,7 +278,7 @@ try {
     "Missing RPC error must include PostgREST code",
   );
 
-  // 6. Scheduled parity check emits structured schema_parity_drift error log without throwing
+  // 6. Scheduled parity check emits structured schema_parity_drift error log and throws when failOnDrift is enabled
   const driftLogs: Array<{ level: string; event: unknown; payload: unknown }> = [];
   const mockLogger = {
     log: (event: unknown, payload: unknown) =>
@@ -292,6 +293,7 @@ try {
     cron: "0 * * * *",
     rpcCaller: async () => ({ data: buildPassingSnapshot(), error: null }),
     logger: mockLogger,
+    failOnDrift: true,
   });
   assert.equal(healthyCronReport.ok, true);
   assert.equal(
@@ -322,6 +324,67 @@ try {
   assert.equal(payload.errorCount, 1);
   assert.ok(payload.errors[0].includes("Simulated Supabase timeout"));
 
+  // 6b. When failOnDrift is true, missing RPC logs schema_parity_drift and throws SchemaParityDriftError
+  const failLoudMissingLogs: Array<{ level: string; event: unknown; payload: unknown }> = [];
+  await assert.rejects(
+    () =>
+      runScheduledSchemaParityCheck({
+        cron: "0 * * * *",
+        failOnDrift: true,
+        rpcCaller: async () => ({
+          data: null,
+          error: { code: "PGRST202", message: "Could not find function public.schema_parity_status" },
+        }),
+        logger: {
+          log: (event, p) => failLoudMissingLogs.push({ level: "log", event, payload: p }),
+          warn: (event, p) => failLoudMissingLogs.push({ level: "warn", event, payload: p }),
+          error: (event, p) => failLoudMissingLogs.push({ level: "error", event, payload: p }),
+        },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SchemaParityDriftError);
+      assert.equal(err.cron, "0 * * * *");
+      assert.equal(err.report.rpcAvailable, false);
+      assert.match(err.message, /Schema parity RPC unavailable.*PGRST202/);
+      return true;
+    },
+  );
+  assert.ok(
+    failLoudMissingLogs.some((l) => l.level === "error" && l.event === "schema_parity_drift"),
+    "failOnDrift missing RPC must log schema_parity_drift before throwing",
+  );
+
+  // 6c. When failOnDrift is true, detected schema drift logs schema_parity_drift and throws SchemaParityDriftError
+  const failLoudDriftLogs: Array<{ level: string; event: unknown; payload: unknown }> = [];
+  const driftedSnapshot = buildPassingSnapshot();
+  driftedSnapshot.appliedMigrations = driftedSnapshot.appliedMigrations.filter(
+    (v) => v !== "202612180031",
+  );
+  await assert.rejects(
+    () =>
+      runScheduledSchemaParityCheck({
+        cron: "0 * * * *",
+        failOnDrift: true,
+        rpcCaller: async () => ({ data: driftedSnapshot, error: null }),
+        logger: {
+          log: (event, p) => failLoudDriftLogs.push({ level: "log", event, payload: p }),
+          warn: (event, p) => failLoudDriftLogs.push({ level: "warn", event, payload: p }),
+          error: (event, p) => failLoudDriftLogs.push({ level: "error", event, payload: p }),
+        },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SchemaParityDriftError);
+      assert.equal(err.report.rpcAvailable, true);
+      assert.equal(err.report.ok, false);
+      assert.match(err.message, /Schema parity drift detected.*202612180031/);
+      return true;
+    },
+  );
+  assert.ok(
+    failLoudDriftLogs.some((l) => l.level === "error" && l.event === "schema_parity_drift"),
+    "failOnDrift schema drift must log schema_parity_drift before throwing",
+  );
+
   // 7. Verify checkRuntimeSchemaParity handles invalid non-object RPC payload gracefully
   const invalidPayloadReport = await checkRuntimeSchemaParity({
     rpcCaller: async () => ({ data: null, error: null }),
@@ -329,20 +392,20 @@ try {
   assert.equal(invalidPayloadReport.ok, false);
   assert.equal(invalidPayloadReport.rpcAvailable, false);
 
-  // 8. Verify worker/index.ts wires runScheduledSchemaParityCheck non-blockingly alongside runStorageGc
+  // 8. Verify worker/index.ts wires fail-loud runScheduledSchemaParityCheck alongside isolated runStorageGc
   const workerSource = readFileSync(
     new URL("../worker/index.ts", import.meta.url),
     "utf8",
   );
   assert.match(
     workerSource,
-    /runScheduledSchemaParityCheck/,
-    "worker/index.ts must invoke runScheduledSchemaParityCheck in scheduled()",
+    /runScheduledSchemaParityCheck\(\{\s*cron:\s*controller\.cron,\s*failOnDrift:\s*true,?\s*\}\)/,
+    "worker/index.ts must invoke runScheduledSchemaParityCheck with failOnDrift: true in scheduled()",
   );
   assert.match(
     workerSource,
-    /finally\s*\{\s*await parityPromise;/,
-    "worker/index.ts must settle parityPromise in finally so it never blocks or aborts runStorageGc",
+    /finally\s*\{\s*const parityResult = await parityPromise;[\s\S]*?throw parityResult\.error;/,
+    "worker/index.ts must settle parityPromise in finally and rethrow drift errors after runStorageGc finishes",
   );
 
   // 9. Verify verify-classmate-ready.mjs optional owner-token parity probe helpers

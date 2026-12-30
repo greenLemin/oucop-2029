@@ -1,17 +1,33 @@
 'use client';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ExternalLink, FileText, FolderOpen, Upload } from 'lucide-react';
-import type { StudyItem, StudySource } from '@/lib/finals/study-items';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ChevronRight,
+  FileText,
+  FolderOpen,
+  Pause,
+  Play,
+  RotateCw,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import type { StudyItem, StudyOcclusion, StudySource } from '@/lib/finals/study-items';
+import type { DocumentSummary } from '@/lib/finals/types';
 import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
-import { parseCoursePdfHref } from '@/lib/finals/links';
+import {
+  getDefaultShortcutPreference,
+  readShortcutPreference,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
+} from '@/lib/finals/exam-shortcuts';
+import { parseCoursePdfHref, sourceLink } from '@/lib/finals/links';
+import { MAX_MASK_LABEL_LENGTH, getActiveMaskInfo } from '@/lib/finals/occlusion';
+import { isClippedPdfNote } from '@/lib/finals/pdf-study';
 import {
   MISTAKE_ERROR_CATEGORIES,
   MISTAKE_FILTER_ALL,
   MISTAKE_FILTER_UNCATEGORIZED,
   countMistakeCategories,
-  findMistakeNote,
   listMistakeNotes,
-  mistakeNoteId,
   resolveMistakeCategoryBucket,
   resolveMistakeNoteHref,
   sanitizeObjectiveIds,
@@ -20,6 +36,7 @@ import {
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
 import { REVIEW_BATCH_SIZES } from '@/lib/finals/review-batch';
+import { SPEECH_RATES, formatSpeechRate } from '@/lib/finals/speech-text';
 import {
   DEFAULT_CARD_EASE,
   daysUntilExam,
@@ -53,17 +70,23 @@ import { useCitationDrawer, type CitationDrawerContextValue } from './citation-d
 import { ConfirmDialog } from './ConfirmDialog';
 import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
 import { ChatMarkdown, preloadChatMarkdown } from '../chat/LazyChatMarkdown';
+import { OcclusionComposer } from './OcclusionComposer';
+import { OcclusionOverlay } from './OcclusionOverlay';
+import { PdfPageCanvas } from './PdfPageCanvas';
 import { useReviewBatchSize } from './useReviewBatchSize';
-import type { useStudy } from './useStudy';
+import { useSpeechPlayback, type SpeechStatus } from './useSpeechPlayback';
+import type { StudyState } from './MistakeNoteControls';
 import {
   FilterStatusRegion,
   StatusAnnouncer,
   useFilterStatusAnnouncement,
 } from '@/components/ui/status-announcer';
+import noteStyles from './MistakeNoteControls.module.css';
 import styles from './StudyDesk.module.css';
 
+export type { StudyState };
+
 const timestamp = () => Date.now();
-const NOTE_DEBOUNCE_MS = 400;
 
 function formatNoteDate(ms: number) {
   if (!ms || !Number.isFinite(ms)) return '';
@@ -166,8 +189,6 @@ function renderStudyItemSources(
     );
 }
 
-export type StudyState = ReturnType<typeof useStudy>;
-
 type Miss = StudySignal & {
   attemptId: string;
   stem?: string;
@@ -247,338 +268,11 @@ export function NextFocusRibbon({
   );
 }
 
-export function MistakeNoteButton({
-  open,
-  hasNote,
-  onClick,
-  stem,
-}: {
-  open: boolean;
-  hasNote: boolean;
-  onClick: () => void;
-  stem: string;
-}) {
-  return (
-    <button
-      type="button"
-      className={`${styles.noteToggle} ${hasNote ? styles.noteToggleActive : ''}`}
-      aria-expanded={open}
-      aria-label={`${open ? 'Hide' : 'Open'} mistake note for ${stem.slice(0, 100)}`}
-      onClick={onClick}
-    >
-      Note
-    </button>
-  );
-}
-
-export function mergeScratchpadIntoNote(existingBody: string, scratchpadText: string): string {
-  const trimmedScratchpad = scratchpadText.trim();
-  if (!trimmedScratchpad) return existingBody;
-  if (!existingBody.trim()) return trimmedScratchpad;
-  if (existingBody.includes(trimmedScratchpad)) return existingBody;
-  return `${existingBody.trimEnd()}\n\n${trimmedScratchpad}`;
-}
-
-export function MistakeNoteDrawer({
-  questionId,
-  stem,
-  study,
-  href,
-  sources,
-  objectiveIds,
-  sourceHref,
-  sourceLabel,
-  scratchpadText,
-}: {
-  attemptId?: string;
-  questionId: string;
-  stem: string;
-  study: StudyState;
-  href?: string;
-  sources?: { label: string; href: string }[];
-  objectiveIds?: string[];
-  sourceHref?: string;
-  sourceLabel?: string;
-  scratchpadText?: string;
-}) {
-  const { openCitation } = useCitationDrawer();
-  const inputPrefix = useId();
-  const itemId = mistakeNoteId(questionId);
-  const resolved = findMistakeNote(study.items, questionId);
-  const note = resolved.item;
-  const legacyIds = resolved.legacyIds;
-  const [localBody, setLocalBody] = useState<string | null>(null);
-  const [localCategory, setLocalCategory] = useState<string | null>(null);
-  const pendingRef = useRef<{
-    timer: ReturnType<typeof setTimeout> | null;
-    item: StudyItem;
-    legacyIds: string[];
-  } | null>(null);
-  const saveRef = useRef(study.save);
-  const removeRef = useRef(study.remove);
-
-  useEffect(() => {
-    saveRef.current = study.save;
-    removeRef.current = study.remove;
-  }, [study.save, study.remove]);
-
-  const persist = (item: StudyItem, supersededIds: string[]) => {
-    if (!saveRef.current(item)) return false;
-    for (const legacyId of supersededIds) {
-      if (legacyId !== item.id) removeRef.current(legacyId);
-    }
-    return true;
-  };
-
-  useEffect(() => {
-    if (!study.ready) return;
-    const pending = pendingRef.current;
-    if (!pending || pending.timer) return;
-    pendingRef.current = null;
-    if (saveRef.current(pending.item)) {
-      for (const legacyId of pending.legacyIds) {
-        if (legacyId !== pending.item.id) removeRef.current(legacyId);
-      }
-      setLocalBody(prev => (prev === pending.item.body ? null : prev));
-      setLocalCategory(prev => (prev === pending.item.category ? null : prev));
-    } else {
-      pendingRef.current = pending;
-    }
-  }, [study.ready]);
-
-  const flushPendingSync = useCallback(() => {
-    const pending = pendingRef.current;
-    if (!pending) return false;
-    if (pending.timer) clearTimeout(pending.timer);
-    pendingRef.current = null;
-    if (!saveRef.current(pending.item)) {
-      pendingRef.current = { timer: null, item: pending.item, legacyIds: pending.legacyIds };
-      return false;
-    }
-    for (const legacyId of pending.legacyIds) {
-      if (legacyId !== pending.item.id) removeRef.current(legacyId);
-    }
-    return true;
-  }, []);
-
-  useEffect(() => {
-    const handlePageHide = () => {
-      flushPendingSync();
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushPendingSync();
-      }
-    };
-    window.addEventListener('pagehide', handlePageHide);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      window.removeEventListener('pagehide', handlePageHide);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      flushPendingSync();
-    };
-  }, [flushPendingSync]);
-
-  const buildNextItem = (body: string, category: string | undefined): StudyItem => {
-    const resolvedSources = sanitizeStudySources(
-      sources?.length
-        ? sources
-        : sourceHref
-          ? [{ label: sourceLabel || 'Source', href: sourceHref }]
-          : note?.sources,
-    );
-    const resolvedHref = sanitizeStudyHref(href) ?? sanitizeStudyHref(note?.href);
-    const resolvedObjectiveIds =
-      sanitizeObjectiveIds(objectiveIds) ?? sanitizeObjectiveIds(note?.objectiveIds);
-
-    return {
-      ...note,
-      id: itemId,
-      kind: 'note',
-      title: stem || note?.title || '',
-      body,
-      category,
-      sources: resolvedSources,
-      href: resolvedHref,
-      objectiveIds: resolvedObjectiveIds,
-      updatedAt: timestamp(),
-    };
-  };
-
-  const flush = (clearDraft: boolean) => {
-    const pending = pendingRef.current;
-    if (pending) {
-      const savedBody = pending.item.body;
-      if (!flushPendingSync()) {
-        return false;
-      }
-      if (clearDraft) {
-        setLocalBody(prev => (prev === savedBody ? null : prev));
-      }
-    } else if (clearDraft) {
-      setLocalBody(null);
-    }
-    return true;
-  };
-
-  const handleCategoryChange = (category: string) => {
-    setLocalCategory(category);
-    const pending = pendingRef.current;
-    const body = pending?.item.body ?? localBody ?? note?.body ?? '';
-    if (pending?.timer) clearTimeout(pending.timer);
-    pendingRef.current = null;
-    const nextItem = buildNextItem(body, category);
-    if (persist(nextItem, legacyIds)) {
-      setLocalBody(null);
-      setLocalCategory(null);
-    } else {
-      pendingRef.current = { timer: null, item: nextItem, legacyIds };
-    }
-  };
-
-  const handleBodyChange = (nextBody: string) => {
-    setLocalBody(nextBody);
-    const nextItem = buildNextItem(nextBody, localCategory ?? note?.category);
-    if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer);
-    const timer = setTimeout(() => {
-      flush(true);
-    }, NOTE_DEBOUNCE_MS);
-    pendingRef.current = { timer, item: nextItem, legacyIds };
-  };
-
-  const trimmedScratchpad = scratchpadText?.trim() ?? '';
-
-  const handleCopyScratchpad = () => {
-    if (!trimmedScratchpad) return;
-    const pending = pendingRef.current;
-    const existing = pending?.item.body ?? localBody ?? note?.body ?? '';
-    const nextBody = mergeScratchpadIntoNote(existing, trimmedScratchpad);
-    if (nextBody === existing) return;
-    setLocalBody(nextBody);
-    if (pending?.timer) clearTimeout(pending.timer);
-    pendingRef.current = null;
-    const nextItem = buildNextItem(nextBody, localCategory ?? note?.category);
-    if (persist(nextItem, legacyIds)) {
-      setLocalBody(null);
-    } else {
-      pendingRef.current = { timer: null, item: nextItem, legacyIds };
-    }
-  };
-
-  const categoryId = `${inputPrefix}-category`;
-  const noteInputId = `${inputPrefix}-body`;
-  const currentCategory = localCategory ?? note?.category ?? '';
-  const hasCustomCategory =
-    Boolean(currentCategory) &&
-    !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(currentCategory);
-  const currentBody = localBody ?? note?.body ?? '';
-  const scratchpadAlreadyCopied = Boolean(trimmedScratchpad && currentBody.includes(trimmedScratchpad));
-  const parsedSource = parseCoursePdfHref(sourceHref);
-  const formattedSourceLabel = sourceHref
-    ? formatCitationLabel(sourceLabel || 'Source', parsedSource?.page)
-    : null;
-
-  return (
-    <div className={styles.noteDrawer} data-mistake-drawer={itemId}>
-      <div className={`${styles.noteGrid} ${sourceHref ? styles.noteGridWithSource : ''}`}>
-        <label className={styles.noteField} htmlFor={categoryId}>
-          Error category
-          <select
-            id={categoryId}
-            value={currentCategory}
-            disabled={!study.ready}
-            onChange={e => handleCategoryChange(e.target.value)}
-          >
-            <option value="">Choose a category</option>
-            {hasCustomCategory && (
-              <option value={currentCategory}>{currentCategory}</option>
-            )}
-            {MISTAKE_ERROR_CATEGORIES.map(category => (
-              <option key={category} value={category}>{category}</option>
-            ))}
-          </select>
-        </label>
-        <label className={styles.noteField} htmlFor={noteInputId}>
-          My note
-          <textarea
-            id={noteInputId}
-            rows={2}
-            value={currentBody}
-            disabled={!study.ready}
-            onChange={e => handleBodyChange(e.target.value)}
-            onBlur={() => flush(true)}
-            placeholder={study.ready ? 'What will you remember?' : 'Loading notes…'}
-          />
-        </label>
-        {sourceHref && formattedSourceLabel && (
-          <div className={styles.noteSource}>
-            {parsedSource ? (
-              <button
-                type="button"
-                className={styles.noteSourceLink}
-                onClick={(event) =>
-                  openCitation(
-                    {
-                      course: parsedSource.course,
-                      documentId: parsedSource.documentId,
-                      page: parsedSource.page,
-                      label: cleanSourceLabel(sourceLabel || '') || formattedSourceLabel,
-                    },
-                    event.currentTarget,
-                  )
-                }
-              >
-                <span>{formattedSourceLabel}</span>
-              </button>
-            ) : (
-              <a
-                className={styles.noteSourceLink}
-                href={sourceHref}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <span>{formattedSourceLabel}</span>
-                <ExternalLink size={14} aria-hidden="true" />
-              </a>
-            )}
-          </div>
-        )}
-      </div>
-      {trimmedScratchpad && (
-        <div className={styles.noteScratchpadRow}>
-          <div className={styles.noteScratchpadPreview}>
-            <span className={styles.noteScratchpadLabel}>Session scratchpad</span>
-            <p className={styles.noteScratchpadText}>{trimmedScratchpad}</p>
-          </div>
-          <button
-            type="button"
-            className={styles.noteScratchpadAction}
-            disabled={!study.ready || scratchpadAlreadyCopied}
-            onClick={handleCopyScratchpad}
-          >
-            {scratchpadAlreadyCopied ? 'Scratchpad copied to note' : 'Copy scratchpad to note'}
-          </button>
-        </div>
-      )}
-      {!study.ready && (
-        <div className={styles.noteLoading}>
-          <StatusAnnouncer message={study.status} />
-          {study.retryableError && (
-            <button type="button" className={styles.noteRetry} onClick={study.retry}>
-              Retry loading notes
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
 export type StudyDeskSection = DisclosureSection | 'upcoming' | 'suspended';
 
 type DeleteTarget =
-  | { kind: 'guide' | 'quiz' | 'card'; id: string; title: string }
+  | { kind: 'guide' | 'quiz' | 'card' | 'note'; id: string; title: string }
   | { kind: 'mistake-note'; questionId: string; ids: string[]; title: string };
 
 type UndoCardSnapshot = {
@@ -586,28 +280,128 @@ type UndoCardSnapshot = {
   wasRevealed: boolean;
 };
 
+function ActiveOcclusionSlide({
+  course,
+  card,
+  occlusion,
+  revealed,
+  documentTitle,
+}: {
+  course: string;
+  card: StudyItem;
+  occlusion: StudyOcclusion;
+  revealed: boolean;
+  documentTitle?: string;
+}) {
+  const [pdfError, setPdfError] = useState<{ cardId: string; message: string } | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+  const [totalPages, setTotalPages] = useState<number | null>(null);
+
+  const activeError = pdfError?.cardId === card.id ? pdfError.message : null;
+  const resolvedTitle = documentTitle || card.sources?.[0]?.label || 'Course slide';
+  const pdfUrl = sourceLink(course, {
+    documentId: occlusion.documentId,
+    page: null,
+    label: resolvedTitle,
+  });
+  const activeMask = getActiveMaskInfo(occlusion);
+
+  const handleTotalPages = useCallback((total: number) => {
+    if (Number.isInteger(total) && total > 0) setTotalPages(total);
+  }, []);
+
+  const handleLoadError = useCallback(
+    (error: { message: string }) => {
+      setPdfError({
+        cardId: card.id,
+        message: error.message || 'Could not load this course PDF slide right now.',
+      });
+    },
+    [card.id],
+  );
+
+  if (activeError) {
+    return (
+      <div className={styles.occlusionFallback} role="alert" data-occlusion-fallback="true">
+        <div className={styles.occlusionFallbackRow}>
+          <span>{activeError}</span>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => {
+              setPdfError(null);
+              setRetryToken((token) => token + 1);
+            }}
+          >
+            <RotateCw size={14} aria-hidden="true" />
+            <span>Retry PDF</span>
+          </button>
+        </div>
+        <p className={styles.occlusionFallbackText}>
+          <strong>Slide:</strong> {resolvedTitle} · p. {occlusion.page} (Mask {activeMask.index} of {activeMask.total})
+        </p>
+        {revealed && (activeMask.mask?.label || card.body.trim()) && (
+          <p className={styles.occlusionFallbackText}>
+            <strong>Answer:</strong> {activeMask.mask?.label || card.body.trim()}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.occlusionCardStage} data-occlusion-stage="true">
+      <PdfPageCanvas
+        pdfUrl={pdfUrl}
+        page={occlusion.page}
+        zoom={100}
+        retryToken={retryToken}
+        documentTitle={resolvedTitle}
+        totalPages={totalPages}
+        onTotalPages={handleTotalPages}
+        onLoadError={handleLoadError}
+        overlay={
+          <OcclusionOverlay
+            mode="review"
+            masks={occlusion.masks}
+            activeMaskId={occlusion.activeMaskId}
+            revealed={revealed}
+          />
+        }
+      />
+    </div>
+  );
+}
+
 function CardInlineEditor({
   idPrefix,
   front,
   back,
+  maskLabel,
   onFrontChange,
   onBackChange,
+  onMaskLabelChange,
   onSave,
   onCancel,
   saveDisabled = false,
+  allowEmptyBack = false,
 }: {
   idPrefix: string;
   front: string;
   back: string;
+  maskLabel?: string;
   onFrontChange: (value: string) => void;
   onBackChange: (value: string) => void;
+  onMaskLabelChange?: (value: string) => void;
   onSave: () => void;
   onCancel: () => void;
   saveDisabled?: boolean;
+  allowEmptyBack?: boolean;
 }) {
   const frontId = `${idPrefix}-front`;
+  const maskLabelId = `${idPrefix}-mask-label`;
   const backId = `${idPrefix}-back`;
-  const canSave = Boolean(front.trim() && back.trim()) && !saveDisabled;
+  const canSave = Boolean(front.trim() && (allowEmptyBack || back.trim())) && !saveDisabled;
 
   return (
     <form
@@ -627,7 +421,7 @@ function CardInlineEditor({
       }}
     >
       <label htmlFor={frontId}>
-        Front
+        {allowEmptyBack ? 'Prompt' : 'Front'}
         <textarea
           id={frontId}
           rows={2}
@@ -636,8 +430,21 @@ function CardInlineEditor({
           onChange={e => onFrontChange(e.target.value)}
         />
       </label>
+      {onMaskLabelChange && (
+        <label htmlFor={maskLabelId}>
+          Target mask label (optional)
+          <input
+            id={maskLabelId}
+            type="text"
+            maxLength={MAX_MASK_LABEL_LENGTH}
+            value={maskLabel ?? ''}
+            onChange={e => onMaskLabelChange(e.target.value)}
+            placeholder="Optional answer label for the highlighted mask"
+          />
+        </label>
+      )}
       <label htmlFor={backId}>
-        Back
+        {allowEmptyBack ? 'Note shown on reveal (optional)' : 'Back'}
         <textarea
           id={backId}
           rows={3}
@@ -668,12 +475,14 @@ type FlashcardQueueRowBaseProps = {
   isEditing: boolean;
   editFront: string;
   editBack: string;
+  editMaskLabel: string;
   studyReady: boolean;
   onRegisterEditButton: (cardId: string, node: HTMLButtonElement | null) => void;
   onStartEdit: (card: StudyItem) => void;
   onDelete: (card: StudyItem) => void;
   onEditFrontChange: (value: string) => void;
   onEditBackChange: (value: string) => void;
+  onEditMaskLabelChange: (value: string) => void;
   onSaveEdit: (card: StudyItem) => void;
   onCancelEdit: (cardId: string) => void;
   onOpenCitation: CitationDrawerContextValue['openCitation'];
@@ -690,12 +499,14 @@ function FlashcardQueueRow({
   isEditing,
   editFront,
   editBack,
+  editMaskLabel,
   studyReady,
   onRegisterEditButton,
   onStartEdit,
   onDelete,
   onEditFrontChange,
   onEditBackChange,
+  onEditMaskLabelChange,
   onSaveEdit,
   onCancelEdit,
   onOpenCitation,
@@ -762,11 +573,14 @@ function FlashcardQueueRow({
           idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
           front={editFront}
           back={editBack}
+          maskLabel={card.occlusion ? editMaskLabel : undefined}
           onFrontChange={onEditFrontChange}
           onBackChange={onEditBackChange}
+          onMaskLabelChange={card.occlusion ? onEditMaskLabelChange : undefined}
           onSave={() => onSaveEdit(card)}
           onCancel={() => onCancelEdit(card.id)}
           saveDisabled={!studyReady}
+          allowEmptyBack={Boolean(card.occlusion)}
         />
       )}
     </div>
@@ -811,6 +625,9 @@ export const SavedGuideRow = memo(function SavedGuideRow({
   item,
   isPrinting,
   studyReady,
+  speechSupported = false,
+  speechStatus = 'idle',
+  onToggleSpeech,
   onPrint,
   onDelete,
   onOpenCitation,
@@ -818,18 +635,25 @@ export const SavedGuideRow = memo(function SavedGuideRow({
   item: StudyItem;
   isPrinting: boolean;
   studyReady: boolean;
+  speechSupported?: boolean;
+  speechStatus?: SpeechStatus;
+  onToggleSpeech?: (id: string, text: string) => void;
   onPrint: (id: string) => void;
   onDelete: (item: StudyItem) => void;
   onOpenCitation: CitationDrawerContextValue['openCitation'];
 }) {
   const savedCitations = itemCitations(item);
   const itemSources = renderStudyItemSources(item, onOpenCitation);
+  const isGuideSpeaking = speechStatus === 'speaking';
+  const isGuidePaused = speechStatus === 'paused';
+  const isPdfNote = item.kind === 'note';
+  const hasNonPdfHref = Boolean(item.href && !parseCoursePdfHref(item.href));
   return (
     <div
       className={`${styles.entry} ${isPrinting ? styles.printSelected : ''}`}
     >
       <strong>{item.title}</strong>
-      <p>{item.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+      <p>{item.kind === 'guide' ? 'Study guide' : isPdfNote ? 'Clipped note' : 'Quiz'}</p>
       {item.body && (
         <ChatMarkdown
           text={item.body}
@@ -839,7 +663,35 @@ export const SavedGuideRow = memo(function SavedGuideRow({
       )}
       <div className={styles.links}>{itemSources}</div>
       <div className={styles.actions}>
-        {item.href && <a href={item.href}>Open</a>}
+        {item.href && hasNonPdfHref && <a href={item.href}>Open</a>}
+        {item.kind === 'guide' && speechSupported && onToggleSpeech && (
+          <button
+            type="button"
+            className={`${styles.guideSpeechBtn} ${(isGuideSpeaking || isGuidePaused) ? styles.speechBtnActive : ''}`}
+            aria-pressed={isGuideSpeaking}
+            onClick={() =>
+              onToggleSpeech(
+                `guide:${item.id}`,
+                [item.title, item.body].filter(Boolean).join('. '),
+              )
+            }
+          >
+            {isGuideSpeaking ? (
+              <Pause size={16} aria-hidden="true" />
+            ) : isGuidePaused ? (
+              <Play size={16} aria-hidden="true" />
+            ) : (
+              <Volume2 size={16} aria-hidden="true" />
+            )}
+            <span>
+              {isGuideSpeaking
+                ? 'Pause reading'
+                : isGuidePaused
+                  ? 'Resume reading'
+                  : 'Read aloud'}
+            </span>
+          </button>
+        )}
         {item.kind === 'guide' && (
           <button type="button" onClick={() => onPrint(item.id)}>Print guide</button>
         )}
@@ -862,7 +714,7 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   return Boolean(
     target.closest(
-      '[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [data-card-importer="true"], [role="dialog"]',
+      '[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [data-card-importer="true"], [data-occlusion-composer="true"], [data-occlusion-overlay="edit"], [role="dialog"]',
     ),
   );
 }
@@ -872,6 +724,7 @@ type Props = {
   coverage: Coverage[];
   misses: Miss[];
   study: StudyState;
+  documents?: DocumentSummary[];
   hasDrills?: boolean;
   customOnly?: boolean;
   initialSection?: 'plan';
@@ -886,6 +739,7 @@ export default function StudyDesk({
   coverage,
   misses,
   study,
+  documents = [],
   hasDrills = true,
   customOnly = false,
   initialSection,
@@ -917,7 +771,9 @@ export default function StudyDesk({
   const [editing, setEditing] = useState<string | null>(null);
   const [editFront, setEditFront] = useState('');
   const [editBack, setEditBack] = useState('');
+  const [editMaskLabel, setEditMaskLabel] = useState('');
   const [creatingCard, setCreatingCard] = useState(false);
+  const [newCardMode, setNewCardMode] = useState<'text' | 'occlusion'>('text');
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
   const [importingCards, setImportingCards] = useState(false);
@@ -948,8 +804,20 @@ export default function StudyDesk({
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cardWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const revealButtonRef = useRef<HTMLButtonElement | null>(null);
+  const firstRatingButtonRef = useRef<HTMLButtonElement | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
   const importCardsButtonRef = useRef<HTMLButtonElement | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const shortcutsEnabled = useSyncExternalStore(
+    subscribeShortcutPreference,
+    readShortcutPreference,
+    getDefaultShortcutPreference,
+  );
+  const toggleShortcuts = useCallback(() => {
+    writeShortcutPreference(!shortcutsEnabled);
+  }, [shortcutsEnabled]);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -1061,7 +929,10 @@ export default function StudyDesk({
     [cards, clock],
   );
   const suspended = useMemo(() => items.filter(i => i.kind === 'card' && i.suspended), [items]);
-  const saved = useMemo(() => items.filter(i => i.kind === 'guide' || i.kind === 'quiz'), [items]);
+  const saved = useMemo(
+    () => items.filter(i => i.kind === 'guide' || i.kind === 'quiz' || isClippedPdfNote(i)),
+    [items],
+  );
   const defaultOpenSections: Record<StudyDeskSection, boolean> =
     initialSection === 'plan'
       ? { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false }
@@ -1073,6 +944,92 @@ export default function StudyDesk({
       ? { ...defaultOpenSections, ...initialOpenSections }
       : defaultOpenSections
   );
+  const speech = useSpeechPlayback();
+  const {
+    supported: speechSupported,
+    activeId: activeSpeechId,
+    autoRead: speechAutoRead,
+    speak: speakSpeech,
+    toggle: toggleSpeech,
+    stop: stopSpeech,
+  } = speech;
+  const activeCardId = activeCard?.id ?? null;
+  const activeCardTitle = activeCard?.title ?? '';
+  const activeCardBody = activeCard?.body ?? '';
+  const activeCardSpeechId = activeCardId ? `card:${activeCardId}` : null;
+  const isActiveCardSpeaking = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'speaking',
+  );
+  const isActiveCardPaused = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'paused',
+  );
+  const toggleActiveCardSpeech = useCallback(() => {
+    if (!speechSupported || !activeCard || !activeCardSpeechId) return;
+    const text = isRevealed ? `${activeCard.title}. ${activeCard.body}` : activeCard.title;
+    toggleSpeech(activeCardSpeechId, text);
+  }, [activeCard, activeCardSpeechId, isRevealed, speechSupported, toggleSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.cards && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.cards, activeSpeechId, stopSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.saved && activeSpeechId?.startsWith('guide:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.saved, activeSpeechId, stopSpeech]);
+
+  const prevSpeechCardIdRef = useRef<string | null>(activeCardId);
+  const prevSpeechRevealedRef = useRef<boolean>(isRevealed);
+  useEffect(() => {
+    const prevCardId = prevSpeechCardIdRef.current;
+    const prevRevealed = prevSpeechRevealedRef.current;
+    prevSpeechCardIdRef.current = activeCardId;
+    prevSpeechRevealedRef.current = isRevealed;
+
+    const cardChanged = prevCardId !== activeCardId;
+    const revealChanged = !cardChanged && prevRevealed !== isRevealed;
+
+    if (cardChanged && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+
+    if (
+      !speechSupported ||
+      !speechAutoRead ||
+      !activeOpenSections.cards ||
+      !activeCardId ||
+      editing !== null ||
+      creatingCard ||
+      importingCards ||
+      deleteTarget !== null
+    ) {
+      return;
+    }
+
+    if (cardChanged) {
+      speakSpeech(`card:${activeCardId}`, isRevealed ? activeCardBody : activeCardTitle);
+    } else if (revealChanged && isRevealed) {
+      speakSpeech(`card:${activeCardId}`, activeCardBody);
+    }
+  }, [
+    activeCardBody,
+    activeCardId,
+    activeCardTitle,
+    activeOpenSections.cards,
+    activeSpeechId,
+    creatingCard,
+    deleteTarget,
+    editing,
+    importingCards,
+    isRevealed,
+    speakSpeech,
+    speechAutoRead,
+    speechSupported,
+    stopSpeech,
+  ]);
   const gradeActiveCard = useCallback((rating: CardRating) => {
     if (!activeCard || !study.ready) return;
     const now = timestamp();
@@ -1104,7 +1061,29 @@ export default function StudyDesk({
       setEditBack('');
     }
     setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
+    window.requestAnimationFrame(() => {
+      if (revealButtonRef.current) {
+        revealButtonRef.current.focus();
+      } else if (firstRatingButtonRef.current) {
+        firstRatingButtonRef.current.focus();
+      } else {
+        undoButtonRef.current?.focus();
+      }
+    });
   }, [activeCard, editing, revealed, study.ready, update]);
+
+  const toggleActiveCardReveal = useCallback(() => {
+    if (!activeCard) return;
+    const nextRevealed = !revealed[activeCard.id];
+    setRevealed(prev => ({ ...prev, [activeCard.id]: nextRevealed }));
+    window.requestAnimationFrame(() => {
+      if (nextRevealed) {
+        firstRatingButtonRef.current?.focus();
+      } else {
+        revealButtonRef.current?.focus();
+      }
+    });
+  }, [activeCard, revealed]);
 
   const handleUndo = useCallback(() => {
     if (!undoSnapshot || !study.ready) return;
@@ -1158,8 +1137,34 @@ export default function StudyDesk({
   const cancelNewCard = () => {
     setCardError('');
     setCreatingCard(false);
+    setNewCardMode('text');
     setNewCardFront('');
     setNewCardBack('');
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  const handleSaveOcclusionCards = (createdCards: StudyItem[]) => {
+    if (!createdCards.length || !study.ready) return;
+    let savedCount = 0;
+    for (const card of createdCards) {
+      if (save(card)) savedCount++;
+    }
+    if (savedCount === 0) {
+      setCardError('Could not save your occlusion cards. Your draft was kept.');
+      setCardAnnouncement('Could not save your occlusion cards. Your draft was kept.');
+      return;
+    }
+    const now = timestamp();
+    setCardError('');
+    setClock(now);
+    setPinnedCardId(createdCards[0]!.id);
+    setCreatingCard(false);
+    setNewCardMode('text');
+    setCardAnnouncement(
+      `Saved ${savedCount} occlusion ${savedCount === 1 ? 'card' : 'cards'} to due queue.`,
+    );
     window.requestAnimationFrame(() => {
       newCardButtonRef.current?.focus();
     });
@@ -1189,6 +1194,7 @@ export default function StudyDesk({
   const openImportCards = () => {
     setCardError('');
     setCreatingCard(false);
+    setNewCardMode('text');
     setNewCardFront('');
     setNewCardBack('');
     clearEditDraft();
@@ -1265,8 +1271,15 @@ export default function StudyDesk({
   useEffect(() => {
     if (!activeOpenSections.cards || editing !== null || creatingCard || importingCards || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!shortcutsEnabled || event.repeat) return;
       if (event.defaultPrevented || event.altKey) return;
       if (document.querySelector('dialog[open]')) return;
+      const workspace = cardWorkspaceRef.current;
+      if (!workspace) return;
+      const targetInWorkspace = event.target instanceof Node && workspace.contains(event.target);
+      const activeInWorkspace =
+        document.activeElement instanceof Node && workspace.contains(document.activeElement);
+      if (!targetInWorkspace && !activeInWorkspace) return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
       const key = event.key;
       if ((key === 'z' || key === 'Z') && !event.shiftKey) {
@@ -1276,11 +1289,17 @@ export default function StudyDesk({
         return;
       }
       if (event.ctrlKey || event.metaKey) return;
+      if ((key === 'r' || key === 'R') && !event.shiftKey) {
+        if (!speechSupported || !activeCard) return;
+        event.preventDefault();
+        toggleActiveCardSpeech();
+        return;
+      }
       if (key === ' ' || event.code === 'Space') {
         if (!activeCard) return;
         if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
         event.preventDefault();
-        setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }));
+        toggleActiveCardReveal();
         return;
       }
       if (!activeCard || !isRevealed) return;
@@ -1308,6 +1327,10 @@ export default function StudyDesk({
     handleUndo,
     importingCards,
     isRevealed,
+    shortcutsEnabled,
+    speechSupported,
+    toggleActiveCardReveal,
+    toggleActiveCardSpeech,
     undoSnapshot,
   ]);
   const mistakeFilterStatus = useFilterStatusAnnouncement({
@@ -1357,6 +1380,7 @@ export default function StudyDesk({
     setEditing(null);
     setEditFront('');
     setEditBack('');
+    setEditMaskLabel('');
   };
   const cancelEdit = (cardId: string) => {
     setCardError('');
@@ -1377,12 +1401,38 @@ export default function StudyDesk({
     setEditing(card.id);
     setEditFront(card.title);
     setEditBack(card.body);
+    setEditMaskLabel(card.occlusion ? getActiveMaskInfo(card.occlusion).mask?.label ?? '' : '');
   };
   const saveEdit = (card: StudyItem) => {
     const trimmedFront = editFront.trim();
     const trimmedBack = editBack.trim();
-    if (!trimmedFront || !trimmedBack) return;
-    if (!study.ready || !update(card, { title: trimmedFront, body: trimmedBack })) {
+    const isOcclusion = Boolean(card.occlusion);
+    if (!trimmedFront || (!isOcclusion && !trimmedBack)) return;
+    if (!study.ready) {
+      setCardError('Could not save your card changes. Your draft was kept.');
+      setCardAnnouncement('Could not save your card changes. Your draft was kept.');
+      return;
+    }
+    const updated = card.occlusion
+      ? update(card, {
+          title: trimmedFront,
+          body: trimmedBack,
+          occlusion: {
+            ...card.occlusion,
+            masks: card.occlusion.masks.map((mask) => {
+              if (mask.id !== card.occlusion!.activeMaskId) return mask;
+              const trimmedLabel = editMaskLabel.trim().slice(0, MAX_MASK_LABEL_LENGTH);
+              if (!trimmedLabel) {
+                const nextMask = { ...mask };
+                delete nextMask.label;
+                return nextMask;
+              }
+              return { ...mask, label: trimmedLabel };
+            }),
+          },
+        })
+      : update(card, { title: trimmedFront, body: trimmedBack });
+    if (!updated) {
       setCardError('Could not save your card changes. Your draft was kept.');
       setCardAnnouncement('Could not save your card changes. Your draft was kept.');
       return;
@@ -1429,7 +1479,7 @@ export default function StudyDesk({
   const requestDeleteSaved = (item: StudyItem) => {
     if (!study.ready) return;
     setDeleteTarget({
-      kind: item.kind === 'guide' ? 'guide' : 'quiz',
+      kind: item.kind === 'guide' ? 'guide' : item.kind === 'note' ? 'note' : 'quiz',
       id: item.id,
       title: item.title,
     });
@@ -1441,7 +1491,9 @@ export default function StudyDesk({
         ? 'mistake note'
         : deleteTarget?.kind === 'card'
           ? 'flashcard'
-          : 'quiz';
+          : deleteTarget?.kind === 'note'
+            ? 'clipped note'
+            : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = async (id: string) => {
     setPrintId(id);
@@ -1571,6 +1623,16 @@ export default function StudyDesk({
   const sources = (item: StudyItem) => renderStudyItemSources(item, openCitation);
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
+  const documentsById = useMemo(
+    () => new Map(documents.map((doc) => [doc.id, doc])),
+    [documents],
+  );
+  const activeOcclusionMask = activeCard?.occlusion
+    ? getActiveMaskInfo(activeCard.occlusion)
+    : null;
+  const activeOcclusionDocTitle = activeCard?.occlusion
+    ? documentsById.get(activeCard.occlusion.documentId)?.title
+    : undefined;
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1804,20 +1866,21 @@ export default function StudyDesk({
                 <span>Import cards</span>
               </button>
             </div>
-            <div className={styles.cardWorkspace}>
+            <div ref={cardWorkspaceRef} className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
                   {due.length > 0 ? `Flashcard 1 of ${due.length}` : 'No flashcards due right now.'}
                 </span>
                 <div className={styles.cardToolbarActions}>
                   <button
+                    ref={undoButtonRef}
                     type="button"
                     className={styles.toolbarBtn}
                     disabled={!undoSnapshot || !study.ready}
-                    aria-keyshortcuts="z"
+                    aria-keyshortcuts={shortcutsEnabled ? 'z' : undefined}
                     onClick={handleUndo}
                   >
-                    Undo (Z)
+                    {shortcutsEnabled ? 'Undo (Z)' : 'Undo'}
                   </button>
                   {activeCard && (
                     <>
@@ -2182,89 +2245,228 @@ export default function StudyDesk({
               )}
 
               {creatingCard && (
-                <form
-                  className={styles.cardComposer}
-                  data-card-composer="true"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    handleCreateCard();
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      cancelNewCard();
-                    }
-                  }}
-                >
-                  <label htmlFor={`${cardComposerIdPrefix}-front`}>
-                    Front
-                    <input
-                      id={`${cardComposerIdPrefix}-front`}
-                      type="text"
-                      autoFocus
-                      value={newCardFront}
-                      onChange={e => setNewCardFront(e.target.value)}
-                      placeholder="Prompt or question"
-                    />
-                  </label>
-                  <label htmlFor={`${cardComposerIdPrefix}-back`}>
-                    Back
-                    <textarea
-                      id={`${cardComposerIdPrefix}-back`}
-                      rows={3}
-                      value={newCardBack}
-                      onChange={e => setNewCardBack(e.target.value)}
-                      placeholder="Answer or key rule"
-                    />
-                  </label>
-                  <div className={styles.actions}>
+                <div className={styles.cardComposer} data-card-composer="true">
+                  <div
+                    className={styles.composerModeSwitch}
+                    role="group"
+                    aria-label="New flashcard type"
+                  >
                     <button
-                      type="submit"
-                      className={styles.cardPrimaryBtn}
-                      disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                      type="button"
+                      className={styles.composerModeBtn}
+                      aria-pressed={newCardMode === 'text'}
+                      onClick={() => setNewCardMode('text')}
                     >
-                      Save card
+                      Text card
                     </button>
-                    <button type="button" onClick={cancelNewCard}>
-                      Cancel
+                    <button
+                      type="button"
+                      className={styles.composerModeBtn}
+                      aria-pressed={newCardMode === 'occlusion'}
+                      onClick={() => setNewCardMode('occlusion')}
+                    >
+                      Slide occlusion
                     </button>
                   </div>
-                </form>
+
+                  {newCardMode === 'text' ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        handleCreateCard();
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          cancelNewCard();
+                        }
+                      }}
+                    >
+                      <label htmlFor={`${cardComposerIdPrefix}-front`}>
+                        Front
+                        <input
+                          id={`${cardComposerIdPrefix}-front`}
+                          type="text"
+                          autoFocus
+                          value={newCardFront}
+                          onChange={e => setNewCardFront(e.target.value)}
+                          placeholder="Prompt or question"
+                        />
+                      </label>
+                      <label htmlFor={`${cardComposerIdPrefix}-back`}>
+                        Back
+                        <textarea
+                          id={`${cardComposerIdPrefix}-back`}
+                          rows={3}
+                          value={newCardBack}
+                          onChange={e => setNewCardBack(e.target.value)}
+                          placeholder="Answer or key rule"
+                        />
+                      </label>
+                      <div className={styles.actions}>
+                        <button
+                          type="submit"
+                          className={styles.cardPrimaryBtn}
+                          disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                        >
+                          Save card
+                        </button>
+                        <button type="button" onClick={cancelNewCard}>
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <OcclusionComposer
+                      course={course}
+                      documents={documents}
+                      saveDisabled={!study.ready}
+                      onSaveCards={handleSaveOcclusionCards}
+                      onCancel={cancelNewCard}
+                    />
+                  )}
+                </div>
               )}
 
               {activeOpenSections.cards && activeCard && (
                 <div className={styles.cardStage}>
-                  <article className={styles.activeCard}>
-                    <p className={styles.cardPrompt}>
-                      <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
-                    </p>
-                    {isRevealed && (
-                      <div id={answerId}>
-                        <div className={styles.cardDivider} />
-                        <ChatMarkdown
-                          text={activeCard.body}
-                          citations={itemCitations(activeCard)}
-                          className={`${styles.cardAnswer} chat-markdown`}
-                        />
-                        {activeCardSources && activeCardSources.length > 0 && (
-                          <div className={styles.links}>{activeCardSources}</div>
-                        )}
+                  {speechSupported && (
+                    <div className={styles.speechBar} aria-label="Read aloud controls">
+                      <div className={styles.speechControls}>
+                        <button
+                          type="button"
+                          className={`${styles.speechPlayBtn} ${(isActiveCardSpeaking || isActiveCardPaused) ? styles.speechBtnActive : ''}`}
+                          aria-pressed={isActiveCardSpeaking}
+                          aria-keyshortcuts="r"
+                          onClick={toggleActiveCardSpeech}
+                        >
+                          {isActiveCardSpeaking ? (
+                            <Pause size={16} aria-hidden="true" />
+                          ) : isActiveCardPaused ? (
+                            <Play size={16} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={16} aria-hidden="true" />
+                          )}
+                          <span>
+                            {isActiveCardSpeaking
+                              ? 'Pause reading'
+                              : isActiveCardPaused
+                                ? 'Resume reading'
+                                : 'Read aloud'}
+                          </span>
+                        </button>
+                        <div
+                          className={styles.speechRateGroup}
+                          role="group"
+                          aria-label="Playback speed"
+                        >
+                          {SPEECH_RATES.map((rateOption) => (
+                            <button
+                              key={rateOption}
+                              type="button"
+                              className={styles.speechRateBtn}
+                              aria-pressed={speech.rate === rateOption}
+                              onClick={() => speech.setRate(rateOption)}
+                            >
+                              {formatSpeechRate(rateOption)}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        className={`${styles.speechAutoBtn} ${speechAutoRead ? styles.speechBtnActive : ''}`}
+                        aria-pressed={speechAutoRead}
+                        onClick={() => {
+                          const nextAutoRead = !speechAutoRead;
+                          speech.setAutoRead(nextAutoRead);
+                          if (nextAutoRead && activeCardSpeechId) {
+                            speakSpeech(
+                              activeCardSpeechId,
+                              isRevealed ? activeCard.body : activeCard.title,
+                            );
+                          }
+                        }}
+                      >
+                        Auto-read card
+                      </button>
+                    </div>
+                  )}
+                  <article className={styles.activeCard}>
+                    {activeCard.occlusion ? (
+                      <>
+                        <div className={styles.occlusionCardHeader}>
+                          <p className={styles.cardPrompt}>
+                            <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
+                          </p>
+                          {activeCardSources && activeCardSources.length > 0 && (
+                            <div className={styles.occlusionCardSource}>{activeCardSources[0]}</div>
+                          )}
+                        </div>
+                        <ActiveOcclusionSlide
+                          course={course}
+                          card={activeCard}
+                          occlusion={activeCard.occlusion}
+                          revealed={isRevealed}
+                          documentTitle={activeOcclusionDocTitle}
+                        />
+                        {isRevealed && (
+                          <div id={answerId}>
+                            {(activeOcclusionMask?.mask?.label || activeCard.body.trim() || (activeCardSources && activeCardSources.length > 1)) && (
+                              <div className={styles.cardDivider} />
+                            )}
+                            {activeOcclusionMask?.mask?.label && (
+                              <div className={styles.occlusionMaskAnswer}>
+                                <span className={styles.occlusionMaskBadge}>{activeOcclusionMask.index}</span>
+                                <span>{activeOcclusionMask.mask.label}</span>
+                              </div>
+                            )}
+                            {activeCard.body.trim() && activeCard.body.trim() !== activeOcclusionMask?.mask?.label?.trim() && (
+                              <ChatMarkdown
+                                text={activeCard.body}
+                                citations={itemCitations(activeCard)}
+                                className={`${styles.cardAnswer} chat-markdown`}
+                              />
+                            )}
+                            {activeCardSources && activeCardSources.length > 0 && (
+                              <div className={styles.links}>{activeCardSources}</div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className={styles.cardPrompt}>
+                          <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
+                        </p>
+                        {isRevealed && (
+                          <div id={answerId}>
+                            <div className={styles.cardDivider} />
+                            <ChatMarkdown
+                              text={activeCard.body}
+                              citations={itemCitations(activeCard)}
+                              className={`${styles.cardAnswer} chat-markdown`}
+                            />
+                            {activeCardSources && activeCardSources.length > 0 && (
+                              <div className={styles.links}>{activeCardSources}</div>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </article>
 
                   {!isRevealed ? (
                     <div className={styles.revealRow}>
                       <button
+                        ref={revealButtonRef}
                         type="button"
                         className={styles.revealBtn}
                         aria-expanded={isRevealed}
                         aria-controls={isRevealed ? answerId : undefined}
-                        aria-keyshortcuts="Space"
-                        onClick={() =>
-                          setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
-                        }
+                        aria-keyshortcuts={shortcutsEnabled ? 'Space' : undefined}
+                        onClick={toggleActiveCardReveal}
                       >
                         Reveal answer
                       </button>
@@ -2276,14 +2478,15 @@ export default function StudyDesk({
                       aria-label="Recall grading options"
                     >
                       <button
+                        ref={firstRatingButtonRef}
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingAgain}`}
-                        aria-keyshortcuts="1"
+                        aria-keyshortcuts={shortcutsEnabled ? '1' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('again')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>1</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">1</kbd>}
                           <span className={styles.ratingLabel}>Again</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
@@ -2291,12 +2494,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingHard}`}
-                        aria-keyshortcuts="2"
+                        aria-keyshortcuts={shortcutsEnabled ? '2' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('hard')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>2</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">2</kbd>}
                           <span className={styles.ratingLabel}>Hard</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
@@ -2304,12 +2507,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingGood}`}
-                        aria-keyshortcuts="3"
+                        aria-keyshortcuts={shortcutsEnabled ? '3' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('good')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>3</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">3</kbd>}
                           <span className={styles.ratingLabel}>Good</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
@@ -2317,12 +2520,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingEasy}`}
-                        aria-keyshortcuts="4"
+                        aria-keyshortcuts={shortcutsEnabled ? '4' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('easy')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>4</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">4</kbd>}
                           <span className={styles.ratingLabel}>Easy</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
@@ -2330,22 +2533,41 @@ export default function StudyDesk({
                     </div>
                   ) : null}
 
-                  <p className={styles.shortcutHint}>
-                    Space to flip · 1–4 to grade · Z to undo
-                  </p>
-
                   {editing === activeCard.id && (
                     <CardInlineEditor
                       idPrefix={`${cardEditorIdPrefix}-active`}
                       front={editFront}
                       back={editBack}
+                      maskLabel={activeCard.occlusion ? editMaskLabel : undefined}
                       onFrontChange={setEditFront}
                       onBackChange={setEditBack}
+                      onMaskLabelChange={activeCard.occlusion ? setEditMaskLabel : undefined}
                       onSave={() => saveEdit(activeCard)}
                       onCancel={() => cancelEdit(activeCard.id)}
                       saveDisabled={!study.ready}
+                      allowEmptyBack={Boolean(activeCard.occlusion)}
                     />
                   )}
+                </div>
+              )}
+              {(activeCard || undoSnapshot) && (
+                <div className={styles.shortcutControls}>
+                  <p className={styles.shortcutHint}>
+                    {shortcutsEnabled
+                      ? speechSupported
+                        ? 'Space to flip · 1–4 to grade · R to read aloud · Z to undo'
+                        : 'Space to flip · 1–4 to grade · Z to undo'
+                      : 'Single-key shortcuts off'}
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.shortcutToggle}
+                    aria-pressed={shortcutsEnabled}
+                    title={shortcutsEnabled ? 'Turn off single-key shortcuts' : 'Turn on single-key shortcuts'}
+                    onClick={toggleShortcuts}
+                  >
+                    <span>Shortcuts</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2372,6 +2594,7 @@ export default function StudyDesk({
                         isEditing={isEditingCard}
                         editFront={isEditingCard ? editFront : ''}
                         editBack={isEditingCard ? editBack : ''}
+                        editMaskLabel={isEditingCard ? editMaskLabel : ''}
                         studyReady={study.ready}
                         onRegisterEditButton={handleRegisterEditButton}
                         onStartEdit={handleStartEdit}
@@ -2379,6 +2602,7 @@ export default function StudyDesk({
                         onDelete={handleDeleteCard}
                         onEditFrontChange={setEditFront}
                         onEditBackChange={setEditBack}
+                        onEditMaskLabelChange={setEditMaskLabel}
                         onSaveEdit={handleSaveEdit}
                         onCancelEdit={handleCancelEdit}
                         onOpenCitation={handleOpenCitation}
@@ -2410,6 +2634,7 @@ export default function StudyDesk({
                         isEditing={isEditingCard}
                         editFront={isEditingCard ? editFront : ''}
                         editBack={isEditingCard ? editBack : ''}
+                        editMaskLabel={isEditingCard ? editMaskLabel : ''}
                         studyReady={study.ready}
                         onRegisterEditButton={handleRegisterEditButton}
                         onStartEdit={handleStartEdit}
@@ -2417,6 +2642,7 @@ export default function StudyDesk({
                         onDelete={handleDeleteCard}
                         onEditFrontChange={setEditFront}
                         onEditBackChange={setEditBack}
+                        onEditMaskLabelChange={setEditMaskLabel}
                         onSaveEdit={handleSaveEdit}
                         onCancelEdit={handleCancelEdit}
                         onOpenCitation={handleOpenCitation}
@@ -2437,18 +2663,23 @@ export default function StudyDesk({
               toggleSection('saved');
             }}
           >
-            <span>Saved guides and quizzes · {saved.length}</span>
+            <span>Saved guides, quizzes &amp; notes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           {activeOpenSections.saved && (
             <div className={styles.disclosureBody}>
-              {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
+              {!saved.length && <p>Saved guides, quizzes, and clipped lecture notes will appear here.</p>}
               {saved.map(i => (
                 <SavedGuideRow
                   key={i.id}
                   item={i}
                   isPrinting={printId === i.id}
                   studyReady={study.ready}
+                  speechSupported={speechSupported}
+                  speechStatus={
+                    activeSpeechId === `guide:${i.id}` ? speech.status : 'idle'
+                  }
+                  onToggleSpeech={toggleSpeech}
                   onPrint={handlePrintGuide}
                   onDelete={handleDeleteSaved}
                   onOpenCitation={handleOpenCitation}
@@ -2573,7 +2804,7 @@ export default function StudyDesk({
                           </div>
                           {isEditingNote ? (
                             <div className={styles.mistakeEditor}>
-                              <label className={styles.noteField}>
+                              <label className={noteStyles.noteField}>
                                 Error category
                                 <select
                                   value={noteCategoryDraft}
@@ -2590,7 +2821,7 @@ export default function StudyDesk({
                                   ))}
                                 </select>
                               </label>
-                              <label className={styles.noteField}>
+                              <label className={noteStyles.noteField}>
                                 My note
                                 <textarea
                                   rows={3}
@@ -2761,6 +2992,9 @@ export default function StudyDesk({
               throw new Error(`Could not delete this ${deleteItemType}. Your item was kept.`);
             }
             if (deleteTarget.kind === 'card') {
+              if (activeSpeechId === `card:${deleteTarget.id}`) {
+                stopSpeech();
+              }
               if (editing === deleteTarget.id) {
                 clearEditDraft();
               }
@@ -2773,6 +3007,8 @@ export default function StudyDesk({
                 return next;
               });
               setCardAnnouncement(`Deleted flashcard: ${deleteTarget.title.slice(0, 80)}.`);
+            } else if (deleteTarget.kind === 'guide' && activeSpeechId === `guide:${deleteTarget.id}`) {
+              stopSpeech();
             }
           }
         }}
@@ -2780,3 +3016,23 @@ export default function StudyDesk({
     </section>
   );
 }
+
+export function StudyDeskPanel({
+  clock,
+  ...props
+}: Props & { clock: number }) {
+  return (
+    <>
+      <NextFocusRibbon
+        coverage={props.coverage}
+        misses={props.misses}
+        study={props.study}
+        clock={clock}
+        hasDrills={props.hasDrills}
+        customOnly={props.customOnly}
+      />
+      <StudyDesk {...props} />
+    </>
+  );
+}
+
