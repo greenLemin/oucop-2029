@@ -37,6 +37,10 @@ const batchMigration = await readFile(
   path.join(root, "supabase/migrations/202612180007_ai_admission_and_study_batch.sql"),
   "utf8",
 );
+const reviewSummaryMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180035_finals_attempts_review_summary.sql"),
+  "utf8",
+);
 await pg.exec(`
   CREATE ROLE anon;
   CREATE ROLE authenticated;
@@ -44,6 +48,7 @@ await pg.exec(`
 `);
 await pg.exec(studyMigration);
 await pg.exec(batchMigration);
+await pg.exec(reviewSummaryMigration);
 
 const rawJsonParse = JSON.parse;
 let attemptStateParseCount = 0;
@@ -653,7 +658,7 @@ try {
   const isFetchAttemptsByIds = (q: string) =>
     q.includes("SELECT * FROM finals_attempts") && q.includes("AND id IN");
   const isReadySets = (q: string) =>
-    q.includes("SELECT * FROM finals_custom_exams");
+    q.includes("FROM finals_custom_exams") && q.includes("AND id IN");
   const isReconcileUpdate = (q: string) =>
     q.includes("UPDATE finals_attempts SET score=");
 

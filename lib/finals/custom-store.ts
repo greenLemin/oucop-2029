@@ -127,7 +127,7 @@ const activeAttempt = `(SELECT a.id FROM finals_attempts a
 
 const compactSummaryColumns = `e.id,e.title,e.status,e.revision,e.updated_at,e.summary_json,e.lease,e.lease_until, ${activeAttempt}`;
 
-export function buildState(row: SavedRow): BuildState {
+export function buildState(row: Pick<SavedRow, "state">): BuildState {
   const parsed = JSON.parse(row.state) as BuildState;
   if (parsed.objectiveFailures && typeof parsed.objectiveFailures === "object" && !Array.isArray(parsed.objectiveFailures)) {
     parsed.objectiveFailures = Object.fromEntries(Object.entries(parsed.objectiveFailures)
@@ -480,12 +480,12 @@ export async function readySets(scope: SavedScope, ids: string[]) {
   for (let start = 0; start < unique.length; start += 50) {
     const chunk = unique.slice(start, start + 50);
     statements.push(
-      db().prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
+      db().prepare(`SELECT id, state FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
         AND id IN (${chunk.map(() => "?").join(",")})`).bind(scope.user, scope.course, ...chunk),
     );
   }
   for (let offset = 0; offset < statements.length; offset += 500) {
-    const batches = await db().batch<SavedRow>(statements.slice(offset, offset + 500));
+    const batches = await db().batch<Pick<SavedRow, "id" | "state">>(statements.slice(offset, offset + 500));
     for (const { results } of batches) {
       for (const row of results) entries.set(row.id, buildState(row).questions);
     }

@@ -84,6 +84,8 @@ export const finalsAttempts = sqliteTable("finals_attempts", {
   reviewSynced: integer("review_synced").notNull().default(0),
   revision: integer("revision").notNull().default(0),
   state: text("state").notNull(),
+  reviewSummaryJson: text("review_summary_json"),
+  correctionSeq: integer("correction_seq"),
 }, (table) => [
   index("finals_attempt_saved_exam").on(table.customExamId, table.userId, table.course, table.updatedAt),
   index("finals_attempt_learner_activity").on(table.userId, table.course, table.updatedAt),

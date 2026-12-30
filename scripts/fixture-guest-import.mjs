@@ -94,6 +94,15 @@ export async function createGuestStudyFixture() {
       sqlite.exec(statement);
     }
   }
+  const attemptCols = new Set(
+    sqlite.prepare("PRAGMA table_info(finals_attempts)").all().map((col) => col.name),
+  );
+  if (!attemptCols.has("review_summary_json")) {
+    sqlite.exec("ALTER TABLE finals_attempts ADD COLUMN review_summary_json TEXT");
+  }
+  if (!attemptCols.has("correction_seq")) {
+    sqlite.exec("ALTER TABLE finals_attempts ADD COLUMN correction_seq INTEGER");
+  }
   return {
     sqlite,
     database,

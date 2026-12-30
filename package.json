@@ -72,6 +72,7 @@
     "verify:signin": "npx tsx scripts/verify-signin.ts",
     "verify:review-batching": "npx tsx scripts/verify-review-batching.ts",
     "verify:attempt-projection": "npx tsx scripts/verify-attempt-summary-projection.ts",
+    "verify:attempt-review-summary": "npx tsx scripts/verify-attempt-review-summary.ts",
     "verify:attempt-trend": "npx tsx scripts/verify-attempt-trend.ts",
     "verify:study-batching": "npx tsx scripts/verify-study-batching.ts",
     "verify:study-rpc-coalescing": "npx tsx scripts/verify-study-rpc-coalescing.ts",

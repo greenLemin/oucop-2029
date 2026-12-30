@@ -64,6 +64,10 @@ const dedupJsonMigration = await readFile(
   path.join(root, "supabase/migrations/202612180025_finals_custom_exams_dedup_json.sql"),
   "utf8",
 );
+const reviewSummaryMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180035_finals_attempts_review_summary.sql"),
+  "utf8",
+);
 await pg.exec(`
   CREATE ROLE anon;
   CREATE ROLE authenticated;
@@ -74,6 +78,7 @@ await pg.exec(batchMigration);
 await pg.exec(summaryJsonMigration);
 await pg.exec(scopedBatchMigration);
 await pg.exec(dedupJsonMigration);
+await pg.exec(reviewSummaryMigration);
 
 // Wire global fetch so @supabase/postgrest-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
@@ -455,7 +460,7 @@ try {
   assert.equal(rq.result.importingHistory, false);
   assert.equal(rq.result.items.length, 5);
   assert.equal(rq.result.dueCount, 4, "dueCount derived in memory must match due_at <= now");
-  const correctionQueries = rq.allQueries.filter((q) => q.includes("SELECT c.id,c.question_id,c.revision FROM finals_question_corrections c"));
+  const correctionQueries = rq.allQueries.filter((q) => q.includes("SELECT c.seq,c.id,c.question_id,c.revision FROM finals_question_corrections c"));
   assert.equal(correctionQueries.length, 1, `loadQuestionCorrections must run at most once per reviewQueue, ran ${correctionQueries.length}`);
   const dueQueries = rq.allQueries.filter((q) => q.includes("ORDER BY due_at"));
   assert.equal(dueQueries.length, 0, "reviewQueue must not run listDueReview separately");
@@ -681,7 +686,7 @@ try {
   assert.equal(corrRun.result.items.length, 0, "Corrected question is no longer missed or due");
   assert.equal(corrRun.result.dueCount, 0);
   assert.equal(
-    corrRun.allQueries.filter((q) => q.includes("SELECT c.id,c.question_id,c.revision FROM finals_question_corrections c")).length,
+    corrRun.allQueries.filter((q) => q.includes("SELECT c.seq,c.id,c.question_id,c.revision FROM finals_question_corrections c")).length,
     1,
     "loadQuestionCorrections runs once even when corrections exist",
   );
