@@ -224,7 +224,7 @@ registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: `export const courses = []; export function findCourse() { return undefined; }`,
+        source: `export const courses = []; export const activeCourses = courses; export function findCourse() { return undefined; } export function findActiveCourse() { return undefined; }`,
       };
     }
     if (url === "virtual:pgvec-corpus") {

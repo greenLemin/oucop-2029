@@ -49,6 +49,7 @@ const migrationPaths = [
   "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
   "supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql",
   "supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql",
+  "supabase/migrations/202612180033_harden_tutor_import_busy_guards.sql",
 ];
 for (const rel of migrationPaths) {
   await pg.exec(await readFile(path.join(root, rel), "utf8"));
@@ -402,6 +403,129 @@ const busyStillGuest = await pg.query<{ owner_id: string }>(
   `select owner_id from study.chat_threads where id = 'busy-thread-1'`,
 );
 assert.equal(busyStillGuest.rows[0]?.owner_id, busyGuestOwner, "busy import must leave guest row unchanged");
+
+const expectBusy409 = (err: unknown) => {
+  const e = err as { status?: number; headers?: Record<string, string>; message?: string };
+  return (
+    e?.status === 409 &&
+    e?.headers?.["Retry-After"] === "3" &&
+    e?.message === "Finish the guest response before syncing Tutor chats."
+  );
+};
+
+// 3b-ii. Thread with active_run_id = 'deleting' must block import even when updated_at is stale
+const deletingGuestId = "guest-deleting-1";
+const deletingGuestOwner = `tutor:pharmacokinetics:guest:${deletingGuestId}`;
+const staleTs = now - 10 * 60 * 1000;
+await pg.query(
+  `insert into study.chat_threads(id, owner_id, title, created_at, updated_at, active_run_id) values ('del-thread-1', $1, 'Deleting', $2, $2, 'deleting')`,
+  [deletingGuestOwner, staleTs],
+);
+await assert.rejects(
+  importTutorThreads(deletingGuestId, "student-gate"),
+  expectBusy409,
+  "deleting thread must block import regardless of updated_at",
+);
+assert.equal(
+  (await pg.query<{ owner_id: string }>(`select owner_id from study.chat_threads where id = 'del-thread-1'`)).rows[0]?.owner_id,
+  deletingGuestOwner,
+  "deleting thread must remain guest-owned",
+);
+
+// 3b-iii. Long streaming run (stale chat_threads.updated_at, fresh chat_runs.updated_at) must block import
+const hbGuestId = "guest-hb-1";
+const hbGuestOwner = `tutor:pharmacokinetics:guest:${hbGuestId}`;
+await pg.query(
+  `insert into study.chat_threads(id, owner_id, title, created_at, updated_at, active_run_id) values ('hb-thread-1', $1, 'Long Stream', $2, $2, 'hb-run-1')`,
+  [hbGuestOwner, staleTs],
+);
+await pg.query(
+  `insert into study.chat_messages(id, thread_id, role, created_at, text, status, payload) values ('hb-msg-1', 'hb-thread-1', 'assistant', $1, '', 'pending', '{}')`,
+  [staleTs],
+);
+await pg.query(
+  `insert into study.chat_runs(id, thread_id, owner_id, assistant_id, status, created_at, updated_at, payload) values ('hb-run-1', 'hb-thread-1', $1, 'hb-msg-1', 'running', $2, $3, '{}')`,
+  [hbGuestOwner, staleTs, now],
+);
+await assert.rejects(
+  importTutorThreads(hbGuestId, "student-gate"),
+  expectBusy409,
+  "live chat_runs heartbeat must block import even when chat_threads.updated_at is stale",
+);
+await pg.query(`update study.chat_runs set status = 'cancelling' where id = 'hb-run-1'`);
+await assert.rejects(
+  importTutorThreads(hbGuestId, "student-gate"),
+  expectBusy409,
+  "live cancelling chat_runs heartbeat must block import",
+);
+assert.equal(
+  (await pg.query<{ owner_id: string }>(`select owner_id from study.chat_threads where id = 'hb-thread-1'`)).rows[0]?.owner_id,
+  hbGuestOwner,
+  "long-running thread must remain guest-owned",
+);
+
+// 3b-iv. Active uploads (direct, multipart part/completing, and deleting session) must block import
+const uploadGuestId = "guest-upload-1";
+const uploadGuestOwner = `tutor:pharmacokinetics:guest:${uploadGuestId}`;
+await pg.query(
+  `insert into study.chat_threads(id, owner_id, title, created_at, updated_at) values ('up-thread-1', $1, 'Uploading', $2, $2)`,
+  [uploadGuestOwner, staleTs],
+);
+await pg.query(
+  `insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values ('up-att-1', 'up-thread-1', $1, 'a.pdf', 'application/pdf', 100, 'guest-chat/u/up-att-1', 'uploading', $2)`,
+  [uploadGuestOwner, now],
+);
+await assert.rejects(
+  importTutorThreads(uploadGuestId, "student-gate"),
+  expectBusy409,
+  "active direct upload must block import",
+);
+await pg.query(
+  `insert into study.chat_upload_sessions(attachment_id, upload_id, state, created_at, lease_token, lease_at) values ('up-att-1', 'mp-1', 'part', $1, 'tok-1', $2)`,
+  [staleTs, now],
+);
+await assert.rejects(
+  importTutorThreads(uploadGuestId, "student-gate"),
+  expectBusy409,
+  "active multipart upload with live lease must block import",
+);
+const expiredUploadTs = now - 2 * 60 * 60 * 1000;
+await pg.query(
+  `update study.chat_upload_sessions set state = 'deleting', created_at = $1, lease_at = $1 where attachment_id = 'up-att-1'`,
+  [expiredUploadTs],
+);
+await assert.rejects(
+  importTutorThreads(uploadGuestId, "student-gate"),
+  expectBusy409,
+  "upload session in deleting state must block import regardless of lease_at",
+);
+
+// 3b-v. Abandoned uploads (> upload cutoff, not deleting) and stale non-deleting active_run_id must NOT block import
+const staleGuestId = "guest-stale-ok-1";
+const staleGuestOwner = `tutor:pharmacokinetics:guest:${staleGuestId}`;
+await pg.query(
+  `insert into study.chat_threads(id, owner_id, title, created_at, updated_at, active_run_id) values ('stale-thread-1', $1, 'Stale OK', $2, $2, 'crashed-run-1')`,
+  [staleGuestOwner, staleTs],
+);
+await pg.query(
+  `insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values ('stale-att-direct', 'stale-thread-1', $1, 'old.pdf', 'application/pdf', 50, 'guest-chat/s/old', 'uploading', $2)`,
+  [staleGuestOwner, expiredUploadTs],
+);
+await pg.query(
+  `insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values ('stale-att-mp', 'stale-thread-1', $1, 'old2.pdf', 'application/pdf', 50, 'guest-chat/s/old2', 'uploading', $2)`,
+  [staleGuestOwner, expiredUploadTs],
+);
+await pg.query(
+  `insert into study.chat_upload_sessions(attachment_id, upload_id, state, created_at, lease_token, lease_at) values ('stale-att-mp', 'mp-old', 'open', $1, null, null)`,
+  [expiredUploadTs],
+);
+const staleImported = await importTutorThreads(staleGuestId, "student-gate");
+assert.equal(staleImported.threads, 1, "abandoned uploads and stale crashed run must not block import");
+assert.equal(
+  (await pg.query<{ owner_id: string }>(`select owner_id from study.chat_threads where id = 'stale-thread-1'`)).rows[0]?.owner_id,
+  tutorOwner,
+  "stale guest thread must transfer cleanly to account",
+);
 
 // 3c. Verify over-limit importTutorThreads rejects with 409 and leaves guest rows untouched
 const overGuestId = "guest-over-1";
