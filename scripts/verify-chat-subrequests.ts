@@ -4224,11 +4224,10 @@ try {
           });
           assert.equal(mismatchedVector, undefined, "mismatched embedding alias must return undefined");
           assert.equal(warnings.length, 1, "mismatched embedding alias must emit a structured warning");
-          assert.equal(warnings[0][0], "finals_workspace_embedding_alias_mismatch");
-          assert.deepEqual(warnings[0][1], {
-            chatAlias: "Qwen3.8 VL Embedding 8B",
-            corpusModel: DEFAULT_EMBEDDING_MODEL,
-          });
+          const mismatchLog = JSON.parse(String(warnings[0][0])) as Record<string, unknown>;
+          assert.equal(mismatchLog.event, "finals_workspace_embedding_alias_mismatch");
+          assert.equal(mismatchLog.chatAlias, "Qwen3.8 VL Embedding 8B");
+          assert.equal(mismatchLog.corpusModel, DEFAULT_EMBEDDING_MODEL);
 
           // Undefined embedding returns undefined without logging a mismatch warning.
           assert.equal(workspaceQueryVector(undefined), undefined);

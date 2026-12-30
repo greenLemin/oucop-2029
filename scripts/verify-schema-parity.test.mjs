@@ -467,9 +467,9 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
   }
 });
 
-test("migration 202612180034 clears legacy jsonb values on backfilled pgvector rows and adds report GC index", async () => {
+test("migration 202612180035 clears legacy jsonb values on backfilled pgvector rows and adds report GC index", async () => {
   const migrationSql = await readFile(
-    new URL("../supabase/migrations/202612180034_compact_chat_history_vectors.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180035_compact_chat_history_vectors.sql", import.meta.url),
     "utf8",
   );
   const pg = new PGlite();

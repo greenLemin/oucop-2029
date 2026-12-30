@@ -13,6 +13,7 @@ import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { modelProfiles, providerAvailable } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
+import { logError, logWarn } from "../observability/logger";
 import {
   getSupabaseAbortContext,
   runWithDetachedSupabaseContext,
@@ -159,7 +160,7 @@ export async function refundGuestQuestionReport(
             p_window_start: windowStart,
           });
           if (error) {
-            console.error("refund_rate_scopes", error.code);
+            logError("refund_rate_scopes", { code: error.code });
             throw Error(error.message);
           }
           return;
@@ -173,7 +174,7 @@ export async function refundGuestQuestionReport(
           }
         }
       }
-      console.warn("finals_guest_report_refund_failed", {
+      logWarn("finals_guest_report_refund_failed", {
         type: last instanceof Error ? last.name : "unknown",
       });
     },
@@ -453,7 +454,7 @@ async function processReport(report: Report, admission?: { user?: string; client
     }
     return publicReport(result);
   } catch (cause) {
-    console.warn("finals_question_report_failed", { course: report.course, type: cause instanceof Error ? cause.name : "unknown" });
+    logWarn("finals_question_report_failed", { course: report.course, type: cause instanceof Error ? cause.name : "unknown" });
     return finish("needs_owner", "Automatic review could not finish. The owner can retry.");
   }
 }
@@ -461,7 +462,7 @@ async function processReport(report: Report, admission?: { user?: string; client
 function scheduleReportReview(report: Report, admission?: { user?: string; clientIp?: string }) {
   const task = runWithDetachedSupabaseContext(() =>
     processReport(report, admission).catch((cause) => {
-      console.warn("finals_question_report_background_failed", {
+      logWarn("finals_question_report_background_failed", {
         course: report.course,
         type: cause instanceof Error ? cause.name : "unknown",
       });
