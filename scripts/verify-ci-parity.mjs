@@ -1,5 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { ALL_VERIFY_CHECKS, STAGE_VERIFY_CHECKS } from "./run-verify.mjs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ALL_VERIFY_CHECKS, OFFLINE_CHECKS, STAGE_VERIFY_CHECKS } from "./run-verify.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -188,7 +190,41 @@ const invalidCategories = excludedEntries
   .map(([name, category]) => `${name} (${category})`)
   .sort();
 
+// Vitest suite check: when any *.test.{ts,tsx} files exist under source/test
+// directories, ensure Vitest is registered in OFFLINE_CHECKS so migrated suites
+// remain covered by verify:offline and CI.
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const vitestFilePattern = /\.test\.tsx?$/;
+function collectVitestFiles(relDir) {
+  const absDir = path.join(repoRoot, relDir);
+  if (!existsSync(absDir)) return [];
+  const results = [];
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectVitestFiles(childRel));
+    } else if (vitestFilePattern.test(entry.name)) {
+      results.push(childRel);
+    }
+  }
+  return results;
+}
+
+const vitestFiles = ["app", "components", "hooks", "lib", "test", "worker"]
+  .flatMap((dir) => collectVitestFiles(dir))
+  .sort();
+const hasVitestOfflineCheck = OFFLINE_CHECKS.some(
+  (check) => check.bin === "vitest" && check.args.includes("run"),
+);
+
 let failed = false;
+
+if (vitestFiles.length > 0 && !hasVitestOfflineCheck) {
+  failed = true;
+  console.error(
+    `Found ${vitestFiles.length} Vitest suite(s) on disk, but OFFLINE_CHECKS in scripts/run-verify.mjs does not register a "vitest run" check.`,
+  );
+}
 
 if (missing.length > 0) {
   failed = true;
@@ -243,5 +279,5 @@ if (failed) {
 }
 
 console.log(
-  `CI parity OK: ${new Set(expected).size} verify:ai-exam commands covered; ${diskVerifyScripts.size} scripts/verify-*.{ts,mjs} files accounted for (${registeredVerifyScripts.size} registered in ALL_VERIFY_CHECKS, ${excludedVerifyScripts.size} excluded in manifest).`,
+  `CI parity OK: ${new Set(expected).size} verify:ai-exam commands covered; ${diskVerifyScripts.size} scripts/verify-*.{ts,mjs} files accounted for (${registeredVerifyScripts.size} registered in ALL_VERIFY_CHECKS, ${excludedVerifyScripts.size} excluded in manifest); ${vitestFiles.length} Vitest suite(s) covered by OFFLINE_CHECKS.`,
 );
