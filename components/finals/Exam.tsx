@@ -64,12 +64,13 @@ import {
   type ActiveExamFilter,
 } from "@/lib/finals/exam-navigation";
 import {
-  EXAM_SHORTCUTS_CHANGE_EVENT,
-  EXAM_SHORTCUTS_STORAGE_KEY,
   formatExamShortcutHint,
+  getDefaultShortcutPreference,
   isExamShortcutBlockedTarget,
-  parseShortcutPreference,
+  readShortcutPreference,
   resolveExamShortcut,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
 } from "@/lib/finals/exam-shortcuts";
 import {
   computeFocusClearanceDelta,
@@ -256,44 +257,6 @@ export function resultGroups(attempt: Attempt, flagSet?: ReadonlySet<string>) {
     if (!responded) unanswered.push(q);
   }
   return { all, missed, flagged, correct, incorrect, unanswered };
-}
-
-let shortcutPreferenceFallback: boolean | null = null;
-
-function readShortcutPreference(): boolean {
-  if (shortcutPreferenceFallback !== null) return shortcutPreferenceFallback;
-  try {
-    return parseShortcutPreference(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY));
-  } catch {
-    return true;
-  }
-}
-
-function writeShortcutPreference(enabled: boolean) {
-  try {
-    if (enabled) window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
-    else window.localStorage.setItem(EXAM_SHORTCUTS_STORAGE_KEY, "off");
-    shortcutPreferenceFallback = null;
-  } catch {
-    shortcutPreferenceFallback = enabled;
-  }
-  window.dispatchEvent(new Event(EXAM_SHORTCUTS_CHANGE_EVENT));
-}
-
-function subscribeShortcutPreference(onChange: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === EXAM_SHORTCUTS_STORAGE_KEY) onChange();
-  };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
-  };
-}
-
-function getDefaultShortcutPreference(): boolean {
-  return true;
 }
 
 function readStruckStorage(attemptId: string): Record<string, Choice[]> {
@@ -1383,7 +1346,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     };
   });
 
-  // Global keyboard shortcuts (A-E select, C check in study mode, ArrowLeft/ArrowRight navigate, F flag)
+  // Global keyboard shortcuts (A-E select, Enter check in study mode, ArrowLeft/ArrowRight navigate, F flag)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       keyHandlerRef.current(event);
@@ -1981,7 +1944,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
             onClick={checkCurrentAnswer}>
             <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
-            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
+            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">Enter</kbd>}
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
