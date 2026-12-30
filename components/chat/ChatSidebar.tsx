@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import type { RefObject } from "react";
 import {
   Activity,
@@ -52,7 +52,7 @@ type Props = {
   onOpenModelStatus: () => void;
 };
 
-export function ChatSidebar({
+export const ChatSidebar = memo(function ChatSidebar({
   children,
   embedded = false,
   backHref,
@@ -332,4 +332,4 @@ export function ChatSidebar({
       </aside>
     </>
   );
-}
+});

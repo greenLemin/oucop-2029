@@ -1,4 +1,6 @@
 export const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
+export const AUTH_OUTAGE_ERROR_MESSAGE =
+  "Account verification is temporarily unavailable. Please try again.";
 
 const UPSTREAM_HTTP_5XX_CODE_RE = /^upstream_http_(5\d{2})$/;
 

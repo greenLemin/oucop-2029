@@ -8,6 +8,9 @@
   "preview_urls": true,
   "assets": { "directory": "./dist/client" },
   "r2_buckets": [{ "binding": "COURSE_PDFS", "bucket_name": "course-pdfs" }],
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA"
+  },
   "triggers": {
     "crons": ["0 * * * *", "15 3 * * *"]
   },
