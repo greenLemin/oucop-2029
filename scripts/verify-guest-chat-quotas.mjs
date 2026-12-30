@@ -590,6 +590,52 @@ const server = createServer(async (req, res) => {
     );
     return;
   }
+  if (url.pathname === "/rest/v1/rpc/schema_parity_status" && req.method === "POST") {
+    for await (const chunk of req) void chunk;
+    const contract = JSON.parse(
+      readFileSync(new URL("../lib/schema-parity-contract.json", import.meta.url), "utf8"),
+    );
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        extensions: ["btree_gin", "plpgsql", "vector"],
+        schemas: ["information_schema", "pg_catalog", "public", "study", "supabase_migrations"],
+        roles: ["anon", "authenticated", "service_role"],
+        migrationsTableExists: true,
+        appliedMigrations: [
+          ...contract.expectedMigrations.map((m) => m.version),
+          ...Object.keys(contract.expectedOutOfBandRemoteMigrations),
+        ],
+        functions: contract.requiredRpcs.map((rpc) => ({
+          schema: rpc.schema,
+          name: rpc.name,
+          signature: `${rpc.schema}.${rpc.name}(${rpc.argTypes.join(",")})`,
+          argTypes: [...rpc.argTypes],
+          argCount: rpc.argTypes.length,
+          serviceRoleExecute: true,
+          anonExecute: false,
+          authenticatedExecute: false,
+          publicExecute: false,
+        })),
+        columns: contract.requiredColumns.map((col) => ({
+          schema: col.schema,
+          table: col.table,
+          column: col.column,
+          dataType: col.dataType ?? "text",
+          isGenerated: col.isGenerated ?? "NEVER",
+        })),
+        indexes: contract.requiredIndexes.map((idx) => ({
+          schema: idx.schema,
+          table: idx.table,
+          name: idx.name,
+          isValid: true,
+          isReady: true,
+          accessMethod: idx.accessMethod ?? "btree",
+        })),
+      }),
+    );
+    return;
+  }
   if (url.pathname === "/rest/v1/rpc/import_tutor_threads" && req.method === "POST") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);

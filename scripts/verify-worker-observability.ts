@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +84,69 @@ async function runWorkerObservabilityTests() {
             success: true,
           })),
         ),
+      );
+      return;
+    }
+    if (reqUrl.pathname === "/rest/v1/rpc/schema_parity_status" && req.method === "POST") {
+      for await (const chunk of req) void chunk;
+      const contract = JSON.parse(
+        readFileSync(new URL("../lib/schema-parity-contract.json", import.meta.url), "utf8"),
+      ) as {
+        expectedMigrations: Array<{ version: string }>;
+        expectedOutOfBandRemoteMigrations: Record<string, string>;
+        requiredRpcs: Array<{ schema: string; name: string; argTypes: string[] }>;
+        requiredColumns: Array<{
+          schema: string;
+          table: string;
+          column: string;
+          dataType?: string;
+          isGenerated?: string;
+        }>;
+        requiredIndexes: Array<{
+          schema: string;
+          table: string;
+          name: string;
+          accessMethod?: string;
+        }>;
+      };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          extensions: ["btree_gin", "plpgsql", "vector"],
+          schemas: ["information_schema", "pg_catalog", "public", "study", "supabase_migrations"],
+          roles: ["anon", "authenticated", "service_role"],
+          migrationsTableExists: true,
+          appliedMigrations: [
+            ...contract.expectedMigrations.map((m) => m.version),
+            ...Object.keys(contract.expectedOutOfBandRemoteMigrations),
+          ],
+          functions: contract.requiredRpcs.map((rpc) => ({
+            schema: rpc.schema,
+            name: rpc.name,
+            signature: `${rpc.schema}.${rpc.name}(${rpc.argTypes.join(",")})`,
+            argTypes: [...rpc.argTypes],
+            argCount: rpc.argTypes.length,
+            serviceRoleExecute: true,
+            anonExecute: false,
+            authenticatedExecute: false,
+            publicExecute: false,
+          })),
+          columns: contract.requiredColumns.map((col) => ({
+            schema: col.schema,
+            table: col.table,
+            column: col.column,
+            dataType: col.dataType ?? "text",
+            isGenerated: col.isGenerated ?? "NEVER",
+          })),
+          indexes: contract.requiredIndexes.map((idx) => ({
+            schema: idx.schema,
+            table: idx.table,
+            name: idx.name,
+            isValid: true,
+            isReady: true,
+            accessMethod: idx.accessMethod ?? "btree",
+          })),
+        }),
       );
       return;
     }
