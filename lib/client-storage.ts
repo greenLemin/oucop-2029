@@ -310,11 +310,35 @@ export function classifyStorageKey(
   return null;
 }
 
+const ACCOUNT_CONTINUITY_LOCAL_PREFIXES = [
+  `${GUEST_MERGE_BLOCKED_STORAGE_KEY}:`,
+  CHAT_QUIZ_STORAGE_PREFIX,
+  CHAT_UPLOAD_STORAGE_PREFIX,
+] as const;
+
+const ACCOUNT_CONTINUITY_SESSION_PREFIXES = [
+  CHAT_DRAFT_STORAGE_PREFIX,
+  CHAT_ACTIVE_RUN_STORAGE_PREFIX,
+  `${TUTOR_SYNC_CHECKED_STORAGE_KEY}:`,
+  EXAM_STRUCK_STORAGE_PREFIX,
+  EXAM_SCRATCHPAD_STORAGE_PREFIX,
+  EXAM_HIGHLIGHTS_STORAGE_PREFIX,
+] as const;
+
 export function isAccountContinuityKey(
   area: StorageAreaName,
   key: string,
 ): boolean {
-  return classifyStorageKey(area, key) === "account_continuity";
+  if (area === "localStorage") {
+    if (key === GUEST_MERGE_BLOCKED_STORAGE_KEY) return true;
+    return ACCOUNT_CONTINUITY_LOCAL_PREFIXES.some((prefix) =>
+      key.startsWith(prefix),
+    );
+  }
+  if (key === TUTOR_SYNC_CHECKED_STORAGE_KEY) return true;
+  return ACCOUNT_CONTINUITY_SESSION_PREFIXES.some((prefix) =>
+    key.startsWith(prefix),
+  );
 }
 
 export type StorageClearTarget = {
