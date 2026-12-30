@@ -13,7 +13,7 @@ export { versionTitle } from "./premade";
 export { publicQuestion, reviewQuestion, objectiveScores } from "./question-review";
 import type { CourseData, Question } from "./types";
 
-import { courses } from "./course-meta";
+import { courses, isInactiveCourseId } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
 
 const dataByCourse: Readonly<Record<string, CourseData>> = {
@@ -30,6 +30,18 @@ export function findCourse(id: string) {
   const data = Object.hasOwn(dataByCourse, id) ? dataByCourse[id] : undefined;
   if (!summary || !data) return;
   return { ...summary, data };
+}
+
+export function isCourseInactive(id: string, data?: Partial<CourseData>): boolean {
+  if (isInactiveCourseId(id)) return true;
+  const courseData = data ?? (Object.hasOwn(dataByCourse, id) ? dataByCourse[id] : undefined);
+  return isInactiveCourseStub(courseData);
+}
+
+export function findActiveCourse(id: string) {
+  const course = findCourse(id);
+  if (!course || isCourseInactive(course.id, course.data)) return undefined;
+  return course;
 }
 
 export function courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }> {
@@ -169,24 +181,53 @@ async function fetchCourseBankFromSupabase(
   const client = database();
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+  const PAGE_SIZE = 1000;
   const unavailable = (message = "Course questions are temporarily unavailable.") =>
     new FinalsError(message, 503);
+  const runGuardedQuery = async <T>(
+    run: () => PromiseLike<T>,
+    unavailableMessage?: string,
+  ): Promise<T> => {
+    callerSignal?.throwIfAborted();
+    if (signal.aborted) throw unavailable(unavailableMessage);
+    let result: T;
+    try {
+      result = await run();
+    } catch (error) {
+      callerSignal?.throwIfAborted();
+      if (signal.aborted) throw unavailable(unavailableMessage);
+      throw error;
+    }
+    callerSignal?.throwIfAborted();
+    if (signal.aborted) throw unavailable(unavailableMessage);
+    return result;
+  };
+  const fetchAllPages = async <TRow, TOut>(
+    fetchPage: (from: number, to: number) => PromiseLike<{ data: TRow[] | null; error: unknown }>,
+    mapRow: (row: TRow) => TOut,
+    unavailableMessage?: string,
+  ): Promise<TOut[]> => {
+    const all: TOut[] = [];
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data: rows, error } = await runGuardedQuery(
+        () => fetchPage(offset, offset + PAGE_SIZE - 1),
+        unavailableMessage,
+      );
+      if (error || !rows) throw unavailable(unavailableMessage);
+      for (const row of rows) all.push(mapRow(row));
+      if (rows.length < PAGE_SIZE) break;
+    }
+    return all;
+  };
 
-  let rpc: { data: unknown; error: unknown };
-  try {
-    rpc = await client
+  const rpc = await runGuardedQuery(() =>
+    client
       .rpc("course_question_bank", {
         course_id: course,
         exam_version: version ?? null,
       })
-      .abortSignal(signal);
-  } catch (error) {
-    callerSignal?.throwIfAborted();
-    if (signal.aborted) throw unavailable();
-    throw error;
-  }
-  callerSignal?.throwIfAborted();
-  if (signal.aborted) throw unavailable();
+      .abortSignal(signal),
+  );
   if (!rpc.error) {
     const bank = normalizeBank(rpc.data);
     if (bank) return bank;
@@ -195,84 +236,46 @@ async function fetchCourseBankFromSupabase(
   // Fallback to direct PostgREST queries on primary-key-indexed tables if the
   // read RPC has not been applied yet.
   if (version) {
-    callerSignal?.throwIfAborted();
-    let result: { data: { payload: unknown }[] | null; error: unknown };
-    try {
-      result = await client
+    const { data: rows, error } = await runGuardedQuery(() =>
+      client
         .from("practice_questions")
         .select("payload")
         .eq("course", course)
         .eq("version", version)
         .order("ordinal")
-        .abortSignal(signal);
-    } catch (error) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable();
-      throw error;
-    }
-    callerSignal?.throwIfAborted();
-    const { data: rows, error } = result;
-    if (error || !rows || signal.aborted) throw unavailable();
+        .abortSignal(signal),
+    );
+    if (error || !rows) throw unavailable();
     const questions = rows.map((row) => row.payload as Question);
     return { exams: questions.length ? { [version]: questions } : {}, drills: [] };
   }
 
-  const fetchAllPractice = async () => {
-    const all: { version: string; payload: Question }[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable();
-      let result: { data: { version: unknown; payload: unknown }[] | null; error: unknown };
-      try {
-        result = await client
+  const [practiceRows, drills] = await Promise.all([
+    fetchAllPages(
+      (from, to) =>
+        client
           .from("practice_questions")
           .select("version,payload")
           .eq("course", course)
           .order("version")
           .order("ordinal")
-          .range(offset, offset + 999)
-          .abortSignal(signal);
-      } catch (error) {
-        callerSignal?.throwIfAborted();
-        if (signal.aborted) throw unavailable();
-        throw error;
-      }
-      callerSignal?.throwIfAborted();
-      const { data: rows, error } = result;
-      if (error || !rows || signal.aborted) throw unavailable();
-      for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
-      if (rows.length < 1000) break;
-    }
-    return all;
-  };
-  const fetchAllDrills = async () => {
-    const all: Question[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      callerSignal?.throwIfAborted();
-      if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-      let result: { data: { payload: unknown }[] | null; error: unknown };
-      try {
-        result = await client
+          .range(from, to)
+          .abortSignal(signal),
+      (row) => ({ version: String(row.version), payload: row.payload as Question }),
+    ),
+    fetchAllPages(
+      (from, to) =>
+        client
           .from("drills")
           .select("payload")
           .eq("course", course)
           .order("ordinal")
-          .range(offset, offset + 999)
-          .abortSignal(signal);
-      } catch (error) {
-        callerSignal?.throwIfAborted();
-        if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-        throw error;
-      }
-      callerSignal?.throwIfAborted();
-      const { data: rows, error } = result;
-      if (error || !rows || signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
-      for (const row of rows) all.push(row.payload as Question);
-      if (rows.length < 1000) break;
-    }
-    return all;
-  };
-  const [practiceRows, drills] = await Promise.all([fetchAllPractice(), fetchAllDrills()]);
+          .range(from, to)
+          .abortSignal(signal),
+      (row) => row.payload as Question,
+      "Course drills are temporarily unavailable.",
+    ),
+  ]);
   const exams: Record<string, Question[]> = {};
   for (const row of practiceRows) {
     (exams[row.version] ??= []).push(row.payload);

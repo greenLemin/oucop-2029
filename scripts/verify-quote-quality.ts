@@ -55,11 +55,58 @@ assert.equal(quoteQualityIssue("Vancomycin | Inhibits cell wall synthesis"), "co
 assert.equal(excerpt(pipeSource, []), overlappingPassages(pipeSource)[0]);
 assert.ok(!overlappingPassages(pipeSource)[0].includes("|"));
 
-// NFKC symbols (fractions, micro sign, math italics)
+// Targeted NFC + canonical folding (standalone fractions, micro sign, math italics)
 const nfkcSource = "Administer 10 µL of ½-strength solution when 𝐶max exceeds threshold.";
 assert.equal(quoteMatchesSource(nfkcSource, "Administer 10 μL of 1⁄2-strength solution when Cmax exceeds threshold."), true);
 assert.equal(quoteMatchesSource(nfkcSource, "10 µL of ½-strength"), true);
+assert.equal(
+  extractMatchedSourceQuote(nfkcSource, "10 μL of 1/2-strength solution when Cmax exceeds"),
+  "10 µL of ½-strength solution when 𝐶max exceeds",
+);
 assert.equal(overlappingPassages(nfkcSource)[0], excerpt(nfkcSource, []));
+
+// Preserve vulgar fractions and Unicode super/subscripts in display/excerpts and reject altered numbers
+const clinicalNotationSource =
+  "Infuse D5½NS at 20 mL/hr IV; eGFR 48 mL/min/1.73 m²; scale 10² to 10⁻³ at 0.5 h⁻¹ (Ca²⁺, A₂, LTA₄).";
+assert.equal(normalizedQuote(clinicalNotationSource), clinicalNotationSource);
+assert.equal(validNormalizedQuote(clinicalNotationSource), clinicalNotationSource);
+assert.equal(excerpt(clinicalNotationSource, []), clinicalNotationSource);
+assert.equal(overlappingPassages(clinicalNotationSource)[0], clinicalNotationSource);
+for (const verbatimQuote of [
+  "Infuse D5½NS at 20 mL/hr IV",
+  "eGFR 48 mL/min/1.73 m²",
+  "scale 10² to 10⁻³ at 0.5 h⁻¹",
+]) {
+  assert.equal(normalizedQuote(verbatimQuote), verbatimQuote);
+  assert.equal(validNormalizedQuote(verbatimQuote), verbatimQuote);
+  assert.equal(quoteMatchesSource(clinicalNotationSource, verbatimQuote), true);
+  assert.equal(extractMatchedSourceQuote(clinicalNotationSource, verbatimQuote), verbatimQuote);
+}
+for (const alteredQuote of [
+  "Infuse D51/2NS at 20 mL/hr IV",
+  "Infuse D51⁄2NS at 20 mL/hr IV",
+  "eGFR 48 mL/min/1.73 m2",
+  "scale 102 to 10⁻³",
+  "scale 10² to 10-3",
+  "at 0.5 h-1",
+]) {
+  assert.equal(
+    quoteMatchesSource(clinicalNotationSource, alteredQuote),
+    false,
+    `quoteMatchesSource must reject numerically altered quote: ${alteredQuote}`,
+  );
+  assert.equal(
+    quoteMatchesSource(clinicalNotationSource, alteredQuote, { caseInsensitive: true }),
+    false,
+    `case-insensitive quoteMatchesSource must reject numerically altered quote: ${alteredQuote}`,
+  );
+}
+// Offset parity when length-changing folds (½, 𝐶) precede a compacted soft wrap
+const foldedBeforeWrap = "Use ½-strength 𝐶max for obser- vational monitoring.";
+assert.equal(
+  extractMatchedSourceQuote(foldedBeforeWrap, "1/2-strength Cmax for observational monitoring"),
+  "½-strength 𝐶max for observational monitoring",
+);
 
 // Hyphen-newline wraps (raw source and already-compacted excerpts)
 const rawWrapped = "Review vancomycin-mechanism-of-\naction and give as a 1-\nhour infusion for vitamin-\nK-dependent factors.";
