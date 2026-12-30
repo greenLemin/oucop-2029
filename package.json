@@ -19,6 +19,7 @@
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:guest-token-security": "npx tsx scripts/verify-guest-token-security.ts",
     "verify:catalog-loaders": "npx tsx scripts/verify-catalog-loaders.ts",
+    "verify:active-course-chat": "npx tsx scripts/verify-active-course-chat.ts",
     "verify:chat-runs": "npx tsx scripts/verify-chat-run-idempotency.ts",
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",
     "verify:chat-memoization": "tsx scripts/verify-chat-memoization.ts",
