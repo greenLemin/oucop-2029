@@ -2,7 +2,12 @@ import { study } from "@/db";
 import { env } from "cloudflare:workers";
 import { getApiAccount } from "@/app/account";
 import { meteredBucket } from "@/lib/subrequest-budget";
-import { getErrorName, logError, logWarn } from "@/lib/observability/logger";
+import {
+  extractErrorMetadata,
+  getErrorName,
+  logError,
+  logWarn,
+} from "@/lib/observability/logger";
 import { getRequestId, REQUEST_ID_HEADER } from "@/lib/worker-context";
 import { FinalsError, isFinalsError } from "./errors";
 
@@ -63,6 +68,7 @@ export function errorResponse(error: unknown) {
       status: error.status,
       errorName: getErrorName(error),
       errorKind: "finals_error",
+      ...extractErrorMetadata(error, { includeErrorStatus: false }),
     });
     const response = json({ error: error.message }, error.status);
     for (const [name, value] of Object.entries(error.headers ?? {})) response.headers.set(name, value);
@@ -72,6 +78,7 @@ export function errorResponse(error: unknown) {
     status: 503,
     errorName: getErrorName(error),
     errorKind: "unexpected_error",
+    ...extractErrorMetadata(error, { includeErrorStatus: true }),
   });
   return json({ error: "This request couldn’t be completed. Please try again." }, 503);
 }

@@ -82,7 +82,8 @@ type FixtureState = {
   failEmbed: boolean;
   embedInputs: string[][];
   failCourses: Set<string>;
-  hybridSearchScores: Map<string, { document_id: string; page: number; score: number }[]>;
+  hybridSearchScores: Map<string, { document_id: string; page: number; score: number; semantic_similarity?: number | null }[]>;
+  rpcArgs: { name: string; args: Record<string, unknown> }[];
   eventSeq: number;
   events: { kind: string; id: string; seq: number }[];
   activeHybridSearches: number;
@@ -113,6 +114,7 @@ const state: FixtureState = {
   embedInputs: [],
   failCourses: new Set(),
   hybridSearchScores: new Map(),
+  rpcArgs: [],
   eventSeq: 0,
   events: [],
   activeHybridSearches: 0,
@@ -238,10 +240,12 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__retrievalConcurrencyFixture;
             export const courses = fixture().courses;
+            export const activeCourses = fixture().courses;
             export const findCourse = (id) => {
               const course = fixture().courses.find((entry) => entry.id === id);
               return course ? { id: course.id, title: course.title, data: course.data } : undefined;
             };
+            export const findActiveCourse = findCourse;
             export const findDocument = (data, id) => data.documents.find((document) => document.id === id);
             export const loadCourseExam = async () => undefined;
           `,
@@ -532,6 +536,7 @@ const bundled = await build({
                   let signal = null;
                   const run = async () => {
                   const f = fixture();
+                  f.rpcArgs.push({ name, args });
                   if (name === "hybrid_search" || name === "search_course_pages") {
                     const courseId = String(args.course_id);
                     f.activeHybridSearches++;
@@ -547,6 +552,7 @@ const bundled = await build({
                     if (name === "hybrid_search") return { data: hits, error: null };
                     const course = f.courses.find((c) => c.id === courseId);
                     const allowedDocs = Array.isArray(args.doc_ids) ? new Set(args.doc_ids) : null;
+                    const hasVector = Array.isArray(args.query_vector) && args.query_vector.length > 0;
                     const rows = hits
                       .filter((hit) => !allowedDocs || allowedDocs.has(hit.document_id))
                       .map((hit) => {
@@ -559,12 +565,16 @@ const bundled = await build({
                           purpose: "teaching",
                           body: page?.text ?? "",
                           score: hit.score,
+                          semantic_similarity: hasVector
+                            ? (hit.semantic_similarity !== undefined ? hit.semantic_similarity : 0.65)
+                            : null,
                         };
                       });
                     return { data: rows, error: null };
                   }
                   if (name === "workspace_hybrid_search") {
                     const courseIds = Array.isArray(args.course_ids) ? args.course_ids.map(String) : [];
+                    const hasVector = Array.isArray(args.query_vector) && args.query_vector.length > 0;
                     f.activeHybridSearches++;
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
                     f.events.push({ kind: "hybrid_start", id: "workspace", seq: ++f.eventSeq });
@@ -589,6 +599,9 @@ const bundled = await build({
                           purpose: "teaching",
                           body: page?.text ?? "",
                           score: hit.score,
+                          semantic_similarity: hasVector
+                            ? (hit.semantic_similarity !== undefined ? hit.semantic_similarity : 0.65)
+                            : null,
                         });
                       }
                     }
@@ -648,7 +661,7 @@ const bundled = await build({
                 f.events.push({ kind: "embed_end", id: "embed", seq: ++f.eventSeq });
               }
               if (f.failEmbed) throw new Error("Embedding service unavailable");
-              return inputs.map(() => Array.from({ length: 256 }, () => 0.0625));
+              return inputs.map(() => Array.from({ length: 512 }, () => 0.04419417382415922));
             }
             export async function collectCompletion() { return ""; }
           `,
@@ -725,6 +738,7 @@ try {
     state.historyVectors = [];
     state.eventSeq = 0;
     state.events.length = 0;
+    state.rpcArgs.length = 0;
     state.activeHybridSearches = 0;
     state.maxActiveHybridSearches = 0;
     state.failEmbed = false;
@@ -1504,7 +1518,7 @@ try {
   {
     await seedCourses("cap-evidence", 1);
     resetRunState();
-    state.courses = [];
+    state.courses.length = 0;
     state.attachments = [
       {
         id: "att-solo",
@@ -1609,7 +1623,173 @@ try {
     );
   }
 
-  console.log("Chat retrieval concurrency, benchmark, determinism, cache, partial-failure, and abort checks passed.");
+  // 11. Mixed turn: matching thread attachment outranks orthogonal course slides (only attachment enters evidence).
+  {
+    await seedCourses("mixed-ortho", 2, (_i, id) => `Unrelated dermatology ointment vehicle notes in ${id}.`);
+    resetRunState();
+    for (const course of state.courses) {
+      state.hybridSearchScores.set(course.id, [
+        { document_id: `${course.id}-doc`, page: 1, score: 0.01639, semantic_similarity: 0.0 },
+      ]);
+    }
+    state.attachments = [
+      {
+        id: "att-clinic",
+        thread_id: "thread-mixed",
+        user_id: "owner-mixed",
+        name: "ClinicNotes.pdf",
+        mime_type: "application/pdf",
+        object_key: "uploads/clinic.pdf",
+        size: 512,
+        status: "ready",
+      },
+    ];
+    state.chunks = [
+      {
+        id: "clinic-chunk-1",
+        attachment_id: "att-clinic",
+        content: "Zirconium clinic protocol specifies 42 mg twice daily monitoring.",
+        locator: JSON.stringify({ page: 1 }),
+      },
+    ];
+    const mixedRes = await retrieveContext({
+      owner: "owner-mixed",
+      thread: "thread-mixed",
+      query: "What is the zirconium clinic protocol dose?",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.ok(mixedRes.evidence.length > 0, "matching thread attachment must enter evidence");
+    assert.ok(
+      mixedRes.evidence.every((item) => item.label.startsWith("ClinicNotes.pdf")),
+      `orthogonal course slides must not enter evidence alongside matching attachment, got ${JSON.stringify(mixedRes.evidence.map((e) => e.label))}`,
+    );
+  }
+
+  // 12. Unanswerable queries return 0 evidence (enabling zero-evidence abstention in runs.ts),
+  // while broad selected-source requests (summarize, compare, quiz, cards, guide, empty terms)
+  // enable scoped fallback and retrieve representative pages from each selected document.
+  {
+    await seedCourses("broad-intent", 2, (_i, id) => `Pharmacology lecture teaching notes for ${id}.`);
+    resetRunState();
+    state.attachments = [];
+    state.chunks = [];
+    for (const course of state.courses) {
+      state.hybridSearchScores.set(course.id, [
+        { document_id: `${course.id}-doc`, page: 1, score: 0.01639, semantic_similarity: 0.05 },
+      ]);
+    }
+
+    // 12a. Unselected tutor quiz/cards/guide turns on unanswerable query return 0 evidence.
+    for (const studyMode of ["quiz", "cards", "guide"] as const) {
+      resetRunState();
+      const res = await retrieveContext({
+        course: "broad-intent-0",
+        owner: "owner-abstain",
+        thread: "thread-abstain",
+        query: "What is the half-life of Martian unicornium?",
+        history: [],
+        attachments: [],
+        sourceIds: [],
+        evidenceOnly: false,
+        studyMode,
+        broadFallback: studyMode === "quiz",
+        credential: "cred",
+        embedding: baseEmbedding,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+      assert.equal(
+        res.evidence.length,
+        0,
+        `unselected tutor ${studyMode} turn on unanswerable query must return 0 evidence`,
+      );
+    }
+
+    // 12b. Evidence-only factual query with selected sources and no embeddings returns 0 evidence.
+    const selectedSources = ["broad-intent-0:broad-intent-0-doc", "broad-intent-1:broad-intent-1-doc"];
+    resetRunState();
+    const selectedFactual = await retrieveContext({
+      owner: "owner-abstain",
+      thread: "thread-abstain",
+      query: "What is the boiling point of Martian unicornium?",
+      history: [],
+      attachments: [],
+      sourceIds: selectedSources,
+      evidenceOnly: true,
+      studyMode: "ask",
+      credential: "cred",
+      embedding: undefined,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.equal(selectedFactual.evidence.length, 0,
+      "factual selected-source query with no matches must return 0 evidence");
+    assert.ok(
+      state.rpcArgs
+        .filter((call) => call.name === "search_course_pages")
+        .every((call) => call.args.include_scoped_fallback === false),
+      "factual selected-source query must disable include_scoped_fallback",
+    );
+
+    // 12c. Broad selected-source turns enable include_scoped_fallback and return each selected document.
+    const broadCases: { label: string; query: string; studyMode?: string; broadFallback?: boolean }[] = [
+      { label: "summarize", query: "Summarize these two lectures", studyMode: "ask" },
+      { label: "compare", query: "Compare these lectures", studyMode: "compare" },
+      { label: "quiz", query: "Quiz me on these slides", studyMode: "quiz", broadFallback: true },
+      { label: "cards", query: "Make flashcards for these lectures", studyMode: "cards" },
+      { label: "guide", query: "Build a study guide", studyMode: "guide" },
+      { label: "empty-terms", query: "What is this?", studyMode: "ask" },
+    ];
+    for (const testCase of broadCases) {
+      resetRunState();
+      const broadRes = await retrieveContext({
+        owner: "owner-broad",
+        thread: "thread-broad",
+        query: testCase.query,
+        history: [],
+        attachments: [],
+        sourceIds: selectedSources,
+        evidenceOnly: true,
+        studyMode: testCase.studyMode,
+        broadFallback: testCase.broadFallback,
+        credential: "cred",
+        embedding: undefined,
+        model: baseModel,
+        models: [baseModel],
+        signal: new AbortController().signal,
+        onStatus: () => {},
+      });
+      assert.ok(
+        broadRes.evidence.some((e) => e.label.includes("Lecture broad-intent-0")),
+        `broad case (${testCase.label}) must include representative page from broad-intent-0`,
+      );
+      assert.ok(
+        broadRes.evidence.some((e) => e.label.includes("Lecture broad-intent-1")),
+        `broad case (${testCase.label}) must include representative page from broad-intent-1`,
+      );
+      assert.ok(
+        state.rpcArgs
+          .filter((call) => call.name === "search_course_pages")
+          .every((call) => call.args.include_scoped_fallback === true),
+        `broad case (${testCase.label}) must enable include_scoped_fallback`,
+      );
+    }
+  }
+
+  console.log("Chat retrieval concurrency, benchmark, determinism, cache, partial-failure, semantic-gating, and abort checks passed.");
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

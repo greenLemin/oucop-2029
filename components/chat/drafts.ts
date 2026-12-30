@@ -153,6 +153,68 @@ export function serializeThreadDrafts(
     : null;
 }
 
+export const DRAFT_PERSIST_DEBOUNCE_MS = 300;
+
+export type DebouncedDraftPersister = {
+  schedule: () => void;
+  flush: () => void;
+  flushNow: () => void;
+  cancel: () => void;
+  hasPending: () => boolean;
+};
+
+export function createDebouncedDraftPersister({
+  persist,
+  delayMs = DRAFT_PERSIST_DEBOUNCE_MS,
+  setTimer = (cb, ms) => setTimeout(cb, ms),
+  clearTimer = (id) => clearTimeout(id),
+}: {
+  persist: () => void;
+  delayMs?: number;
+  setTimer?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}): DebouncedDraftPersister {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending = false;
+
+  const clearPendingTimer = () => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  return {
+    schedule() {
+      pending = true;
+      clearPendingTimer();
+      timer = setTimer(() => {
+        timer = null;
+        pending = false;
+        persist();
+      }, delayMs);
+    },
+    flush() {
+      clearPendingTimer();
+      if (!pending) return;
+      pending = false;
+      persist();
+    },
+    flushNow() {
+      clearPendingTimer();
+      pending = false;
+      persist();
+    },
+    cancel() {
+      clearPendingTimer();
+      pending = false;
+    },
+    hasPending() {
+      return pending;
+    },
+  };
+}
+
 export function persistThreadDrafts(
   storage: Pick<Storage, "setItem" | "removeItem">,
   storageKey: string,

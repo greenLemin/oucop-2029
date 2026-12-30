@@ -241,10 +241,11 @@ try {
       scope: { course: string; data: unknown },
       query: string,
       selected: ReadonlySet<string> | undefined,
-      embedding: undefined,
+      embedding: { alias: string; values: number[] } | undefined,
       signal: AbortSignal,
       tutorPrompt?: string,
       knownRevision?: string | null,
+      options?: { allowBroadFallback?: boolean },
     ): Promise<{ text: string; source: { documentId: string; page: number } }[]>;
     importCorpus(scope: { course: string; data: unknown }, request: Request, actorId?: string): Promise<{ revision: string; previousRevision: string | null; documents: number; pages: number }>;
     rollbackCorpus(scope: { course: string; data: unknown }, revision: string, actorId?: string): Promise<{ revision: string; previousRevision: string | null; documents: number; pages: number }>;
@@ -712,7 +713,104 @@ try {
     assert.equal(revisions.has("batch-b"), false);
   }
 
-  // 4b. Corpus revision history, R2 snapshot rollback, and admin audit log verification.
+  // 4b. Workspace semantic gating rejects low-similarity rows and score-0 selected fallbacks on factual queries.
+  {
+    const course = "workspace-semantic-gate";
+    const data = makeData(["Vancomycin renal clearance dosing slide."]);
+    const manifest = await manifestDigest(data);
+    const valid = validSnapshot(course, data, manifest);
+    await setupCourse(course, valid.revision, data);
+    const embedding512 = {
+      alias: "Qwen3 VL Embedding 8B",
+      values: Array.from({ length: 512 }, (_, i) => (i === 0 ? 1 : 0)),
+    };
+    let lastIncludeScopedFallback: unknown = null;
+    globalFixture.__corpusFixture.rpc = async (name, args) => {
+      if (name === "search_course_pages") {
+        lastIncludeScopedFallback = args.include_scoped_fallback;
+        return {
+          data: [
+            {
+              document_id: "doc-1",
+              page: 1,
+              purpose: "teaching",
+              body: "Vancomycin renal clearance dosing slide.",
+              score: 0.01639,
+              semantic_similarity: args.query_vector ? 0.1 : null,
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    };
+    const lowSim = await retrieveWorkspaceCourseEvidence(
+      { course, data },
+      "unrelated quantum gravity question",
+      undefined,
+      embedding512,
+      new AbortController().signal,
+      undefined,
+      valid.revision,
+    );
+    assert.equal(lowSim.length, 0, "low semantic_similarity without lexical hits must be rejected");
+
+    const selectedFactual = await retrieveWorkspaceCourseEvidence(
+      { course, data },
+      "unrelated quantum gravity question",
+      new Set(["doc-1"]),
+      undefined,
+      new AbortController().signal,
+      undefined,
+      valid.revision,
+    );
+    assert.equal(selectedFactual.length, 0, "factual selected-source query must reject score-0 fallback");
+    assert.equal(lastIncludeScopedFallback, false, "factual selected-source query must disable scoped fallback");
+
+    const selectedBroad = await retrieveWorkspaceCourseEvidence(
+      { course, data },
+      "Summarize this lecture",
+      new Set(["doc-1"]),
+      undefined,
+      new AbortController().signal,
+      undefined,
+      valid.revision,
+      { allowBroadFallback: true },
+    );
+    assert.equal(selectedBroad.length, 1, "broad selected-source query must retain fallback pages");
+    assert.equal(lastIncludeScopedFallback, true, "broad selected-source query must enable scoped fallback");
+
+    globalFixture.__corpusFixture.rpc = async (name) => {
+      if (name === "search_course_pages") {
+        return {
+          data: [
+            {
+              document_id: "doc-1",
+              page: 1,
+              purpose: "teaching",
+              body: "Vancomycin renal clearance dosing slide.",
+              score: 0.01639,
+              semantic_similarity: 0.72,
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    };
+    const highSim = await retrieveWorkspaceCourseEvidence(
+      { course, data },
+      "paraphrase about kidney drug elimination",
+      undefined,
+      embedding512,
+      new AbortController().signal,
+      undefined,
+      valid.revision,
+    );
+    assert.equal(highSim.length, 1, "high semantic_similarity above calibrated floor must be kept");
+  }
+
+  // 4c. Corpus revision history, R2 snapshot rollback, and admin audit log verification.
   {
     const course = "rollback-course";
     const dataV1 = makeData(["First version pharmacology lecture"]);
