@@ -1,14 +1,32 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { useState } from "react";
+import { act, createElement, useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatComposer } from "@/components/chat/ChatComposer";
+import {
+  ConfirmDialog,
+  FilesDialog,
+  ModelStatusDialog,
+  RenameThreadDialog,
+  SkillsDialog,
+  SourcesDialog,
+  SummaryDialog,
+} from "@/components/chat/ChatDialogs";
 import {
   ChatMarkdown,
   MemoizedMarkdownBlock,
 } from "@/components/chat/ChatMarkdown";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
+import { ChatSidebar } from "@/components/chat/ChatSidebar";
+import {
+  DRAFT_PERSIST_DEBOUNCE_MS,
+  createDebouncedDraftPersister,
+  persistThreadDrafts,
+  restoreThreadDrafts,
+  type ThreadDraft,
+} from "@/components/chat/drafts";
 import {
   ChatMarkdown as LazyChatMarkdown,
   QuizText as LazyQuizText,
@@ -21,7 +39,9 @@ import {
   loadHighlightPlugins,
 } from "@/components/chat/markdown-plugins";
 import { QuizText } from "@/components/chat/QuizText";
-import type { Message } from "@/components/chat/types";
+import { StudyOptions } from "@/components/chat/StudyOptions";
+import type { Checkpoint, Message, Model, Skill, Thread } from "@/components/chat/types";
+import { initialPreferences } from "@/lib/chat/study";
 
 type MemoComponentMetadata = {
   $$typeof: symbol;
@@ -466,6 +486,650 @@ describe("Curated lowlight highlight plugin invariants and fallback safety", () 
         `Code text must be preserved for language "${lang}"`,
       ).toContain(snippet.split(" ")[0]);
       unmountFallback();
+    }
+  });
+});
+
+describe("ChatDesk sibling memoization, draft debouncing, and resize stability", () => {
+  const sampleModels: Model[] = [
+    {
+      key: "m1",
+      label: "Model 1",
+      status: "verified",
+      efforts: ["low", "medium"],
+      defaultEffort: "medium",
+      context: 200_000,
+    },
+  ];
+  const sampleSkills: Skill[] = [
+    {
+      id: "s1",
+      name: "Mechanism",
+      slug: "mech",
+      description: "Steps",
+      instructions: "Explain",
+    },
+  ];
+  const sampleThreads: Thread[] = [
+    { id: "t1", title: "PK Review", updatedAt: "2026-01-01T00:00:00Z" },
+  ];
+
+  it("exports ChatSidebar, StudyOptions, ChatComposer, and all 7 ChatDialogs as React.memo wrappers", () => {
+    const REACT_MEMO = Symbol.for("react.memo");
+    const siblingMemoExports = [
+      ["ChatSidebar", ChatSidebar],
+      ["StudyOptions", StudyOptions],
+      ["ChatComposer", ChatComposer],
+      ["RenameThreadDialog", RenameThreadDialog],
+      ["ConfirmDialog", ConfirmDialog],
+      ["SkillsDialog", SkillsDialog],
+      ["SourcesDialog", SourcesDialog],
+      ["FilesDialog", FilesDialog],
+      ["SummaryDialog", SummaryDialog],
+      ["ModelStatusDialog", ModelStatusDialog],
+    ] as const;
+
+    for (const [name, component] of siblingMemoExports) {
+      const meta = component as unknown as MemoComponentMetadata;
+      expect(meta.$$typeof, `${name} must be exported as a React.memo wrapper`).toBe(
+        REACT_MEMO,
+      );
+      expect(
+        meta.compare,
+        `${name} must use React.memo's default shallow prop comparison`,
+      ).toBeNull();
+      expect(
+        meta.type.name,
+        `${name} must wrap its named component implementation`,
+      ).toBe(name);
+    }
+  });
+
+  it("keeps ChatDesk wired with debounced draft persistence, lifecycle flushes, and no inline JSX callbacks for memoized siblings", () => {
+    const desk = readFileSync(
+      path.join(process.cwd(), "components/chat/ChatDesk.tsx"),
+      "utf8",
+    );
+
+    expect(desk).toMatch(
+      /createDebouncedDraftPersister\(\{\s*persist: \(\) => persistDraftsRef\.current\(\),\s*delayMs: DRAFT_PERSIST_DEBOUNCE_MS,/,
+    );
+    expect(desk).toMatch(/scheduleDraftPersist\(\);/);
+    expect(desk).toMatch(
+      /document\.addEventListener\("visibilitychange", onVisibilityChange\)/,
+    );
+    expect(desk).toMatch(/window\.addEventListener\("pagehide", onPageHide\)/);
+    expect(desk).toMatch(/const lastReported = useMemo\(/);
+    expect(desk).toMatch(/const contextLimit = useMemo\(/);
+    expect(desk).toMatch(/const canSend = useMemo\(/);
+    expect(desk).toMatch(/const hasVerifiedModel = useMemo\(/);
+    expect(desk).toMatch(/const sidebarFooter = useMemo\(/);
+    expect(desk).toMatch(
+      /useIsomorphicLayoutEffect\(\(\) => \{\s*deskActionsRef\.current = \{/,
+    );
+
+    for (const tag of [
+      "ChatSidebar",
+      "StudyOptions",
+      "ChatComposer",
+      "RenameThreadDialog",
+      "ConfirmDialog",
+      "SkillsDialog",
+      "SourcesDialog",
+      "FilesDialog",
+      "SummaryDialog",
+      "ModelStatusDialog",
+    ]) {
+      const jsxMatch = desk.match(new RegExp(`<${tag}[\\s\\S]*?(?:\\/>|>)`));
+      expect(jsxMatch, `ChatDesk must render <${tag}>`).not.toBeNull();
+      expect(
+        jsxMatch?.[0],
+        `${tag} JSX in ChatDesk must not pass inline arrow-function callbacks`,
+      ).not.toMatch(/=>/);
+    }
+  });
+
+  it("debounces draft persistence across 200 edits and flushes synchronously on thread switch and pagehide", () => {
+    const makeDraft = (text: string): ThreadDraft => ({
+      text,
+      files: [],
+      preferences: initialPreferences(),
+      editing: null,
+      skillIds: ["skill-1"],
+      sourceIds: ["pk:lecture-1"],
+      evidenceOnly: false,
+      selectedAttachments: [],
+    });
+
+    const buildInitialDrafts = () => {
+      const map = new Map<string, ThreadDraft>();
+      for (let i = 0; i < 10; i += 1) {
+        map.set(
+          `thread-${i}`,
+          makeDraft(`Saved draft for thread ${i} with pharmacology notes.`),
+        );
+      }
+      return map;
+    };
+
+    const baselineStore = new Map<string, string>();
+    let baselineSetItemCalls = 0;
+    const baselineStorage = {
+      setItem: (k: string, v: string) => {
+        baselineSetItemCalls += 1;
+        baselineStore.set(k, v);
+      },
+      removeItem: (k: string) => {
+        baselineStore.delete(k);
+      },
+    };
+    const baselineDrafts = buildInitialDrafts();
+    for (let i = 1; i <= 200; i += 1) {
+      baselineDrafts.set("thread-0", makeDraft("A".repeat(i)));
+      persistThreadDrafts(
+        baselineStorage,
+        "p2.chat.drafts.standalone",
+        baselineDrafts,
+      );
+    }
+    expect(baselineSetItemCalls).toBe(200);
+
+    let now = 0;
+    let nextTimerId = 1;
+    const timers = new Map<number, { fireAt: number; cb: () => void }>();
+    const advanceTime = (ms: number) => {
+      now += ms;
+      while (true) {
+        let earliestId: number | null = null;
+        let earliestAt = Infinity;
+        for (const [id, entry] of timers) {
+          if (entry.fireAt <= now && entry.fireAt < earliestAt) {
+            earliestAt = entry.fireAt;
+            earliestId = id;
+          }
+        }
+        if (earliestId === null) break;
+        const entry = timers.get(earliestId)!;
+        timers.delete(earliestId);
+        entry.cb();
+      }
+    };
+
+    const debouncedStore = new Map<string, string>();
+    let debouncedSetItemCalls = 0;
+    const debouncedStorage = {
+      setItem: (k: string, v: string) => {
+        debouncedSetItemCalls += 1;
+        debouncedStore.set(k, v);
+      },
+      removeItem: (k: string) => {
+        debouncedStore.delete(k);
+      },
+    };
+    const debouncedDrafts = buildInitialDrafts();
+    const persister = createDebouncedDraftPersister({
+      persist: () =>
+        persistThreadDrafts(
+          debouncedStorage,
+          "p2.chat.drafts.standalone",
+          debouncedDrafts,
+        ),
+      delayMs: DRAFT_PERSIST_DEBOUNCE_MS,
+      setTimer: (cb, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fireAt: now + ms, cb });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as unknown as number);
+      },
+    });
+
+    for (let i = 1; i <= 200; i += 1) {
+      debouncedDrafts.set("thread-0", makeDraft("A".repeat(i)));
+      persister.schedule();
+      advanceTime(i === 100 ? 350 : 50);
+    }
+    advanceTime(350);
+
+    expect(debouncedSetItemCalls).toBeLessThanOrEqual(2);
+    const restoredAfterTyping = restoreThreadDrafts(
+      debouncedStore.get("p2.chat.drafts.standalone"),
+    );
+    expect(restoredAfterTyping.get("thread-0")?.text.length).toBe(200);
+    expect(restoredAfterTyping.size).toBe(10);
+
+    const callsBeforeSwitch = debouncedSetItemCalls;
+    debouncedDrafts.set(
+      "thread-0",
+      makeDraft("Latest draft before switching threads"),
+    );
+    persister.schedule();
+    advanceTime(40);
+    expect(debouncedSetItemCalls).toBe(callsBeforeSwitch);
+    persister.flush();
+    expect(debouncedSetItemCalls).toBe(callsBeforeSwitch + 1);
+    expect(
+      restoreThreadDrafts(debouncedStore.get("p2.chat.drafts.standalone")).get(
+        "thread-0",
+      )?.text,
+    ).toBe("Latest draft before switching threads");
+    advanceTime(400);
+    expect(debouncedSetItemCalls).toBe(callsBeforeSwitch + 1);
+
+    const callsBeforePageHide = debouncedSetItemCalls;
+    debouncedDrafts.set(
+      "thread-1",
+      makeDraft("Draft saved right before pagehide"),
+    );
+    persister.schedule();
+    advanceTime(25);
+    persister.flush();
+    expect(debouncedSetItemCalls).toBe(callsBeforePageHide + 1);
+    expect(
+      restoreThreadDrafts(debouncedStore.get("p2.chat.drafts.standalone")).get(
+        "thread-1",
+      )?.text,
+    ).toBe("Draft saved right before pagehide");
+  });
+
+  it("registers ChatComposer window resize listener once on mount without rebinding on text edits", () => {
+    const noop = () => {};
+    let resizeAddCount = 0;
+    let resizeRemoveCount = 0;
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+
+    vi.spyOn(window, "addEventListener").mockImplementation(
+      (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+        if (type === "resize") resizeAddCount += 1;
+        return origAdd(type, listener, options);
+      },
+    );
+    vi.spyOn(window, "removeEventListener").mockImplementation(
+      (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+        if (type === "resize") resizeRemoveCount += 1;
+        return origRemove(type, listener, options);
+      },
+    );
+
+    const makeComposerProps = (text: string) => ({
+      owner: false,
+      text,
+      onTextChange: noop,
+      onSend: noop,
+      onStop: noop,
+      busy: false,
+      status: "",
+      error: "",
+      onRetryError: noop,
+      onDismissError: noop,
+      canSend: Boolean(text.trim()),
+      editing: false,
+      onCancelEdit: noop,
+      models: sampleModels,
+      loadingModels: false,
+      model: "m1",
+      effort: "medium" as const,
+      onSelectModel: noop,
+      skills: sampleSkills,
+      skillIds: [] as string[],
+      threadSkillIds: [] as string[],
+      onRemoveSkill: noop,
+      onActivateSkill: noop,
+      sourceIds: [] as string[],
+      evidenceOnly: false,
+      onClearSources: noop,
+      files: [] as File[],
+      onAddFiles: noop,
+      onRemoveFile: noop,
+      attachments: [],
+      selectedAttachments: [] as string[],
+      onToggleAttachment: noop,
+      onOpenSkills: noop,
+      onOpenSources: noop,
+      onOpenFiles: noop,
+      contextPercent: 12,
+      hasCompacted: false,
+      focusSignal: 0,
+    });
+
+    const { rerender, unmount } = render(
+      <ChatComposer {...makeComposerProps("")} />,
+    );
+    expect({ add: resizeAddCount, remove: resizeRemoveCount }).toEqual({
+      add: 1,
+      remove: 0,
+    });
+
+    for (let i = 1; i <= 20; i += 1) {
+      rerender(<ChatComposer {...makeComposerProps("x".repeat(i))} />);
+    }
+    expect({ add: resizeAddCount, remove: resizeRemoveCount }).toEqual({
+      add: 1,
+      remove: 0,
+    });
+
+    unmount();
+    expect({ add: resizeAddCount, remove: resizeRemoveCount }).toEqual({
+      add: 1,
+      remove: 1,
+    });
+  });
+
+  it("skips re-rendering all 10 memoized ChatDesk sibling subtrees across 60 streaming frames", () => {
+    const trackedSubtrees = [
+      "ChatSidebar",
+      "StudyOptions",
+      "ChatComposer",
+      "RenameThreadDialog",
+      "ConfirmDialog",
+      "SkillsDialog",
+      "SourcesDialog",
+      "FilesDialog",
+      "SummaryDialog",
+      "ModelStatusDialog",
+    ] as const;
+
+    const runStreamingBenchmark = (memoized: boolean) => {
+      const counts: Record<string, number> = Object.fromEntries(
+        trackedSubtrees.map((name) => [name, 0]),
+      );
+      let tracking = false;
+      let pushFrame: ((delta: string) => void) | null = null;
+
+      const exportedTargets = [
+        ["ChatSidebar", ChatSidebar],
+        ["StudyOptions", StudyOptions],
+        ["ChatComposer", ChatComposer],
+        ["RenameThreadDialog", RenameThreadDialog],
+        ["ConfirmDialog", ConfirmDialog],
+        ["SkillsDialog", SkillsDialog],
+        ["SourcesDialog", SourcesDialog],
+        ["FilesDialog", FilesDialog],
+        ["SummaryDialog", SummaryDialog],
+        ["ModelStatusDialog", ModelStatusDialog],
+      ] as const;
+
+      const originals = exportedTargets.map(([name, comp]) => ({
+        name,
+        comp: comp as unknown as { type: unknown },
+        originalType: (comp as unknown as { type: unknown }).type,
+      }));
+
+      if (memoized) {
+        for (const entry of originals) {
+          const origFn = entry.originalType as (
+            p: Record<string, unknown>,
+            ref: unknown,
+          ) => ReactNode;
+          const instrumented = function (
+            p: Record<string, unknown>,
+            ref: unknown,
+          ) {
+            if (tracking) counts[entry.name] += 1;
+            return origFn(p, ref);
+          };
+          Object.defineProperty(instrumented, "name", { value: entry.name });
+          entry.comp.type = instrumented;
+        }
+      }
+
+      const makeUnmemoized = (
+        name: (typeof trackedSubtrees)[number],
+        comp: unknown,
+      ) => {
+        const inner = (comp as { type: ComponentType<Record<string, unknown>> })
+          .type;
+        return function Unmemoized(p: Record<string, unknown>) {
+          if (tracking) counts[name] += 1;
+          return createElement(inner, p);
+        };
+      };
+
+      const SidebarComp = (
+        memoized ? ChatSidebar : makeUnmemoized("ChatSidebar", ChatSidebar)
+      ) as ComponentType<Record<string, unknown>>;
+      const StudyComp = (
+        memoized ? StudyOptions : makeUnmemoized("StudyOptions", StudyOptions)
+      ) as ComponentType<Record<string, unknown>>;
+      const ComposerComp = (
+        memoized ? ChatComposer : makeUnmemoized("ChatComposer", ChatComposer)
+      ) as ComponentType<Record<string, unknown>>;
+      const RenameComp = (
+        memoized
+          ? RenameThreadDialog
+          : makeUnmemoized("RenameThreadDialog", RenameThreadDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const ConfirmComp = (
+        memoized ? ConfirmDialog : makeUnmemoized("ConfirmDialog", ConfirmDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const SkillsComp = (
+        memoized ? SkillsDialog : makeUnmemoized("SkillsDialog", SkillsDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const SourcesComp = (
+        memoized ? SourcesDialog : makeUnmemoized("SourcesDialog", SourcesDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const FilesComp = (
+        memoized ? FilesDialog : makeUnmemoized("FilesDialog", FilesDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const SummaryComp = (
+        memoized ? SummaryDialog : makeUnmemoized("SummaryDialog", SummaryDialog)
+      ) as ComponentType<Record<string, unknown>>;
+      const ModelStatusComp = (
+        memoized
+          ? ModelStatusDialog
+          : makeUnmemoized("ModelStatusDialog", ModelStatusDialog)
+      ) as ComponentType<Record<string, unknown>>;
+
+      const emptyStrings: string[] = [];
+      const emptyFiles: File[] = [];
+      const emptyAttachments: [] = [];
+      const emptySources: [] = [];
+      const prefs = initialPreferences();
+
+      function StreamingHost() {
+        const [messages, setMessages] = useState<Message[]>([
+          { id: "u1", role: "user", text: "Explain renal clearance" },
+          { id: "a1", role: "assistant", text: "", status: "pending" },
+        ]);
+        const [liveSummary, setLiveSummary] = useState("");
+        const [liveReasoning, setLiveReasoning] = useState("");
+
+        pushFrame = (delta: string) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === "a1" ? { ...m, text: m.text + delta } : m,
+            ),
+          );
+          setLiveSummary((s) => s + ".");
+          setLiveReasoning((r) => r + ".");
+        };
+
+        const stableNoop = useCallback(() => {}, []);
+        const stableAsyncNoop = useCallback(async () => {}, []);
+        const sidebarChildren = useMemo(() => null, []);
+
+        const cb = memoized ? stableNoop : () => {};
+        const asyncCb = memoized ? stableAsyncNoop : async () => {};
+
+        return createElement(
+          "div",
+          null,
+          createElement("div", {
+            "data-stream-len": String(
+              messages[1].text.length + liveSummary.length + liveReasoning.length,
+            ),
+          }),
+          createElement(
+            SidebarComp,
+            {
+              embedded: false,
+              busy: true,
+              threadsStatus: "ready",
+              threadsError: "",
+              searchingThreads: false,
+              onRetryThreads: cb,
+              loadingThreadId: null,
+              open: true,
+              mobileOpen: false,
+              onClose: cb,
+              threads: sampleThreads,
+              currentId: "t1",
+              search: "",
+              onSearchChange: cb,
+              onNewChat: cb,
+              onOpenThread: cb,
+              onPin: cb,
+              onRequestRename: cb,
+              onRequestDelete: cb,
+              owner: true,
+              models: sampleModels,
+              onOpenModelStatus: cb,
+            },
+            memoized ? sidebarChildren : createElement("span", null, "footer"),
+          ),
+          createElement(StudyComp, {
+            value: prefs,
+            set: cb,
+            busy: true,
+            ocr: false,
+            setOcr: cb,
+          }),
+          createElement(ComposerComp, {
+            owner: true,
+            text: "",
+            onTextChange: cb,
+            onSend: cb,
+            onStop: cb,
+            busy: true,
+            status: "",
+            error: "",
+            onRetryError: cb,
+            onDismissError: cb,
+            canSend: false,
+            editing: false,
+            onCancelEdit: cb,
+            models: sampleModels,
+            loadingModels: false,
+            model: "m1",
+            effort: "medium",
+            onSelectModel: cb,
+            skills: sampleSkills,
+            skillIds: emptyStrings,
+            threadSkillIds: emptyStrings,
+            onRemoveSkill: cb,
+            onActivateSkill: cb,
+            sourceIds: emptyStrings,
+            evidenceOnly: false,
+            onClearSources: cb,
+            files: emptyFiles,
+            onAddFiles: cb,
+            onRemoveFile: cb,
+            attachments: emptyAttachments,
+            selectedAttachments: emptyStrings,
+            onToggleAttachment: cb,
+            onOpenSkills: cb,
+            onOpenSources: cb,
+            onOpenFiles: cb,
+            contextPercent: 10,
+            hasCompacted: false,
+            focusSignal: 0,
+          }),
+          createElement(RenameComp, { thread: null, onClose: cb, onSave: asyncCb }),
+          createElement(ConfirmComp, {
+            open: false,
+            title: "Delete file?",
+            message: "",
+            onClose: cb,
+            onConfirm: asyncCb,
+          }),
+          createElement(SkillsComp, {
+            open: false,
+            onClose: cb,
+            skills: sampleSkills,
+            status: "ready",
+            error: "",
+            onRetry: cb,
+            skillIds: emptyStrings,
+            threadSkillIds: emptyStrings,
+            onToggleSkill: cb,
+            onToggleThreadSkill: cb,
+            onSaveSkill: asyncCb,
+            onDeleteSkill: cb,
+          }),
+          createElement(SourcesComp, {
+            open: false,
+            onClose: cb,
+            sources: emptySources,
+            status: "ready",
+            error: "",
+            onRetry: cb,
+            sourceIds: emptyStrings,
+            evidenceOnly: false,
+            onToggleSource: cb,
+            onSetSourceIds: cb,
+            onToggleEvidenceOnly: cb,
+            onClear: cb,
+          }),
+          createElement(FilesComp, {
+            open: false,
+            onClose: cb,
+            attachments: emptyAttachments,
+            selectedAttachments: emptyStrings,
+            busy: true,
+            error: "",
+            onDismissError: cb,
+            onToggleAttachment: cb,
+            onRetryExtraction: asyncCb,
+            onDeleteAttachment: cb,
+          }),
+          createElement(SummaryComp, {
+            checkpoint: null as Checkpoint | null,
+            onClose: cb,
+          }),
+          createElement(ModelStatusComp, {
+            open: false,
+            onClose: cb,
+            models: sampleModels,
+            probingKey: null,
+            error: "",
+            onDismissError: cb,
+            onProbe: asyncCb,
+          }),
+        );
+      }
+
+      const { unmount } = render(<StreamingHost />);
+      try {
+        tracking = true;
+        for (let frame = 0; frame < 60; frame += 1) {
+          act(() => {
+            pushFrame?.(`tok${frame} `);
+          });
+        }
+        tracking = false;
+        unmount();
+      } finally {
+        for (const entry of originals) {
+          entry.comp.type = entry.originalType;
+        }
+      }
+      return counts;
+    };
+
+    const baselineCounts = runStreamingBenchmark(false);
+    const memoizedCounts = runStreamingBenchmark(true);
+
+    for (const name of trackedSubtrees) {
+      expect(
+        baselineCounts[name],
+        `Baseline unmemoized ${name} must re-render 60 times over 60 streaming frames`,
+      ).toBe(60);
+      expect(
+        memoizedCounts[name],
+        `Memoized ${name} must re-render 0 times over 60 streaming frames`,
+      ).toBe(0);
     }
   });
 });
