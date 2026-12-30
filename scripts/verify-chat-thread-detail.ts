@@ -95,7 +95,9 @@ const bundled = await build({
         builder.onLoad({ filter: /^catalog$/, namespace: "fixture" }, () => ({
           contents: `
             export const courses = [];
+            export const activeCourses = [];
             export const findCourse = () => undefined;
+            export const findActiveCourse = () => undefined;
             export const findDocument = () => undefined;
           `,
           loader: "js",
