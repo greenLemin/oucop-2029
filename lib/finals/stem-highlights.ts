@@ -1,3 +1,5 @@
+import { examHighlightsStorageKey } from "@/lib/client-storage";
+
 export type HighlightRange = {
   start: number;
   end: number;
@@ -15,8 +17,6 @@ export type HighlightedTextPart = {
   start: number;
   end: number;
 };
-
-const STORAGE_PREFIX = "exam-highlights:";
 
 /** Clamp, sort, and merge overlapping or adjacent highlight ranges. */
 export function normalizeHighlightRanges(
@@ -157,11 +157,12 @@ function sanitizeStemMap(raw: unknown): StemHighlightMap {
 export function readHighlightStorage(
   attemptId: string,
   storage?: Pick<Storage, "getItem">,
+  userId?: string | null,
 ): AttemptHighlightStore {
   try {
     const store = storage ?? (typeof window !== "undefined" ? window.sessionStorage : undefined);
     if (!store) return {};
-    const raw = store.getItem(STORAGE_PREFIX + attemptId);
+    const raw = store.getItem(examHighlightsStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -183,10 +184,12 @@ export function writeHighlightStorage(
   attemptId: string,
   state: AttemptHighlightStore,
   storage?: Pick<Storage, "setItem" | "removeItem">,
+  userId?: string | null,
 ): void {
   try {
     const store = storage ?? (typeof window !== "undefined" ? window.sessionStorage : undefined);
     if (!store) return;
+    const key = examHighlightsStorageKey(attemptId, userId);
     const cleaned: AttemptHighlightStore = {};
     for (const [qid, segmentMap] of Object.entries(state)) {
       const sanitized = sanitizeStemMap(segmentMap);
@@ -195,9 +198,9 @@ export function writeHighlightStorage(
       }
     }
     if (Object.keys(cleaned).length === 0) {
-      store.removeItem(STORAGE_PREFIX + attemptId);
+      store.removeItem(key);
     } else {
-      store.setItem(STORAGE_PREFIX + attemptId, JSON.stringify(cleaned));
+      store.setItem(key, JSON.stringify(cleaned));
     }
   } catch {
     // Ignore storage quota or private browsing errors.

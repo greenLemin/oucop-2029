@@ -66,6 +66,7 @@ export default async function MixedPracticePage({ searchParams }: PageProps) {
 
   return (
     <MixedPracticeWorkspace
+      userId={user?.userId}
       signedIn={Boolean(user)}
       showChat={canChat}
       owner={owner}

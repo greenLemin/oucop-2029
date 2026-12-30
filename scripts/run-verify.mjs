@@ -152,6 +152,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-merge.ts"],
   },
   {
+    name: "verify:client-storage",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-client-storage-isolation.ts"],
+  },
+  {
     name: "verify:guest-review-remap",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -384,6 +390,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-attempt-summary-projection.ts"],
+  },
+  {
+    name: "verify:attempt-trend",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-attempt-trend.ts"],
   },
   {
     name: "verify:study-batching",

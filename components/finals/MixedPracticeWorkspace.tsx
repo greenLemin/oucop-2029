@@ -83,6 +83,7 @@ function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 }
 
 export function MixedPracticeWorkspace({
+  userId,
   signedIn,
   showChat,
   owner,
@@ -94,6 +95,7 @@ export function MixedPracticeWorkspace({
   initialQuestion,
   initialView,
 }: {
+  userId?: string;
   signedIn: boolean;
   showChat: boolean;
   owner: boolean;
@@ -459,6 +461,7 @@ export function MixedPracticeWorkspace({
           <Suspense fallback={<div className={styles.page}><p className={styles.subtitle}>Loading mixed practice session…</p></div>}>
             <LazyExam
               key={attemptId}
+              userId={userId}
               course={MIXED_COURSE_ID}
               id={attemptId}
               initialQuestion={questionId}

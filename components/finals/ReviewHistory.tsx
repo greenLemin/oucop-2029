@@ -1,36 +1,51 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   FilterStatusRegion,
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
+import { computeAttemptTrend } from "@/lib/finals/attempt-trend";
 import { scorePercent } from "@/lib/finals/decimal-compare";
-import type { AttemptSummary } from "@/lib/finals/types";
+import type { AttemptSummary, AttemptTrend } from "@/lib/finals/types";
 import { dateLabel } from "./client";
 import { Notice } from "./Shared";
+import { ReviewTrendStrip, type ModeFilter } from "./ReviewTrendStrip";
 import styles from "./ReviewNavigation.module.css";
 
 type Entry = AttemptSummary & { needsRefresh?: boolean };
-export function ReviewHistory({ attempts, action, more, paging, pagingError, loadMore, local = false, loading = false }: {
-  attempts: Entry[]; action: (entry: Entry) => React.ReactNode; more?: boolean; paging?: boolean; pagingError?: string; loadMore?: () => void; local?: boolean; loading?: boolean;
+export function ReviewHistory({ attempts, trend, action, more, paging, pagingError, loadMore, local = false, loading = false }: {
+  attempts: Entry[]; trend?: AttemptTrend; action: (entry: Entry) => React.ReactNode; more?: boolean; paging?: boolean; pagingError?: string; loadMore?: () => void; local?: boolean; loading?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
+  const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
+  const effectiveTrend = useMemo(
+    () => trend ?? computeAttemptTrend(attempts),
+    [trend, attempts],
+  );
   const shown = attempts.filter((entry) => entry.title.toLowerCase().includes(query.trim().toLowerCase()) &&
     (status === "all" || (status === "completed" ? Boolean(entry.submittedAt) : !entry.submittedAt)) &&
-    (kind === "all" || (entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill")) === kind));
+    (kind === "all" || (entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill")) === kind) &&
+    (modeFilter === "all" || entry.mode === modeFilter));
   const filterStatus = useFilterStatusAnnouncement({
     count: shown.length,
     singular: "session",
     plural: "sessions",
     emptyMessage: attempts.length ? "No matching sessions." : "No sessions yet.",
-    filterKey: `${status}|${kind}`,
+    filterKey: `${status}|${kind}|${modeFilter}`,
     searchQuery: query,
     loading,
   });
   return <section className="panel" aria-labelledby="review-history-title">
     <div className="panel-split"><div><h2 id="review-history-title">Attempt history</h2><p>{local ? "Saved in this browser." : "Your saved practice sessions."}</p></div><span className="count">{loading ? "—" : `${attempts.length}${more ? "+" : ""}`} sessions</span></div>
+    {!loading && (
+      <ReviewTrendStrip
+        trend={effectiveTrend}
+        modeFilter={modeFilter}
+        onModeFilterChange={setModeFilter}
+      />
+    )}
     <div className={styles.controls}>
       <label className="field">Search<input type="search" placeholder="Session title" value={query} disabled={loading} onChange={(event) => setQuery(event.target.value)} /></label>
       <label className="field">Status<select value={status} disabled={loading} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="completed">Completed</option><option value="active">In progress</option></select></label>

@@ -33,6 +33,11 @@ import {
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { findCourseSummary } from "@/lib/finals/course-meta";
 import { isMixedCourse } from "@/lib/finals/mixed";
+import {
+  examScratchpadStorageKey,
+  examStruckStorageKey,
+  normalizeStorageScope,
+} from "@/lib/client-storage";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
@@ -106,6 +111,10 @@ import {
   type HighlightRange,
   type StemHighlightMap,
 } from "@/lib/finals/stem-highlights";
+import {
+  resolvePopoverFocusExit,
+  shouldDismissDeferredFocusExit,
+} from "@/hooks/use-anchored-popover";
 import { LabValuesDrawer } from "./LabValuesDrawer";
 import styles from "./Exam.module.css";
 
@@ -242,7 +251,10 @@ export const ExamClock = memo(function ExamClock({
         onClick={() => writeTimerHiddenPreference(!timerHidden)}
       >
         <TimerIcon size={14} aria-hidden="true" />
-        <span>{timerPresentation.visibleLabel}</span>
+        <span className="timer-label-full">{timerPresentation.visibleLabel}</span>
+        {timerHidden && timerPresentation.compactLabel && (
+          <span className="timer-label-compact" aria-hidden="true">{timerPresentation.compactLabel}</span>
+        )}
       </button>
       <StatusAnnouncer srOnly politeness="polite" message={timerMilestones.warningMessage} />
       <StatusAnnouncer srOnly politeness="assertive" message={timerMilestones.expiredMessage} />
@@ -273,9 +285,9 @@ export function resultGroups(attempt: Attempt, flagSet?: ReadonlySet<string>) {
   return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
-function readStruckStorage(attemptId: string): Record<string, Choice[]> {
+function readStruckStorage(attemptId: string, userId?: string | null): Record<string, Choice[]> {
   try {
-    const raw = window.sessionStorage.getItem("exam-struck:" + attemptId);
+    const raw = window.sessionStorage.getItem(examStruckStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
@@ -292,12 +304,13 @@ function readStruckStorage(attemptId: string): Record<string, Choice[]> {
   }
 }
 
-function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) {
+function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>, userId?: string | null) {
   try {
+    const key = examStruckStorageKey(attemptId, userId);
     if (Object.keys(state).length === 0) {
-      window.sessionStorage.removeItem("exam-struck:" + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem("exam-struck:" + attemptId, JSON.stringify(state));
+      window.sessionStorage.setItem(key, JSON.stringify(state));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -307,9 +320,9 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
 export const SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
 export const SCRATCHPAD_DEBOUNCE_MS = 300;
 
-export function readScratchpadStorage(attemptId: string): Record<string, string> {
+export function readScratchpadStorage(attemptId: string, userId?: string | null): Record<string, string> {
   try {
-    const raw = window.sessionStorage.getItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    const raw = window.sessionStorage.getItem(examScratchpadStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -325,8 +338,9 @@ export function readScratchpadStorage(attemptId: string): Record<string, string>
   }
 }
 
-export function writeScratchpadStorage(attemptId: string, state: Record<string, string>) {
+export function writeScratchpadStorage(attemptId: string, state: Record<string, string>, userId?: string | null) {
   try {
+    const key = examScratchpadStorageKey(attemptId, userId);
     const nonEmpty: Record<string, string> = {};
     for (const [qid, note] of Object.entries(state)) {
       if (typeof note === "string" && note.trim().length > 0) {
@@ -334,9 +348,9 @@ export function writeScratchpadStorage(attemptId: string, state: Record<string, 
       }
     }
     if (Object.keys(nonEmpty).length === 0) {
-      window.sessionStorage.removeItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem(SCRATCHPAD_STORAGE_PREFIX + attemptId, JSON.stringify(nonEmpty));
+      window.sessionStorage.setItem(key, JSON.stringify(nonEmpty));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -352,9 +366,10 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
+export function Exam({ userId, customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  userId?: string; customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
+  const storageScope = normalizeStorageScope(userId);
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation, activeCitation } = useCitationDrawer();
@@ -523,11 +538,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(data);
       setAttempt(data);
       queueRef.current?.syncAttempt(data, { reset: true });
-      setStruckOptions(readStruckStorage(id));
+      setStruckOptions(readStruckStorage(id, storageScope));
       setStruckLoadedId(id);
-      setStemHighlights(readHighlightStorage(id));
+      setStemHighlights(readHighlightStorage(id, undefined, storageScope));
       setHighlightsLoadedId(id);
-      const loadedScratchpad = readScratchpadStorage(id);
+      const loadedScratchpad = readScratchpadStorage(id, storageScope);
       scratchpadNotesRef.current = loadedScratchpad;
       setScratchpadNotes(loadedScratchpad);
       setLoadError("");
@@ -542,7 +557,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock, storageScope]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -665,13 +680,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
-    writeStruckStorage(id, struckOptions);
-  }, [id, struckLoadedId, struckOptions]);
+    writeStruckStorage(id, struckOptions, storageScope);
+  }, [id, struckLoadedId, struckOptions, storageScope]);
 
   useEffect(() => {
     if (highlightsLoadedId !== id) return;
-    writeHighlightStorage(id, stemHighlights);
-  }, [id, highlightsLoadedId, stemHighlights]);
+    writeHighlightStorage(id, stemHighlights, undefined, storageScope);
+  }, [id, highlightsLoadedId, stemHighlights, storageScope]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -1860,6 +1875,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         {scratchpadOpen && (!submitted || hasCurrentScratchpad) && (
           <ScratchpadPanel
             attemptId={id}
+            storageScope={storageScope}
             questionId={current.id}
             questionNumber={index + 1}
             panelId={scratchpadPanelId}
@@ -2214,6 +2230,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
 export type ScratchpadPanelProps = {
   attemptId: string;
+  storageScope?: string;
   questionId: string;
   questionNumber: number;
   panelId: string;
@@ -2227,6 +2244,7 @@ export type ScratchpadPanelProps = {
 
 export const ScratchpadPanel = memo(function ScratchpadPanel({
   attemptId,
+  storageScope,
   questionId,
   questionNumber,
   panelId,
@@ -2239,22 +2257,31 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
 }: ScratchpadPanelProps) {
   const [localState, setLocalState] = useState<{
     attemptId: string;
+    scope: string | undefined;
     qid: string;
     text: string;
   }>(() => ({
     attemptId,
+    scope: storageScope,
     qid: questionId,
     text: initialValue,
   }));
 
   const localValue =
-    localState.attemptId === attemptId && localState.qid === questionId
+    localState.attemptId === attemptId &&
+    localState.scope === storageScope &&
+    localState.qid === questionId
       ? localState.text
       : initialValue;
 
   const fallbackNotesRef = useRef<Record<string, string>>({});
   const getAllNotesRef = useRef(getAllNotes);
-  const pendingRef = useRef<{ attemptId: string; qid: string; value: string } | null>(null);
+  const pendingRef = useRef<{
+    attemptId: string;
+    scope: string | undefined;
+    qid: string;
+    value: string;
+  } | null>(null);
   const timerRef = useRef<number | null>(null);
   const onCommitRef = useRef(onCommit);
 
@@ -2267,7 +2294,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
   }, [getAllNotes]);
 
   const persistNote = useCallback(
-    (targetAttemptId: string, targetQid: string, value: string) => {
+    (targetAttemptId: string, targetQid: string, value: string, targetScope?: string) => {
       const baseNotes = getAllNotesRef.current
         ? getAllNotesRef.current()
         : fallbackNotesRef.current;
@@ -2278,7 +2305,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
         delete nextNotes[targetQid];
       }
       fallbackNotesRef.current = nextNotes;
-      writeScratchpadStorage(targetAttemptId, nextNotes);
+      writeScratchpadStorage(targetAttemptId, nextNotes, targetScope);
       onCommitRef.current(targetQid, value);
     },
     [],
@@ -2292,7 +2319,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
     const pending = pendingRef.current;
     if (!pending) return;
     pendingRef.current = null;
-    persistNote(pending.attemptId, pending.qid, pending.value);
+    persistNote(pending.attemptId, pending.qid, pending.value, pending.scope);
   }, [persistNote]);
 
   useEffect(() => {
@@ -2307,13 +2334,13 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
     return () => {
       flushPending();
     };
-  }, [attemptId, questionId, flushPending]);
+  }, [attemptId, storageScope, questionId, flushPending]);
 
   const handleChange = useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const nextValue = event.target.value;
-      setLocalState({ attemptId, qid: questionId, text: nextValue });
-      pendingRef.current = { attemptId, qid: questionId, value: nextValue };
+      setLocalState({ attemptId, scope: storageScope, qid: questionId, text: nextValue });
+      pendingRef.current = { attemptId, scope: storageScope, qid: questionId, value: nextValue };
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
@@ -2322,7 +2349,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
         flushPending();
       }, SCRATCHPAD_DEBOUNCE_MS);
     },
-    [attemptId, questionId, flushPending],
+    [attemptId, storageScope, questionId, flushPending],
   );
 
   const handleBlur = useCallback(() => {
@@ -2335,9 +2362,9 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
       timerRef.current = null;
     }
     pendingRef.current = null;
-    setLocalState({ attemptId, qid: questionId, text: "" });
-    persistNote(attemptId, questionId, "");
-  }, [attemptId, questionId, persistNote]);
+    setLocalState({ attemptId, scope: storageScope, qid: questionId, text: "" });
+    persistNote(attemptId, questionId, "", storageScope);
+  }, [attemptId, storageScope, questionId, persistNote]);
 
   const hasCurrentScratchpad = localValue.trim().length > 0;
 
@@ -2563,6 +2590,7 @@ type StemSelectionPopover = {
   placement: "above" | "below";
   segments: StemSelectionSegment[];
   hasOverlap: boolean;
+  openedByKeyboard?: boolean;
 };
 
 function computeSegmentSelectionRange(
@@ -2609,26 +2637,93 @@ export const QuestionStem = memo(function QuestionStem({
   onRemoveHighlights: (qid: string, updates: { segmentKey: string; range: HighlightRange }[]) => void;
 }) {
   const stemRef = useRef<HTMLDivElement | null>(null);
+  const highlightPopoverRef = useRef<HTMLDivElement | null>(null);
+  const highlightTriggerRef = useRef<HTMLElement | null>(null);
+  const highlightActionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const highlightRemoveBtnRef = useRef<HTMLButtonElement | null>(null);
   const [popover, setPopover] = useState<StemSelectionPopover | null>(null);
   const activePopover = popover?.questionId === questionId ? popover : null;
 
   useEffect(() => {
+    if (!activePopover?.openedByKeyboard) return;
+    const targetBtn = activePopover.hasOverlap
+      ? (highlightRemoveBtnRef.current ?? highlightActionBtnRef.current)
+      : highlightActionBtnRef.current;
+    targetBtn?.focus();
+  }, [activePopover]);
+
+  useEffect(() => {
     if (!activePopover) return;
+    const panel = highlightPopoverRef.current;
+    const trigger = highlightTriggerRef.current;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
+    const dismissWithoutFocusReturn = () => {
+      highlightTriggerRef.current = null;
+      setPopover(null);
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && stemRef.current?.contains(target)) return;
-      setPopover(null);
+      cancelDeferredFocusCheck();
+      dismissWithoutFocusReturn();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelDeferredFocusCheck();
+        const returnTarget = highlightTriggerRef.current;
+        highlightTriggerRef.current = null;
         setPopover(null);
+        if (returnTarget?.isConnected) {
+          returnTarget.focus();
+        }
       }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        dismissWithoutFocusReturn();
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          dismissWithoutFocusReturn();
+        }
+      });
     };
     document.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
+    panel?.addEventListener("focusout", handleFocusOut);
+    trigger?.addEventListener("focusout", handleFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
+      panel?.removeEventListener("focusout", handleFocusOut);
+      trigger?.removeEventListener("focusout", handleFocusOut);
     };
   }, [activePopover]);
 
@@ -2638,11 +2733,13 @@ export const QuestionStem = memo(function QuestionStem({
     if (!container || typeof window === "undefined") return;
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
     const selectionRange = selection.getRangeAt(0);
     if (!selectionRange.toString().trim()) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2663,6 +2760,7 @@ export const QuestionStem = memo(function QuestionStem({
     }
 
     if (segments.length === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2670,6 +2768,7 @@ export const QuestionStem = memo(function QuestionStem({
     const rect = selectionRange.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2683,6 +2782,7 @@ export const QuestionStem = memo(function QuestionStem({
       hasOverlappingHighlight(highlights[segment.segmentKey] ?? [], segment.range),
     );
 
+    highlightTriggerRef.current = null;
     setPopover({
       questionId,
       left,
@@ -2690,8 +2790,44 @@ export const QuestionStem = memo(function QuestionStem({
       placement,
       segments,
       hasOverlap,
+      openedByKeyboard: false,
     });
   }, [highlights, questionId]);
+
+  const openMarkPopover = useCallback(
+    (
+      target: HTMLElement,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+      openedByKeyboard: boolean,
+    ) => {
+      if (!openedByKeyboard) {
+        const selection = typeof window !== "undefined" ? window.getSelection() : null;
+        if (selection && !selection.isCollapsed) return;
+      }
+      const container = stemRef.current;
+      if (!container) return;
+      const rect = target.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
+      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
+      const offsetTop = rect.top - containerRect.top;
+      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
+      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
+      highlightTriggerRef.current = target;
+      setPopover({
+        questionId,
+        left,
+        top,
+        placement,
+        segments: [{ segmentKey, range, maxLength }],
+        hasOverlap: true,
+        openedByKeyboard,
+      });
+    },
+    [questionId],
+  );
 
   const handleMarkClick = useCallback(
     (
@@ -2700,27 +2836,23 @@ export const QuestionStem = memo(function QuestionStem({
       range: HighlightRange,
       maxLength: number,
     ) => {
-      const selection = typeof window !== "undefined" ? window.getSelection() : null;
-      if (selection && !selection.isCollapsed) return;
-      const container = stemRef.current;
-      if (!container) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
-      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
-      const offsetTop = rect.top - containerRect.top;
-      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
-      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
-      setPopover({
-        questionId,
-        left,
-        top,
-        placement,
-        segments: [{ segmentKey, range, maxLength }],
-        hasOverlap: true,
-      });
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, false);
     },
-    [questionId],
+    [openMarkPopover],
+  );
+
+  const handleMarkKeyDown = useCallback(
+    (
+      event: React.KeyboardEvent<HTMLElement>,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+    ) => {
+      if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+      event.preventDefault();
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, true);
+    },
+    [openMarkPopover],
   );
 
   const renderHighlighted = (segmentKey: string, segmentText: string) => {
@@ -2730,6 +2862,9 @@ export const QuestionStem = memo(function QuestionStem({
         <mark
           key={`${segmentKey}-${idx}`}
           className={styles.stemHighlight}
+          tabIndex={0}
+          role="button"
+          aria-label={`Highlighted text: ${part.text}`}
           onClick={(event) =>
             handleMarkClick(
               event,
@@ -2738,6 +2873,19 @@ export const QuestionStem = memo(function QuestionStem({
               segmentText.length,
             )
           }
+          onKeyDown={(event) =>
+            handleMarkKeyDown(
+              event,
+              segmentKey,
+              { start: part.start, end: part.end },
+              segmentText.length,
+            )
+          }
+          onKeyUp={(event) => {
+            if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+              event.stopPropagation();
+            }
+          }}
         >
           {part.text}
         </mark>
@@ -2761,6 +2909,7 @@ export const QuestionStem = memo(function QuestionStem({
   return (
     <div
       ref={stemRef}
+      tabIndex={-1}
       className={`question-stem ${styles.stemRoot}`}
       onMouseUp={updateSelectionPopover}
       onTouchEnd={updateSelectionPopover}
@@ -2768,6 +2917,7 @@ export const QuestionStem = memo(function QuestionStem({
     >
       {activePopover && (
         <div
+          ref={highlightPopoverRef}
           className={styles.highlightPopover}
           role="group"
           aria-label="Text highlight actions"
@@ -2779,12 +2929,26 @@ export const QuestionStem = memo(function QuestionStem({
           onTouchEnd={(event) => event.stopPropagation()}
         >
           <button
+            ref={highlightActionBtnRef}
             type="button"
             className={styles.highlightAction}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
+              const returnTarget = highlightTriggerRef.current;
               onAddHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                if (returnTarget?.isConnected) {
+                  returnTarget.focus();
+                } else {
+                  stemRef.current?.focus();
+                }
+              }
             }}
           >
             <Highlighter size={14} aria-hidden="true" />
@@ -2792,13 +2956,22 @@ export const QuestionStem = memo(function QuestionStem({
           </button>
           <span className={styles.highlightDivider} aria-hidden="true" />
           <button
+            ref={highlightRemoveBtnRef}
             type="button"
             className={styles.highlightRemove}
             disabled={!activePopover.hasOverlap}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
               onRemoveHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                stemRef.current?.focus();
+              }
             }}
           >
             <X size={14} aria-hidden="true" />
@@ -2919,6 +3092,7 @@ export const Feedback = memo(function Feedback({ guest, course, attemptCourse = 
   const clipPopoverRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackWrapRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const clipFallbackMenuRef = useRef<HTMLDivElement | null>(null);
   const confidenceId = "confidence:" + question;
   const activeConfidence = items.find((i) => i.id === confidenceId && !i.deleted)?.confidence;
   const noticeForQuestion = confidenceNotice?.question === question ? confidenceNotice : null;
@@ -3036,6 +3210,15 @@ export const Feedback = memo(function Feedback({ guest, course, attemptCourse = 
 
   useEffect(() => {
     if (!activeClipPopover && !fallbackOpen) return;
+    const panel = fallbackOpen ? clipFallbackMenuRef.current : null;
+    const trigger = fallbackOpen ? clipFallbackTriggerRef.current : null;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -3052,6 +3235,7 @@ export const Feedback = memo(function Feedback({ guest, course, attemptCourse = 
         clipFallbackWrapRef.current &&
         !clipFallbackWrapRef.current.contains(target)
       ) {
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
       }
     };
@@ -3065,15 +3249,50 @@ export const Feedback = memo(function Feedback({ guest, course, attemptCourse = 
       } else if (fallbackOpen) {
         event.preventDefault();
         event.stopPropagation();
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
         clipFallbackTriggerRef.current?.focus();
       }
     };
+    const handleFallbackFocusOut = (event: FocusEvent) => {
+      if (!fallbackOpen) return;
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        setClipFallbackQuestion(null);
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          setClipFallbackQuestion(null);
+        }
+      });
+    };
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown, true);
+    panel?.addEventListener("focusout", handleFallbackFocusOut);
+    trigger?.addEventListener("focusout", handleFallbackFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown, true);
+      panel?.removeEventListener("focusout", handleFallbackFocusOut);
+      trigger?.removeEventListener("focusout", handleFallbackFocusOut);
     };
   }, [activeClipPopover, fallbackOpen]);
 
@@ -3255,6 +3474,7 @@ export const Feedback = memo(function Feedback({ guest, course, attemptCourse = 
             </button>
             {fallbackOpen && (
               <div
+                ref={clipFallbackMenuRef}
                 id={clipMenuId}
                 role="toolbar"
                 aria-label="Clip full explanation"

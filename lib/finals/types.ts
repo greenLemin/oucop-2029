@@ -147,6 +147,33 @@ export type AttemptSummary = {
   answered: number;
 };
 
+export type AttemptTrendPoint = {
+  id: string;
+  title: string;
+  submittedAt: number;
+  mode: "exam" | "study";
+  kind: "premade" | "drill" | "ai";
+  score: number;
+  total: number;
+  percent: number;
+};
+
+export type AttemptTrendSummary = {
+  submittedCount: number;
+  overallPercent: number | null;
+  recentFivePercent: number | null;
+  recentFiveDelta: number | null;
+  examPercent: number | null;
+  examCount: number;
+  studyPercent: number | null;
+  studyCount: number;
+};
+
+export type AttemptTrend = {
+  points: AttemptTrendPoint[];
+  summary: AttemptTrendSummary;
+};
+
 export type VersionActivity = Pick<AttemptSummary, "id" | "version" | "submittedAt">;
 
 export type Attempt = AttemptSummary & {
