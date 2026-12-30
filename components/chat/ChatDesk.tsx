@@ -304,6 +304,7 @@ export function ChatDesk({
     string | null
   >(null);
   const [status, setStatus] = useState("");
+  const [streamAnnouncement, setStreamAnnouncement] = useState("");
   const desk=useStudy(tutor?.id??"");
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
   const [ocr,setOcr]=useState(false);
@@ -1134,6 +1135,7 @@ export function ChatDesk({
       setAttachments(nextAttachments);
       if (switching) {
         handoff.current = false;
+        setStreamAnnouncement("");
         clearThreadErrors();
         applyDraft(
           draftsRef.current.get(id),
@@ -1455,6 +1457,7 @@ export function ChatDesk({
     setLiveUsage(null);
     setLiveReasoning("");
     setLiveSummary("");
+    setStreamAnnouncement("");
     thinkingStartRef.current = null;
     clearThreadErrors();
     setMobileHistoryOpen(false);
@@ -1778,6 +1781,7 @@ export function ChatDesk({
     busyRef.current = true;
     setBusy(true);
     setStatus("");
+    setStreamAnnouncement("");
     const controller = new AbortController();
     abortRef.current = controller;
     const priorHeadId = currentRef.current?.headId ?? null;
@@ -1946,6 +1950,7 @@ export function ChatDesk({
 
       ensureActive();
       setStatus("Preparing response…");
+      setStreamAnnouncement("Preparing response...");
       const runPayload: Record<string, unknown> = {
         id: pending.runId,
         text: pending.direct ? pending.prompt || undefined : undefined,
@@ -2181,12 +2186,14 @@ export function ChatDesk({
           if (event === "error") {
             const message = String(d.error || "Response failed");
             if (activeAssistantId) {
+              setStreamAnnouncement("Response interrupted.");
               reportError(message, {
                 tag: "regenerate",
                 run: () =>
                   void sendRef.current({ regenerateId: activeAssistantId }),
               });
             } else {
+              setStreamAnnouncement("");
               pendingSendRef.current = pending;
               reportError(message, {
                 tag: "send",
@@ -2199,6 +2206,7 @@ export function ChatDesk({
           }
           if (event === "done") {
             receivedDone = true;
+            setStreamAnnouncement("Response ready.");
             const secs = thinkingSecondsMap.current.get(d.message.id);
             const completed = d.message as Message;
             setMessages((m) =>
@@ -2291,6 +2299,7 @@ export function ChatDesk({
         );
         if (controller.signal.aborted || !mountedRef.current) return;
         if (!activeAssistantId) {
+          setStreamAnnouncement("");
           pendingSendRef.current = pending;
           reportError(
             "The response stream ended before starting. Retry to reconnect.",
@@ -2305,11 +2314,16 @@ export function ChatDesk({
         } else if (!ended && saved && !saved.some((message) =>
           message.id === activeAssistantId && message.status === "complete"
         )) {
+          setStreamAnnouncement("Response interrupted.");
           reportError("The stream ended early. Regenerate to try again.", {
             tag: "regenerate",
             run: () =>
               void sendRef.current({ regenerateId: activeAssistantId }),
           });
+        } else if (!ended && saved && saved.some((message) =>
+          message.id === activeAssistantId && message.status === "complete"
+        )) {
+          setStreamAnnouncement("Response ready.");
         }
       } else if (pending.uploads.length > 0) {
         try {
@@ -2348,9 +2362,11 @@ export function ChatDesk({
         (e as Error).name !== "AbortError"
       ) {
         if (isAuthExpiredError(e)) {
+          setStreamAnnouncement("");
           markSessionExpired((e as Error).message);
         } else if (activeAssistantId) {
           const message = (e as Error).message || "Could not start response";
+          setStreamAnnouncement("Response interrupted.");
           reportError(message, {
             tag: "regenerate",
             run: () =>
@@ -2358,6 +2374,7 @@ export function ChatDesk({
           });
         } else {
           const message = (e as Error).message || "Could not start response";
+          setStreamAnnouncement("");
           pendingSendRef.current = pending;
           reportError(message, {
             tag: "send",
@@ -2490,6 +2507,8 @@ export function ChatDesk({
     setLiveReasoning("");
     setLiveSummary("");
     setLiveUsage(null);
+    setStreamAnnouncement("Response stopped.");
+    setFocusSignal((n) => n + 1);
     abortRecovery();
     abortRef.current?.abort();
     runRef.current = null;
@@ -3039,6 +3058,7 @@ export function ChatDesk({
             setLiveUsage(null);
             setLiveReasoning("");
             setLiveSummary("");
+            setStreamAnnouncement("");
             thinkingStartRef.current = null;
           }
           await refresh();
@@ -3652,6 +3672,7 @@ export function ChatDesk({
           onStop={handleStop}
           busy={busy}
           status={status}
+          streamAnnouncement={streamAnnouncement}
           error={error}
           retryAvailable={Boolean(errorState?.retry)}
           signInHref={errorState?.authExpired ? signInHref : undefined}
