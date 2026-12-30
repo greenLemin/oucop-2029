@@ -1096,6 +1096,18 @@
     border-color: var(--accent-line);
   }
 
+  .button.tinted {
+    color: var(--accent-ink);
+    background: var(--accent-tint);
+    border-color: color-mix(in srgb, var(--accent-line) 55%, var(--control-line));
+  }
+
+  .button.tinted:hover:not(:disabled) {
+    color: var(--accent-ink);
+    background: color-mix(in srgb, var(--accent-tint) 70%, var(--paper-raised));
+    border-color: var(--accent-line);
+  }
+
   .button.ghost {
     color: var(--muted);
     background: transparent;
@@ -3224,6 +3236,11 @@
   .builder-mix-summary {
     font-size: var(--type-label-md);
     font-variant-numeric: tabular-nums;
+  }
+
+  .builder-calculation-note {
+    font-size: var(--type-label-md);
+    line-height: 1.45;
   }
 
   .builder-options {
@@ -5567,6 +5584,13 @@
     background: var(--caution-bg);
     border: 1px solid color-mix(in srgb, var(--caution) 32%, var(--line));
     color: var(--ink);
+  }
+  .import-notice-banner {
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
+  }
+  .import-notice-banner .import-remove-link:hover:not(:disabled) {
+    background: var(--paper-raised);
   }
 .import-error-copy { display: grid; gap: 0.25rem; flex: 1 1 22rem; max-width: 42rem; min-width: 0; }
 .import-error-title {

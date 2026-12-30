@@ -36,16 +36,118 @@ export function buildPerBoundaryWrapRegex(target: string, flags = "u") {
   return new RegExp(pattern, flags);
 }
 
+const PDF_LIGATURES: Readonly<Record<string, string>> = {
+  "\uFB00": "ff",
+  "\uFB01": "fi",
+  "\uFB02": "fl",
+  "\uFB03": "ffi",
+  "\uFB04": "ffl",
+  "\uFB05": "st",
+  "\uFB06": "st",
+};
+const PDF_LIGATURE_RE = /[\uFB00-\uFB06]/gu;
+const FULLWIDTH_ASCII_RE = /[\uFF01-\uFF5E]/gu;
+
+const VULGAR_FRACTIONS: Readonly<Record<string, string>> = {
+  "\u00BC": "1/4",
+  "\u00BD": "1/2",
+  "\u00BE": "3/4",
+  "\u2150": "1/7",
+  "\u2151": "1/9",
+  "\u2152": "1/10",
+  "\u2153": "1/3",
+  "\u2154": "2/3",
+  "\u2155": "1/5",
+  "\u2156": "2/5",
+  "\u2157": "3/5",
+  "\u2158": "4/5",
+  "\u2159": "1/6",
+  "\u215A": "5/6",
+  "\u215B": "1/8",
+  "\u215C": "3/8",
+  "\u215D": "5/8",
+  "\u215E": "7/8",
+};
+const MATH_STYLED_CHAR_RE = /^[\u{1D400}-\u{1D7FF}\u210E]$/u;
+const DECIMAL_DIGIT_RE = /^\p{Nd}$/u;
+
+export function normalizeQuoteDisplay(text: string): string {
+  return text
+    .normalize("NFC")
+    .replace(PDF_LIGATURE_RE, (ch) => PDF_LIGATURES[ch] ?? ch)
+    .replace(FULLWIDTH_ASCII_RE, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
 export function normalizedQuote(text: string) {
-  return text.normalize("NFKC").replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
+  return normalizeQuoteDisplay(text).replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
+}
+
+function foldCanonicalChar(ch: string, prev: string, next: string): string {
+  if (ch === "\u2018" || ch === "\u2019" || ch === "\u201A" || ch === "\u201B") return "'";
+  if (ch === "\u201C" || ch === "\u201D" || ch === "\u201E" || ch === "\u201F") return '"';
+  if (
+    ch === "\u2010" ||
+    ch === "\u2011" ||
+    ch === "\u2012" ||
+    ch === "\u2013" ||
+    ch === "\u2014" ||
+    ch === "\u2015" ||
+    ch === "\u2212"
+  ) {
+    return "-";
+  }
+  if (ch === "\u2044") return "/";
+  if (ch === "\u00B5") return "\u03BC";
+  if (MATH_STYLED_CHAR_RE.test(ch)) return ch.normalize("NFKC");
+  const fraction = VULGAR_FRACTIONS[ch];
+  if (fraction && !DECIMAL_DIGIT_RE.test(prev) && !DECIMAL_DIGIT_RE.test(next)) {
+    return fraction;
+  }
+  return ch;
+}
+
+export type FoldedSource = {
+  folded: string;
+  normalized: string;
+  ranges: [number, number][] | null;
+};
+
+export function foldCanonicalWithSourceMap(
+  normalized: string,
+  caseInsensitive = false,
+): FoldedSource {
+  const chars = [...normalized];
+  let folded = "";
+  let lengthChanged = false;
+  let pos = 0;
+  const spans: { start: number; end: number; out: string }[] = [];
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    const prev = i > 0 ? chars[i - 1] : "";
+    const next = i + 1 < chars.length ? chars[i + 1] : "";
+    const start = pos;
+    const end = pos + ch.length;
+    pos = end;
+    const canonicalCh = foldCanonicalChar(ch, prev, next);
+    const out = caseInsensitive ? canonicalCh.toLowerCase() : canonicalCh;
+    if (out.length !== ch.length) lengthChanged = true;
+    folded += out;
+    spans.push({ start, end, out });
+  }
+  if (!lengthChanged) {
+    return { folded, normalized, ranges: null };
+  }
+  const ranges: [number, number][] = [];
+  for (const { start, end, out } of spans) {
+    for (let k = 0; k < out.length; k += 1) {
+      ranges.push([start, end]);
+    }
+  }
+  return { folded, normalized, ranges };
 }
 
 export function foldCanonicalPunctuation(text: string): string {
-  return text
-    .replace(/[\u2018\u2019\u201A\u201B]/gu, "'")
-    .replace(/[\u201C\u201D\u201E\u201F]/gu, '"')
-    .replace(/[\u2010-\u2015\u2212]/gu, "-")
-    .replace(/\u2044/gu, "/");
+  return foldCanonicalWithSourceMap(text, false).folded;
 }
 
 export function canonicalQuote(text: string) {
@@ -54,37 +156,6 @@ export function canonicalQuote(text: string) {
 
 export type QuoteMatchOptions = { caseInsensitive?: boolean };
 
-type FoldedSource = {
-  folded: string;
-  normalized: string;
-  ranges: [number, number][] | null;
-};
-
-function foldWithSourceMap(normalized: string, caseInsensitive: boolean): FoldedSource {
-  const canonical = foldCanonicalPunctuation(normalized);
-  if (!caseInsensitive) {
-    return { folded: canonical, normalized, ranges: null };
-  }
-  const lower = canonical.toLowerCase();
-  if (lower.length === canonical.length) {
-    return { folded: lower, normalized, ranges: null };
-  }
-  const ranges: [number, number][] = [];
-  let folded = "";
-  let pos = 0;
-  for (const ch of canonical) {
-    const start = pos;
-    const end = pos + ch.length;
-    pos = end;
-    const foldedCh = ch.toLowerCase();
-    folded += foldedCh;
-    for (let k = 0; k < foldedCh.length; k += 1) {
-      ranges.push([start, end]);
-    }
-  }
-  return { folded, normalized, ranges };
-}
-
 function sliceFromNormalized(source: FoldedSource, foldedStart: number, foldedEnd: number): string {
   if (foldedStart >= foldedEnd) return "";
   if (!source.ranges) return source.normalized.slice(foldedStart, foldedEnd);
@@ -92,15 +163,19 @@ function sliceFromNormalized(source: FoldedSource, foldedStart: number, foldedEn
 }
 
 function markCompactedSoftWraps(normalized: string): string {
-  const canonical = foldCanonicalPunctuation(normalized);
+  const mapped = foldCanonicalWithSourceMap(normalized, false);
   compactedSoftWrapGlobal.lastIndex = 0;
   let out = "";
   let last = 0;
-  for (const match of canonical.matchAll(compactedSoftWrapGlobal)) {
+  for (const match of mapped.folded.matchAll(compactedSoftWrapGlobal)) {
     const idx = match.index;
     if (idx === undefined) continue;
-    out += normalized.slice(last, idx) + WRAP_SENTINEL;
-    last = idx + match[0].length;
+    const rawStart = mapped.ranges ? mapped.ranges[idx][0] : idx;
+    const rawEnd = mapped.ranges
+      ? mapped.ranges[idx + match[0].length - 1][1]
+      : idx + match[0].length;
+    out += normalized.slice(last, rawStart) + WRAP_SENTINEL;
+    last = rawEnd;
   }
   return last === 0 ? normalized : out + normalized.slice(last);
 }
@@ -161,7 +236,7 @@ export function extractMatchedSourceQuote(
   const target = fold(quote);
   if (!target) return null;
 
-  const baseSource = foldWithSourceMap(normalizedQuote(sourceText), caseInsensitive);
+  const baseSource = foldCanonicalWithSourceMap(normalizedQuote(sourceText), caseInsensitive);
   const directIdx = baseSource.folded.indexOf(target);
   if (directIdx !== -1) {
     return sliceFromNormalized(baseSource, directIdx, directIdx + target.length);
@@ -175,7 +250,7 @@ export function extractMatchedSourceQuote(
   const normalizedMarked = cleanSource.includes("\n")
     ? normalizedQuote(cleanSource.replace(lineWrapBoundaryGlobal, WRAP_SENTINEL))
     : markCompactedSoftWraps(normalizedQuote(cleanSource));
-  const markedSource = foldWithSourceMap(normalizedMarked, caseInsensitive);
+  const markedSource = foldCanonicalWithSourceMap(normalizedMarked, caseInsensitive);
 
   const match = buildPerBoundaryWrapRegex(cleanTarget).exec(markedSource.folded);
   if (!match) return null;

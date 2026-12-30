@@ -1,7 +1,9 @@
+import { STUDY_DB_NAME } from "./study-db";
+
 export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
-export const STUDY_DB_NAME = "finals-study-v1";
+export { STUDY_DB_NAME };
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
 export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
@@ -50,6 +52,84 @@ const CLOCK_SKEW_GRACE_MS = 60_000;
 
 export type MergeErrorKind = "transient" | "permanent";
 
+export type GuestMergeBannerMode = "hidden" | "error" | "notice" | "status" | "syncing";
+
+export type GuestMergeBannerAction = "retry" | "export" | "remove";
+
+export type GuestMergeBannerActionVariant = "primary" | "secondary" | "link";
+
+export type GuestMergeBannerActionSpec = {
+  id: GuestMergeBannerAction;
+  variant: GuestMergeBannerActionVariant;
+};
+
+export type GuestMergeBannerInput = {
+  error: string;
+  errorKind: MergeErrorKind | null;
+  status: string;
+  pending: number;
+  unimportableCount: number;
+};
+
+export type GuestMergeBannerState = {
+  mode: GuestMergeBannerMode;
+  role: "alert" | "status" | null;
+  actions: readonly GuestMergeBannerActionSpec[];
+};
+
+const TRANSIENT_ERROR_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "retry", variant: "primary" },
+  { id: "export", variant: "secondary" },
+  { id: "remove", variant: "link" },
+];
+
+const PERMANENT_ERROR_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "export", variant: "primary" },
+  { id: "retry", variant: "secondary" },
+  { id: "remove", variant: "link" },
+];
+
+const NOTICE_ACTIONS: readonly GuestMergeBannerActionSpec[] = [
+  { id: "export", variant: "primary" },
+  { id: "remove", variant: "link" },
+];
+
+export function resolveGuestMergeBannerState(input: GuestMergeBannerInput): GuestMergeBannerState {
+  if (input.error) {
+    return {
+      mode: "error",
+      role: "alert",
+      actions: input.errorKind === "permanent" ? PERMANENT_ERROR_ACTIONS : TRANSIENT_ERROR_ACTIONS,
+    };
+  }
+  if (input.status && input.unimportableCount > 0) {
+    return {
+      mode: "notice",
+      role: "status",
+      actions: NOTICE_ACTIONS,
+    };
+  }
+  if (input.status) {
+    return {
+      mode: "status",
+      role: "status",
+      actions: [],
+    };
+  }
+  if (input.pending > 0) {
+    return {
+      mode: "syncing",
+      role: "status",
+      actions: [],
+    };
+  }
+  return {
+    mode: "hidden",
+    role: null,
+    actions: [],
+  };
+}
+
 export class TransientMergeError extends Error {
   readonly kind = "transient" as const;
   readonly status?: number;
@@ -74,22 +154,12 @@ export class PermanentMergeError extends Error {
   }
 }
 
-export function classifyMergeError(error: unknown): MergeErrorKind {
-  return error instanceof PermanentMergeError ? "permanent" : "transient";
-}
-
 export function nowMs(): number {
   return Date.now();
 }
 
 export function isPermanentHttpStatus(status: number): boolean {
   return PERMANENT_HTTP_STATUSES.has(status);
-}
-
-export function isTransientHttpStatus(status: number): boolean {
-  if (status === 408 || status === 429) return true;
-  if (status >= 500 && status <= 599) return true;
-  return status >= 400 && !PERMANENT_HTTP_STATUSES.has(status);
 }
 
 export function parseRetryAfterMs(

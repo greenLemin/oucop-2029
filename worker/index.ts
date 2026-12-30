@@ -1,11 +1,15 @@
+import { withSentry } from "@sentry/cloudflare";
 import handler from "vinext/server/fetch-handler";
 import { AuthClient, type Session } from "@supabase/auth-js";
 import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import {
   buildSignInRedirectPath,
+  clearRecoveryCookie,
   clearSignInEmailCookie,
+  formatRecoveryCookie,
   formatSignInEmailCookie,
+  readRecoveryCookie,
   SIGNIN_EMAIL_COOKIE,
   type SignInErrorCode,
   type SignInMode,
@@ -28,6 +32,12 @@ import {
   logWarn,
 } from "../lib/observability/logger";
 import {
+  attachSentryCronContext,
+  attachSentryRequestContext,
+  createWorkerSentryOptions,
+  withStorageGcCronCheckIn,
+} from "../lib/observability/sentry";
+import {
   getRequestId,
   REQUEST_ID_HEADER,
   resolveRequestId,
@@ -41,6 +51,13 @@ import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
+const MIN_SIGNUP_PASSWORD_LENGTH = 8;
+
+function getTrustedClientIp(request: Request): string | null {
+  const raw = request.headers.get("cf-connecting-ip")?.trim() ?? "";
+  if (!raw || raw.length > 128 || /[\r\n,]/.test(raw)) return null;
+  return raw;
+}
 
 const APP_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -110,6 +127,8 @@ function signInRedirect(options: {
   status?: SignInStatusCode | null;
   email?: string;
   clearEmail?: boolean;
+  recoveryToken?: string;
+  clearRecovery?: boolean;
 }) {
   const headers = new Headers({
     Location: buildSignInRedirectPath({
@@ -126,6 +145,12 @@ function signInRedirect(options: {
     const emailCookie = formatSignInEmailCookie(options.email);
     if (emailCookie) headers.append("Set-Cookie", emailCookie);
   }
+  if (options.clearRecovery) {
+    headers.append("Set-Cookie", clearRecoveryCookie());
+  } else if (options.recoveryToken) {
+    const recoveryCookie = formatRecoveryCookie(options.recoveryToken);
+    if (recoveryCookie) headers.append("Set-Cookie", recoveryCookie);
+  }
   return new Response(null, { status: 303, headers });
 }
 
@@ -141,8 +166,9 @@ const worker = {
 
     return runWithRequestTelemetry(
       { requestId, cfRay, method, route, startedAtMs },
-      () =>
-        runWithCatalogRequestScope(() =>
+      () => {
+        attachSentryRequestContext(env);
+        return runWithCatalogRequestScope(() =>
           runWithExecutionContext(ctx, () =>
             runWithRequestSignal(request.signal, () =>
               runWithSubrequestBudget(async () => {
@@ -150,15 +176,20 @@ const worker = {
                   const rawResponse = await (async () => {
     const cookie = request.headers.get("cookie") || "";
     const refresh = readAuthCookie(cookie, "oucop_refresh");
+    const clientIp = getTrustedClientIp(request);
     const auth = () => {
       const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
       const key = env.SUPABASE_PUBLISHABLE_KEY;
+      const authHeaders: Record<string, string> = {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+      };
+      if (clientIp) {
+        authHeaders["X-Forwarded-For"] = clientIp;
+      }
       return new AuthClient({
         url: `${baseUrl}/auth/v1`,
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
-        },
+        headers: authHeaders,
         fetch: supabaseFetch.auth,
         persistSession: false,
         autoRefreshToken: false,
@@ -254,6 +285,7 @@ const worker = {
           }
         }
         sessionCookies(headers);
+        headers.append("Set-Cookie", clearRecoveryCookie());
       } else {
         const method = request.method.toUpperCase();
         if (method === "GET" || method === "HEAD") {
@@ -303,6 +335,23 @@ const worker = {
         );
         headers.set("Location", returnTo);
         const action = form.get("action") ?? "login";
+        if (action === "stash_recovery") {
+          const recoveryToken = (
+            form.get("recovery_access_token") ?? ""
+          ).trim();
+          const recoveryCookie = formatRecoveryCookie(recoveryToken);
+          if (!recoveryCookie) {
+            return new Response(null, {
+              status: 400,
+              headers: { "Cache-Control": "no-store" },
+            });
+          }
+          const stashHeaders = new Headers({
+            "Cache-Control": "no-store",
+          });
+          stashHeaders.append("Set-Cookie", recoveryCookie);
+          return new Response(null, { status: 204, headers: stashHeaders });
+        }
         const email = (form.get("email") ?? "").trim();
         const password = form.get("password") ?? "";
         const client = auth();
@@ -317,7 +366,10 @@ const worker = {
           }
           try {
             const { error } = await client.resetPasswordForEmail(email, {
-              redirectTo: `${url.origin}/signin?mode=recovery`,
+              redirectTo: `${url.origin}${buildSignInRedirectPath({
+                returnTo,
+                mode: "recovery",
+              })}`,
             });
             if (error) {
               if (error.status === 429) {
@@ -360,12 +412,18 @@ const worker = {
         }
 
         if (action === "update_password") {
+          const submittedRecoveryToken = (
+            form.get("recovery_access_token") ?? ""
+          ).trim();
           const confirmPassword = form.get("confirm_password");
           if (password.length < 8) {
             return signInRedirect({
               returnTo,
               mode: "recovery",
               error: "password_too_short",
+              ...(submittedRecoveryToken
+                ? { recoveryToken: submittedRecoveryToken }
+                : {}),
             });
           }
           if (confirmPassword !== null && password !== confirmPassword) {
@@ -373,11 +431,13 @@ const worker = {
               returnTo,
               mode: "recovery",
               error: "password_mismatch",
+              ...(submittedRecoveryToken
+                ? { recoveryToken: submittedRecoveryToken }
+                : {}),
             });
           }
-          let recoveryAccessToken = (
-            form.get("recovery_access_token") ?? ""
-          ).trim();
+          let recoveryAccessToken = submittedRecoveryToken;
+          let tokenFromRecovery = Boolean(submittedRecoveryToken);
           const tokenHash = (form.get("token_hash") ?? "").trim();
           if (tokenHash) {
             try {
@@ -386,16 +446,18 @@ const worker = {
                 type: "recovery",
               });
               if (verified.error || !verified.data.session?.access_token) {
+                const outage = Boolean(
+                  verified.error && isAuthOutageError(verified.error),
+                );
                 return signInRedirect({
                   returnTo,
                   mode: "reset",
-                  error:
-                    verified.error && isAuthOutageError(verified.error)
-                      ? "unavailable"
-                      : "invalid_recovery",
+                  error: outage ? "unavailable" : "invalid_recovery",
+                  clearRecovery: !outage,
                 });
               }
               recoveryAccessToken = verified.data.session.access_token;
+              tokenFromRecovery = true;
             } catch (authError) {
               logError("worker_recovery_verify_exception", {
                 route,
@@ -410,26 +472,37 @@ const worker = {
               });
             }
           } else if (!recoveryAccessToken) {
-            recoveryAccessToken = readAuthCookie(cookie, "oucop_access") ?? "";
+            const cookieRecoveryToken = readRecoveryCookie(cookie);
+            if (cookieRecoveryToken) {
+              recoveryAccessToken = cookieRecoveryToken;
+              tokenFromRecovery = true;
+            } else {
+              recoveryAccessToken = readAuthCookie(cookie, "oucop_access") ?? "";
+            }
           }
           if (!recoveryAccessToken) {
             return signInRedirect({
               returnTo,
               mode: "reset",
               error: "invalid_recovery",
+              clearRecovery: true,
             });
           }
           try {
             const baseUrl = normalizeSupabaseBaseUrl(env.SUPABASE_URL);
+            const updateHeaders: Record<string, string> = {
+              apikey: env.SUPABASE_PUBLISHABLE_KEY,
+              Authorization: `Bearer ${recoveryAccessToken}`,
+              "Content-Type": "application/json",
+            };
+            if (clientIp) {
+              updateHeaders["X-Forwarded-For"] = clientIp;
+            }
             const updateResponse = await supabaseFetch.auth(
               `${baseUrl}/auth/v1/user`,
               {
                 method: "PUT",
-                headers: {
-                  apikey: env.SUPABASE_PUBLISHABLE_KEY,
-                  Authorization: `Bearer ${recoveryAccessToken}`,
-                  "Content-Type": "application/json",
-                },
+                headers: updateHeaders,
                 body: JSON.stringify({ password }),
               },
             );
@@ -449,6 +522,11 @@ const worker = {
                 mode:
                   errorCode === "invalid_recovery" ? "reset" : "recovery",
                 error: errorCode,
+                ...(errorCode === "invalid_recovery"
+                  ? { clearRecovery: true }
+                  : tokenFromRecovery
+                    ? { recoveryToken: recoveryAccessToken }
+                    : {}),
               });
             }
           } catch (authError) {
@@ -462,6 +540,9 @@ const worker = {
               returnTo,
               mode: "recovery",
               error: "unavailable",
+              ...(tokenFromRecovery
+                ? { recoveryToken: recoveryAccessToken }
+                : {}),
             });
           }
           return signInRedirect({
@@ -469,10 +550,19 @@ const worker = {
             mode: "signin",
             status: "password_updated",
             clearEmail: true,
+            clearRecovery: true,
           });
         }
 
         const mode: SignInMode = action === "create" ? "create" : "signin";
+        if (action === "create" && password.length < MIN_SIGNUP_PASSWORD_LENGTH) {
+          return signInRedirect({
+            returnTo,
+            mode: "create",
+            error: "password_too_short",
+            email,
+          });
+        }
         const credentials = { email, password };
         let data: { session: Session | null } = { session: null };
         let error: { status?: number; code?: string } | null = null;
@@ -536,6 +626,7 @@ const worker = {
           });
         }
         headers.append("Set-Cookie", clearSignInEmailCookie());
+        headers.append("Set-Cookie", clearRecoveryCookie());
         sessionCookies(headers, data.session);
       }
       return new Response(null, { status: 303, headers });
@@ -616,7 +707,8 @@ const worker = {
               }),
             ),
           ),
-        ),
+        );
+      },
     );
   },
   async scheduled(
@@ -628,95 +720,131 @@ const worker = {
     const task = runWithCronTelemetry(
       { runId, cron: controller.cron, startedAtMs: Date.now() },
       async () => {
-        const parityPromise = runScheduledSchemaParityCheck({
-          cron: controller.cron,
-          failOnDrift: true,
-        }).then(
-          (report) => ({ status: "fulfilled" as const, report }),
-          (error: unknown) => ({ status: "rejected" as const, error }),
-        );
-        let gcError: unknown = null;
-        try {
-          await runStorageGc(
-            {
-              db: study,
-              bucket: env.COURSE_PDFS,
-              sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
-                const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
-                  p_now: now,
-                  p_batch_size: batchSize,
-                  p_dry_run: dryRun,
-                  p_calls_cutoff_day: callsCutoffDay,
-                });
-                if (error) throw new Error(error.message);
-                const row = (data ?? {}) as Record<string, unknown>;
-                return {
-                  finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
-                  finalsAiActive: Number(row.finals_ai_active ?? 0),
-                  finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
-                  finalsAiCalls: Number(row.finals_ai_calls ?? 0),
-                  hasMore: Boolean(row.has_more),
-                };
-              },
-              loadCatalogDocumentKeys: async (courseIds) => {
-                if (!courseIds.length) return { documents: [], manifests: {} };
-                const client = database();
-                const [documentsResult, coursesResult] = await Promise.all([
-                  client
-                    .from("documents")
-                    .select("course,id,sha256,pages,r2_key")
-                    .in("course", courseIds),
-                  client
-                    .from("courses")
-                    .select("id,manifest,revision")
-                    .in("id", courseIds),
-                ]);
-                if (documentsResult.error) throw new Error(documentsResult.error.message);
-                if (coursesResult.error) throw new Error(coursesResult.error.message);
-                return {
-                  documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
-                    course: typeof row.course === "string" ? row.course : "",
-                    id: typeof row.id === "string" ? row.id : "",
-                    sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-                    pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
-                    r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
-                  })),
-                  manifests: Object.fromEntries(
-                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                      typeof row.id === "string" ? row.id : "",
-                      typeof row.manifest === "string" ? row.manifest : "",
-                    ]),
-                  ),
-                  revisions: Object.fromEntries(
-                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                      typeof row.id === "string" ? row.id : "",
-                      typeof row.revision === "string" ? row.revision : "",
-                    ]),
-                  ),
-                };
-              },
-            },
-            {
+        attachSentryCronContext(env);
+        await withStorageGcCronCheckIn(
+          {
+            cron: controller.cron,
+            env,
+            isOk: (summary) => summary.errors === 0,
+          },
+          async () => {
+            const parityPromise = runScheduledSchemaParityCheck({
               cron: controller.cron,
-              dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-              logger: createStorageGcLogger(),
-            },
-          );
-        } catch (error) {
-          gcError = error;
-        } finally {
-          const parityResult = await parityPromise;
-          if (!gcError && parityResult.status === "rejected") {
-            throw parityResult.error;
-          }
-        }
-        if (gcError) {
-          throw gcError;
-        }
+              failOnDrift: true,
+            }).then(
+              (report) => ({ status: "fulfilled" as const, report }),
+              (error: unknown) => ({ status: "rejected" as const, error }),
+            );
+            let gcFailed = false;
+            try {
+              return await runStorageGc(
+                {
+                  db: study,
+                  bucket: env.COURSE_PDFS,
+                  sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+                    const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+                      p_now: now,
+                      p_batch_size: batchSize,
+                      p_dry_run: dryRun,
+                      p_calls_cutoff_day: callsCutoffDay,
+                    });
+                    if (error) throw new Error(error.message);
+                    const row = (data ?? {}) as Record<string, unknown>;
+                    return {
+                      finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+                      finalsAiActive: Number(row.finals_ai_active ?? 0),
+                      finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+                      finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+                      hasMore: Boolean(row.has_more),
+                    };
+                  },
+                  loadCatalogDocumentKeys: async (courseIds, options) => {
+                    const revisionCourseIds = options?.revisionCourseIds ?? [];
+                    const allCourseIds = [...new Set([...courseIds, ...revisionCourseIds])];
+                    if (!courseIds.length && !allCourseIds.length) {
+                      return { documents: [], manifests: {}, revisions: {} };
+                    }
+                    const client = database();
+                    const [documentsResult, coursesResult] = await Promise.all([
+                      courseIds.length
+                        ? client
+                            .from("documents")
+                            .select("course,id,sha256,pages,r2_key")
+                            .in("course", courseIds)
+                        : Promise.resolve({ data: [], error: null }),
+                      client
+                        .from("courses")
+                        .select("id,manifest,revision")
+                        .in("id", allCourseIds),
+                    ]);
+                    if (documentsResult.error) throw new Error(documentsResult.error.message);
+                    if (coursesResult.error) throw new Error(coursesResult.error.message);
+                    return {
+                      documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+                        course: typeof row.course === "string" ? row.course : "",
+                        id: typeof row.id === "string" ? row.id : "",
+                        sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+                        pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+                        r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+                      })),
+                      manifests: Object.fromEntries(
+                        (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.manifest === "string" ? row.manifest : "",
+                        ]),
+                      ),
+                      revisions: Object.fromEntries(
+                        (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.revision === "string" ? row.revision : "",
+                        ]),
+                      ),
+                    };
+                  },
+                  loadCourseRevisions: async (courseIds) => {
+                    if (!courseIds.length) return { manifests: {}, revisions: {} };
+                    const { data, error } = await database()
+                      .from("courses")
+                      .select("id,manifest,revision")
+                      .in("id", courseIds);
+                    if (error) throw new Error(error.message);
+                    return {
+                      manifests: Object.fromEntries(
+                        (data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.manifest === "string" ? row.manifest : "",
+                        ]),
+                      ),
+                      revisions: Object.fromEntries(
+                        (data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.revision === "string" ? row.revision : "",
+                        ]),
+                      ),
+                    };
+                  },
+                },
+                {
+                  cron: controller.cron,
+                  dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+                  logger: createStorageGcLogger(),
+                },
+              );
+            } catch (error) {
+              gcFailed = true;
+              throw error;
+            } finally {
+              const parityResult = await parityPromise;
+              if (!gcFailed && parityResult.status === "rejected") {
+                throw parityResult.error;
+              }
+            }
+          },
+        );
       },
     );
     ctx.waitUntil(task);
     await task;
   },
 };
-export default worker;
+export default withSentry(createWorkerSentryOptions, worker);
