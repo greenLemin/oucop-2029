@@ -1,5 +1,8 @@
+import { EXAM_DRAFT_STORAGE_PREFIX } from "@/lib/client-storage";
 import { sameAnswer, writtenValues } from "@/lib/finals/answers";
 import type { Answer, Attempt, SaveAttemptAck, SaveAttemptResponse } from "@/lib/finals/types";
+
+export { EXAM_DRAFT_STORAGE_PREFIX };
 
 export type QueuedSaveInput = {
   qid?: string;
@@ -26,7 +29,6 @@ type InFlightBatch = {
 
 export const DEFAULT_SAVE_TIMEOUT_MS = 15_000;
 export const DEFAULT_FINAL_SYNC_TIMEOUT_MS = 10_000;
-export const EXAM_DRAFT_STORAGE_PREFIX = "exam-draft-queue:";
 export const MAX_KEEPALIVE_BYTES = 60_000;
 
 export type ExamQueuePauseReason = "transient" | "conflict" | "expired" | "auth-expired" | "error" | null;

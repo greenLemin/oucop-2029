@@ -12,9 +12,9 @@ const LazyReview = lazy(() => import("./Review").then((mod) => ({ default: mod.R
 const LazyMaterials = lazy(() => import("./Materials").then((mod) => ({ default: mod.Materials })));
 
 type Props = {
+  userId?: string;
   customOnly?: boolean;
   course: string;
-  ownerScope?: string;
   format: PracticeFormat;
   view: "practice" | "review" | "materials";
   documents: DocumentSummary[];
@@ -29,7 +29,7 @@ type Props = {
   question?: string;
 };
 
-export function CourseWorkspace({ customOnly, course, ownerScope, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, capabilities, attempt, question }: Props) {
+export function CourseWorkspace({ userId, customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, capabilities, attempt, question }: Props) {
   const kind = resolveCourseWorkspaceKind(view, attempt);
   if (kind === "materials") {
     return (
@@ -42,9 +42,9 @@ export function CourseWorkspace({ customOnly, course, ownerScope, format, view, 
     return (
       <Suspense fallback={<CourseViewFallback label="Loading exam…" />}>
         <LazyExam
+          userId={userId}
           customOnly={customOnly}
           course={course}
-          ownerScope={ownerScope}
           id={attempt}
           initialQuestion={question}
           formulaPages={format.formulaPages}

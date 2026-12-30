@@ -6,6 +6,7 @@ import {StudyOptions} from "./StudyOptions";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
+import { chatDraftStorageKey, chatQuizStorageKey } from "@/lib/client-storage";
 import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "@/lib/chat/auth";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -233,14 +234,14 @@ function sameStudyContext(
 
 export function ChatDesk({
   owner,
-  accountId,
+  userId,
   tutor,
   initialThread,
   embedded = false,
   returnTo,
 }: {
   owner: boolean;
-  accountId?: string;
+  userId?: string;
   tutor?: TutorCourse;
   initialThread?: string;
   embedded?: boolean;
@@ -248,9 +249,9 @@ export function ChatDesk({
 }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const expectsSignedIn = !tutor || tutor.signedIn;
-  const runAccountScope = buildRunAccountScope({ accountId, expectsSignedIn });
+  const runAccountScope = buildRunAccountScope({ accountId: userId, expectsSignedIn });
   const runOwnerScope = buildRunOwnerScope({
-    accountId,
+    accountId: userId,
     expectsSignedIn,
     tutorId: tutor?.id,
   });
@@ -264,7 +265,7 @@ export function ChatDesk({
     if (expectsSignedIn) next.set(CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN);
     return next;
   };
-  const draftStorageKey = "p2.chat.drafts." + (tutor?.id ?? "standalone");
+  const draftStorageKey = chatDraftStorageKey(tutor?.id, userId);
   const initialThreadId = resolveInitialThreadId({
     tutorThread: tutor?.thread,
     initialThread,
@@ -835,7 +836,7 @@ export function ChatDesk({
       if (isThreads) threadsAwaitingTutorSyncRef.current += 1;
       if (isSkills) skillsAwaitingTutorSyncRef.current += 1;
       try {
-        await syncGuestTutor();
+        await syncGuestTutor({ userId });
       } catch (e) {
         if (!hasGuestTutorSyncHost()) reportCaughtError(e);
       } finally {
@@ -1154,7 +1155,7 @@ export function ChatDesk({
         }
         clearErrorFor("open");
       }
-      try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
+      try { setAnswers(JSON.parse(localStorage.getItem(chatQuizStorageKey(id, userId))??"{}")??{}); } catch {setAnswers({});}
       if (hasLivePendingRun(d.thread, d.messages)) {
         if (!sessionExpired && !busyRef.current) {
           void startStandaloneRecoveryRef.current(d.thread.id, {
@@ -1851,6 +1852,7 @@ export function ChatDesk({
             apiBase,
             controller.signal,
             chatAuthHeaders,
+            userId,
           );
           ensureActive();
         }
@@ -2758,7 +2760,7 @@ export function ChatDesk({
           try {
             const threadId = currentRef.current?.id;
             if (threadId) {
-              localStorage.setItem("p2.quiz." + threadId, JSON.stringify(next));
+              localStorage.setItem(chatQuizStorageKey(threadId, userId), JSON.stringify(next));
             }
           } catch {}
           return next;
@@ -3097,7 +3099,7 @@ export function ChatDesk({
           await api("/threads/" + current.id + "/attachments/" + id, {
             method: "DELETE",
           });
-          clearUpload(current.id, id);
+          clearUpload(current.id, id, userId);
           setAttachments((prev) => prev.filter((x) => x.id !== id));
           markDraftEdited();
           setSelectedAttachments((prev) => prev.filter((x) => x !== id));

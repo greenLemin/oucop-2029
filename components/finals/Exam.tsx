@@ -1,7 +1,7 @@
 "use client";
 import { useStudy } from "./useStudy";
 
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -32,6 +32,11 @@ import {
 } from "@/components/ui/status-announcer";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import {
+  examScratchpadStorageKey,
+  examStruckStorageKey,
+  normalizeStorageScope,
+} from "@/lib/client-storage";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
@@ -66,12 +71,20 @@ import {
 } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
-  EXAM_SHORTCUTS_CHANGE_EVENT,
-  EXAM_SHORTCUTS_STORAGE_KEY,
+  formatActiveFilterClearedMessage,
+  formatQuestionSubsetSuffix,
+  resolveActiveFilterTargetIndex,
+  resolveExamNavigation,
+  type ActiveExamFilter,
+} from "@/lib/finals/exam-navigation";
+import {
   formatExamShortcutHint,
+  getDefaultShortcutPreference,
   isExamShortcutBlockedTarget,
-  parseShortcutPreference,
+  readShortcutPreference,
   resolveExamShortcut,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
 } from "@/lib/finals/exam-shortcuts";
 import {
   computeFocusClearanceDelta,
@@ -79,7 +92,7 @@ import {
 } from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./MistakeNoteControls";
 import {
   getDefaultTimerHiddenPreference,
   getTimerMilestoneAnnouncements,
@@ -105,6 +118,10 @@ import {
   type HighlightRange,
   type StemHighlightMap,
 } from "@/lib/finals/stem-highlights";
+import {
+  resolvePopoverFocusExit,
+  shouldDismissDeferredFocusExit,
+} from "@/hooks/use-anchored-popover";
 import { LabValuesDrawer } from "./LabValuesDrawer";
 import styles from "./Exam.module.css";
 
@@ -113,7 +130,7 @@ const LazyExamCalculator = lazy(() => import("./ExamCalculator"));
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
 type ResultFilter = typeof resultFilters[number];
 
-type ActiveFilter = "all" | "unanswered" | "partial" | "flagged";
+type ActiveFilter = ActiveExamFilter;
 
 const emptyQueueSnapshot: ExamQueueSnapshot = {
   optimisticAnswers: {},
@@ -127,8 +144,20 @@ const emptyQueueSnapshot: ExamQueueSnapshot = {
   error: "",
 };
 
+const EMPTY_QUESTIONS: Attempt["questions"] = [];
+
 function hasResponse(answer: Answer | undefined) {
   return typeof answer === "string" ? Boolean(answer.trim()) : Boolean(answer && Object.values(answer).some(v => v.trim()));
+}
+
+export type QuestionCompletionStatus = "unanswered" | "partial" | "answered";
+
+export function classifyQuestionStatus(
+  question: Attempt["questions"][number],
+  answer: Answer | undefined,
+): QuestionCompletionStatus {
+  if (!hasResponse(answer)) return "unanswered";
+  return answerComplete(question, answer) ? "answered" : "partial";
 }
 
 type ServerClock = { time: number; received: number };
@@ -229,7 +258,10 @@ export const ExamClock = memo(function ExamClock({
         onClick={() => writeTimerHiddenPreference(!timerHidden)}
       >
         <TimerIcon size={14} aria-hidden="true" />
-        <span>{timerPresentation.visibleLabel}</span>
+        <span className="timer-label-full">{timerPresentation.visibleLabel}</span>
+        {timerHidden && timerPresentation.compactLabel && (
+          <span className="timer-label-compact" aria-hidden="true">{timerPresentation.compactLabel}</span>
+        )}
       </button>
       <StatusAnnouncer srOnly politeness="polite" message={timerMilestones.warningMessage} />
       <StatusAnnouncer srOnly politeness="assertive" message={timerMilestones.expiredMessage} />
@@ -260,47 +292,9 @@ export function resultGroups(attempt: Attempt, flagSet?: ReadonlySet<string>) {
   return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
-let shortcutPreferenceFallback: boolean | null = null;
-
-function readShortcutPreference(): boolean {
-  if (shortcutPreferenceFallback !== null) return shortcutPreferenceFallback;
+function readStruckStorage(attemptId: string, userId?: string | null): Record<string, Choice[]> {
   try {
-    return parseShortcutPreference(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY));
-  } catch {
-    return true;
-  }
-}
-
-function writeShortcutPreference(enabled: boolean) {
-  try {
-    if (enabled) window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
-    else window.localStorage.setItem(EXAM_SHORTCUTS_STORAGE_KEY, "off");
-    shortcutPreferenceFallback = null;
-  } catch {
-    shortcutPreferenceFallback = enabled;
-  }
-  window.dispatchEvent(new Event(EXAM_SHORTCUTS_CHANGE_EVENT));
-}
-
-function subscribeShortcutPreference(onChange: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === EXAM_SHORTCUTS_STORAGE_KEY) onChange();
-  };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
-  };
-}
-
-function getDefaultShortcutPreference(): boolean {
-  return true;
-}
-
-function readStruckStorage(attemptId: string): Record<string, Choice[]> {
-  try {
-    const raw = window.sessionStorage.getItem("exam-struck:" + attemptId);
+    const raw = window.sessionStorage.getItem(examStruckStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
@@ -317,12 +311,13 @@ function readStruckStorage(attemptId: string): Record<string, Choice[]> {
   }
 }
 
-function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) {
+function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>, userId?: string | null) {
   try {
+    const key = examStruckStorageKey(attemptId, userId);
     if (Object.keys(state).length === 0) {
-      window.sessionStorage.removeItem("exam-struck:" + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem("exam-struck:" + attemptId, JSON.stringify(state));
+      window.sessionStorage.setItem(key, JSON.stringify(state));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -330,10 +325,11 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
 }
 
 export const SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
+export const SCRATCHPAD_DEBOUNCE_MS = 300;
 
-export function readScratchpadStorage(attemptId: string): Record<string, string> {
+export function readScratchpadStorage(attemptId: string, userId?: string | null): Record<string, string> {
   try {
-    const raw = window.sessionStorage.getItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    const raw = window.sessionStorage.getItem(examScratchpadStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -349,8 +345,9 @@ export function readScratchpadStorage(attemptId: string): Record<string, string>
   }
 }
 
-export function writeScratchpadStorage(attemptId: string, state: Record<string, string>) {
+export function writeScratchpadStorage(attemptId: string, state: Record<string, string>, userId?: string | null) {
   try {
+    const key = examScratchpadStorageKey(attemptId, userId);
     const nonEmpty: Record<string, string> = {};
     for (const [qid, note] of Object.entries(state)) {
       if (typeof note === "string" && note.trim().length > 0) {
@@ -358,9 +355,9 @@ export function writeScratchpadStorage(attemptId: string, state: Record<string, 
       }
     }
     if (Object.keys(nonEmpty).length === 0) {
-      window.sessionStorage.removeItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem(SCRATCHPAD_STORAGE_PREFIX + attemptId, JSON.stringify(nonEmpty));
+      window.sessionStorage.setItem(key, JSON.stringify(nonEmpty));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -376,10 +373,11 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, ownerScope, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
-  customOnly?: boolean; course: string; ownerScope?: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
+export function Exam({ userId, customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  userId?: string; customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
-  const draftOwnerScope = guestTransport ? "guest" : normalizeExamOwnerScope(ownerScope ?? "authenticated");
+  const storageScope = normalizeStorageScope(userId);
+  const draftOwnerScope = guestTransport ? "guest" : normalizeExamOwnerScope(userId ?? "authenticated");
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation, activeCitation } = useCitationDrawer();
@@ -392,16 +390,18 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
   const [reload, setReload] = useState(0);
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
+  const [filterDrainNotice, setFilterDrainNotice] = useState<{ attemptId: string; message: string } | null>(null);
   const [queueState, setQueueState] = useState<ExamQueueSnapshot>(emptyQueueSnapshot);
   const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>({});
   const [struckLoadedId, setStruckLoadedId] = useState<string | null>(null);
   const [stemHighlights, setStemHighlights] = useState<AttemptHighlightStore>({});
   const [highlightsLoadedId, setHighlightsLoadedId] = useState<string | null>(null);
   const [labDrawerOpen, setLabDrawerOpen] = useState(false);
+  const closeLabDrawer = useCallback(() => setLabDrawerOpen(false), []);
   const labTriggerRef = useRef<HTMLButtonElement | null>(null);
   const labDrawerId = useId();
   const [scratchpadNotes, setScratchpadNotes] = useState<Record<string, string>>({});
-  const [scratchpadLoadedId, setScratchpadLoadedId] = useState<string | null>(null);
+  const scratchpadNotesRef = useRef<Record<string, string>>({});
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const scratchpadIdPrefix = useId();
   const shortcutsEnabled = useSyncExternalStore(
@@ -547,12 +547,13 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       syncClock(data);
       setAttempt(data);
       queueRef.current?.syncAttempt(data, { reset: true });
-      setStruckOptions(readStruckStorage(id));
+      setStruckOptions(readStruckStorage(id, storageScope));
       setStruckLoadedId(id);
-      setStemHighlights(readHighlightStorage(id));
+      setStemHighlights(readHighlightStorage(id, undefined, storageScope));
       setHighlightsLoadedId(id);
-      setScratchpadNotes(readScratchpadStorage(id));
-      setScratchpadLoadedId(id);
+      const loadedScratchpad = readScratchpadStorage(id, storageScope);
+      scratchpadNotesRef.current = loadedScratchpad;
+      setScratchpadNotes(loadedScratchpad);
       setLoadError("");
       const storedDrafts = readExamDraftQueue(window.sessionStorage, draftOwnerScope, id);
       const reconciled = reconcileExamDraftQueue(storedDrafts, data, draftOwnerScope);
@@ -579,7 +580,7 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, draftOwnerScope, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, draftOwnerScope, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock, storageScope]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -702,18 +703,13 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
-    writeStruckStorage(id, struckOptions);
-  }, [id, struckLoadedId, struckOptions]);
+    writeStruckStorage(id, struckOptions, storageScope);
+  }, [id, struckLoadedId, struckOptions, storageScope]);
 
   useEffect(() => {
     if (highlightsLoadedId !== id) return;
-    writeHighlightStorage(id, stemHighlights);
-  }, [id, highlightsLoadedId, stemHighlights]);
-
-  useEffect(() => {
-    if (scratchpadLoadedId !== id) return;
-    writeScratchpadStorage(id, scratchpadNotes);
-  }, [id, scratchpadLoadedId, scratchpadNotes]);
+    writeHighlightStorage(id, stemHighlights, undefined, storageScope);
+  }, [id, highlightsLoadedId, stemHighlights, storageScope]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -1208,12 +1204,17 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
   const flagSet = useMemo(() => new Set(attemptFlags ?? []), [attemptFlags]);
 
   // Derived helpers for keyboard handler even before render return
+  const committedAnswer = useCallback((qid: string): Answer | undefined => {
+    if (!attempt) return undefined;
+    if (Object.hasOwn(queueState.optimisticAnswers, qid)) return queueState.optimisticAnswers[qid];
+    return attempt.answers[qid];
+  }, [attempt, queueState.optimisticAnswers]);
+
   const effectiveAnswer = useCallback((qid: string): Answer | undefined => {
     if (!attempt) return undefined;
     if (draft?.qid === qid) return writtenValues(draft.values);
-    if (Object.hasOwn(queueState.optimisticAnswers, qid)) return queueState.optimisticAnswers[qid];
-    return attempt.answers[qid];
-  }, [attempt, draft, queueState.optimisticAnswers]);
+    return committedAnswer(qid);
+  }, [attempt, draft, committedAnswer]);
 
   const effectiveFlagged = useCallback((qid: string): boolean => {
     if (!attempt) return false;
@@ -1238,6 +1239,41 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       focusQuestion();
     }
   }, [attempt, resultFilter, flushDraftToQueue, focusQuestion]);
+
+  const jumpRef = useRef(jump);
+  useEffect(() => {
+    jumpRef.current = jump;
+  }, [jump]);
+
+  const handleNavigatorJump = useCallback((at: number) => {
+    jumpRef.current(at);
+  }, []);
+
+  const openSubmitDialog = useCallback(() => {
+    setSubmitDialogOpen(true);
+  }, [setSubmitDialogOpen]);
+
+  const getScratchpadNotes = useCallback(() => scratchpadNotesRef.current, []);
+
+  const commitScratchpadNote = useCallback((questionId: string, value: string) => {
+    const nextNotes = { ...scratchpadNotesRef.current };
+    if (value.trim().length > 0) {
+      nextNotes[questionId] = value;
+    } else {
+      delete nextNotes[questionId];
+    }
+    scratchpadNotesRef.current = nextNotes;
+    setScratchpadNotes((prev) => {
+      if (value.length === 0) {
+        if (!(questionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[questionId];
+        return next;
+      }
+      if (prev[questionId] === value) return prev;
+      return { ...prev, [questionId]: value };
+    });
+  }, []);
 
   const submitted = attempt ? attempt.submittedAt !== null : false;
   const current = attempt ? attempt.questions[index] : undefined;
@@ -1282,25 +1318,27 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       setFlagBusy(false);
     }
   }
-  const activeMetrics = useMemo(() => {
+  const baseActiveMetrics = useMemo(() => {
     if (!attempt || submitted) {
       return {
-        unanswered: [] as Attempt["questions"],
-        partiallyAnswered: [] as Attempt["questions"],
-        flagged: [] as Attempt["questions"],
+        unanswered: EMPTY_QUESTIONS,
+        partiallyAnswered: EMPTY_QUESTIONS,
+        flagged: EMPTY_QUESTIONS,
         answeredCount: 0,
+        statusById: new Map<string, QuestionCompletionStatus>(),
       };
     }
     const nextUnanswered: Attempt["questions"] = [];
     const nextPartiallyAnswered: Attempt["questions"] = [];
     const nextFlagged: Attempt["questions"] = [];
+    const statusById = new Map<string, QuestionCompletionStatus>();
     let nextAnsweredCount = 0;
     for (const q of attempt.questions) {
-      const answer = effectiveAnswer(q.id);
-      const responded = hasResponse(answer);
-      if (!responded) {
+      const status = classifyQuestionStatus(q, committedAnswer(q.id));
+      statusById.set(q.id, status);
+      if (status === "unanswered") {
         nextUnanswered.push(q);
-      } else if (answerComplete(q, answer)) {
+      } else if (status === "answered") {
         nextAnsweredCount += 1;
       } else {
         nextPartiallyAnswered.push(q);
@@ -1314,69 +1352,160 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       partiallyAnswered: nextPartiallyAnswered,
       flagged: nextFlagged,
       answeredCount: nextAnsweredCount,
+      statusById,
     };
-  }, [attempt, submitted, effectiveAnswer, effectiveFlagged]);
+  }, [attempt, submitted, committedAnswer, effectiveFlagged]);
+
+  const draftQid = draft?.qid;
+  const draftQuestion =
+    draftQid !== undefined && attempt && !submitted
+      ? attempt.questions[questionIndexById.get(draftQid) ?? -1]
+      : undefined;
+  const draftStatus: QuestionCompletionStatus | undefined =
+    draft && draftQuestion
+      ? classifyQuestionStatus(draftQuestion, writtenValues(draft.values))
+      : undefined;
+
+  const activeMetrics = useMemo(() => {
+    if (!attempt || submitted || !draftQuestion || !draftStatus) {
+      return baseActiveMetrics;
+    }
+    const baseStatus = baseActiveMetrics.statusById.get(draftQuestion.id);
+    if (!baseStatus || baseStatus === draftStatus) {
+      return baseActiveMetrics;
+    }
+    const answeredCount =
+      baseActiveMetrics.answeredCount +
+      (draftStatus === "answered" ? 1 : 0) -
+      (baseStatus === "answered" ? 1 : 0);
+
+    const updateBucket = (
+      list: Attempt["questions"],
+      targetStatus: QuestionCompletionStatus,
+    ): Attempt["questions"] => {
+      if (baseStatus === targetStatus) {
+        return list.filter((q) => q.id !== draftQuestion.id);
+      }
+      if (draftStatus === targetStatus) {
+        const draftIdx = questionIndexById.get(draftQuestion.id) ?? -1;
+        const next = [...list];
+        let insertAt = next.length;
+        for (let i = 0; i < next.length; i += 1) {
+          if ((questionIndexById.get(next[i].id) ?? -1) > draftIdx) {
+            insertAt = i;
+            break;
+          }
+        }
+        next.splice(insertAt, 0, draftQuestion);
+        return next;
+      }
+      return list;
+    };
+
+    return {
+      unanswered: updateBucket(baseActiveMetrics.unanswered, "unanswered"),
+      partiallyAnswered: updateBucket(baseActiveMetrics.partiallyAnswered, "partial"),
+      flagged: baseActiveMetrics.flagged,
+      answeredCount,
+      statusById: baseActiveMetrics.statusById,
+    };
+  }, [attempt, submitted, baseActiveMetrics, draftQuestion, draftStatus, questionIndexById]);
+
   const unanswered = attempt
     ? (submitted ? groups!.unanswered : activeMetrics.unanswered)
-    : [];
-  const partiallyAnswered = attempt && !submitted ? activeMetrics.partiallyAnswered : [];
+    : EMPTY_QUESTIONS;
+  const partiallyAnswered = attempt && !submitted ? activeMetrics.partiallyAnswered : EMPTY_QUESTIONS;
   const flagged = attempt
     ? (submitted ? groups!.flagged : activeMetrics.flagged)
-    : [];
+    : EMPTY_QUESTIONS;
   const activeGroups = attempt ? {
     all: attempt.questions,
     unanswered,
     partial: partiallyAnswered,
     flagged,
   } : undefined;
-  const shown = attempt
+  const rawShown = attempt
     ? (submitted ? groups![resultFilter] : activeGroups![activeFilter])
-    : [];
+    : EMPTY_QUESTIONS;
+  const rawShownIndices: number[] = [];
+  for (const q of rawShown) {
+    const at = questionIndexById.get(q.id);
+    if (at !== undefined) rawShownIndices.push(at);
+  }
+  const nav = resolveExamNavigation({
+    submitted,
+    totalQuestions: attempt?.questions.length ?? 0,
+    currentIndex: index,
+    activeFilter,
+    shownIndices: rawShownIndices,
+  });
+  const effectiveActiveFilter = nav.effectiveActiveFilter;
+  const shown = attempt
+    ? (submitted ? groups![resultFilter] : activeGroups![effectiveActiveFilter])
+    : EMPTY_QUESTIONS;
+  const activeIndex = nav.activeIndex;
+  const canGoPrev = nav.canGoPrev;
+  const canGoNext = nav.canGoNext;
+  const footerCta = nav.footerCta;
   const navFilterStatus = useFilterStatusAnnouncement({
     count: shown.length,
     singular: "question",
     plural: "questions",
-    emptyMessage: activeFilter === "all" ? "No questions." : `No ${activeFilter} questions.`,
-    filterKey: activeFilter,
+    emptyMessage: effectiveActiveFilter === "all" ? "No questions." : `No ${effectiveActiveFilter} questions.`,
+    filterKey: effectiveActiveFilter,
     loading: !attempt,
     enabled: Boolean(attempt) && !submitted,
   });
-  const activeIndex = current
-    ? (shown === attempt?.questions ? index : shown.findIndex((q) => q.id === current.id))
-    : -1;
+  const activeFilterDrainNotice = filterDrainNotice?.attemptId === id ? filterDrainNotice.message : "";
+
+  useEffect(() => {
+    if (!attempt || submitted || !nav.didFallbackToAll || activeFilter === "all") return;
+    const drainedFilter = activeFilter;
+    const total = attempt.questions.length;
+    const timer = window.setTimeout(() => {
+      setActiveFilter("all");
+      setFilterDrainNotice({
+        attemptId: id,
+        message: formatActiveFilterClearedMessage(drainedFilter, total),
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [attempt, submitted, nav.didFallbackToAll, activeFilter, id]);
+
+  const selectActiveFilter = (filter: ActiveFilter) => {
+    if (!attempt || submitted || !activeGroups) return;
+    const list = activeGroups[filter];
+    if (filter !== "all" && list.length === 0) return;
+    setFilterDrainNotice(null);
+    setActiveFilter(filter);
+    const matchingIndices: number[] = [];
+    for (const q of list) {
+      const at = questionIndexById.get(q.id);
+      if (at !== undefined) matchingIndices.push(at);
+    }
+    const target = resolveActiveFilterTargetIndex({
+      filter,
+      matchingIndices,
+      currentIndex: index,
+    });
+    if (target !== null) {
+      jump(target);
+    }
+  };
+
+  const selectActiveFilterRef = useRef(selectActiveFilter);
+  useEffect(() => {
+    selectActiveFilterRef.current = selectActiveFilter;
+  });
+
+  const handleSelectActiveFilter = useCallback((filter: ActiveFilter) => {
+    selectActiveFilterRef.current(filter);
+  }, []);
 
   const jumpTo = (offset: number) => {
-    if (!attempt || !shown.length) return;
-    if (activeIndex >= 0) {
-      const question = shown[activeIndex + offset];
-      if (question) {
-        const at = questionIndexById.get(question.id);
-        if (at !== undefined) jump(at);
-      }
-      return;
-    }
-    // Current question was filtered out (e.g. answered while viewing Unanswered): move relative to current index
-    if (offset > 0) {
-      const nextQ = shown.find((q) => (questionIndexById.get(q.id) ?? -1) > index) ?? shown[0];
-      if (nextQ) {
-        const at = questionIndexById.get(nextQ.id);
-        if (at !== undefined) jump(at);
-      }
-    } else {
-      let prevQ: Attempt["questions"][number] | undefined;
-      for (let i = shown.length - 1; i >= 0; i -= 1) {
-        const candidate = shown[i];
-        if ((questionIndexById.get(candidate.id) ?? -1) < index) {
-          prevQ = candidate;
-          break;
-        }
-      }
-      prevQ ??= shown.at(-1);
-      if (prevQ) {
-        const at = questionIndexById.get(prevQ.id);
-        if (at !== undefined) jump(at);
-      }
-    }
+    if (!attempt) return;
+    const target = offset < 0 ? nav.prevIndex : nav.nextIndex;
+    if (target !== null) jump(target);
   };
 
   const selectChoice = (qid: string, letter: Choice) => {
@@ -1444,8 +1573,8 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
         canSelect: canSelectCurrent,
         flagBusy: flagBusyRef.current,
         shortcutsEnabled,
-        canGoPrev: activeIndex > 0 || (activeIndex === -1 && shown.length > 0),
-        canGoNext: (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0),
+        canGoPrev,
+        canGoNext,
       });
       if (!action) return;
 
@@ -1473,7 +1602,7 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
     };
   });
 
-  // Global keyboard shortcuts (A-E select, C check in study mode, ArrowLeft/ArrowRight navigate, F flag)
+  // Global keyboard shortcuts (A-E select, Enter check in study mode, ArrowLeft/ArrowRight navigate, F flag)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       keyHandlerRef.current(event);
@@ -1502,6 +1631,7 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
   };
   const checkBeforeSubmit = (questions: Attempt["questions"], filterToApply?: ActiveFilter) => {
     setSubmitDialogOpen(false);
+    setFilterDrainNotice(null);
     if (filterToApply) setActiveFilter(filterToApply);
     jump(nextIndex(questions));
   };
@@ -1555,96 +1685,6 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
   const hasCurrentScratchpad = currentScratchpad.trim().length > 0;
   const scratchpadPanelId = `${scratchpadIdPrefix}-scratchpad-panel`;
   const scratchpadInputId = `${scratchpadIdPrefix}-scratchpad-input`;
-  const updateScratchpad = (questionId: string, value: string) => {
-    setScratchpadNotes((prev) => {
-      if (value.length === 0) {
-        if (!(questionId in prev)) return prev;
-        const next = { ...prev };
-        delete next[questionId];
-        return next;
-      }
-      return { ...prev, [questionId]: value };
-    });
-  };
-  const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
-  const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
-  const isLastInShown = shown.length > 0 && activeIndex === shown.length - 1;
-
-  const activeFilterOptions: { key: ActiveFilter; label: string; count: number }[] = [
-    { key: "all", label: "All", count: attempt.questions.length },
-    { key: "unanswered", label: "Unanswered", count: unanswered.length },
-    { key: "partial", label: "Partial", count: partiallyAnswered.length },
-    { key: "flagged", label: "Flagged", count: flagged.length },
-  ];
-
-  const navigatorPanel = <details className="panel navigator" ref={navigator}
-    onToggle={(event) => setNavigatorOpen(event.currentTarget.open)}>
-    <summary>
-      <span>{submitted ? `Questions · ${shown.length} shown` : "Questions"}</span>
-      <span className={styles.navSummaryRight}>
-        {!submitted && <span className={styles.navCounter}>{answered} / {attempt.total}</span>}
-        <ChevronDown size={16} className="accordion-chevron" aria-hidden="true" />
-      </span>
-    </summary>
-    {!submitted && (
-      <>
-        <div className={styles.navFilters} role="group" aria-label="Filter questions">
-          {activeFilterOptions.map(({ key, label, count }) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={activeFilter === key}
-              onClick={() => setActiveFilter(key)}
-            >
-              <span>{label}</span>
-              <span className={styles.navFilterCount}>{count}</span>
-            </button>
-          ))}
-        </div>
-        <FilterStatusRegion message={navFilterStatus} />
-      </>
-    )}
-    <div className="question-numbers-scroll">
-      {shown.length > 0 ? (
-        <div className="question-numbers">{shown.map((question) => {
-          const at = questionIndexById.get(question.id) ?? -1;
-          const result = attempt.feedback[question.id];
-          const answer = effectiveAnswer(question.id);
-          const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
-            : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
-          const isQuestionFlagged = effectiveFlagged(question.id);
-          return <button key={question.id} type="button" data-state={state} data-flagged={isQuestionFlagged} aria-current={at === index ? "step" : undefined}
-            aria-label={"Question " + (at + 1) + ", " + state + (isQuestionFlagged ? ", flagged" : "")} disabled={expired || submitting} onClick={() => jump(at)}>
-            {isQuestionFlagged && <Bookmark size={11} className="question-flag-icon" aria-hidden="true" />}
-            {at + 1}
-            {state === "correct" || state === "answered" ? <Check size={11} className="question-state-icon" aria-hidden="true" /> :
-              state === "missed" ? <X size={11} className="question-state-icon" aria-hidden="true" /> : state === "partly answered" ? <Minus size={11} className="question-state-icon" aria-hidden="true" /> : null}
-          </button>;
-        })}</div>
-      ) : (
-        <div className={styles.navEmpty}>
-          <p>No {activeFilter} questions.</p>
-          <button type="button" className="inline-action" onClick={() => setActiveFilter("all")}>Show all</button>
-        </div>
-      )}
-    </div>
-    <div className={styles.legend} aria-hidden="true">
-      {submitted ? (
-        <>
-          <span className={styles.legendItem}><Check size={11} className={styles.legendGood} /> Correct</span>
-          <span className={styles.legendItem}><X size={11} className={styles.legendDanger} /> Missed</span>
-          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
-        </>
-      ) : (
-        <>
-          <span className={styles.legendItem}><Check size={11} /> Answered</span>
-          <span className={styles.legendItem}><Minus size={11} /> Partial</span>
-          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
-        </>
-      )}
-    </div>
-    {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>Submit {isExam ? "exam" : "drill"}</button>}
-  </details>;
 
   const renderToolbarControls = (
     calculatorTrigger: "header" | "status-bar",
@@ -1883,10 +1923,37 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
       })}
     </div>}
     <div className="exam-grid">
-      {navigatorPanel}
+      <ExamNavigator
+        navigatorRef={navigator}
+        submitted={submitted}
+        isExam={isExam}
+        total={attempt.total}
+        answered={answered}
+        allCount={attempt.questions.length}
+        unansweredCount={unanswered.length}
+        partialCount={partiallyAnswered.length}
+        flaggedCount={flagged.length}
+        activeFilter={effectiveActiveFilter}
+        activeFilterDrainNotice={activeFilterDrainNotice}
+        navFilterStatus={navFilterStatus}
+        shown={shown}
+        questionIndexById={questionIndexById}
+        feedback={attempt.feedback}
+        committedAnswer={committedAnswer}
+        draftQuestionId={draftQid}
+        draftStatus={draftStatus}
+        effectiveFlagged={effectiveFlagged}
+        currentIndex={index}
+        disabled={expired || submitting}
+        submitDisabled={expired || gradingDeferred || submitting}
+        onToggleOpen={setNavigatorOpen}
+        onSelectFilter={handleSelectActiveFilter}
+        onJump={handleNavigatorJump}
+        onOpenSubmitDialog={openSubmitDialog}
+      />
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
+          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{formatQuestionSubsetSuffix({ submitted, resultFilter, activeFilter: effectiveActiveFilter, activeIndex, shownCount: shown.length })}</span></h2>
           <div className={styles.questionMetaActions}>
             {currentHighlightCount > 0 && (
               <button
@@ -1931,49 +1998,19 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
         </div>
 
         {scratchpadOpen && (!submitted || hasCurrentScratchpad) && (
-          <div id={scratchpadPanelId} className={styles.scratchpadPanel}>
-            <div className={styles.scratchpadHeader}>
-              {submitted ? (
-                <span className={styles.scratchpadLabel}>
-                  Scratchpad · Question {index + 1}
-                </span>
-              ) : (
-                <label htmlFor={scratchpadInputId} className={styles.scratchpadLabel}>
-                  Scratchpad · Question {index + 1}
-                </label>
-              )}
-              <div className={styles.scratchpadMeta}>
-                <span className={styles.scratchpadHint}>
-                  {submitted ? "Read-only · Saved for this session" : "Saved for this session"}
-                </span>
-                {!submitted && hasCurrentScratchpad && (
-                  <button
-                    type="button"
-                    className={styles.scratchpadClear}
-                    disabled={expired || submitting}
-                    onClick={() => updateScratchpad(current.id, "")}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-            {submitted ? (
-              <div className={styles.scratchpadReadOnly}>
-                {currentScratchpad.trim()}
-              </div>
-            ) : (
-              <textarea
-                id={scratchpadInputId}
-                className={styles.scratchpadTextarea}
-                rows={3}
-                value={currentScratchpad}
-                disabled={expired || submitting}
-                placeholder="Jot down formulas, lab values, or elimination notes…"
-                onChange={(event) => updateScratchpad(current.id, event.target.value)}
-              />
-            )}
-          </div>
+          <ScratchpadPanel
+            attemptId={id}
+            storageScope={storageScope}
+            questionId={current.id}
+            questionNumber={index + 1}
+            panelId={scratchpadPanelId}
+            inputId={scratchpadInputId}
+            initialValue={currentScratchpad}
+            getAllNotes={getScratchpadNotes}
+            submitted={submitted}
+            disabled={expired || submitting}
+            onCommit={commitScratchpadNote}
+          />
         )}
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
@@ -2077,7 +2114,7 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
             disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
             onClick={checkCurrentAnswer}>
             <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
-            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
+            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">Enter</kbd>}
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
@@ -2111,15 +2148,26 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
             </button>
           </div>
           <div className="question-controls-right">
-            {canGoNext && (
+            {footerCta === "next" && (
               <button className="button primary" type="button" disabled={expired || submitting} onClick={() => jumpTo(1)}>
                 Next question
                 <ArrowRight size={15} aria-hidden="true" />
               </button>
             )}
-            {submitted && isLastInShown &&
-              <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
-            {!submitted && (isLastInShown || !canGoNext) && (
+            {footerCta === "show-all" && (
+              <button
+                className="button secondary"
+                type="button"
+                disabled={expired || submitting}
+                onClick={() => selectActiveFilter("all")}
+              >
+                Show all questions
+              </button>
+            )}
+            {footerCta === "finish-review" && (
+              <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>
+            )}
+            {footerCta === "submit" && (
               <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>
                 Submit {isExam ? "exam" : "drill"}
               </button>
@@ -2289,11 +2337,358 @@ export function Exam({ customOnly, course, ownerScope, id, initialQuestion, form
     <LabValuesDrawer
       open={labDrawerOpen}
       drawerId={labDrawerId}
-      onClose={() => setLabDrawerOpen(false)}
+      onClose={closeLabDrawer}
       triggerRef={labTriggerRef}
     />
   </div>;
 }
+
+export type ScratchpadPanelProps = {
+  attemptId: string;
+  storageScope?: string;
+  questionId: string;
+  questionNumber: number;
+  panelId: string;
+  inputId: string;
+  initialValue: string;
+  getAllNotes?: () => Record<string, string>;
+  submitted: boolean;
+  disabled: boolean;
+  onCommit: (questionId: string, value: string) => void;
+};
+
+export const ScratchpadPanel = memo(function ScratchpadPanel({
+  attemptId,
+  storageScope,
+  questionId,
+  questionNumber,
+  panelId,
+  inputId,
+  initialValue,
+  getAllNotes,
+  submitted,
+  disabled,
+  onCommit,
+}: ScratchpadPanelProps) {
+  const [localState, setLocalState] = useState<{
+    attemptId: string;
+    scope: string | undefined;
+    qid: string;
+    text: string;
+  }>(() => ({
+    attemptId,
+    scope: storageScope,
+    qid: questionId,
+    text: initialValue,
+  }));
+
+  const localValue =
+    localState.attemptId === attemptId &&
+    localState.scope === storageScope &&
+    localState.qid === questionId
+      ? localState.text
+      : initialValue;
+
+  const fallbackNotesRef = useRef<Record<string, string>>({});
+  const getAllNotesRef = useRef(getAllNotes);
+  const pendingRef = useRef<{
+    attemptId: string;
+    scope: string | undefined;
+    qid: string;
+    value: string;
+  } | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const onCommitRef = useRef(onCommit);
+
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  }, [onCommit]);
+
+  useEffect(() => {
+    getAllNotesRef.current = getAllNotes;
+  }, [getAllNotes]);
+
+  const persistNote = useCallback(
+    (targetAttemptId: string, targetQid: string, value: string, targetScope?: string) => {
+      const baseNotes = getAllNotesRef.current
+        ? getAllNotesRef.current()
+        : fallbackNotesRef.current;
+      const nextNotes = { ...baseNotes };
+      if (value.trim().length > 0) {
+        nextNotes[targetQid] = value;
+      } else {
+        delete nextNotes[targetQid];
+      }
+      fallbackNotesRef.current = nextNotes;
+      writeScratchpadStorage(targetAttemptId, nextNotes, targetScope);
+      onCommitRef.current(targetQid, value);
+    },
+    [],
+  );
+
+  const flushPending = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const pending = pendingRef.current;
+    if (!pending) return;
+    pendingRef.current = null;
+    persistNote(pending.attemptId, pending.qid, pending.value, pending.scope);
+  }, [persistNote]);
+
+  useEffect(() => {
+    const handlePageHide = () => flushPending();
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [flushPending]);
+
+  useEffect(() => {
+    return () => {
+      flushPending();
+    };
+  }, [attemptId, storageScope, questionId, flushPending]);
+
+  const handleChange = useCallback(
+    (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const nextValue = event.target.value;
+      setLocalState({ attemptId, scope: storageScope, qid: questionId, text: nextValue });
+      pendingRef.current = { attemptId, scope: storageScope, qid: questionId, value: nextValue };
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        flushPending();
+      }, SCRATCHPAD_DEBOUNCE_MS);
+    },
+    [attemptId, storageScope, questionId, flushPending],
+  );
+
+  const handleBlur = useCallback(() => {
+    flushPending();
+  }, [flushPending]);
+
+  const handleClear = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingRef.current = null;
+    setLocalState({ attemptId, scope: storageScope, qid: questionId, text: "" });
+    persistNote(attemptId, questionId, "", storageScope);
+  }, [attemptId, storageScope, questionId, persistNote]);
+
+  const hasCurrentScratchpad = localValue.trim().length > 0;
+
+  return (
+    <div id={panelId} className={styles.scratchpadPanel}>
+      <div className={styles.scratchpadHeader}>
+        {submitted ? (
+          <span className={styles.scratchpadLabel}>
+            Scratchpad · Question {questionNumber}
+          </span>
+        ) : (
+          <label htmlFor={inputId} className={styles.scratchpadLabel}>
+            Scratchpad · Question {questionNumber}
+          </label>
+        )}
+        <div className={styles.scratchpadMeta}>
+          <span className={styles.scratchpadHint}>
+            {submitted ? "Read-only · Saved for this session" : "Saved for this session"}
+          </span>
+          {!submitted && hasCurrentScratchpad && (
+            <button
+              type="button"
+              className={styles.scratchpadClear}
+              disabled={disabled}
+              onClick={handleClear}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+      {submitted ? (
+        <div className={styles.scratchpadReadOnly}>
+          {localValue.trim()}
+        </div>
+      ) : (
+        <textarea
+          id={inputId}
+          className={styles.scratchpadTextarea}
+          rows={3}
+          value={localValue}
+          disabled={disabled}
+          placeholder="Jot down formulas, lab values, or elimination notes…"
+          onChange={handleChange}
+          onBlur={handleBlur}
+        />
+      )}
+    </div>
+  );
+});
+
+export type ExamNavigatorProps = {
+  navigatorRef?: RefObject<HTMLDetailsElement | null>;
+  submitted: boolean;
+  isExam: boolean;
+  total: number;
+  answered: number;
+  allCount: number;
+  unansweredCount: number;
+  partialCount: number;
+  flaggedCount: number;
+  activeFilter: ActiveFilter;
+  activeFilterDrainNotice?: string;
+  navFilterStatus: string;
+  shown: Attempt["questions"];
+  questionIndexById: ReadonlyMap<string, number>;
+  feedback: Attempt["feedback"];
+  committedAnswer: (qid: string) => Answer | undefined;
+  draftQuestionId: string | undefined;
+  draftStatus: QuestionCompletionStatus | undefined;
+  effectiveFlagged: (qid: string) => boolean;
+  currentIndex: number;
+  disabled: boolean;
+  submitDisabled: boolean;
+  onToggleOpen: (open: boolean) => void;
+  onSelectFilter: (filter: ActiveFilter) => void;
+  onJump: (at: number) => void;
+  onOpenSubmitDialog: () => void;
+};
+
+export const ExamNavigator = memo(function ExamNavigator({
+  navigatorRef,
+  submitted,
+  isExam,
+  total,
+  answered,
+  allCount,
+  unansweredCount,
+  partialCount,
+  flaggedCount,
+  activeFilter,
+  activeFilterDrainNotice,
+  navFilterStatus,
+  shown,
+  questionIndexById,
+  feedback,
+  committedAnswer,
+  draftQuestionId,
+  draftStatus,
+  effectiveFlagged,
+  currentIndex,
+  disabled,
+  submitDisabled,
+  onToggleOpen,
+  onSelectFilter,
+  onJump,
+  onOpenSubmitDialog,
+}: ExamNavigatorProps) {
+  const effectiveActiveFilter = activeFilter;
+  const selectActiveFilter = onSelectFilter;
+  const activeFilterOptions: { key: ActiveFilter; label: string; count: number }[] = [
+    { key: "all", label: "All", count: allCount },
+    { key: "unanswered", label: "Unanswered", count: unansweredCount },
+    { key: "partial", label: "Partial", count: partialCount },
+    { key: "flagged", label: "Flagged", count: flaggedCount },
+  ];
+
+  return (
+    <details
+      className="panel navigator"
+      ref={navigatorRef}
+      onToggle={(event) => onToggleOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span>{submitted ? `Questions · ${shown.length} shown` : "Questions"}</span>
+        <span className={styles.navSummaryRight}>
+          {!submitted && <span className={styles.navCounter}>{answered} / {total}</span>}
+          <ChevronDown size={16} className="accordion-chevron" aria-hidden="true" />
+        </span>
+      </summary>
+      {!submitted && (
+        <>
+          <div className={styles.navFilters} role="group" aria-label="Filter questions">
+            {activeFilterOptions.map(({ key, label, count }) => (
+              <button
+                key={key}
+                type="button"
+                disabled={key !== "all" && count === 0 && effectiveActiveFilter !== key}
+                aria-pressed={effectiveActiveFilter === key}
+                onClick={() => selectActiveFilter(key)}
+              >
+                <span>{label}</span>
+                <span className={styles.navFilterCount}>{count}</span>
+              </button>
+            ))}
+          </div>
+          <FilterStatusRegion message={activeFilterDrainNotice || navFilterStatus} />
+        </>
+      )}
+      <div className="question-numbers-scroll">
+        {shown.length > 0 ? (
+          <div className="question-numbers">{shown.map((question) => {
+            const at = questionIndexById.get(question.id) ?? -1;
+            const result = feedback[question.id];
+            const state = submitted
+              ? result?.correct
+                ? "correct"
+                : hasResponse(committedAnswer(question.id))
+                  ? "missed"
+                  : "unanswered"
+              : question.id === draftQuestionId && draftStatus !== undefined
+                ? draftStatus === "answered"
+                  ? "answered"
+                  : draftStatus === "partial"
+                    ? "partly answered"
+                    : "unanswered"
+                : (() => {
+                    const answer = committedAnswer(question.id);
+                    return answerComplete(question, answer)
+                      ? "answered"
+                      : hasResponse(answer)
+                        ? "partly answered"
+                        : "unanswered";
+                  })();
+            const isQuestionFlagged = effectiveFlagged(question.id);
+            return <button key={question.id} type="button" data-state={state} data-flagged={isQuestionFlagged} aria-current={at === currentIndex ? "step" : undefined}
+              aria-label={"Question " + (at + 1) + ", " + state + (isQuestionFlagged ? ", flagged" : "")} disabled={disabled} onClick={() => onJump(at)}>
+              {isQuestionFlagged && <Bookmark size={11} className="question-flag-icon" aria-hidden="true" />}
+              {at + 1}
+              {state === "correct" || state === "answered" ? <Check size={11} className="question-state-icon" aria-hidden="true" /> :
+                state === "missed" ? <X size={11} className="question-state-icon" aria-hidden="true" /> : state === "partly answered" ? <Minus size={11} className="question-state-icon" aria-hidden="true" /> : null}
+            </button>;
+          })}</div>
+        ) : (
+          <div className={styles.navEmpty}>
+            <p>No {effectiveActiveFilter} questions.</p>
+            <button type="button" className="inline-action" onClick={() => selectActiveFilter("all")}>Show all</button>
+          </div>
+        )}
+      </div>
+      <div className={styles.legend} aria-hidden="true">
+        {submitted ? (
+          <>
+            <span className={styles.legendItem}><Check size={11} className={styles.legendGood} /> Correct</span>
+            <span className={styles.legendItem}><X size={11} className={styles.legendDanger} /> Missed</span>
+            <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+          </>
+        ) : (
+          <>
+            <span className={styles.legendItem}><Check size={11} /> Answered</span>
+            <span className={styles.legendItem}><Minus size={11} /> Partial</span>
+            <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+          </>
+        )}
+      </div>
+      {!submitted && <button className="button secondary full" type="button" disabled={submitDisabled} onClick={onOpenSubmitDialog}>Submit {isExam ? "exam" : "drill"}</button>}
+    </details>
+  );
+});
 
 const EMPTY_STEM_HIGHLIGHTS: StemHighlightMap = {};
 
@@ -2310,6 +2705,7 @@ type StemSelectionPopover = {
   placement: "above" | "below";
   segments: StemSelectionSegment[];
   hasOverlap: boolean;
+  openedByKeyboard?: boolean;
 };
 
 function computeSegmentSelectionRange(
@@ -2356,26 +2752,93 @@ export const QuestionStem = memo(function QuestionStem({
   onRemoveHighlights: (qid: string, updates: { segmentKey: string; range: HighlightRange }[]) => void;
 }) {
   const stemRef = useRef<HTMLDivElement | null>(null);
+  const highlightPopoverRef = useRef<HTMLDivElement | null>(null);
+  const highlightTriggerRef = useRef<HTMLElement | null>(null);
+  const highlightActionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const highlightRemoveBtnRef = useRef<HTMLButtonElement | null>(null);
   const [popover, setPopover] = useState<StemSelectionPopover | null>(null);
   const activePopover = popover?.questionId === questionId ? popover : null;
 
   useEffect(() => {
+    if (!activePopover?.openedByKeyboard) return;
+    const targetBtn = activePopover.hasOverlap
+      ? (highlightRemoveBtnRef.current ?? highlightActionBtnRef.current)
+      : highlightActionBtnRef.current;
+    targetBtn?.focus();
+  }, [activePopover]);
+
+  useEffect(() => {
     if (!activePopover) return;
+    const panel = highlightPopoverRef.current;
+    const trigger = highlightTriggerRef.current;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
+    const dismissWithoutFocusReturn = () => {
+      highlightTriggerRef.current = null;
+      setPopover(null);
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && stemRef.current?.contains(target)) return;
-      setPopover(null);
+      cancelDeferredFocusCheck();
+      dismissWithoutFocusReturn();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelDeferredFocusCheck();
+        const returnTarget = highlightTriggerRef.current;
+        highlightTriggerRef.current = null;
         setPopover(null);
+        if (returnTarget?.isConnected) {
+          returnTarget.focus();
+        }
       }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        dismissWithoutFocusReturn();
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          dismissWithoutFocusReturn();
+        }
+      });
     };
     document.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
+    panel?.addEventListener("focusout", handleFocusOut);
+    trigger?.addEventListener("focusout", handleFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
+      panel?.removeEventListener("focusout", handleFocusOut);
+      trigger?.removeEventListener("focusout", handleFocusOut);
     };
   }, [activePopover]);
 
@@ -2385,11 +2848,13 @@ export const QuestionStem = memo(function QuestionStem({
     if (!container || typeof window === "undefined") return;
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
     const selectionRange = selection.getRangeAt(0);
     if (!selectionRange.toString().trim()) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2410,6 +2875,7 @@ export const QuestionStem = memo(function QuestionStem({
     }
 
     if (segments.length === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2417,6 +2883,7 @@ export const QuestionStem = memo(function QuestionStem({
     const rect = selectionRange.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
+      highlightTriggerRef.current = null;
       setPopover(null);
       return;
     }
@@ -2430,6 +2897,7 @@ export const QuestionStem = memo(function QuestionStem({
       hasOverlappingHighlight(highlights[segment.segmentKey] ?? [], segment.range),
     );
 
+    highlightTriggerRef.current = null;
     setPopover({
       questionId,
       left,
@@ -2437,8 +2905,44 @@ export const QuestionStem = memo(function QuestionStem({
       placement,
       segments,
       hasOverlap,
+      openedByKeyboard: false,
     });
   }, [highlights, questionId]);
+
+  const openMarkPopover = useCallback(
+    (
+      target: HTMLElement,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+      openedByKeyboard: boolean,
+    ) => {
+      if (!openedByKeyboard) {
+        const selection = typeof window !== "undefined" ? window.getSelection() : null;
+        if (selection && !selection.isCollapsed) return;
+      }
+      const container = stemRef.current;
+      if (!container) return;
+      const rect = target.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
+      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
+      const offsetTop = rect.top - containerRect.top;
+      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
+      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
+      highlightTriggerRef.current = target;
+      setPopover({
+        questionId,
+        left,
+        top,
+        placement,
+        segments: [{ segmentKey, range, maxLength }],
+        hasOverlap: true,
+        openedByKeyboard,
+      });
+    },
+    [questionId],
+  );
 
   const handleMarkClick = useCallback(
     (
@@ -2447,27 +2951,23 @@ export const QuestionStem = memo(function QuestionStem({
       range: HighlightRange,
       maxLength: number,
     ) => {
-      const selection = typeof window !== "undefined" ? window.getSelection() : null;
-      if (selection && !selection.isCollapsed) return;
-      const container = stemRef.current;
-      if (!container) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      const rawLeft = rect.left + rect.width / 2 - containerRect.left;
-      const left = Math.max(88, Math.min(containerRect.width - 88, rawLeft));
-      const offsetTop = rect.top - containerRect.top;
-      const placement: "above" | "below" = offsetTop < 44 ? "below" : "above";
-      const top = placement === "below" ? rect.bottom - containerRect.top : offsetTop;
-      setPopover({
-        questionId,
-        left,
-        top,
-        placement,
-        segments: [{ segmentKey, range, maxLength }],
-        hasOverlap: true,
-      });
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, false);
     },
-    [questionId],
+    [openMarkPopover],
+  );
+
+  const handleMarkKeyDown = useCallback(
+    (
+      event: React.KeyboardEvent<HTMLElement>,
+      segmentKey: string,
+      range: HighlightRange,
+      maxLength: number,
+    ) => {
+      if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+      event.preventDefault();
+      openMarkPopover(event.currentTarget, segmentKey, range, maxLength, true);
+    },
+    [openMarkPopover],
   );
 
   const renderHighlighted = (segmentKey: string, segmentText: string) => {
@@ -2477,6 +2977,9 @@ export const QuestionStem = memo(function QuestionStem({
         <mark
           key={`${segmentKey}-${idx}`}
           className={styles.stemHighlight}
+          tabIndex={0}
+          role="button"
+          aria-label={`Highlighted text: ${part.text}`}
           onClick={(event) =>
             handleMarkClick(
               event,
@@ -2485,6 +2988,19 @@ export const QuestionStem = memo(function QuestionStem({
               segmentText.length,
             )
           }
+          onKeyDown={(event) =>
+            handleMarkKeyDown(
+              event,
+              segmentKey,
+              { start: part.start, end: part.end },
+              segmentText.length,
+            )
+          }
+          onKeyUp={(event) => {
+            if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+              event.stopPropagation();
+            }
+          }}
         >
           {part.text}
         </mark>
@@ -2508,6 +3024,7 @@ export const QuestionStem = memo(function QuestionStem({
   return (
     <div
       ref={stemRef}
+      tabIndex={-1}
       className={`question-stem ${styles.stemRoot}`}
       onMouseUp={updateSelectionPopover}
       onTouchEnd={updateSelectionPopover}
@@ -2515,6 +3032,7 @@ export const QuestionStem = memo(function QuestionStem({
     >
       {activePopover && (
         <div
+          ref={highlightPopoverRef}
           className={styles.highlightPopover}
           role="group"
           aria-label="Text highlight actions"
@@ -2526,12 +3044,26 @@ export const QuestionStem = memo(function QuestionStem({
           onTouchEnd={(event) => event.stopPropagation()}
         >
           <button
+            ref={highlightActionBtnRef}
             type="button"
             className={styles.highlightAction}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
+              const returnTarget = highlightTriggerRef.current;
               onAddHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                if (returnTarget?.isConnected) {
+                  returnTarget.focus();
+                } else {
+                  stemRef.current?.focus();
+                }
+              }
             }}
           >
             <Highlighter size={14} aria-hidden="true" />
@@ -2539,13 +3071,22 @@ export const QuestionStem = memo(function QuestionStem({
           </button>
           <span className={styles.highlightDivider} aria-hidden="true" />
           <button
+            ref={highlightRemoveBtnRef}
             type="button"
             className={styles.highlightRemove}
             disabled={!activePopover.hasOverlap}
             onClick={() => {
+              const shouldRestoreFocus = Boolean(
+                activePopover.openedByKeyboard ||
+                highlightPopoverRef.current?.contains(document.activeElement),
+              );
               onRemoveHighlights(questionId, activePopover.segments);
               window.getSelection()?.removeAllRanges();
+              highlightTriggerRef.current = null;
               setPopover(null);
+              if (shouldRestoreFocus) {
+                stemRef.current?.focus();
+              }
             }}
           >
             <X size={14} aria-hidden="true" />
@@ -2638,7 +3179,7 @@ const CONFIDENCE_LEVELS = [
   { value: 3, label: "Confident" },
 ] as const;
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
+export const Feedback = memo(function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
   study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
 }) {
@@ -2666,6 +3207,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   const clipPopoverRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackWrapRef = useRef<HTMLDivElement | null>(null);
   const clipFallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const clipFallbackMenuRef = useRef<HTMLDivElement | null>(null);
   const confidenceId = "confidence:" + question;
   const activeConfidence = items.find((i) => i.id === confidenceId && !i.deleted)?.confidence;
   const noticeForQuestion = confidenceNotice?.question === question ? confidenceNotice : null;
@@ -2783,6 +3325,15 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
 
   useEffect(() => {
     if (!activeClipPopover && !fallbackOpen) return;
+    const panel = fallbackOpen ? clipFallbackMenuRef.current : null;
+    const trigger = fallbackOpen ? clipFallbackTriggerRef.current : null;
+    let deferredFocusCheckFrame: number | null = null;
+    const cancelDeferredFocusCheck = () => {
+      if (deferredFocusCheckFrame !== null) {
+        cancelAnimationFrame(deferredFocusCheckFrame);
+        deferredFocusCheckFrame = null;
+      }
+    };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -2799,6 +3350,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
         clipFallbackWrapRef.current &&
         !clipFallbackWrapRef.current.contains(target)
       ) {
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
       }
     };
@@ -2812,15 +3364,50 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       } else if (fallbackOpen) {
         event.preventDefault();
         event.stopPropagation();
+        cancelDeferredFocusCheck();
         setClipFallbackQuestion(null);
         clipFallbackTriggerRef.current?.focus();
       }
     };
+    const handleFallbackFocusOut = (event: FocusEvent) => {
+      if (!fallbackOpen) return;
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      const decision = resolvePopoverFocusExit(nextTarget, panel, trigger);
+      if (decision === "dismiss") {
+        cancelDeferredFocusCheck();
+        setClipFallbackQuestion(null);
+        return;
+      }
+      if (decision === "keep") {
+        cancelDeferredFocusCheck();
+        return;
+      }
+      cancelDeferredFocusCheck();
+      deferredFocusCheckFrame = requestAnimationFrame(() => {
+        deferredFocusCheckFrame = null;
+        if (
+          shouldDismissDeferredFocusExit(
+            document.activeElement,
+            panel,
+            trigger,
+            document.body,
+            document.documentElement,
+          )
+        ) {
+          setClipFallbackQuestion(null);
+        }
+      });
+    };
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown, true);
+    panel?.addEventListener("focusout", handleFallbackFocusOut);
+    trigger?.addEventListener("focusout", handleFallbackFocusOut);
     return () => {
+      cancelDeferredFocusCheck();
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown, true);
+      panel?.removeEventListener("focusout", handleFallbackFocusOut);
+      trigger?.removeEventListener("focusout", handleFallbackFocusOut);
     };
   }, [activeClipPopover, fallbackOpen]);
 
@@ -2997,6 +3584,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
             </button>
             {fallbackOpen && (
               <div
+                ref={clipFallbackMenuRef}
                 id={clipMenuId}
                 role="toolbar"
                 aria-label="Clip full explanation"
@@ -3063,4 +3651,4 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
       </div>
     )}
   </div>;
-}
+});
