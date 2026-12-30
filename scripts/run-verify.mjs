@@ -722,6 +722,30 @@ export const DIST_CHECKS = [
     args: ["scripts/verify-signin.ts"],
   },
   {
+    name: "verify:timed-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-timed-worker.mjs"],
+  },
+  {
+    name: "verify:guest-ai-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-guest-ai-worker.mjs"],
+  },
+  {
+    name: "verify:private-chat-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-private-chat-worker.mjs"],
+  },
+  {
+    name: "verify:study-flow-worker",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-study-flow-worker.mjs"],
+  },
+  {
     name: "wrangler:dry-run",
     phase: "Phase 3 (dist)",
     bin: "wrangler",

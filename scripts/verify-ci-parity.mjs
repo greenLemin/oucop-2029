@@ -17,29 +17,12 @@ const scriptsDirUrl = new URL(".", import.meta.url);
 const NON_OFFLINE_VERIFY_SCRIPTS = {
   // Local Cloudflare Worker integration suites (*-worker.mjs)
   "verify-ai-admission-worker.mjs": "local-worker",
-  "verify-ai-migrations-worker.mjs": "local-worker",
-  "verify-embedding-worker.mjs": "local-worker",
-  "verify-finals-builder-worker.mjs": "local-worker",
-  "verify-finals-launch-worker.mjs": "local-worker",
-  "verify-finals-model-worker.mjs": "local-worker",
   "verify-finals-review-worker.mjs": "local-worker",
-  "verify-finals-worker.mjs": "local-worker",
-  "verify-four-course-worker.mjs": "local-worker",
-  "verify-grading-repairs-worker.mjs": "local-worker",
-  "verify-guest-ai-worker.mjs": "local-worker",
   "verify-guest-drill-import-worker.mjs": "local-worker",
   "verify-guest-import-worker.mjs": "local-worker",
   "verify-guest-question-reports-worker.mjs": "local-worker",
-  "verify-health-worker.mjs": "local-worker",
-  "verify-pk-worker.mjs": "local-worker",
-  "verify-private-chat-worker.mjs": "local-worker",
-  "verify-public-health-worker.mjs": "local-worker",
   "verify-question-reports-worker.mjs": "local-worker",
   "verify-review-replay-worker.mjs": "local-worker",
-  "verify-study-flow-worker.mjs": "local-worker",
-  "verify-timed-worker.mjs": "local-worker",
-  "verify-v95-rollback-worker.mjs": "local-worker",
-
   // Live or secret-dependent probes
   "verify-auth-readiness.mjs": "live-probe",
   "verify-chat-models.ts": "live-probe",
@@ -188,7 +171,35 @@ const invalidCategories = excludedEntries
   .map(([name, category]) => `${name} (${category})`)
   .sort();
 
+const LEGACY_BINDING_PATTERNS = [
+  { label: "d1Databases", pattern: /\bd1Databases\b/ },
+  { label: "drizzle/", pattern: /drizzle\// },
+  { label: 'r2Buckets: ["BUCKET"]', pattern: /r2Buckets\s*:\s*\[\s*["']BUCKET["']\s*\]/ },
+  { label: "oai-authenticated-user-id", pattern: /oai-authenticated-user-id/ },
+];
+
+const legacyBindingViolations = [];
+for (const name of [...diskVerifyScripts].sort()) {
+  if (name === "verify-ci-parity.mjs") continue;
+  const source = readFileSync(new URL(name, scriptsDirUrl), "utf8");
+  for (const { label, pattern } of LEGACY_BINDING_PATTERNS) {
+    if (pattern.test(source)) {
+      legacyBindingViolations.push(`scripts/${name} (${label})`);
+    }
+  }
+}
+
 let failed = false;
+
+if (legacyBindingViolations.length > 0) {
+  failed = true;
+  console.error(
+    "Legacy D1/BUCKET/proxy-header references found in scripts/verify-*.{ts,mjs} (migrate to scripts/lib/supabase-worker-fixture.mjs and COURSE_PDFS):",
+  );
+  for (const entry of legacyBindingViolations) {
+    console.error(`  - ${entry}`);
+  }
+}
 
 if (missing.length > 0) {
   failed = true;

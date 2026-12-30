@@ -27,7 +27,7 @@ fixture.outboundService = async (request) => {
   }
   return fixtureOutbound(request);
 };
-const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['BUCKET'], bindings: { ...fixture.bindings, FINALS_GUEST_SIGNING_KEY: signingSecret }, outboundService: fixture.outboundService});
+const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['COURSE_PDFS'], bindings: { ...fixture.bindings, FINALS_GUEST_SIGNING_KEY: signingSecret }, outboundService: fixture.outboundService});
 try {
  const data=JSON.parse(await readFile(new URL('../data/pharmacokinetics.json',import.meta.url),'utf8'));
  const q=data.exams.V1[0]; const now=Date.now();

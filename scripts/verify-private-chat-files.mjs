@@ -1,36 +1,16 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { authCookie, createSupabaseWorkerFixture } from "./lib/supabase-worker-fixture.mjs";
 
-const server = new URL("../dist/server/", import.meta.url);
-const chunks = (await readdir(server, { recursive: true })).filter(
-  (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
-);
-const worker = new Miniflare({
-  modules: ["index.js", ...chunks].map((file) => ({
-    type: "ESModule",
-    path: fileURLToPath(new URL(file, server)),
-  })),
-  modulesRoot: fileURLToPath(server),
-  compatibilityDate: "2026-05-15",
-  compatibilityFlags: ["nodejs_compat"],
-  d1Databases: { DB: "private-chat-files-fixture" },
-  r2Buckets: ["BUCKET"],
+const fixture = await createSupabaseWorkerFixture({
+  adminUsers: ["owner"],
   bindings: {
     FINALS_PRIVATE_CHAT: "true",
-    GUIDED_LEARNING_OWNER_ID: "owner",
-    GUIDED_LEARNING_OWNER_EMAIL: "owner@test.invalid",
   },
 });
-const owner = {
-  "oai-authenticated-user-id": "owner",
-  "oai-authenticated-user-email": "owner@test.invalid",
-};
-const other = {
-  "oai-authenticated-user-id": "other",
-  "oai-authenticated-user-email": "other@test.invalid",
-};
+const { worker, sqlite } = fixture;
+const csrf = { Origin: "http://localhost", "Sec-Fetch-Site": "same-origin" };
+const owner = { ...csrf, Cookie: authCookie("owner") };
+const other = { ...csrf, Cookie: authCookie("other") };
 const request = (path, method = "GET", headers = owner, body) =>
   worker.dispatchFetch(`http://localhost/api/chat${path}`, {
     method,
@@ -49,22 +29,6 @@ async function expect(response, status) {
   return response;
 }
 try {
-  const db = await worker.getD1Database("DB");
-  for (const file of (await readdir(new URL("../drizzle/", import.meta.url)))
-    .filter((f) => /^\d{4}_.*\.sql$/.test(f))
-    .sort()) {
-    const sql = await readFile(
-      new URL(`../drizzle/${file}`, import.meta.url),
-      "utf8",
-    );
-    await db.batch(
-      sql
-        .split("--> statement-breakpoint")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((s) => db.prepare(s)),
-    );
-  }
   async function newThread(title) {
     return (
       await (
@@ -167,17 +131,16 @@ try {
     }),
     200,
   );
-  const chunk = await db
+  const chunk = sqlite
     .prepare(
       "SELECT content, locator FROM chat_attachment_chunks WHERE attachment_id=?",
     )
-    .bind(id)
-    .first();
+    .get(id);
   assert.equal(chunk.content, "located source");
   assert.equal(JSON.parse(chunk.locator).page, 3);
   await expect(await request(`${base}/${id}`, "DELETE"), 204);
   await expect(await request(`${base}/${id}`), 404);
   console.log("Private Chat files verification passed.");
 } finally {
-  await worker.dispose();
+  await fixture.dispose();
 }
