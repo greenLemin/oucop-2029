@@ -113,7 +113,7 @@ export async function signInViaForm(page: Page, returnTo = "/") {
         new URL(res.url()).pathname === "/signin" &&
         res.request().method() === "POST",
     ),
-    page.getByRole("button", { name: /^Sign in$/ }).click(),
+    page.locator("form").getByRole("button", { name: /^Sign in$/ }).click(),
   ]);
 
   expect(postResponse.status()).toBe(303);
