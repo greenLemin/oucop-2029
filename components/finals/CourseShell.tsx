@@ -13,7 +13,7 @@ export type { CourseTab };
 
 type FocusContext = { label: string; href: string };
 
-type ExamFocusContextValue = {
+export type ExamFocusContextValue = {
   inExamFocus: boolean;
   setExamFocus: (active: boolean) => void;
   attemptState: ExamAttemptState;
@@ -35,7 +35,7 @@ const defaultExamFocusContext: ExamFocusContextValue = {
   progressSlot: null,
 };
 
-const ExamFocusContext = createContext<ExamFocusContextValue>(defaultExamFocusContext);
+export const ExamFocusContext = createContext<ExamFocusContextValue>(defaultExamFocusContext);
 
 export function useExamFocus() {
   return useContext(ExamFocusContext);

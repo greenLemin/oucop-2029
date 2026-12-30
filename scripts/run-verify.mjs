@@ -542,6 +542,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-today-study.ts"],
   },
   {
+    name: "verify:mixed-practice",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-mixed-practice.ts"],
+  },
+  {
     name: "verify:mistake-notes",
     phase: "Phase 1 (offline)",
     bin: "tsx",

@@ -7,6 +7,7 @@ import {isValidExamDate} from "@/lib/finals/today-study";
 import type {CourseStudySummary} from "@/lib/finals/types";
 import type {UnifiedFlashcard} from "@/lib/finals/unified-review";
 import {courseApi} from "@/lib/finals/links";
+import {isMixedCourse} from "@/lib/finals/mixed";
 import {
   extractAttemptIdFromHref,
   GUEST_MERGE_COMPLETE_EVENT,
@@ -448,6 +449,10 @@ async function sync(
   onGuestItemRemoved?:(count:number)=>void,
   options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
+  if(isMixedCourse(course)){
+    if(ready)ready(STUDY_GUEST_OWNER,visible(await list(STUDY_GUEST_OWNER,course)));
+    return {status:"Saved on this device",account:null,imported:0,uploaded:0,uploadedIds:[],rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
+  }
   const path=courseApi(course)+"/study";
   let after="",owner="";
   const remote=new Map<string,StudyItem>();
@@ -630,7 +635,7 @@ async function pushPending(
   onGuestItemRemoved?:(count:number)=>void,
   options?:StudyImportOptions,
 ):Promise<CourseSyncResult>{
-  if(!expectedOwner||expectedOwner===STUDY_GUEST_OWNER){
+  if(isMixedCourse(course)||!expectedOwner||expectedOwner===STUDY_GUEST_OWNER){
     return {status:"Saved on this device",account:null,imported:0,uploaded:0,uploadedIds:[],rejected:0,conflicts:0,deferred:0,errors:[],transientErrors:[]};
   }
   const path=courseApi(course)+"/study";

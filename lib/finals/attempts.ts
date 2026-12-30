@@ -18,8 +18,31 @@ import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { DrillReviewStateRow, PendingAttempt, ReviewFilter, ReviewStateRow } from "./review-state";
 import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
+import {
+  countPoolEntries,
+  deduplicateCoursePoolQuestions,
+  isMixedCourse,
+  MIXED_COURSE_ID,
+  MIXED_COURSE_TITLE,
+  MIXED_MAX_COUNT,
+  MIXED_MIN_COUNT,
+  MIXED_MIN_COURSES,
+  mixedAttemptTitle,
+  reviewQuestionIdFor,
+  selectBalancedMixedQuestions,
+  sumPoolCounts,
+  type CourseQuestionBucket,
+  type MixedCoursePoolSummary,
+  type MixedDrillPoolResponse,
+} from "./mixed";
 import { ATTEMPT_TREND_MAX_POINTS, buildAttemptTrendFromParts } from "./attempt-trend";
-import type { Answer, Attempt, AttemptState, AttemptSummary, AttemptTrend, CourseData, CourseReadiness, CourseStudySummary, Question, QuestionReview, ReviewItem, SaveAttemptAck, SaveAttemptResponse, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, AttemptTrend, CourseData, CourseReadiness, CourseStudySummary, Objective, Question, QuestionReview, ReviewItem, SaveAttemptAck, SaveAttemptResponse, VersionActivity } from "./types";
+
+const EMPTY_MIXED_DATA: CourseData = { documents: [], pages: [], objectives: [], exams: {}, drills: [] };
+
+export function mixedScope(user: string): Scope {
+  return { user, course: MIXED_COURSE_ID, data: EMPTY_MIXED_DATA };
+}
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -96,6 +119,10 @@ async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptSt
 }
 
 async function questionsFor(scope: Scope, row: AttemptRow, state: AttemptState, ctx?: QuestionContext) {
+  // Mixed attempts always freeze their snapshot at creation so historical attempts remain immutable.
+  if (isMixedCourse(scope.course)) {
+    return { questions: state.snapshot ?? [], revisions: {} };
+  }
   return applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), ctx?.corrections);
 }
 
@@ -138,9 +165,50 @@ function reviewFlagsStatement(scope: Scope, questionIds: string[]) {
 
 async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promise<Attempt> {
   const state = parse(row);
+  const mixed = isMixedCourse(scope.course);
   let grading: Awaited<ReturnType<typeof questionsFor>>;
   let reviewFlagRows: { question_id: string; flagged: number }[] = [];
-  if (row.submitted_at !== null) {
+  if (mixed) {
+    grading = await questionsFor(scope, row, state, ctx);
+    if (row.submitted_at !== null && grading.questions.length) {
+      const byCourse = new Map<string, Array<{ attemptQid: string; reviewQid: string }>>();
+      for (const question of grading.questions) {
+        const targetCourse = question.sourceCourse;
+        if (!targetCourse || isMixedCourse(targetCourse)) continue;
+        let list = byCourse.get(targetCourse);
+        if (!list) {
+          list = [];
+          byCourse.set(targetCourse, list);
+        }
+        list.push({ attemptQid: question.id, reviewQid: reviewQuestionIdFor(question) });
+      }
+      if (byCourse.size) {
+        const courseEntries = [...byCourse.entries()];
+        const results = await db().batch<{ question_id: string; flagged: number }>(
+          courseEntries.map(([targetCourse, items]) =>
+            reviewFlagsStatement(
+              { user: scope.user, course: targetCourse, data: EMPTY_MIXED_DATA },
+              items.map(({ reviewQid }) => reviewQid),
+            ),
+          ),
+        );
+        for (let i = 0; i < courseEntries.length; i++) {
+          const [, items] = courseEntries[i]!;
+          const reviewToAttempt = new Map<string, string[]>();
+          for (const { attemptQid, reviewQid } of items) {
+            const existing = reviewToAttempt.get(reviewQid);
+            if (existing) existing.push(attemptQid);
+            else reviewToAttempt.set(reviewQid, [attemptQid]);
+          }
+          for (const record of results[i]?.results ?? []) {
+            for (const attemptQid of reviewToAttempt.get(record.question_id) ?? []) {
+              reviewFlagRows.push({ question_id: attemptQid, flagged: record.flagged });
+            }
+          }
+        }
+      }
+    }
+  } else if (row.submitted_at !== null) {
     if (ctx?.corrections) {
       const [resolvedGrading, records] = await Promise.all([
         questionsFor(scope, row, state, ctx),
@@ -166,18 +234,39 @@ async function view(row: AttemptRow, scope: Scope, ctx?: QuestionContext): Promi
   const { questions } = grading;
   row = await reconcileScore(scope, row, grading);
   const data = ctx?.hydratedData ?? scope.data;
-  const reviews = questions.filter(({ id }) => row.submitted_at !== null || state.checked.includes(id)).map((question) => ({
-    ...reviewQuestion(question, state), rationaleSource: practiceKeySource(data, question.id, question.sources),
-  }));
+  const reviews = questions.filter(({ id }) => row.submitted_at !== null || state.checked.includes(id)).map((question) => {
+    const questionData = (mixed && question.sourceCourse ? findCourse(question.sourceCourse)?.data : undefined) ?? data;
+    return {
+      ...reviewQuestion(question, state),
+      rationaleSource: practiceKeySource(questionData, reviewQuestionIdFor(question), question.sources),
+    };
+  });
   const flags = new Set(state.flags);
   for (const record of reviewFlagRows) {
     if (record.flagged) flags.add(record.question_id);
     else flags.delete(record.question_id);
   }
+  const viewObjectives: Objective[] = mixed
+    ? (() => {
+        const seen = new Set<string>();
+        const combined: Objective[] = [];
+        for (const question of questions) {
+          if (!question.sourceCourse) continue;
+          const courseData = findCourse(question.sourceCourse)?.data;
+          if (!courseData) continue;
+          for (const objective of courseData.objectives) {
+            if (seen.has(objective.id)) continue;
+            seen.add(objective.id);
+            combined.push(objective);
+          }
+        }
+        return combined;
+      })()
+    : data.objectives;
   return {
     ...(await summary(row, scope.course, data, state)), serverTime: Date.now(), revision: row.revision, questions: questions.map(publicQuestion), answers: state.answers,
     flags: [...flags], cursor: state.cursor, feedback: Object.fromEntries(reviews.map((review) => [review.id, review])),
-    objectives: row.submitted_at === null ? [] : objectiveScores(data.objectives, reviews),
+    objectives: row.submitted_at === null ? [] : objectiveScores(viewObjectives, reviews),
   };
 }
 
@@ -876,6 +965,14 @@ async function reconcileLauncherPendingReadiness(
 
 async function formatLauncherPractice(row: (AttemptRow & { course: string }) | null | undefined) {
   if (!row) return null;
+  if (isMixedCourse(row.course)) {
+    return {
+      course: MIXED_COURSE_ID,
+      courseTitle: MIXED_COURSE_TITLE,
+      attempt: await summary(row, MIXED_COURSE_ID, EMPTY_MIXED_DATA),
+      serverTime: Date.now(),
+    };
+  }
   const course = findCourse(row.course);
   return course ? { course: course.id, courseTitle: course.title, attempt: await summary(row, course.id, course.data), serverTime: Date.now() } : null;
 }
@@ -930,11 +1027,12 @@ export async function launcherSummary(user: string) {
       readinessKnown: true,
     };
   }
+  const attemptCourseIds = [...ids, MIXED_COURSE_ID];
   const now = Date.now();
   try {
     const [practiceRes, resultRes, dueRes, latestRes, pendingRes, studyRes] = await db().batch([
-      latestLauncherPracticeStatement(user, ids, now),
-      latestLauncherResultStatement(user, ids),
+      latestLauncherPracticeStatement(user, attemptCourseIds, now),
+      latestLauncherResultStatement(user, attemptCourseIds),
       launcherDueReviewStatement(user, ids, now),
       launcherLatestScoresStatement(user, ids),
       launcherPendingCoursesStatement(user, ids),
@@ -967,8 +1065,8 @@ export async function launcherSummary(user: string) {
     });
     try {
       const [practiceRes, resultRes] = await db().batch([
-        latestLauncherPracticeStatement(user, ids, now),
-        latestLauncherResultStatement(user, ids),
+        latestLauncherPracticeStatement(user, attemptCourseIds, now),
+        latestLauncherResultStatement(user, attemptCourseIds),
       ]);
       const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
       const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
@@ -1479,13 +1577,24 @@ export async function objectiveCoverage(scope: Scope) {
 
 export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: string; qid: string; flagged: boolean }) {
   const row = await required(scope, input.attemptId);
-  if (row.submitted_at === null || !parse(row).questionIds.includes(input.qid)) {
+  const state = parse(row);
+  if (row.submitted_at === null || !state.questionIds.includes(input.qid)) {
     throw new FinalsError("Open a submitted question to update its review flag.", 404);
   }
-  await setReviewFlag(scope, { attemptId: input.attemptId, questionId: input.qid, flagged: input.flagged });
+  let targetCourse = scope.course;
+  let targetQuestionId = input.qid;
+  if (isMixedCourse(scope.course)) {
+    const question = state.snapshot?.find(({ id }) => id === input.qid);
+    if (!question?.sourceCourse || isMixedCourse(question.sourceCourse)) {
+      throw new FinalsError("That question cannot be flagged for review.", 404);
+    }
+    targetCourse = question.sourceCourse;
+    targetQuestionId = reviewQuestionIdFor(question);
+  }
+  await setReviewFlag({ user: scope.user, course: targetCourse }, { attemptId: input.attemptId, questionId: targetQuestionId, flagged: input.flagged });
   const updated = await db().prepare(`
     SELECT due_at FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?
-  `).bind(scope.user, scope.course, input.qid).first<{ due_at: number | null }>();
+  `).bind(scope.user, targetCourse, targetQuestionId).first<{ due_at: number | null }>();
   return { flagged: input.flagged, dueAt: updated?.due_at ?? null };
 }
 
@@ -1558,6 +1667,166 @@ export async function drillPoolSummary(scope: Scope): Promise<{ items: DrillPool
     drillProgress(scope, courseDataPromise),
   ]);
   return { items: drillPoolItems(hydrated, progress) };
+}
+
+function resolveSelectedActiveCourses(courseIds: readonly string[]) {
+  const uniqueIds = [...new Set(courseIds.map((id) => id.trim()).filter(Boolean))];
+  const activeSet = new Set(activeCourses.map(({ id }) => id));
+  const resolved = uniqueIds.map((id) => {
+    if (!activeSet.has(id)) throw new FinalsError("One or more selected courses are unavailable.", 400);
+    const catalog = findCourse(id);
+    if (!catalog || isInactiveCourseStub(catalog.data)) {
+      throw new FinalsError("One or more selected courses are unavailable.", 400);
+    }
+    return catalog;
+  });
+  return resolved;
+}
+
+export async function mixedDrillPoolSummary(
+  user: string,
+  courseIds: readonly string[],
+): Promise<MixedDrillPoolResponse> {
+  const selected = resolveSelectedActiveCourses(courseIds);
+  if (!selected.length) {
+    return { courses: [], totals: { all: 0, unused: 0, incorrect: 0, flagged: 0 } };
+  }
+  const courses: MixedCoursePoolSummary[] = await runWithCatalogRequestScope(() =>
+    Promise.all(
+      selected.map(async (catalog) => {
+        const courseScope: Scope = { user, course: catalog.id, data: catalog.data, customOnly: catalog.customOnly };
+        if (catalog.customOnly && !hasCourseExams(catalog.data) && !(catalog.data.drills?.length)) {
+          return {
+            course: catalog.id,
+            counts: { all: 0, unused: 0, incorrect: 0, flagged: 0 },
+            customOnly: true,
+          };
+        }
+        const courseDataPromise = hydrateCourseData(catalog.id, catalog.data);
+        const [hydrated, progress] = await Promise.all([
+          courseDataPromise,
+          drillProgress(courseScope, courseDataPromise),
+        ]);
+        const entries = deduplicateCoursePoolQuestions(drillPool(hydrated), progress);
+        return {
+          course: catalog.id,
+          counts: countPoolEntries(entries),
+          ...(catalog.customOnly ? { customOnly: true } : {}),
+        };
+      }),
+    ),
+  );
+  return {
+    courses,
+    totals: sumPoolCounts(courses.map((entry) => entry.counts)),
+  };
+}
+
+export type StartMixed = {
+  id: string;
+  courses?: string[];
+  pool?: DrillPool;
+  count?: number;
+  mode: "exam" | "study";
+  minutes?: number;
+  sourceAttemptId?: string;
+};
+
+export async function startMixedAttempt(user: string, input: StartMixed) {
+  const scope = mixedScope(user);
+  const existing = await find(scope, input.id);
+  if (existing) return viewAttemptWithExpiry(scope, existing, {});
+
+  let questions: Question[];
+  let title: string;
+  let mode: "exam" | "study" = input.mode;
+  let minutes: number | undefined = input.minutes;
+
+  if (input.sourceAttemptId) {
+    const source = await required(scope, input.sourceAttemptId);
+    if (source.submitted_at === null) {
+      throw new FinalsError("Submit the original attempt before retrying its missed questions.", 409);
+    }
+    const sourceState = parse(source);
+    questions = (sourceState.snapshot ?? [])
+      .filter((question) => !gradeAnswer(question, sourceState.answers[question.id]))
+      .map((question, index) => ({ ...question, number: index + 1 }));
+    title = "Retry missed questions";
+    mode = "study";
+    minutes = undefined;
+  } else {
+    const selected = resolveSelectedActiveCourses(input.courses ?? []);
+    if (selected.length < MIXED_MIN_COURSES) {
+      throw new FinalsError("Select at least two active courses to start mixed practice.", 400);
+    }
+    const pool: DrillPool = input.pool ?? "all";
+    const count = Math.max(MIXED_MIN_COUNT, Math.min(MIXED_MAX_COUNT, input.count ?? 20));
+    const buckets: CourseQuestionBucket[] = await runWithCatalogRequestScope(() =>
+      Promise.all(
+        selected.map(async (catalog) => {
+          const courseScope: Scope = { user, course: catalog.id, data: catalog.data, customOnly: catalog.customOnly };
+          if (catalog.customOnly && !hasCourseExams(catalog.data) && !(catalog.data.drills?.length)) {
+            return { course: catalog.id, entries: [] };
+          }
+          const courseDataPromise = hydrateCourseData(catalog.id, catalog.data);
+          const [hydrated, progress, corrections] = await Promise.all([
+            courseDataPromise,
+            drillProgress(courseScope, courseDataPromise),
+            loadQuestionCorrections(courseScope),
+          ]);
+          const { questions: correctedPool } = await applyQuestionCorrections(
+            courseScope,
+            drillPool(hydrated),
+            corrections,
+          );
+          return {
+            course: catalog.id,
+            entries: deduplicateCoursePoolQuestions(correctedPool, progress),
+          };
+        }),
+      ),
+    );
+    questions = selectBalancedMixedQuestions(buckets, { pool, count });
+    title = mixedAttemptTitle(pool, selected.length, mode);
+    if (mode === "study") minutes = undefined;
+  }
+
+  if (!questions.length) {
+    throw new FinalsError("There are no matching questions for this selection.", 404);
+  }
+
+  const state: AttemptState = {
+    questionIds: questions.map(({ id }) => id),
+    answers: {},
+    flags: [],
+    checked: [],
+    cursor: 0,
+    requiredFields: Object.fromEntries(questions.map(({ id, fields }) => [id, fields?.map((field) => field.id) ?? []])),
+    snapshot: questions,
+  };
+  const now = Date.now();
+  const [, created] = await db().batch([
+    db().prepare(`
+      INSERT INTO finals_attempts (id,user_id,course,version,title,mode,created_at,updated_at,deadline,state,custom_exam_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+    `).bind(
+      input.id,
+      scope.user,
+      MIXED_COURSE_ID,
+      null,
+      title,
+      mode,
+      now,
+      now,
+      minutes ? now + minutes * 60_000 : null,
+      JSON.stringify(state),
+      null,
+    ),
+    findAttemptStatement(scope, input.id),
+  ]);
+  const row = (created.results[0] as unknown as AttemptRow | undefined) ?? null;
+  if (!row) throw new FinalsError("This attempt could not be found.", 404);
+  return viewAttemptWithExpiry(scope, row, {});
 }
 
 const DRILL_POOL_LABELS: Record<DrillPool, string> = {
@@ -1802,10 +2071,11 @@ export async function saveAttempt(scope: Scope, input: Save): Promise<SaveAttemp
   if (!updated) return viewAttemptWithExpiry(scope, await required(scope, row.id), ctx);
   if (alreadyCheckedOnCheck) return view(updated, scope, ctx);
   const data = ctx.hydratedData ?? scope.data;
+  const questionData = (isMixedCourse(scope.course) && question?.sourceCourse ? findCourse(question.sourceCourse)?.data : undefined) ?? data;
   const feedback: QuestionReview | undefined = newlyChecked && question
     ? {
         ...reviewQuestion(question, state),
-        rationaleSource: practiceKeySource(data, question.id, question.sources),
+        rationaleSource: practiceKeySource(questionData, reviewQuestionIdFor(question), question.sources),
       }
     : undefined;
   const answered = state.requiredFields
