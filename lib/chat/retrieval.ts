@@ -173,9 +173,28 @@ function chunksAtStatement(
         .bind(thread, owner, ...ids);
 }
 
-function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?: string) {
-  const base = course ? "/api/finals/" + course + "/tutor-chat" : "/api/chat";
-  const path = base + "/threads/" + thread + "/attachments/" + attachment.id;
+function isPdfAttachment(attachment: Pick<Attachment, "name" | "mime_type">) {
+  return (
+    /\.pdf$/i.test(attachment.name) ||
+    attachment.mime_type?.split(";")[0].trim().toLowerCase() === "application/pdf"
+  );
+}
+
+export function fileLink(
+  thread: string,
+  attachment: Pick<Attachment, "id" | "name" | "mime_type">,
+  chunk?: Pick<Chunk, "id" | "locator">,
+  course?: string,
+) {
+  const base = course
+    ? "/api/finals/" + encodeURIComponent(course) + "/tutor-chat"
+    : "/api/chat";
+  const path =
+    base +
+    "/threads/" +
+    encodeURIComponent(thread) +
+    "/attachments/" +
+    encodeURIComponent(attachment.id);
   let locator: Location = {};
   if (chunk?.locator) {
     try {
@@ -184,7 +203,7 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?
       /* use attachment link */
     }
   }
-  if (locator.page && /\.pdf$/i.test(attachment.name))
+  if (locator.page && isPdfAttachment(attachment))
     return {
       href: path + "#page=" + locator.page,
       position: " · p. " + locator.page,
@@ -199,14 +218,15 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?
   }
   return {
     href:
-      !chunk || mediaKind(attachment) || course
+      !chunk || mediaKind(attachment as Attachment)
         ? path
         : "/chat/source/" +
-          thread +
+          encodeURIComponent(thread) +
           "/" +
-          attachment.id +
+          encodeURIComponent(attachment.id) +
           "?chunk=" +
-          encodeURIComponent(chunk.id),
+          encodeURIComponent(chunk.id) +
+          (course ? "&course=" + encodeURIComponent(course) : ""),
     position: locator.slide
       ? " · slide " + locator.slide
       : locator.section
