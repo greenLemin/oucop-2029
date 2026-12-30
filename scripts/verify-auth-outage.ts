@@ -7,6 +7,7 @@ import { build } from "esbuild";
 import {
   AUTH_OUTAGE_ERROR_MESSAGE,
   AUTH_OUTAGE_HEADER,
+  AUTH_OUTAGE_RETRY_AFTER_SECONDS,
   isAuthOutageError,
   readAuthCookie,
   resolveAuthErrorStatus,
@@ -454,6 +455,11 @@ async function verifyServerOutageGuards() {
         "private, no-store",
         `${label}: expected Cache-Control: private, no-store`,
       );
+      assert.equal(
+        res.headers.get("retry-after"),
+        AUTH_OUTAGE_RETRY_AFTER_SECONDS,
+        `${label}: expected Retry-After: ${AUTH_OUTAGE_RETRY_AFTER_SECONDS}`,
+      );
     };
 
     // 12a. Direct getApiAccount helper
@@ -516,6 +522,16 @@ async function verifyServerOutageGuards() {
     }
     assert.ok(mod.isFinalsError(caughtChatErr), "requireChat outage must throw FinalsError");
     assert503PrivateNoStore(mod.errorResponse(caughtChatErr), "requireChat outage");
+
+    // Same-origin guard on requireChat must reject cross-origin state-changing requests before 503
+    const crossOriginChatPost = new Request(`${origin}/api/chat/threads`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example", [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+    });
+    await assert.rejects(
+      () => mod.requireChat(crossOriginChatPost),
+      (err: unknown) => mod.isFinalsError(err) && (err as { status: number }).status === 403,
+    );
 
     setSignedOut();
     await assert.rejects(
