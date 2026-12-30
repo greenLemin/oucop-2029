@@ -72,7 +72,7 @@ import {
 } from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./MistakeNoteControls";
 import {
   getDefaultTimerHiddenPreference,
   getTimerMilestoneAnnouncements,

@@ -317,6 +317,10 @@
 .tabBtn:focus-visible,
 .navBtn:focus-visible,
 .zoomBtn:focus-visible,
+.bookmarkBtn:focus-visible,
+.clipPrimaryBtn:focus-visible,
+.clipSecondaryBtn:focus-visible,
+.clipConfirmationDismiss:focus-visible,
 .pageInput:focus-visible,
 .retryBtn:focus-visible,
 .retryBtnSecondary:focus-visible {
@@ -435,6 +439,106 @@
   border-inline: 1px solid var(--line);
 }
 
+.utilityActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.bookmarkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bookmarkBtn:hover {
+  background: var(--paper-raised);
+}
+
+.bookmarkBtnActive {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bookmarkBtnActive:hover {
+  border-color: var(--accent-fill-hover);
+  background: var(--accent-fill-hover);
+  color: var(--on-accent);
+}
+
+.occlusionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.occlusionBtn:hover {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+}
+
+.occlusionBtn[aria-expanded="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.occlusionBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.occlusionNotice {
+  width: 100%;
+  max-width: 42rem;
+  margin-inline: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--good) 35%, var(--line));
+  background: var(--good-bg);
+  color: var(--good);
+  font-size: var(--type-body-sm);
+  font-weight: 500;
+}
+
+.occlusionPanel {
+  width: 100%;
+  max-width: 46rem;
+  margin-inline: auto;
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
 /* Cited Passage Banner */
 .excerptBanner {
   display: flex;
@@ -538,11 +642,22 @@
   gap: 0.75rem;
 }
 
+.canvasFrame {
+  position: relative;
+  display: inline-block;
+  margin-inline: auto;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.canvasFrameHidden {
+  display: none;
+}
+
 .canvas {
   display: block;
   flex-shrink: 0;
   max-width: none;
-  margin-inline: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -790,6 +905,132 @@
   color: var(--ink);
   border-radius: var(--radius-sm);
   padding: 0 4px;
+}
+
+.clipBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.clipBarInfo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.clipBarLabel {
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.clipBarScope {
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.clipBarActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.clipPrimaryBtn,
+.clipSecondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-md);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.clipPrimaryBtn {
+  border: 1px solid var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.clipPrimaryBtn:hover {
+  border-color: var(--accent-fill-hover);
+  background: var(--accent-fill-hover);
+}
+
+.clipSecondaryBtn {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.clipSecondaryBtn:hover {
+  background: var(--paper-raised);
+}
+
+.textBodyWrap {
+  min-width: 0;
+}
+
+.clipConfirmation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-md);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--type-label-md);
+  font-weight: 500;
+}
+
+.clipConfirmationContent {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.clipConfirmationIcon {
+  flex-shrink: 0;
+}
+
+.clipConfirmationDismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: var(--target-wcag, 1.5rem);
+  min-height: var(--target-wcag, 1.5rem);
+  padding: 0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.clipConfirmationDismiss:hover {
+  background: var(--surface);
+  color: var(--ink);
 }
 
 /* Narrow drawer/header layout (including 28% drawer at 1024px) */
