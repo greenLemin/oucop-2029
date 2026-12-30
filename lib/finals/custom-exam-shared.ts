@@ -91,10 +91,10 @@ export function derivedExamTitle(title: string, kind: "shorten" | "replace"): st
 }
 
 export function deriveGuestBuildStatus(state: BuildState): CustomStatus {
-  return state.questions.length === state.settings.total
-    ? "ready"
-    : state.pause || state.issue
-      ? "paused"
+  return state.pause || state.issue
+    ? "paused"
+    : state.questions.length === state.settings.total
+      ? "ready"
       : "building";
 }
 
@@ -153,7 +153,7 @@ export function buildSummaryCoreFromStored(
 export function buildSummaryCore(
   title: string,
   state: BuildState,
-  ready = state.questions.length === state.settings.total,
+  ready = deriveGuestBuildStatus(state) === "ready",
 ): BuildSummaryCore {
   const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
   return buildSummaryCoreFromStored(

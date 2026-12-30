@@ -29,6 +29,16 @@ export const solved = itemIndex.extend({
   trap:z.string().trim().min(6).max(350).optional(),
   explanations:z.array(z.string().trim().min(6).max(350)).min(4).max(5).optional(),
 });
+export function solvedSchema(detailed = false, width = 4) {
+  if (!detailed) return solved;
+  return itemIndex.extend({
+    answer: z.enum(choices),
+    quote: z.string().trim().min(15).max(240),
+    reasoning: z.string().trim().min(12).max(600),
+    trap: z.string().trim().min(6).max(350),
+    explanations: z.array(z.string().trim().min(6).max(350)).length(width),
+  });
+}
 export const knowledgeDecision = z.discriminatedUnion("decision", [
   z.strictObject({
     i: z.number().int().min(0).max(4), decision: z.literal("verified"), answer: z.enum(choices),
@@ -248,7 +258,7 @@ export function parseProposalItems(value: unknown, count: number, citation: bool
   return parsed.data.items.slice(0, count);
 }
 
-export function parseSolvedItems(value: unknown, count: number) {
+export function parseSolvedItems(value: unknown, count: number, detailed = false, width = 4) {
   const batch = normalizeBatch(value);
   const normalized = batch && typeof batch === "object" && Array.isArray((batch as Record<string, unknown>).items)
     ? {
@@ -261,8 +271,9 @@ export function parseSolvedItems(value: unknown, count: number) {
     : batch;
   const parsed = modelBatch.safeParse(normalized);
   if (!parsed.success) throw new BuilderOutputError("verification_shape", validationPath(parsed.error));
+  const itemSchema = solvedSchema(detailed, width);
   const checked = parsed.data.items.map((candidate) => ({
-    index: itemIndex.safeParse(candidate), item: solved.safeParse(candidate),
+    index: itemIndex.safeParse(candidate), item: itemSchema.safeParse(candidate),
   }));
   const invalid = checked.find(({ index, item }) => !index.success || !item.success || index.data.i >= count);
   if (parsed.data.items.length && checked.every(({ index, item }) => !index.success || !item.success || index.data.i >= count) && invalid) {

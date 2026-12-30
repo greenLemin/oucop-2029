@@ -226,7 +226,7 @@ export async function POST(request: Request, context: Context) {
       await deleteGuestStepResults(session.id, build.id);
       return withCookie(json({ deleted: true }), session.setCookie);
     }
-    if (build.state.questions.length === build.state.settings.total) {
+    if (!build.state.pause && !build.state.issue && build.state.questions.length === build.state.settings.total) {
       const buildSummary = summary(build.title, build.state);
       const artifact = guestExamArtifact(build.id, course, build.title, build.state);
       return withCookie(
@@ -234,7 +234,7 @@ export async function POST(request: Request, context: Context) {
         session.setCookie,
       );
     }
-    if (build.state.pause) {
+    if (build.state.pause || build.state.issue) {
       return withCookie(
         json({ continuation: await signGuestBuild(build), build: summary(build.title, build.state) }),
         session.setCookie,
@@ -290,7 +290,35 @@ export async function POST(request: Request, context: Context) {
       return payloadResponse(body, session!.setCookie);
     };
 
-    const state = await advanceGuestBuild(scope, build.state, AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]));
+    const { state, canceled } = await advanceGuestBuild(
+      scope,
+      build.state,
+      AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]),
+    );
+    if (canceled) {
+      if (step) {
+        const sessionId = session.id;
+        const leaseToken = step.leaseToken;
+        await settleCleanup(() =>
+          releaseGuestStep({
+            sessionId, buildId: stepBuildId, stepId, leaseToken,
+          }),
+        );
+        step = undefined;
+      }
+      return withCookie(
+        json(
+          {
+            error: request.signal.aborted
+              ? "The build step was canceled before completing."
+              : "The build step timed out before completing. Retry to continue.",
+            canceled: true,
+          },
+          request.signal.aborted ? 499 : 408,
+        ),
+        session.setCookie,
+      );
+    }
     const buildSummary = summary(build.title, state);
     if (buildSummary.status === "ready") {
       const artifact = guestExamArtifact(build.id, course, build.title, state);
