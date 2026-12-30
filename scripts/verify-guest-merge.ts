@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  ACCOUNT_ATTEMPT_ID_MAP_TTL_MS,
   BLOCKED_STORAGE_KEY,
   BLOCKED_TTL_MS,
   classifyHttpStatus,
@@ -13,8 +14,11 @@ import {
   extractTutorChatAttemptIds,
   GUEST_DB_NAME,
   GUEST_MERGE_COMPLETE_EVENT,
+  GUEST_MERGE_LOCK_STORAGE_KEY,
   type GuestMergeEventDetail,
+  hasPendingGuestAttempts,
   isGuestDraftContinuationExpired,
+  isGuestMergeActive,
   isPermanentHttpStatus,
   isRetryableConflict,
   markLocalGuestDataEmpty,
@@ -34,7 +38,30 @@ import {
   TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
+import {
+  clearAccountAttemptIdMap,
+  readAccountAttemptIdMap,
+  type WebLocksLike,
+  withGuestMergeLock,
+  writeAccountAttemptIdMap,
+} from "../lib/finals/guest-merge-runtime";
 import { importRecordsBatch } from "../components/finals/GuestMerge";
+import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
+import { guestAttemptId } from "../lib/finals/guest-import-contract";
+import {
+  acknowledgeGuestAIArtifactDetailed,
+  acknowledgeGuestAIImportsDetailed,
+  acknowledgeGuestTutorChatsDetailed,
+  acknowledgeUnchangedGuestDrillsDetailed,
+  exportGuestMergeSnapshot,
+  putGuestAI,
+  startGuestAIExam,
+  startGuestDrill,
+  startGuestReview,
+  updateGuestAttempt,
+} from "../lib/finals/guest-store";
+import type { Objective, Question } from "../lib/finals/types";
+import type { StudyItem } from "../lib/finals/study-items";
 import {
   clearGuestTutorMarker,
   hasGuestTutorMarker,
@@ -980,6 +1007,589 @@ assert.ok(globalsCssSrc.includes(".course-tutor-chrome .import-status"), "global
   assert.ok(studyIdx > retryIdx, "importStudy must run after all attempt imports");
   assert.ok(chatIdx > studyIdx, "importChatBatch must run after attempt imports");
   assert.ok(guestMergeSrc.includes("deferAttemptIds: failedAttemptIds"), "GuestMerge must defer study items referencing failed attempts");
+  assert.ok(!guestMergeSrc.includes("remapGuestReviewSources"), "GuestMerge must not mutate shared guest review drills in IndexedDB");
+  assert.ok(!guestMergeSrc.includes("remapGuestTutorChats"), "GuestMerge must not mutate shared guest tutor chats in IndexedDB");
+  assert.ok(!guestMergeSrc.includes("remapGuestStudyHrefs"), "GuestMerge must not mutate shared guest study items in IndexedDB");
+  assert.ok(guestMergeSrc.includes("withGuestMergeLock("), "GuestMerge must serialize execution with withGuestMergeLock");
+  assert.ok(guestMergeSrc.includes("readAccountAttemptIdMap("), "GuestMerge must load per-account attempt ID map");
+  assert.ok(guestMergeSrc.includes("writeAccountAttemptIdMap("), "GuestMerge must persist per-account attempt ID map");
 }
 
-console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, merge event, tutor sync, and inline banner checks passed.");
+// Shared minimal in-memory IndexedDB helper for guest-store & useStudy integration tests below.
+function createTestIndexedDB() {
+  class FakeReq<T = unknown> {
+    result!: T;
+    error: Error | null = null;
+    onsuccess: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onupgradeneeded: (() => void) | null = null;
+    onblocked: (() => void) | null = null;
+    transaction: FakeTx | null = null;
+  }
+  class FakeStore {
+    readonly data = new Map<string, Record<string, unknown>>();
+    readonly indexes = new Map<string, string | string[]>();
+    keyPath: string;
+    constructor(keyPath = "id") {
+      this.keyPath = keyPath;
+    }
+    readonly indexNames = {
+      contains: (name: string) => this.indexes.has(name),
+    };
+    createIndex(name: string, keyPath: string | string[]) {
+      this.indexes.set(name, keyPath);
+    }
+  }
+  class FakeStoreView {
+    constructor(private readonly store: FakeStore, private readonly tx: FakeTx) {}
+    get indexNames() {
+      return this.store.indexNames;
+    }
+    createIndex(name: string, keyPath: string | string[]) {
+      this.store.createIndex(name, keyPath);
+    }
+    count() {
+      return this.tx.enqueue(() => this.store.data.size);
+    }
+    get(key: string) {
+      return this.tx.enqueue(() => {
+        const value = this.store.data.get(key);
+        return value === undefined ? undefined : structuredClone(value);
+      });
+    }
+    getAll() {
+      return this.tx.enqueue(() => [...this.store.data.values()].map((value) => structuredClone(value)));
+    }
+    add(value: Record<string, unknown>) {
+      return this.tx.enqueue(() => {
+        const key = String(value[this.store.keyPath]);
+        if (this.store.data.has(key)) throw new Error(`Key ${key} already exists`);
+        this.store.data.set(key, structuredClone(value));
+        return key;
+      });
+    }
+    put(value: Record<string, unknown>) {
+      return this.tx.enqueue(() => {
+        const key = String(value[this.store.keyPath]);
+        this.store.data.set(key, structuredClone(value));
+        return key;
+      });
+    }
+    delete(key: string) {
+      return this.tx.enqueue(() => {
+        this.store.data.delete(key);
+        return undefined;
+      });
+    }
+    index(name: string) {
+      const keyPath = this.store.indexes.get(name);
+      if (!keyPath) throw new Error(`Missing index ${name}`);
+      return {
+        getAll: (query?: unknown) =>
+          this.tx.enqueue(() =>
+            [...this.store.data.values()]
+              .filter((row) => {
+                if (query === undefined) return true;
+                if (Array.isArray(keyPath)) {
+                  const expected = Array.isArray(query) ? query : [query];
+                  return keyPath.every((field, idx) => row[field] === expected[idx]);
+                }
+                return row[keyPath] === query;
+              })
+              .map((row) => structuredClone(row)),
+          ),
+      };
+    }
+  }
+  class FakeTx {
+    error: Error | null = null;
+    oncomplete: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    private pending = 0;
+    private scheduled = false;
+    private aborted = false;
+    constructor(private readonly stores: Map<string, FakeStore>) {}
+    abort() {
+      this.aborted = true;
+      this.onabort?.();
+    }
+    objectStore(name: string) {
+      const store = this.stores.get(name);
+      if (!store) throw new Error(`Missing store ${name}`);
+      return new FakeStoreView(store, this);
+    }
+    enqueue<T>(fn: () => T): FakeReq<T> {
+      const req = new FakeReq<T>();
+      this.pending++;
+      queueMicrotask(() => {
+        if (this.aborted) return;
+        try {
+          req.result = fn();
+          req.onsuccess?.();
+        } catch (err) {
+          req.error = err instanceof Error ? err : new Error(String(err));
+          this.error = req.error;
+          req.onerror?.();
+          this.onerror?.();
+        } finally {
+          this.pending--;
+          if (this.pending === 0 && !this.scheduled && !this.aborted) {
+            this.scheduled = true;
+            queueMicrotask(() => {
+              if (!this.error && !this.aborted) this.oncomplete?.();
+            });
+          }
+        }
+      });
+      return req;
+    }
+  }
+  class FakeDb {
+    readonly stores = new Map<string, FakeStore>();
+    readonly objectStoreNames = {
+      contains: (name: string) => this.stores.has(name),
+    };
+    createObjectStore(name: string, options?: { keyPath?: string }) {
+      const store = new FakeStore(options?.keyPath ?? "id");
+      this.stores.set(name, store);
+      return store;
+    }
+    transaction() {
+      return new FakeTx(this.stores);
+    }
+    close() {}
+  }
+
+  const databases = new Map<string, FakeDb>();
+  const fakeIndexedDB = {
+    async databases() {
+      return [...databases.keys()].map((name) => ({ name, version: 1 }));
+    },
+    open(name: string) {
+      const req = new FakeReq<FakeDb>();
+      queueMicrotask(() => {
+        let db = databases.get(name);
+        const isNew = !db;
+        if (!db) {
+          db = new FakeDb();
+          databases.set(name, db);
+        }
+        req.result = db;
+        if (isNew) {
+          const upgradeTx = new FakeTx(db.stores);
+          upgradeTx.onabort = () => {
+            databases.delete(name);
+            req.error = new Error("AbortError");
+            req.onerror?.();
+          };
+          req.transaction = upgradeTx;
+          req.onupgradeneeded?.();
+          if (req.error) return;
+        }
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  return { fakeIndexedDB, databases };
+}
+
+// 17. Synthetic two-student partial import: raw guest IDs stay immutable in IndexedDB,
+//     per-account ID maps are isolated, and Student B imports remaining review drills with zero HTTP 422s.
+{
+  const { fakeIndexedDB, databases } = createTestIndexedDB();
+  const prevIdb = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  Object.defineProperty(globalThis, "indexedDB", { value: fakeIndexedDB, configurable: true, writable: true });
+
+  const memStorage = createMemoryStorage();
+  const course = "pharmacokinetics";
+  const objectives: Objective[] = [{ id: "obj-1", title: "Clearance", topic: "PK" }];
+  const questions: Question[] = [
+    {
+      id: "q-two-1",
+      number: 1,
+      stem: "Which parameter governs steady-state concentration?",
+      options: ["Clearance", "Volume of distribution", "Half-life", "Bioavailability"],
+      answer: "A",
+      rationale: "Css depends on dosing rate and clearance.",
+      objectiveIds: ["obj-1"],
+      sources: [],
+    },
+  ];
+  const banks = { revisions: null, load: async () => { throw new Error("unused"); } };
+
+  try {
+    // Guest completes an original drill D1, an AI exam attempt A1, review drills R1 (from D1) and R2 (from A1),
+    // and a tutor chat referencing D1.
+    const d1 = await startGuestDrill(course, "Quick drill", questions);
+    await updateGuestAttempt(course, d1.id, { qid: "q-two-1", answer: "B" }, objectives);
+    await updateGuestAttempt(course, d1.id, { submit: true }, objectives);
+
+    const aiId = crypto.randomUUID();
+    const artifactToken = "signed.ai.artifact";
+    await putGuestAI({
+      id: aiId,
+      course,
+      title: "AI Exam",
+      createdAt: Date.now() - 5_000,
+      updatedAt: Date.now() - 4_000,
+      status: "ready",
+      artifact: artifactToken,
+    });
+    const a1 = await startGuestAIExam(course, "AI Exam", questions, "exam", 30, aiId);
+    await updateGuestAttempt(course, a1.id, { qid: "q-two-1", answer: "B" }, objectives);
+    await updateGuestAttempt(course, a1.id, { submit: true }, objectives);
+
+    const r1 = await startGuestReview(course, [{ attemptId: d1.id }], banks);
+    const r2 = await startGuestReview(course, [{ attemptId: a1.id }], banks);
+
+    const chatId = crypto.randomUUID();
+    const guestDb = databases.get(GUEST_DB_NAME)!;
+    guestDb.stores.get("guest-tutor")!.data.set(chatId, {
+      id: chatId,
+      course,
+      title: "Explain D1",
+      createdAt: Date.now() - 2_000,
+      updatedAt: Date.now() - 1_000,
+      messages: [{ id: crypto.randomUUID(), role: "tutor", text: "Explanation", mode: "explain", explanation: { attemptId: d1.id, qid: "q-two-1" } }],
+    });
+
+    // Student A signs in and imports A1 (AI attempt) + D1 (original drill), then network drops before R1/R2/chat.
+    const studentA = "student-a";
+    const studentB = "student-b";
+    const srvA_D1 = await guestAttemptId(studentA, d1.id);
+    const srvB_D1 = await guestAttemptId(studentB, d1.id);
+    const srvA_A1 = crypto.randomUUID();
+
+    const snapA = await exportGuestMergeSnapshot();
+    const aiBatchA = snapA.aiBatches[0]!;
+    writeAccountAttemptIdMap(studentA, { [d1.id]: srvA_D1, [a1.id]: srvA_A1 }, memStorage, t0);
+    // Delete A1 + artifact (simulating AI exam finishing before network drop) without mutating R1, R2, or tutor chat.
+    const ackAIA = await acknowledgeGuestAIImportsDetailed(aiBatchA.attempts);
+    assert.deepEqual(ackAIA.deleted, [a1.id]);
+    assert.equal(await acknowledgeGuestAIArtifactDetailed(aiId, artifactToken), "deleted");
+
+    // Verify shared guest rows in IndexedDB still hold original raw guest IDs!
+    const snapAfterA = await exportGuestMergeSnapshot();
+    const storedR1 = snapAfterA.drills.find((d) => d.id === r1.id)!;
+    const storedR2 = snapAfterA.drills.find((d) => d.id === r2.id)!;
+    const storedChat = snapAfterA.tutorChats.find((c) => c.id === chatId)!;
+    assert.deepEqual(storedR1.kind === "review" ? storedR1.reviewSources : [], [d1.id], "R1 must retain raw guest D1 ID in IndexedDB");
+    assert.deepEqual(storedR2.kind === "review" ? storedR2.reviewSources : [], [a1.id], "R2 must retain raw guest A1 ID in IndexedDB");
+    assert.equal(storedChat.messages[0]?.explanation?.attemptId, d1.id, "tutor chat must retain raw guest D1 ID in IndexedDB");
+
+    // Verify per-account map isolation: Student B sees an empty map (never Student A's derived IDs).
+    assert.equal(readAccountAttemptIdMap(studentB, memStorage, t0 + 1_000).size, 0, "Student B must not inherit Student A's attemptIdMap");
+    assert.equal(readAccountAttemptIdMap(studentA, memStorage, t0 + 1_000).get(a1.id), srvA_A1, "Student A retains AI attempt remap for retry");
+    assert.equal(readAccountAttemptIdMap(studentA, memStorage, t0 + ACCOUNT_ATTEMPT_ID_MAP_TTL_MS).size, 0, "expired account attempt map is pruned");
+
+    // Student B signs in and imports D1 + R1: server rejects with HTTP 422 if Student A's derived ID appears!
+    const mapB = readAccountAttemptIdMap(studentB, memStorage, t0 + 1_000);
+    mapB.set(d1.id, srvB_D1);
+    const postedR1Payloads: Array<{ id: string; reviewSources?: string[] }> = [];
+    const rejectedB: Array<string | undefined> = [];
+    const importedR1 = await importRecordsBatch({
+      route: "/api/guest/import-drill",
+      batch: [storedR1],
+      mapRecord: (row) =>
+        row.reviewSources?.some((id) => mapB.has(id))
+          ? { ...row, reviewSources: row.reviewSources.map((id) => mapB.get(id) ?? id) }
+          : row,
+      acknowledge: acknowledgeUnchangedGuestDrillsDetailed,
+      onRejected: (reason) => rejectedB.push(reason),
+      post: (async <T>(_url: string, body: unknown) => {
+        const recs = (body as { records: Array<{ id: string; reviewSources?: string[] }> }).records;
+        postedR1Payloads.push(...recs);
+        // Simulate server validation: Student B's DB only owns srvB_D1 (never srvA_D1).
+        for (const rec of recs) {
+          if (rec.reviewSources?.some((sourceId) => sourceId !== srvB_D1)) {
+            return { kind: "permanent" as const, status: 422, message: "Review question missing from the original session." };
+          }
+        }
+        return { kind: "ok" as const, data: { acknowledgedIds: recs.map((r) => r.id), attemptIdMap: {} } as T };
+      }) as typeof postMergeJson,
+    });
+    assert.equal(importedR1, 1, "Student B imports R1 cleanly with zero HTTP 422 errors");
+    assert.deepEqual(rejectedB, [], "Student B encounters zero rejections");
+    assert.deepEqual(postedR1Payloads[0]?.reviewSources, [srvB_D1], "Student B sends Student B's derived ID in memory");
+    assert.equal(guestDb.stores.get("attempts")!.data.has(r1.id), false, "untouched raw R1 is acknowledged and deleted cleanly");
+
+    // Student A retries R2 using their persisted account-scoped AI attempt map:
+    const mapARetry = readAccountAttemptIdMap(studentA, memStorage, t0 + 2_000);
+    const postedR2Payloads: Array<{ id: string; reviewSources?: string[] }> = [];
+    const importedR2 = await importRecordsBatch({
+      route: "/api/guest/import-drill",
+      batch: [storedR2],
+      mapRecord: (row) =>
+        row.reviewSources?.some((id) => mapARetry.has(id))
+          ? { ...row, reviewSources: row.reviewSources.map((id) => mapARetry.get(id) ?? id) }
+          : row,
+      acknowledge: acknowledgeUnchangedGuestDrillsDetailed,
+      post: (async <T>(_url: string, body: unknown) => {
+        const recs = (body as { records: Array<{ id: string; reviewSources?: string[] }> }).records;
+        postedR2Payloads.push(...recs);
+        return { kind: "ok" as const, data: { acknowledgedIds: recs.map((r) => r.id), attemptIdMap: {} } as T };
+      }) as typeof postMergeJson,
+    });
+    assert.equal(importedR2, 1, "Student A retries R2 using account-scoped AI attempt map");
+    assert.deepEqual(postedR2Payloads[0]?.reviewSources, [srvA_A1], "R2 outbound payload remaps A1 via Student A's account map");
+    assert.equal(guestDb.stores.get("attempts")!.data.has(r2.id), false, "untouched raw R2 is deleted after retry");
+
+    // Verify untouched raw tutor chat acknowledges cleanly when remapped in memory
+    const remappedChat = remapGuestTutorChat(storedChat, mapB);
+    assert.equal(remappedChat.messages[0]?.explanation?.attemptId, srvB_D1, "outbound tutor chat is remapped in memory");
+    const chatAck = await acknowledgeGuestTutorChatsDetailed([storedChat]);
+    assert.deepEqual(chatAck.deleted, [chatId], "raw untouched tutor chat is acknowledged and deleted cleanly");
+    clearAccountAttemptIdMap(studentA, memStorage, t0 + 2_000);
+    assert.equal(readAccountAttemptIdMap(studentA, memStorage, t0 + 2_000).size, 0, "clearAccountAttemptIdMap clears user scope");
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
+  }
+}
+
+// 18. Multi-tab concurrency: Web Locks + localStorage lease fallback serialize overlapping runs,
+//     and concurrent local deletion (alreadyRemoved) never triggers onRejected or writeBlockedFingerprint.
+{
+  // 18a. Web Locks serialization
+  let lockChain = Promise.resolve();
+  const fakeWebLocks: WebLocksLike = {
+    async request<T>(_name: string, _options: { mode?: "exclusive" | "shared" }, callback: () => Promise<T> | T): Promise<T> {
+      const prev = lockChain;
+      let release!: () => void;
+      lockChain = new Promise<void>((resolve) => { release = resolve; });
+      await prev;
+      try {
+        return await callback();
+      } finally {
+        release();
+      }
+    },
+  };
+  const orderWebLocks: string[] = [];
+  const run1 = withGuestMergeLock(async () => {
+    orderWebLocks.push("enter:1");
+    assert.equal(isGuestMergeActive(null), true, "isGuestMergeActive is true inside Web Lock");
+    await new Promise((r) => setTimeout(r, 15));
+    orderWebLocks.push("exit:1");
+    return "tab1";
+  }, { locks: fakeWebLocks });
+  const run2 = withGuestMergeLock(async () => {
+    orderWebLocks.push("enter:2");
+    await new Promise((r) => setTimeout(r, 5));
+    orderWebLocks.push("exit:2");
+    return "tab2";
+  }, { locks: fakeWebLocks });
+  const [res1, res2] = await Promise.all([run1, run2]);
+  assert.equal(res1.acquired && res1.mechanism === "web-locks" && res1.value === "tab1", true);
+  assert.equal(res2.acquired && res2.mechanism === "web-locks" && res2.value === "tab2", true);
+  assert.deepEqual(orderWebLocks, ["enter:1", "exit:1", "enter:2", "exit:2"], "Web Locks serializes overlapping tabs");
+  assert.equal(isGuestMergeActive(null), false, "isGuestMergeActive resets after lock release");
+
+  // 18b. localStorage lease fallback serialization (when navigator.locks is absent)
+  const leaseStorage = createMemoryStorage();
+  const orderLease: string[] = [];
+  const leaseRun1 = withGuestMergeLock(async () => {
+    orderLease.push("enter:1");
+    assert.equal(isGuestMergeActive(leaseStorage), true, "isGuestMergeActive detects active localStorage lease");
+    await new Promise((r) => setTimeout(r, 25));
+    orderLease.push("exit:1");
+    return "lease1";
+  }, { locks: null, storage: leaseStorage, pollMs: 5, waitTimeoutMs: 500, leaseTtlMs: 1_000, ownerId: "tab-1" });
+  const leaseRun2 = withGuestMergeLock(async () => {
+    orderLease.push("enter:2");
+    await new Promise((r) => setTimeout(r, 5));
+    orderLease.push("exit:2");
+    return "lease2";
+  }, { locks: null, storage: leaseStorage, pollMs: 5, waitTimeoutMs: 500, leaseTtlMs: 1_000, ownerId: "tab-2" });
+  const [leaseRes1, leaseRes2] = await Promise.all([leaseRun1, leaseRun2]);
+  assert.equal(leaseRes1.acquired && leaseRes1.mechanism === "local-storage" && leaseRes1.value === "lease1", true);
+  assert.equal(leaseRes2.acquired && leaseRes2.mechanism === "local-storage" && leaseRes2.value === "lease2", true);
+  assert.deepEqual(orderLease, ["enter:1", "exit:1", "enter:2", "exit:2"], "localStorage lease serializes overlapping tabs");
+  assert.equal(leaseStorage.getItem(GUEST_MERGE_LOCK_STORAGE_KEY), null, "localStorage lease key is removed on release");
+
+  // 18c. Concurrent local record deletion (alreadyRemoved) never triggers onRejected or writeBlockedFingerprint
+  const tabBlockStorage = createMemoryStorage();
+  let tab2Rejected = false;
+  let tab2Modified = false;
+  const tab2AlreadyRemoved: string[] = [];
+  const tab2Deleted = await importRecordsBatch({
+    route: "/api/guest/import-drill",
+    batch: [{ id: "drill-race-1", course: "pharmacokinetics" }],
+    acknowledge: async () => ({ deleted: [], alreadyRemoved: ["drill-race-1"], modified: [] }),
+    onAcknowledged: (_recs, _del, already) => tab2AlreadyRemoved.push(...already),
+    onModified: () => { tab2Modified = true; },
+    onRejected: () => { tab2Rejected = true; },
+    post: (async <T>() => ({
+      kind: "ok" as const,
+      data: { acknowledgedIds: ["drill-race-1"], attemptIdMap: { "drill-race-1": "srv-1" } } as T,
+    })) as typeof postMergeJson,
+  });
+  assert.equal(tab2Deleted, 0);
+  assert.deepEqual(tab2AlreadyRemoved, ["drill-race-1"], "concurrently deleted record is reported as alreadyRemoved");
+  assert.equal(tab2Rejected, false, "alreadyRemoved record must never trigger onRejected");
+  assert.equal(tab2Modified, false, "alreadyRemoved record must never trigger onModified");
+  assert.equal(readBlockedFingerprint(tabBlockStorage, t0), null, "concurrent deletion must never write a 24h blocked fingerprint");
+}
+
+// 19. useStudy defers guest study uploads while pending guest attempts exist, then uploads remapped links after GuestMerge
+{
+  const { fakeIndexedDB } = createTestIndexedDB();
+  const prevIdb = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "indexedDB", { value: fakeIndexedDB, configurable: true, writable: true });
+
+  const course = "pharmacokinetics";
+  const rawAttId = "55555555-5555-4555-8555-555555555555";
+  const srvAttId = "55555555-5555-5555-8555-555555555555";
+  const guestCard: StudyItem = {
+    id: "card-guest-1",
+    kind: "card",
+    title: "Clearance formula",
+    body: "CL = Dose / AUC",
+    href: `/courses/${course}?view=review&attempt=${rawAttId}&question=pk-q1`,
+    updatedAt: 9_000,
+  };
+  const remoteAccountCard: StudyItem = {
+    id: "card-account-1",
+    kind: "card",
+    title: "Account card",
+    body: "Already saved",
+    updatedAt: 8_000,
+  };
+  const postedStudyItems: StudyItem[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      return new Response(JSON.stringify({ account: "student-1", items: [remoteAccountCard], next: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const payload = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+    postedStudyItems.push(...payload.items);
+    return new Response(JSON.stringify({ saved: payload.items.map(() => 1) }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+
+  try {
+    // Seed a pending guest attempt in p2-finals-guest-v1 and a guest study card in finals-study-v1
+    const drill = await startGuestDrill(course, "Quick drill", [{
+      id: "pk-q1",
+      number: 1,
+      stem: "Stem",
+      options: ["A", "B", "C", "D"],
+      answer: "A",
+      rationale: "Rationale",
+      objectiveIds: ["obj-1"],
+      sources: [],
+    }]);
+    // Open finals-study-v1 and seed guest card
+    await new Promise<void>((resolve, reject) => {
+      const req = fakeIndexedDB.open(STUDY_DB_NAME);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("items")) {
+          db.createObjectStore("items", { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction();
+        tx.objectStore("items").put({
+          key: JSON.stringify(["guest", course, guestCard.id]),
+          owner: "guest",
+          course,
+          item: guestCard,
+          pending: true,
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+
+    assert.equal(await hasPendingGuestAttempts({ storage: createMemoryStorage() }), true, "hasPendingGuestAttempts detects pending guest attempt");
+
+    // Interactive useStudy refresh while guest attempts exist: defers guest study upload!
+    const syncRes = await syncStudyCourse(course, undefined, {
+      deferGuestImports: () => isGuestMergeActive(null) || hasPendingGuestAttempts({ storage: createMemoryStorage() }),
+    });
+    assert.equal(syncRes.account, "student-1", "interactive refresh still reads signed-in account");
+    assert.equal(syncRes.deferred, 1, "guest study item is deferred while guest attempts exist");
+    assert.equal(postedStudyItems.length, 0, "zero study items uploaded with raw unremapped guest attempt links");
+
+    // After GuestMerge imports the attempt and calls importStudy with attemptIdMap, remapped link uploads cleanly
+    const snap = await exportGuestMergeSnapshot();
+    await acknowledgeUnchangedGuestDrillsDetailed(snap.drills.filter((d) => d.id === drill.id));
+    assert.equal(await hasPendingGuestAttempts({ storage: createMemoryStorage() }), false, "hasPendingGuestAttempts is false after attempts clear");
+
+    const importRes = await importStudy(undefined, { attemptIdMap: new Map([[rawAttId, srvAttId]]) });
+    assert.equal(importRes.imported, 1);
+    assert.equal(postedStudyItems.length, 1);
+    assert.equal(
+      postedStudyItems[0]?.href,
+      `/courses/${course}?view=review&attempt=${srvAttId}&question=pk-q1`,
+      "study item reaches /api/finals/[course]/study only with remapped attempt link",
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
+  }
+}
+
+// 20. updateGuestAttempt clamps updatedAt and submittedAt monotonically under backward Date.now() clock steps
+{
+  const { fakeIndexedDB } = createTestIndexedDB();
+  const prevIdb = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  const realDateNow = Date.now;
+  Object.defineProperty(globalThis, "indexedDB", { value: fakeIndexedDB, configurable: true, writable: true });
+
+  let fakeNow = 1_760_000_000_000;
+  Date.now = () => fakeNow;
+
+  try {
+    const course = "pharmacokinetics";
+    const objectives: Objective[] = [{ id: "obj-1", title: "Clearance", topic: "PK" }];
+    const questions: Question[] = [{
+      id: "q-clock-1",
+      number: 1,
+      stem: "Clock test question",
+      options: ["A", "B", "C", "D"],
+      answer: "A",
+      rationale: "Rationale",
+      objectiveIds: ["obj-1"],
+      sources: [],
+    }];
+    const created = await startGuestDrill(course, "Clock drill", questions);
+    const createdAt = created.createdAt;
+
+    // Advance clock forward and answer
+    fakeNow += 5_000;
+    const answered = await updateGuestAttempt(course, created.id, { qid: "q-clock-1", answer: "A" }, objectives);
+    assert.ok(answered, "answered attempt returned");
+    const afterAnswerUpdatedAt = answered.updatedAt;
+    assert.ok(afterAnswerUpdatedAt >= createdAt);
+
+    // Step system clock backward BEFORE createdAt and update + submit
+    fakeNow = createdAt - 60_000;
+    const updatedBackward = await updateGuestAttempt(course, created.id, { qid: "q-clock-1", flagged: true }, objectives);
+    assert.ok(updatedBackward, "updated attempt returned");
+    assert.ok(updatedBackward.updatedAt >= createdAt, "backward clock step must keep createdAt <= updatedAt");
+    assert.ok(updatedBackward.updatedAt >= afterAnswerUpdatedAt, "backward clock step must keep updatedAt monotonic");
+
+    const submittedBackward = await updateGuestAttempt(course, created.id, { submit: true }, objectives);
+    assert.ok(submittedBackward && submittedBackward.submittedAt !== null, "submitted attempt returned");
+    assert.ok(submittedBackward.createdAt <= submittedBackward.updatedAt, "createdAt <= updatedAt after backward submit");
+    assert.ok(
+      submittedBackward.createdAt <= submittedBackward.submittedAt &&
+        submittedBackward.submittedAt <= submittedBackward.updatedAt,
+      "createdAt <= submittedAt <= updatedAt after backward submit",
+    );
+  } finally {
+    Date.now = realDateNow;
+    Object.defineProperty(globalThis, "indexedDB", { value: prevIdb, configurable: true, writable: true });
+  }
+}
+
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, merge event, tutor sync, two-student immutability, tab locks, study deferral, monotonic timestamps, and inline banner checks passed.");

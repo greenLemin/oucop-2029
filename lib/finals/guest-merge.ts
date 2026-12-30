@@ -6,9 +6,13 @@ import { STUDY_DB_NAME } from "./study-db";
 
 export const BLOCKED_STORAGE_KEY = GUEST_MERGE_BLOCKED_STORAGE_KEY;
 export const GUEST_DATA_MARKER_KEY = "p2-finals-guest-data-v1";
+export const ACCOUNT_ATTEMPT_ID_MAP_KEY = "p2-finals-guest-attempt-map-v1";
+export const GUEST_MERGE_LOCK_NAME = "p2-finals-guest-merge-lock";
+export const GUEST_MERGE_LOCK_STORAGE_KEY = "p2-finals-guest-merge-lock-v1";
 export const GUEST_DB_NAME = "p2-finals-guest-v1";
 export { STUDY_DB_NAME };
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
+export const ACCOUNT_ATTEMPT_ID_MAP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
 export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
 
@@ -53,6 +57,7 @@ const PERMANENT_HTTP_STATUSES = new Set([400, 403, 404, 409, 413, 422]);
 const RETRY_COOLDOWNS_MS = [1_000, 4_000, 16_000];
 const MAX_RETRY_COOLDOWN_MS = 30_000;
 const CLOCK_SKEW_GRACE_MS = 60_000;
+export const GUEST_MERGE_CLOCK_SKEW_GRACE_MS = CLOCK_SKEW_GRACE_MS;
 
 export type MergeErrorKind = "transient" | "permanent";
 
@@ -347,7 +352,7 @@ export function computeMergeFingerprint(input: MergeFingerprintInput): string {
   }).slice(0, 200_000);
 }
 
-type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function defaultStorage(): StorageLike | null {
   try {
@@ -679,4 +684,135 @@ export function remapGuestTutorChat<
     };
   });
   return changed ? { ...chat, messages } : chat;
+}
+
+let activeGuestMergeCount = 0;
+
+export function adjustActiveGuestMergeCount(delta: number): void {
+  activeGuestMergeCount = Math.max(0, activeGuestMergeCount + delta);
+}
+
+export function defaultGuestMergeStorage(): StorageLike | null {
+  return defaultStorage();
+}
+
+export function readGuestMergeStorageLease(
+  storage: StorageLike | null,
+  now: number,
+): { owner: string; expiresAt: number } | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(GUEST_MERGE_LOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof (parsed as { owner?: unknown }).owner !== "string" ||
+      typeof (parsed as { expiresAt?: unknown }).expiresAt !== "number" ||
+      !Number.isFinite((parsed as { expiresAt: number }).expiresAt)
+    ) {
+      return null;
+    }
+    const lease = parsed as { owner: string; expiresAt: number };
+    if (!lease.owner || lease.expiresAt <= now) return null;
+    return lease;
+  } catch {
+    return null;
+  }
+}
+
+export function isGuestMergeActive(
+  storage: StorageLike | null = defaultStorage(),
+  now: number = Date.now(),
+): boolean {
+  if (activeGuestMergeCount > 0) return true;
+  return readGuestMergeStorageLease(storage, now) !== null;
+}
+
+export type PendingGuestAttemptsProbeOptions = {
+  storage?: StorageLike | null;
+  indexedDB?: Pick<IDBFactory, "open"> & Partial<Pick<IDBFactory, "databases">> | null;
+};
+
+/**
+ * Lightweight read-only check for whether `p2-finals-guest-v1` currently stores
+ * any unimported guest attempts. Never creates an empty database on browsers
+ * where `p2-finals-guest-v1` does not yet exist.
+ */
+export async function hasPendingGuestAttempts(
+  options: PendingGuestAttemptsProbeOptions = {},
+): Promise<boolean> {
+  const storage = options.storage !== undefined ? options.storage : defaultStorage();
+  if (readLocalGuestDataMarker(storage) === "empty") return false;
+
+  const idb = options.indexedDB !== undefined
+    ? options.indexedDB
+    : (typeof indexedDB !== "undefined" ? indexedDB : null);
+  if (!idb) return false;
+
+  if (typeof idb.databases === "function") {
+    try {
+      const databases = await idb.databases();
+      if (!databases.some((db) => db.name === GUEST_DB_NAME)) return false;
+    } catch {
+      // Fall through to read-only open check.
+    }
+  }
+
+  if (typeof idb.open !== "function") return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    let openReq: IDBOpenDBRequest;
+    try {
+      openReq = idb.open(GUEST_DB_NAME);
+    } catch {
+      finish(false);
+      return;
+    }
+    openReq.onupgradeneeded = () => {
+      // Database did not exist yet; abort upgrade so we do not create an empty v1 schema.
+      try {
+        openReq.transaction?.abort();
+      } catch {
+        // ignore abort errors
+      }
+      finish(false);
+    };
+    openReq.onerror = () => finish(false);
+    openReq.onblocked = () => finish(true);
+    openReq.onsuccess = () => {
+      const db = openReq.result;
+      try {
+        if (!db.objectStoreNames.contains("attempts")) {
+          db.close();
+          finish(false);
+          return;
+        }
+        const tx = db.transaction("attempts", "readonly");
+        const store = tx.objectStore("attempts");
+        if (typeof store.count === "function") {
+          const countReq = store.count();
+          countReq.onsuccess = () => finish((countReq.result ?? 0) > 0);
+          countReq.onerror = () => finish(false);
+        } else {
+          const allReq = store.getAll();
+          allReq.onsuccess = () => finish(Array.isArray(allReq.result) && allReq.result.length > 0);
+          allReq.onerror = () => finish(false);
+        }
+        tx.oncomplete = () => { db.close(); };
+        tx.onerror = () => { db.close(); finish(false); };
+        tx.onabort = () => { db.close(); finish(false); };
+      } catch {
+        try { db.close(); } catch { /* ignore */ }
+        finish(false);
+      }
+    };
+  });
 }
