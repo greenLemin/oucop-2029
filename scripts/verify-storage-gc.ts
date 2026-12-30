@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { courses, findCourse } from "../lib/finals/catalog";
+import courseStatus from "../lib/finals/course-status.json";
 import {
   activeFinalsSnapshotKey,
   aiCallsCutoffDay,
   ALL_R2_GC_PREFIXES,
   buildActiveFinalsPdfAllowlist,
+  CATALOG_LOADER_SUBREQUESTS,
   CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_RUN_LEASE_MS,
   CHAT_UPLOAD_LEASE_MS,
   CORPUS_SNAPSHOT_RETENTION_GRACE_MS,
+  COURSE_REVISION_LOADER_SUBREQUESTS,
   FINALS_R2_PREFIX,
   GUEST_CHAT_TTL_MS,
   GUEST_STEPS_R2_PREFIX,
@@ -34,6 +37,8 @@ import {
   sweepExpiredGuestChats,
   type CatalogDocumentLoader,
   type StorageGcBucket,
+  type StorageGcBatchItem,
+  type StorageGcBatchLock,
   type StorageGcCursorRow,
   type StorageGcDb,
   type StorageGcLogger,
@@ -180,7 +185,8 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   requests = 0;
   onGuestActiveCheck?: () => void;
   onChatR2ActiveCheck?: () => void;
-  onBatch?: (items: FakeStatement[]) => void;
+  onBatch?: (items: FakeStatement[], lockKeys: string[]) => void;
+  batchLockLog: string[][] = [];
 
   private isGlobalCounterScope(scopeKey: string): boolean {
     return scopeKey === "global" || scopeKey.startsWith("global:");
@@ -321,11 +327,31 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     return new FakeStatement(this, sql);
   }
 
-  async batch<T = Record<string, unknown>>(items: FakeStatement[]): Promise<StudyStatementResult<T>[]> {
-    assert.ok(items.length <= 500, "study_batch limit <= 500 statements");
-    this.onBatch?.(items);
+  async batch<T = Record<string, unknown>>(
+    items: StorageGcBatchItem<FakeStatement>[],
+  ): Promise<StudyStatementResult<T>[]> {
+    const isBatchLock = (
+      item: StorageGcBatchItem<FakeStatement>,
+    ): item is StorageGcBatchLock => "lockKey" in item && typeof item.lockKey === "string";
+    const statements: FakeStatement[] = [];
+    const lockKeys: string[] = [];
+    for (const item of items) {
+      if (isBatchLock(item)) {
+        lockKeys.push(item.lockKey);
+      } else {
+        statements.push(item);
+      }
+    }
+    assert.ok(statements.length <= 500, "study_batch limit <= 500 statements");
+    this.batchLockLog.push(lockKeys);
+    this.onBatch?.(statements, lockKeys);
     this.requests += 1;
-    return items.map((stmt) => this.execute(stmt) as StudyStatementResult<T>);
+    return items.map((item) => {
+      if (isBatchLock(item)) {
+        return { results: [] as T[], meta: { changes: 0 }, success: true };
+      }
+      return this.execute(item) as StudyStatementResult<T>;
+    });
   }
 
   private validateStudyBatchSql(sql: string) {
@@ -857,8 +883,17 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql === "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?)") {
-      const [threadId] = args as [string];
+    const ownedDeletingGuard =
+      "AND EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND active_run_id = 'deleting')";
+    const hasOwnedDeletingThread = (id: string, ownerId: string) =>
+      this.chatThreads.some(
+        (t) => t.id === id && t.owner_id === ownerId && t.active_run_id === "deleting",
+      );
+    if (sql === `DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?) ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const msgIds = new Set(this.chatMessages.filter((m) => m.thread_id === threadId).map((m) => m.id));
       const before = this.chatMessageReasoning.length;
       this.chatMessageReasoning = this.chatMessageReasoning.filter((r) => !msgIds.has(r.message_id));
@@ -866,8 +901,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const attIds = new Set(this.chatAttachments.filter((a) => a.thread_id === threadId).map((a) => a.id));
       const before = this.chatUploadParts.length;
       this.chatUploadParts = this.chatUploadParts.filter((p) => !attIds.has(p.attachment_id));
@@ -875,8 +913,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete'") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) AND state = 'complete' ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const attIds = new Set(this.chatAttachments.filter((a) => a.thread_id === threadId).map((a) => a.id));
       const before = this.chatUploadSessions.length;
       this.chatUploadSessions = this.chatUploadSessions.filter(
@@ -886,8 +927,18 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ?") {
-      const [leaseToken, leaseAt, attachmentId, uploadId] = args as [string, number, string, string];
+    if (sql === `UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND upload_id = ? ${ownedDeletingGuard}`) {
+      const [leaseToken, leaseAt, attachmentId, uploadId, guardId, ownerId] = args as [
+        string,
+        number,
+        string,
+        string,
+        string,
+        string,
+      ];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const row = this.chatUploadSessions.find(
         (s) => s.attachment_id === attachmentId && s.upload_id === uploadId,
       );
@@ -900,8 +951,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       }
       return { results: [], meta: { changes: 0 }, success: true };
     }
-    if (sql === "DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const attIds = new Set(this.chatAttachments.filter((a) => a.thread_id === threadId).map((a) => a.id));
       const before = this.chatVectorShards.length;
       this.chatVectorShards = this.chatVectorShards.filter((v) => !attIds.has(v.attachment_id));
@@ -909,8 +963,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?)") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id = ?) ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const attIds = new Set(this.chatAttachments.filter((a) => a.thread_id === threadId).map((a) => a.id));
       const before = this.chatAttachmentChunks.length;
       this.chatAttachmentChunks = this.chatAttachmentChunks.filter((c) => !attIds.has(c.attachment_id));
@@ -918,8 +975,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?)") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id = ?) ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const quizIds = new Set(this.chatQuizzes.filter((q) => q.thread_id === threadId).map((q) => q.id));
       const before = this.chatQuizAttempts.length;
       this.chatQuizAttempts = this.chatQuizAttempts.filter((qa) => !quizIds.has(qa.quiz_id));
@@ -927,48 +987,66 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_history_vectors WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_history_vectors WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatHistoryVectors.length;
       this.chatHistoryVectors = this.chatHistoryVectors.filter((v) => v.thread_id !== threadId);
       const changes = before - this.chatHistoryVectors.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_messages WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_messages WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatMessages.length;
       this.chatMessages = this.chatMessages.filter((m) => m.thread_id !== threadId);
       const changes = before - this.chatMessages.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_runs WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_runs WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatRuns.length;
       this.chatRuns = this.chatRuns.filter((r) => r.thread_id !== threadId);
       const changes = before - this.chatRuns.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_attachments WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_attachments WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatAttachments.length;
       this.chatAttachments = this.chatAttachments.filter((a) => a.thread_id !== threadId);
       const changes = before - this.chatAttachments.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_quizzes WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_quizzes WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatQuizzes.length;
       this.chatQuizzes = this.chatQuizzes.filter((q) => q.thread_id !== threadId);
       const changes = before - this.chatQuizzes.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_checkpoints WHERE thread_id = ?") {
-      const [threadId] = args as [string];
+    if (sql === `DELETE FROM chat_checkpoints WHERE thread_id = ? ${ownedDeletingGuard}`) {
+      const [threadId, guardId, ownerId] = args as [string, string, string];
+      if (!hasOwnedDeletingThread(guardId, ownerId)) {
+        return { results: [], meta: { changes: 0 }, success: true };
+      }
       const before = this.chatCheckpoints.length;
       this.chatCheckpoints = this.chatCheckpoints.filter((c) => c.thread_id !== threadId);
       const changes = before - this.chatCheckpoints.length;
@@ -1412,6 +1490,8 @@ async function main() {
   assert.match(workerSource, /rpc\("sweep_expired_ai_admissions"/, "worker/index.ts wires sweep_expired_ai_admissions RPC");
   assert.match(workerSource, /select\("id,manifest,revision"\)/, "worker GC catalog loader reads courses.revision");
   assert.match(workerSource, /revisions:\s*Object\.fromEntries/, "worker GC catalog loader returns snapshot revisions");
+  assert.match(workerSource, /loadCourseRevisions:\s*async/, "worker GC wires lightweight loadCourseRevisions loader");
+  assert.match(workerSource, /options\?\.revisionCourseIds/, "worker GC combines revisionCourseIds into single courses query");
 
   // 2a. Verify recordCall in lib/finals/tutor-ai.ts performs no inline DELETE
   const tutorAiSource = readFileSync(new URL("../lib/finals/tutor-ai.ts", import.meta.url), "utf8");
@@ -1446,8 +1526,13 @@ async function main() {
   assert.equal(isDryRunEnabled(undefined), false);
 
   // 4. Verify active catalog PDF allowlist covers all courses (including public-health-policy)
-  const { allowlist, emptyCourses } = buildActiveFinalsPdfAllowlist();
+  const { allowlist, emptyCourses, coursesMissingRevision, bundledManifestDocuments } = buildActiveFinalsPdfAllowlist();
   assert.equal(emptyCourses.size, 0, "all courses in Node catalog have documents");
+  assert.equal(coursesMissingRevision.size, courses.length, "all bundled courses without static revision are tracked");
+  for (const course of courses) {
+    assert.ok(coursesMissingRevision.has(course.id), `coursesMissingRevision tracks ${course.id}`);
+    assert.ok((bundledManifestDocuments.get(course.id)?.length ?? 0) > 0, `bundledManifestDocuments tracks ${course.id}`);
+  }
   assert.ok(allowlist.size >= 200, `expected >= 200 active catalog PDFs, got ${allowlist.size}`);
   for (const course of courses) {
     const hasCoursePdf = [...allowlist].some((key) => key.startsWith(`finals/${course.id}/`));
@@ -3847,6 +3932,551 @@ async function main() {
     const retained = db.chatUploadSessions.find((s) => s.attachment_id === "att-tight-1");
     assert.ok(retained, "upload session preserved with retained attachment");
     assert.equal(retained.state, "open");
+  }
+
+  // 26. Default bundled catalog with loadCourseRevisions verifies all 5 active courses and age-gates retired snapshots
+  {
+    const gcNow = 1_801_500_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const boundaryUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS);
+    const recentUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS + 60_000);
+    const invalidUploaded = new Date(Number.NaN);
+
+    const inactiveSet = new Set<string>(courseStatus.inactiveCourseIds);
+    const activeCourseIds = courseStatus.courseIds.filter((id) => !inactiveSet.has(id));
+    assert.equal(activeCourseIds.length, 5, "course-status.json defines 5 active courses");
+
+    const manifests: Record<string, string> = {};
+    const revisions: Record<string, string> = {};
+    const activeSnapshots = new Map<string, string>();
+    const retiredOldSnapshots = new Map<string, string>();
+    const retiredRecentSnapshots = new Map<string, string>();
+    const retiredBoundarySnapshots = new Map<string, string>();
+    const retiredNoTsSnapshots = new Map<string, string>();
+    const retiredInvalidTsSnapshots = new Map<string, string>();
+
+    for (let i = 0; i < courses.length; i += 1) {
+      const courseId = courses[i].id;
+      const entry = findCourse(courseId);
+      assert.ok(entry?.data?.documents?.length, `bundled course ${courseId} has documents`);
+      manifests[courseId] = await catalogManifest(
+        entry.data.documents.map((doc) => ({ id: doc.id, sha256: doc.sha256, pages: doc.pages })),
+      );
+      const revHex = String(i + 1).repeat(64);
+      revisions[courseId] = revHex;
+      activeSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, revHex));
+      retiredOldSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `a${String(i).repeat(63)}`));
+      retiredRecentSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `b${String(i).repeat(63)}`));
+      retiredBoundarySnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `c${String(i).repeat(63)}`));
+      retiredNoTsSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `d${String(i).repeat(63)}`));
+      retiredInvalidTsSnapshots.set(courseId, activeFinalsSnapshotKey(courseId, `e${String(i).repeat(63)}`));
+    }
+
+    const seedBucket = () => {
+      const bucket = new FakeR2Bucket([]);
+      for (const courseId of activeCourseIds) {
+        bucket.put(activeSnapshots.get(courseId)!, undefined, oldUploaded);
+        bucket.put(retiredOldSnapshots.get(courseId)!, undefined, oldUploaded);
+        bucket.put(retiredRecentSnapshots.get(courseId)!, undefined, recentUploaded);
+        bucket.put(retiredBoundarySnapshots.get(courseId)!, undefined, boundaryUploaded);
+        bucket.put(retiredNoTsSnapshots.get(courseId)!);
+        bucket.put(retiredInvalidTsSnapshots.get(courseId)!, undefined, invalidUploaded);
+      }
+      return bucket;
+    };
+
+    // Dry-run mode counts all 5 expired retired snapshots without mutating R2.
+    {
+      const bucket = seedBucket();
+      const initialSize = bucket.objects.size;
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+      let requestedCourses: string[] | undefined;
+      const dryResult = await reconcileFinalsR2(
+        bucket,
+        true,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          now: gcNow,
+          loadCourseRevisions: async (courseIds) => {
+            requestedCourses = courseIds;
+            return { manifests, revisions };
+          },
+        },
+        budget,
+      );
+      assert.ok(requestedCourses, "loadCourseRevisions called for default bundled catalog");
+      for (const courseId of activeCourseIds) {
+        assert.ok(requestedCourses.includes(courseId), `loadCourseRevisions requested ${courseId}`);
+      }
+      assert.equal(dryResult.deleted, activeCourseIds.length, "dry-run counts all 5 expired retired snapshots");
+      assert.equal(bucket.objects.size, initialSize, "dry-run does not mutate R2");
+      assert.equal(
+        budget.spent,
+        COURSE_REVISION_LOADER_SUBREQUESTS + 1,
+        "dry-run spends 1 revision query + 1 R2 list subrequest",
+      );
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+    }
+
+    // Live mode deletes retired >24h snapshots for all 5 active courses and preserves active/recent/boundary/unverified timestamps.
+    {
+      const bucket = seedBucket();
+      const { logger } = makeSilentLogger();
+      const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+      const liveResult = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          now: gcNow,
+          // Also verify array-of-records return shape.
+          loadCourseRevisions: async (courseIds) =>
+            courseIds.map((id) => ({ id, manifest: manifests[id], revision: revisions[id] })),
+        },
+        budget,
+      );
+      assert.equal(liveResult.deleted, activeCourseIds.length, "live mode deletes 5 expired retired snapshots");
+      assert.equal(
+        budget.spent,
+        COURSE_REVISION_LOADER_SUBREQUESTS + 2,
+        "live mode spends 1 revision query + 1 R2 list + 1 R2 batch delete",
+      );
+      assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+      for (const courseId of activeCourseIds) {
+        assert.ok(bucket.objects.has(activeSnapshots.get(courseId)!), `${courseId}: active snapshot preserved`);
+        assert.ok(!bucket.objects.has(retiredOldSnapshots.get(courseId)!), `${courseId}: retired >24h snapshot deleted`);
+        assert.ok(bucket.objects.has(retiredRecentSnapshots.get(courseId)!), `${courseId}: within-24h snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredBoundarySnapshots.get(courseId)!), `${courseId}: exact 24h boundary snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredNoTsSnapshots.get(courseId)!), `${courseId}: missing timestamp snapshot preserved`);
+        assert.ok(bucket.objects.has(retiredInvalidTsSnapshots.get(courseId)!), `${courseId}: invalid timestamp snapshot preserved`);
+      }
+    }
+  }
+
+  // 27. Production Worker shape (bundled courses without static revision + stripped emptyCourse) combines revision lookup into one courses query
+  {
+    const gcNow = 1_801_600_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 12 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 18 };
+    const bundledRev = "1".repeat(64);
+    const bundledOldRev = "2".repeat(64);
+    const strippedRev = "3".repeat(64);
+    const strippedOldRev = "4".repeat(64);
+
+    const prodCatalog = {
+      courses: [{ id: "bundled-active" }, { id: "public-health-policy" }],
+      findCourse: (id: string) => {
+        if (id === "bundled-active") {
+          // Production bundled shape: non-empty documents and NO static revision field.
+          return { data: { documents: [docA] } };
+        }
+        return { data: { documents: [] } };
+      },
+    };
+    const bundledManifest = await catalogManifest([docA]);
+    const strippedRows = [
+      {
+        course: "public-health-policy",
+        id: docB.id,
+        sha256: docB.sha256,
+        pages: docB.pages,
+        r2_key: `finals/public-health-policy/${docB.id}/${docB.sha256}.pdf`,
+      },
+    ];
+    const strippedManifest = await catalogManifest([docB]);
+
+    const bundledActivePdf = `finals/bundled-active/${docA.id}/${docA.sha256}.pdf`;
+    const bundledStalePdf = `finals/bundled-active/old/${docB.sha256}.pdf`;
+    const bundledActiveSnap = activeFinalsSnapshotKey("bundled-active", bundledRev);
+    const bundledOldSnap = activeFinalsSnapshotKey("bundled-active", bundledOldRev);
+    const strippedActivePdf = strippedRows[0].r2_key;
+    const strippedActiveSnap = activeFinalsSnapshotKey("public-health-policy", strippedRev);
+    const strippedOldSnap = activeFinalsSnapshotKey("public-health-policy", strippedOldRev);
+
+    const bucket = new FakeR2Bucket([]);
+    for (const key of [
+      bundledActivePdf,
+      bundledStalePdf,
+      bundledActiveSnap,
+      bundledOldSnap,
+      strippedActivePdf,
+      strippedActiveSnap,
+      strippedOldSnap,
+    ]) {
+      bucket.put(key, undefined, oldUploaded);
+    }
+
+    let documentQueryCourses: string[] | undefined;
+    let courseQueryCourses: string[] | undefined;
+    let revisionLoaderCalls = 0;
+    const budget = new StorageGcBudget(STEP_SUBREQUEST_CAPS.finalsR2);
+    const { logger } = makeSilentLogger();
+    const res = await reconcileFinalsR2(
+      bucket,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      logger,
+      {
+        catalog: prodCatalog,
+        now: gcNow,
+        loadCatalogDocumentKeys: async (courseIds, opts) => {
+          documentQueryCourses = courseIds;
+          courseQueryCourses = [...new Set([...courseIds, ...(opts?.revisionCourseIds ?? [])])];
+          return {
+            documents: strippedRows,
+            manifests: {
+              "public-health-policy": strippedManifest,
+              "bundled-active": bundledManifest,
+            },
+            revisions: {
+              "public-health-policy": strippedRev,
+              "bundled-active": bundledRev,
+            },
+          };
+        },
+        loadCourseRevisions: async () => {
+          revisionLoaderCalls += 1;
+          return { manifests: {}, revisions: {} };
+        },
+      },
+      budget,
+    );
+
+    assert.deepEqual(documentQueryCourses, ["public-health-policy"], "documents queried only for emptyCourses");
+    assert.deepEqual(
+      courseQueryCourses,
+      ["public-health-policy", "bundled-active"],
+      "courses queried once for both empty and bundled courses",
+    );
+    assert.equal(revisionLoaderCalls, 0, "separate loadCourseRevisions not called when combined with loadCatalogDocumentKeys");
+    assert.equal(res.deleted, 3, "deletes bundled stale PDF + bundled retired snapshot + stripped retired snapshot");
+    assert.equal(
+      budget.spent,
+      CATALOG_LOADER_SUBREQUESTS + 2,
+      "combined lookup spends 2 loader subrequests + 1 R2 list + 1 R2 delete",
+    );
+    assert.ok(budget.spent <= STEP_SUBREQUEST_CAPS.finalsR2);
+    assert.ok(bucket.objects.has(bundledActivePdf));
+    assert.ok(!bucket.objects.has(bundledStalePdf));
+    assert.ok(bucket.objects.has(bundledActiveSnap));
+    assert.ok(!bucket.objects.has(bundledOldSnap));
+    assert.ok(bucket.objects.has(strippedActivePdf));
+    assert.ok(bucket.objects.has(strippedActiveSnap));
+    assert.ok(!bucket.objects.has(strippedOldSnap));
+  }
+
+  // 28. Fail-closed bundled revision verification: manifest mismatch, invalid revision, and loader error preserve snapshots without blocking PDF cleanup
+  {
+    const gcNow = 1_801_700_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 20 };
+    const manifestA = await catalogManifest([docA]);
+    const manifestB = await catalogManifest([docB]);
+
+    const twoCourseCatalog = {
+      courses: [{ id: "good-course" }, { id: "bad-course" }],
+      findCourse: (id: string) =>
+        id === "good-course" ? { data: { documents: [docA] } } : { data: { documents: [docB] } },
+    };
+
+    const goodRev = "1".repeat(64);
+    const goodOldSnap = activeFinalsSnapshotKey("good-course", "2".repeat(64));
+    const goodActiveSnap = activeFinalsSnapshotKey("good-course", goodRev);
+    const goodActivePdf = `finals/good-course/${docA.id}/${docA.sha256}.pdf`;
+    const badRev = "3".repeat(64);
+    const badOldSnap = activeFinalsSnapshotKey("bad-course", "4".repeat(64));
+    const badActiveSnap = activeFinalsSnapshotKey("bad-course", badRev);
+    const badActivePdf = `finals/bad-course/${docB.id}/${docB.sha256}.pdf`;
+    const badStalePdf = `finals/bad-course/stale/${docA.sha256}.pdf`;
+
+    const makeBucket = () => {
+      const bucket = new FakeR2Bucket([]);
+      for (const key of [
+        goodActivePdf,
+        goodActiveSnap,
+        goodOldSnap,
+        badActivePdf,
+        badStalePdf,
+        badActiveSnap,
+        badOldSnap,
+      ]) {
+        bucket.put(key, undefined, oldUploaded);
+      }
+      return bucket;
+    };
+
+    // 28a. Manifest mismatch on bad-course preserves all bad-course snapshots, cleans bad-course stale PDF, and cleans good-course retired snapshot.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => ({
+            manifests: { "good-course": manifestA, "bad-course": "f".repeat(64) },
+            revisions: { "good-course": goodRev, "bad-course": badRev },
+          }),
+        },
+      );
+      assert.equal(res.deleted, 2, "deletes good-course retired snapshot + bad-course stale PDF");
+      assert.ok(!bucket.objects.has(goodOldSnap), "verified course retired snapshot deleted");
+      assert.ok(bucket.objects.has(goodActiveSnap), "verified course active snapshot preserved");
+      assert.ok(!bucket.objects.has(badStalePdf), "bad-course stale PDF still cleaned");
+      assert.ok(bucket.objects.has(badActivePdf), "bad-course active PDF preserved");
+      assert.ok(bucket.objects.has(badActiveSnap), "mismatched-manifest course active snapshot preserved");
+      assert.ok(bucket.objects.has(badOldSnap), "mismatched-manifest course old snapshot preserved");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_unverified"),
+        "logs structured warning on manifest mismatch",
+      );
+    }
+
+    // 28b. Invalid revision on bad-course preserves all bad-course snapshots while verified course cleans normally.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => ({
+            manifests: { "good-course": manifestA, "bad-course": manifestB },
+            revisions: { "good-course": goodRev, "bad-course": "not-a-valid-sha" },
+          }),
+        },
+      );
+      assert.equal(res.deleted, 2, "deletes good-course retired snapshot + bad-course stale PDF");
+      assert.ok(!bucket.objects.has(goodOldSnap));
+      assert.ok(bucket.objects.has(badOldSnap), "invalid-revision course old snapshot preserved");
+      assert.ok(bucket.objects.has(badActiveSnap), "invalid-revision course active snapshot preserved");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_unverified"),
+        "logs structured warning on invalid revision",
+      );
+    }
+
+    // 28c. Loader error preserves all snapshots for all courses while still allowing bundled PDF cleanup.
+    {
+      const bucket = makeBucket();
+      const { logger, warnings } = makeSilentLogger();
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: twoCourseCatalog,
+          now: gcNow,
+          loadCourseRevisions: async () => {
+            throw new Error("Simulated Supabase outage");
+          },
+        },
+      );
+      assert.equal(res.deleted, 1, "loader error still cleans bundled stale PDF only");
+      assert.ok(!bucket.objects.has(badStalePdf));
+      assert.ok(bucket.objects.has(goodOldSnap), "loader error preserves good-course old snapshot");
+      assert.ok(bucket.objects.has(badOldSnap), "loader error preserves bad-course old snapshot");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_load_failed"),
+        "logs structured warning on revision loader failure",
+      );
+    }
+  }
+
+  // 29. Budget exhaustion on revision loader and full runStorageGc subrequest budget compliance
+  {
+    const gcNow = 1_801_800_000_000;
+    const oldUploaded = new Date(gcNow - CORPUS_SNAPSHOT_RETENTION_GRACE_MS - 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const manifestA = await catalogManifest([docA]);
+    const revA = "1".repeat(64);
+    const oldSnap = activeFinalsSnapshotKey("bundled", "2".repeat(64));
+    const activeSnap = activeFinalsSnapshotKey("bundled", revA);
+    const activePdf = `finals/bundled/${docA.id}/${docA.sha256}.pdf`;
+    const catalog = {
+      courses: [{ id: "bundled" }],
+      findCourse: () => ({ data: { documents: [docA] } }),
+    };
+
+    // Zero-budget exhausts before calling loadCourseRevisions.
+    {
+      const bucket = new FakeR2Bucket([]);
+      bucket.put(activePdf, undefined, oldUploaded);
+      bucket.put(activeSnap, undefined, oldUploaded);
+      bucket.put(oldSnap, undefined, oldUploaded);
+      const { logger, warnings } = makeSilentLogger();
+      let called = false;
+      const budget = new StorageGcBudget(0);
+      const res = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog,
+          now: gcNow,
+          loadCourseRevisions: async () => {
+            called = true;
+            return { manifests: { bundled: manifestA }, revisions: { bundled: revA } };
+          },
+        },
+        budget,
+      );
+      assert.equal(called, false, "revision loader skipped when budget exhausted");
+      assert.equal(res.deleted, 0);
+      assert.equal(budget.spent, 0);
+      assert.ok(bucket.objects.has(oldSnap), "budget exhaustion preserves snapshots");
+      assert.ok(
+        warnings.some((w) => w[0] === "storage_gc_course_revisions_budget_exhausted"),
+        "logs structured warning on revision budget exhaustion",
+      );
+    }
+
+    // runStorageGc in daily mode forwards loadCourseRevisions and stays within SAFE_SUBREQUEST_BUDGET.
+    {
+      const db = new FakeStudyDb();
+      const bucket = new FakeR2Bucket(db.events);
+      const manifests: Record<string, string> = {};
+      const revisions: Record<string, string> = {};
+      const firstCourse = courses[0].id;
+      const entry = findCourse(firstCourse)!;
+      manifests[firstCourse] = await catalogManifest(
+        entry.data.documents.map((doc) => ({ id: doc.id, sha256: doc.sha256, pages: doc.pages })),
+      );
+      revisions[firstCourse] = "5".repeat(64);
+      const activeKey = activeFinalsSnapshotKey(firstCourse, revisions[firstCourse]);
+      const retiredKey = activeFinalsSnapshotKey(firstCourse, "6".repeat(64));
+      bucket.put(activeKey, undefined, oldUploaded);
+      bucket.put(retiredKey, undefined, oldUploaded);
+
+      const { logger } = makeSilentLogger();
+      const summary = await runStorageGc(
+        {
+          db,
+          bucket,
+          sweepExpiredAiAdmissions: db.sweepExpiredAiAdmissions,
+          loadCourseRevisions: async () => ({ manifests, revisions }),
+        },
+        { cron: DAILY_CRON, dryRun: false, now: gcNow, logger },
+      );
+      assert.equal(summary.errors, 0);
+      assert.equal(summary.counts.finalsR2ObjectsDeleted, 1, "daily runStorageGc deletes expired retired snapshot");
+      assert.ok(bucket.objects.has(activeKey), "daily runStorageGc preserves active snapshot");
+      assert.ok(!bucket.objects.has(retiredKey), "daily runStorageGc deletes retired snapshot");
+      assert.ok(summary.subrequests <= SAFE_SUBREQUEST_BUDGET, "daily runStorageGc stays within SAFE_SUBREQUEST_BUDGET");
+    }
+  }
+
+  // 30. sweepExpiredGuestChats acquires quota:guest-chat locks and preserves all child rows if ownership changes before delete batch
+  {
+    const raceNow = 1_801_500_000_000;
+    const expiredAt = raceNow - GUEST_CHAT_TTL_MS - 60_000;
+    const guestOwner = "tutor:pk:guest:race-guest";
+    const accountOwner = "tutor:pk:account:race-student";
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    db.chatThreads.push({
+      id: "guest-race-1",
+      owner_id: guestOwner,
+      updated_at: expiredAt,
+      active_run_id: null,
+      thread_skill_ids: "[]",
+    });
+    db.chatMessages.push({ id: "msg-race-1", thread_id: "guest-race-1", status: "complete" });
+    db.chatMessageReasoning.push({ message_id: "msg-race-1" });
+    db.chatRuns.push({
+      id: "run-race-1",
+      thread_id: "guest-race-1",
+      owner_id: guestOwner,
+      assistant_id: "msg-race-1",
+      status: "complete",
+      updated_at: expiredAt,
+    });
+    db.chatAttachments.push({
+      id: "att-race-1",
+      thread_id: "guest-race-1",
+      user_id: guestOwner,
+      object_key: null,
+      status: "uploading",
+      created_at: expiredAt,
+    });
+    db.chatUploadSessions.push({
+      attachment_id: "att-race-1",
+      upload_id: "up-race-1",
+      state: "open",
+      created_at: expiredAt,
+      lease_token: null,
+      lease_at: null,
+    });
+    db.chatUploadParts.push({ attachment_id: "att-race-1", part_number: 1, etag: "etag-1" });
+    db.chatAttachmentChunks.push({ id: "chk-race-1", attachment_id: "att-race-1", ordinal: 0, content: "hello" });
+    db.chatVectorShards.push({ attachment_id: "att-race-1", model: "m", ordinal: 0, object_key: "" });
+    db.chatQuizzes.push({ id: "quiz-race-1", thread_id: "guest-race-1" });
+    db.chatQuizAttempts.push({ id: "qa-race-1", quiz_id: "quiz-race-1" });
+    db.chatCheckpoints.push({ id: "cp-race-1", thread_id: "guest-race-1" });
+    db.chatHistoryVectors.push({ message_id: "msg-race-1", thread_id: "guest-race-1" });
+
+    const observedLocks: string[][] = [];
+    db.onBatch = (stmts, lockKeys) => {
+      observedLocks.push(lockKeys);
+      if (stmts.some((s) => s.sql.includes("DELETE FROM chat_threads"))) {
+        // Simulate concurrent ownership transfer right before the delete batch executes
+        const t = db.chatThreads.find((row) => row.id === "guest-race-1");
+        if (t) t.owner_id = accountOwner;
+        const a = db.chatAttachments.find((row) => row.id === "att-race-1");
+        if (a) a.user_id = accountOwner;
+      }
+    };
+
+    const { logger } = makeSilentLogger();
+    const res = await sweepExpiredGuestChats(
+      db,
+      bucket,
+      raceNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      logger,
+    );
+    assert.equal(res.threadsDeleted, 0, "owner-mismatched thread must not be deleted");
+    assert.equal(res.attachmentsDeleted, 0, "owner-mismatched attachment must not be deleted");
+    assert.equal(res.uploadsAborted, 0, "owner-mismatched multipart upload must not be aborted");
+    assert.ok(
+      observedLocks.some((keys) => keys.includes("quota:guest-chat")),
+      "sweepExpiredGuestChats must acquire quota:guest-chat advisory lock",
+    );
+    assert.equal(
+      observedLocks.filter((keys) => keys.includes("quota:guest-chat")).length >= 2,
+      true,
+      "both reserve and delete batches must acquire quota:guest-chat",
+    );
+    assert.equal(db.chatThreads.length, 1, "transferred thread must remain intact");
+    assert.equal(db.chatMessages.length, 1, "transferred thread messages must remain intact");
+    assert.equal(db.chatMessageReasoning.length, 1, "transferred message reasoning must remain intact");
+    assert.equal(db.chatRuns.length, 1, "transferred runs must remain intact");
+    assert.equal(db.chatAttachments.length, 1, "transferred attachments must remain intact");
+    assert.equal(db.chatAttachmentChunks.length, 1, "transferred attachment chunks must remain intact");
+    assert.equal(db.chatVectorShards.length, 1, "transferred vector shards must remain intact");
+    assert.equal(db.chatUploadParts.length, 1, "transferred upload parts must remain intact");
+    assert.equal(db.chatUploadSessions[0]?.state, "open", "transferred upload session must not flip to deleting");
+    assert.equal(db.chatQuizzes.length, 1, "transferred quizzes must remain intact");
+    assert.equal(db.chatQuizAttempts.length, 1, "transferred quiz attempts must remain intact");
+    assert.equal(db.chatCheckpoints.length, 1, "transferred checkpoints must remain intact");
+    assert.equal(db.chatHistoryVectors.length, 1, "transferred history vectors must remain intact");
+    assert.equal(bucket.abortedUploads.length, 0, "no multipart abort when thread delete matched 0 rows");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
