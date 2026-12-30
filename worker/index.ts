@@ -736,18 +736,24 @@ const worker = {
                   hasMore: Boolean(row.has_more),
                 };
               },
-              loadCatalogDocumentKeys: async (courseIds) => {
-                if (!courseIds.length) return { documents: [], manifests: {} };
+              loadCatalogDocumentKeys: async (courseIds, options) => {
+                const revisionCourseIds = options?.revisionCourseIds ?? [];
+                const allCourseIds = [...new Set([...courseIds, ...revisionCourseIds])];
+                if (!courseIds.length && !allCourseIds.length) {
+                  return { documents: [], manifests: {}, revisions: {} };
+                }
                 const client = database();
                 const [documentsResult, coursesResult] = await Promise.all([
-                  client
-                    .from("documents")
-                    .select("course,id,sha256,pages,r2_key")
-                    .in("course", courseIds),
+                  courseIds.length
+                    ? client
+                        .from("documents")
+                        .select("course,id,sha256,pages,r2_key")
+                        .in("course", courseIds)
+                    : Promise.resolve({ data: [], error: null }),
                   client
                     .from("courses")
                     .select("id,manifest,revision")
-                    .in("id", courseIds),
+                    .in("id", allCourseIds),
                 ]);
                 if (documentsResult.error) throw new Error(documentsResult.error.message);
                 if (coursesResult.error) throw new Error(coursesResult.error.message);
@@ -767,6 +773,28 @@ const worker = {
                   ),
                   revisions: Object.fromEntries(
                     (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                      typeof row.id === "string" ? row.id : "",
+                      typeof row.revision === "string" ? row.revision : "",
+                    ]),
+                  ),
+                };
+              },
+              loadCourseRevisions: async (courseIds) => {
+                if (!courseIds.length) return { manifests: {}, revisions: {} };
+                const { data, error } = await database()
+                  .from("courses")
+                  .select("id,manifest,revision")
+                  .in("id", courseIds);
+                if (error) throw new Error(error.message);
+                return {
+                  manifests: Object.fromEntries(
+                    (data ?? []).map((row: Record<string, unknown>) => [
+                      typeof row.id === "string" ? row.id : "",
+                      typeof row.manifest === "string" ? row.manifest : "",
+                    ]),
+                  ),
+                  revisions: Object.fromEntries(
+                    (data ?? []).map((row: Record<string, unknown>) => [
                       typeof row.id === "string" ? row.id : "",
                       typeof row.revision === "string" ? row.revision : "",
                     ]),

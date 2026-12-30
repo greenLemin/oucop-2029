@@ -200,6 +200,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-catalog-loaders.ts"],
   },
   {
+    name: "verify:active-course-chat",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-active-course-chat.ts"],
+  },
+  {
     name: "verify:chat-runs",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -516,6 +522,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-study-export-clip.ts"],
+  },
+  {
+    name: "verify:study-import",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-import.ts"],
   },
   {
     name: "verify:study-mutation-readiness",
