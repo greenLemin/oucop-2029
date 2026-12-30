@@ -119,6 +119,26 @@ export function hasDraftContent(d: ThreadDraft) {
   );
 }
 
+/**
+ * Moves the unsent "new" chat draft onto the thread that was just created for it.
+ * Dropping the "new" key stops a reload from creating a duplicate thread, while the
+ * carried entry keeps the prompt recoverable if the follow-up run request fails
+ * (HTTP 401, transient 5xx, dropped connection).
+ */
+export function carryNewDraftToThread(
+  drafts: Map<string, ThreadDraft>,
+  createdThreadId: string,
+  liveSnapshot?: ThreadDraft,
+): boolean {
+  const carried = drafts.get("new") ?? liveSnapshot;
+  drafts.delete("new");
+  if (!carried || !hasDraftContent(carried)) {
+    return false;
+  }
+  drafts.set(createdThreadId, carried);
+  return true;
+}
+
 export function toStoredDraft(draft: ThreadDraft): StoredDraft {
   return {
     text: draft.text,

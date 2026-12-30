@@ -105,6 +105,18 @@ assert.equal(classifyStorageKey("sessionStorage", "oucop-finals-tab-id"), "devic
 assert.equal(isAccountContinuityKey("localStorage", themeStorageKey), false);
 assert.equal(isAccountContinuityKey("localStorage", GUEST_DATA_MARKER_KEY), false);
 
+// Every account-continuity registry entry must also be matched by isAccountContinuityKey,
+// otherwise explicit sign-out leaves that key behind for the next account on this browser.
+for (const entry of CLIENT_STORAGE_REGISTRY) {
+  if (entry.category !== "account_continuity") continue;
+  const probe = entry.match === "exact" ? entry.key : `${entry.key}probe`;
+  assert.equal(
+    isAccountContinuityKey(entry.area, probe),
+    true,
+    `account_continuity registry entry "${entry.id}" must be matched by isAccountContinuityKey`,
+  );
+}
+
 // 2. Expired-session isolation (no explicit sign-out click): Student B's namespace cannot read Student A's data.
 {
   const local = createMemoryStorage();

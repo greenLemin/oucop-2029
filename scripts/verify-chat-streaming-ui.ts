@@ -110,6 +110,7 @@ import {
   applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
+  carryNewDraftToThread,
   hasDraftContent,
   persistThreadDrafts,
   resolveResendRunId,
@@ -4675,31 +4676,81 @@ assert.doesNotMatch(
     },
   };
   persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
-  // Thread created -> clearDraftFor("new")
-  postCreateMap.delete("new");
+  // Thread created -> carryNewDraftToThread moves "new" onto the created thread.
+  assert.equal(
+    carryNewDraftToThread(postCreateMap, "thread-created-99"),
+    true,
+    'thread creation carries the unsent "new" draft onto the created thread',
+  );
   persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
-  // HTTP 401 -> markSessionExpired saves draft under created.id
-  postCreateMap.set("thread-created-99", {
-    text: "Draft before 401",
-    files: [],
-    preferences: initialPreferences(),
-    editing: null,
-    skillIds: [],
-    sourceIds: [],
-    evidenceOnly: false,
-    selectedAttachments: [],
-  });
+  // Non-401 failure after thread creation (HTTP 500 / dropped connection): the prompt must
+  // survive under the created thread instead of being dropped with the "new" key.
+  const afterNon401Failure = restoreThreadDrafts(
+    postCreateStorage.getItem("p2.chat.drafts.post-create"),
+  );
+  assert.equal(afterNon401Failure.has("new"), false, 'thread creation leaves zero draft entries under "new"');
+  assert.equal(afterNon401Failure.size, 1, "non-401 run failure leaves exactly one draft entry");
+  assert.equal(afterNon401Failure.get("thread-created-99")?.text, "Draft before 401");
+  // HTTP 401 -> markSessionExpired saves draft under created.id (already carried).
   persistThreadDrafts(postCreateStorage, "p2.chat.drafts.post-create", postCreateMap);
   const after401 = restoreThreadDrafts(postCreateStorage.getItem("p2.chat.drafts.post-create"));
   assert.equal(after401.has("new"), false, 'post-creation HTTP 401 leaves zero draft entries under "new"');
   assert.equal(after401.size, 1, "post-creation HTTP 401 leaves exactly one draft entry");
   assert.equal(after401.get("thread-created-99")?.text, "Draft before 401");
 
+  // carryNewDraftToThread: empty drafts are dropped without leaving a "new" key behind, and a
+  // composer snapshot that never reached the draft map is still carried.
+  const carryEmpty = new Map<string, ThreadDraft>([
+    [
+      "new",
+      {
+        text: "   ",
+        files: [],
+        preferences: initialPreferences(),
+        editing: null,
+        skillIds: [],
+        sourceIds: [],
+        evidenceOnly: false,
+        selectedAttachments: [],
+      },
+    ],
+  ]);
+  assert.equal(
+    carryNewDraftToThread(carryEmpty, "thread-a"),
+    false,
+    'carryNewDraftToThread ignores a content-free "new" draft',
+  );
+  assert.equal(carryEmpty.has("new"), false, 'carryNewDraftToThread always removes the "new" key');
+  assert.equal(carryEmpty.size, 0, "carryNewDraftToThread leaves no entry for a content-free draft");
+
+  const carryLive = new Map<string, ThreadDraft>();
+  assert.equal(
+    carryNewDraftToThread(carryLive, "thread-b", {
+      text: "Live composer text",
+      files: [],
+      preferences: initialPreferences(),
+      editing: null,
+      skillIds: [],
+      sourceIds: [],
+      evidenceOnly: false,
+      selectedAttachments: [],
+    }),
+    true,
+    "carryNewDraftToThread falls back to the live composer snapshot",
+  );
+  assert.equal(carryLive.get("thread-b")?.text, "Live composer text");
+  assert.equal(carryLive.has("new"), false, "live-snapshot carry leaves no entry under \"new\"");
+
   // ChatDesk.tsx source wiring checks.
   assert.match(
     desk,
+    /draftBaselineRef\.current = created\.id;\s*draftDirtyRef\.current = false;[\s\S]{0,400}carryNewDraftToThread\(/,
+    'ChatDesk hands the "new" draft to the created thread after POST /threads returns created.id',
+  );
+  assert.doesNotMatch(
+    desk,
     /draftBaselineRef\.current = created\.id;\s*draftDirtyRef\.current = false;\s*clearDraftFor\("new"\);/,
-    'ChatDesk deletes "new" draft immediately after POST /threads returns created.id',
+    'ChatDesk must not discard the "new" draft on thread creation',
   );
   assert.match(
     desk,

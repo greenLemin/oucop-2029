@@ -81,6 +81,7 @@ import {
   applySuggestedPromptDraft,
   beginEditDraft,
   cancelEditDraft,
+  carryNewDraftToThread,
   createDebouncedDraftPersister,
   draftKey,
   hasDraftContent,
@@ -1817,7 +1818,14 @@ export function ChatDesk({
         currentRef.current = created;
         draftBaselineRef.current = created.id;
         draftDirtyRef.current = false;
-        clearDraftFor("new");
+        // Hand the unsent prompt over to the created thread instead of dropping it, so a
+        // failed run request never loses what the learner typed.
+        carryNewDraftToThread(
+          draftsRef.current,
+          draftKey(created.id),
+          captureDraft("new"),
+        );
+        flushDraftPersistNow();
         setCurrent(created);
         threadSkillSyncRef.current.syncConfirmed(
           created.id,
