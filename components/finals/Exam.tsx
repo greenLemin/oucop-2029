@@ -50,7 +50,7 @@ import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers"
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { FEEDBACK_FIELD_LABEL, feedbackModeLabel } from "@/lib/finals/feedback-mode";
-import type { Answer, Attempt, Choice, QuestionReview, SaveAttemptResponse } from "@/lib/finals/types";
+import type { Answer, Attempt, Choice, QuestionCorrectionNotice, QuestionReview, SaveAttemptResponse } from "@/lib/finals/types";
 import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
 import { useExamFocus } from "./CourseShell";
@@ -2017,7 +2017,8 @@ export function Exam({ userId, customOnly, course, id, initialQuestion, formulaP
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback key={current.id} guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad} />}
+          study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad}
+          correctionNotice={attempt.correctionNotices?.[current.id]} />}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -3076,9 +3077,9 @@ const CONFIDENCE_LEVELS = [
   { value: 3, label: "Confident" },
 ] as const;
 
-export const Feedback = memo(function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText }: {
+export const Feedback = memo(function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport, scratchpadText, correctionNotice }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
-  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string;
+  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"]; scratchpadText?: string; correctionNotice?: QuestionCorrectionNotice;
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const { items, save, remove, ready } = study;
@@ -3366,6 +3367,18 @@ export const Feedback = memo(function Feedback({ guest, course, review, question
       <Icon size={17} aria-hidden="true" />
       <span>{review.correct ? "Correct" : review.response ? "Incorrect" : "Unanswered"}{review.answer ? " · Answer " + review.answer : ""}</span>
     </div>
+    {correctionNotice && (
+      <div className="feedback caution" role="note" aria-label="Updated question correction notice">
+        <div className="feedback-title">
+          <CircleAlert size={16} aria-hidden="true" />
+          <span>Updated for future practice · Current answer {correctionNotice.answer}</span>
+        </div>
+        <p>
+          A newer correction was approved after this attempt was submitted. Your original score and grading above remain unchanged.
+        </p>
+        {correctionNotice.rationale && <p>{correctionNotice.rationale}</p>}
+      </div>
+    )}
     {review.fieldResults && <ul className="content-list">
       {review.fieldResults.map((field) => <li className="content-row" key={field.id}>
         <div><strong>{field.label}</strong><p>Your answer: {field.response || "Blank"} · Correct answer: {field.expected}{field.unit ? " " + field.unit : ""}</p></div>

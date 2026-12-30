@@ -414,12 +414,16 @@ async function verifyBackfillPublicHealthScores() {
     assert.deepEqual(rerun.skippedIds, [idMissingCustom]);
     assert.equal(rerun.next, uuid(25));
 
-    // Normal student load on missing custom exam must still throw 404 FinalsError
-    await assert.rejects(
-      () => api.getAttempt({ user: "user-missing", course: "public-health-policy", data }, idMissingCustom),
-      (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status: number }).status === 404),
-      "originalQuestions still throws 404 for normal student attempt loads",
-    );
+    // Submitted legacy student load on missing custom exam degrades to an archived placeholder instead of throwing 404
+    const degradedMissingCustom = (await api.getAttempt(
+      { user: "user-missing", course: "public-health-policy", data },
+      idMissingCustom,
+    )) as { id: string; score: number | null; questions: Question[] };
+    assert.equal(degradedMissingCustom.id, idMissingCustom);
+    assert.equal(degradedMissingCustom.score, 0);
+    assert.equal(degradedMissingCustom.questions.length, 1);
+    assert.equal(degradedMissingCustom.questions[0]!.id, qid);
+    assert.match(degradedMissingCustom.questions[0]!.stem, /archived/i);
   } finally {
     globalThis.fetch = originalFetch;
     await pg.close();

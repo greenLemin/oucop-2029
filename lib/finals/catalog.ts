@@ -375,9 +375,10 @@ export async function loadResolveQuestions(
   data: CourseData,
   ids: string[],
   version?: string | null,
+  options?: { fallbackArchived?: boolean },
 ): Promise<Question[]> {
-  if (isInactiveCourseStub(data)) return resolveQuestions(data, ids);
-  if (isHydratedCourseData(data)) return resolveQuestions(data, ids);
+  if (isInactiveCourseStub(data)) return resolveQuestions(data, ids, options);
+  if (isHydratedCourseData(data)) return resolveQuestions(data, ids, options);
   if (version) {
     const exam = await loadCourseExam(course, version, data);
     if (exam?.length) {
@@ -387,7 +388,7 @@ export async function loadResolveQuestions(
       }
     }
   }
-  return resolveQuestions(await hydrateCourseData(course, data), ids);
+  return resolveQuestions(await hydrateCourseData(course, data), ids, options);
 }
 
 export async function loadDrillQuestions(
@@ -766,11 +767,31 @@ export function questionBankIndex(data: CourseData): ReadonlyMap<string, Questio
   return index;
 }
 
-export function resolveQuestions(data: CourseData, ids: string[]) {
+export function archivedQuestionPlaceholder(id: string, number: number): Question {
+  return {
+    id,
+    number,
+    stem: "This archived question is no longer in the active question bank.",
+    options: [],
+    rationale: "This question was removed from the active course bank after this attempt was created.",
+    objectiveIds: [],
+    sources: [],
+    archived: true,
+  };
+}
+
+export function resolveQuestions(
+  data: CourseData,
+  ids: string[],
+  options?: { fallbackArchived?: boolean },
+) {
   const bank = questionBankIndex(data);
-  return ids.map((id) => {
+  return ids.map((id, index) => {
     const question = bank.get(id);
-    if (!question) throw new Error("A saved question is unavailable.");
+    if (!question) {
+      if (options?.fallbackArchived) return archivedQuestionPlaceholder(id, index + 1);
+      throw new Error("A saved question is unavailable.");
+    }
     return question;
   });
 }

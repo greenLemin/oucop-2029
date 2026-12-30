@@ -89,16 +89,17 @@ try {
  const syncedRow=await db.prepare("SELECT score,review_synced FROM finals_attempts WHERE id=?").bind(aliceRecordId).first();
  assert.equal(syncedRow.score,1); assert.equal(syncedRow.review_synced,1);
 
- // Previously frozen submitted attempt with score=NULL and no active corrections heals via reconcileScore.
+ // Submitted attempt is immutable on read: viewing it does not mutate score or revision in place.
  const frozenId=crypto.randomUUID();
- const frozenState={questionIds:data.exams.V1.map(({id})=>id),answers:{[q.id]:q.answer},flags:[],checked:[],cursor:0,requiredFields:Object.fromEntries(data.exams.V1.map(({id,fields})=>[id,fields?.map(({id:field})=>field)??[]]))};
+ const frozenState={questionIds:data.exams.V1.map(({id})=>id),answers:{[q.id]:q.answer},flags:[],checked:[],cursor:0,requiredFields:Object.fromEntries(data.exams.V1.map(({id,fields})=>[id,fields?.map(({id:field})=>field)??[]])),snapshot:data.exams.V1};
  await db.prepare(`INSERT INTO finals_attempts (id,user_id,course,version,title,mode,created_at,updated_at,submitted_at,score,revision,state,review_synced)
-  VALUES (?,'alice','pharmacokinetics','V1','V1','exam',?,?,?,NULL,0,?,1)`)
+  VALUES (?,'alice','pharmacokinetics','V1','V1','exam',?,?,?,1,0,?,1)`)
   .bind(frozenId,now-5000,now-4000,now-4000,JSON.stringify(frozenState)).run();
- const healedAttempt=await (await request('/api/finals/pharmacokinetics?view=attempt&id='+frozenId,'alice')).json();
- assert.equal(healedAttempt.score,1);
- const healedDbRow=await db.prepare("SELECT score FROM finals_attempts WHERE id=?").bind(frozenId).first();
- assert.equal(healedDbRow.score,1);
+ const frozenAttempt=await (await request('/api/finals/pharmacokinetics?view=attempt&id='+frozenId,'alice')).json();
+ assert.equal(frozenAttempt.score,1);
+ const frozenDbRow=await db.prepare("SELECT score,revision FROM finals_attempts WHERE id=?").bind(frozenId).first();
+ assert.equal(frozenDbRow.score,1);
+ assert.equal(frozenDbRow.revision,0);
 
  // Question corrections apply before insert and persist gradingRevisions.
  const phpRecord={id:crypto.randomUUID(),course:'public-health-policy',version:'V1',mode:'exam',createdAt:now-2000,updatedAt:now-1000,deadline:null,submittedAt:now-1000,answers:{'php-v1-q11':'C'},flags:[],checked:[],cursor:0};

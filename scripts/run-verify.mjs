@@ -128,6 +128,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-practice.ts"],
   },
   {
+    name: "verify:attempt-immutability",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-attempt-immutability.ts"],
+  },
+  {
     name: "verify:guest-token-security",
     phase: "Phase 1 (offline)",
     bin: "tsx",

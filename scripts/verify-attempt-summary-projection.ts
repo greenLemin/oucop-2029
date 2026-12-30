@@ -443,21 +443,10 @@ try {
     "latestSubmitted must select only id, deadline, submitted_at",
   );
 
-  // 4. Verify stripped JSON projection excludes snapshot/flags/checked (and gradingRevisions for open-attempt summaries).
+  // 4. Verify stripped JSON projection excludes snapshot/flags/checked/gradingRevisions.
   assertNoStrippedKeys(patchedLauncherSummary.batches, "launcherSummary");
   assertNoStrippedKeys(patchedCoursePractice.batches, "latestCoursePractice");
-  assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts", ["snapshot", "flags", "checked"]);
-  const listAttemptsRows = patchedListAttempts.batches[0]?.results[1]?.results ?? [];
-  assert.ok(listAttemptsRows.length > 0, "expected listAttempts rows in initial study_batch");
-  for (const row of listAttemptsRows) {
-    assert.equal(typeof row.state, "string");
-    const parsed = rawJsonParse(String(row.state)) as Record<string, unknown>;
-    assert.equal(
-      Object.hasOwn(parsed, "gradingRevisions"),
-      true,
-      "listAttempts projection must preserve gradingRevisions for reconciliation filtering",
-    );
-  }
+  assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts");
 
   // 5. Verify listAttempts parses at most once per row (30 vs 60 baseline).
   assert.equal(baselineListAttempts.parses, 60, "baseline should double-parse 30 submitted rows");
@@ -490,14 +479,14 @@ try {
     `[bench] listAttempts JSON.parse calls (30 submitted rows): ${baselineListAttempts.parses} -> ${patchedListAttempts.parses}`,
   );
 
-  // 7. Edge case: expired latestCoursePractice fetches full AttemptRow, reconciles score, and preserves snapshot/flags/checked.
+  // 7. Edge case: expired latestCoursePractice reads submitted attempt summary without mutating DB snapshot/flags/checked.
   const expiredState = makeDrillState(sampleQuestions, 10);
   const expiredDeadline = now - 5_000;
   const expiredSubmittedAt = now - 1_000;
   await pg.query(
     `INSERT INTO study.finals_attempts
       (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
-     VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, $7, $8, NULL, 1, $9, NULL)`,
+     VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, $7, $8, 10, 1, $9, NULL)`,
     [
       "drill-expired-latest",
       userId,
@@ -513,51 +502,53 @@ try {
   const expiredCheck = await measure(() => api.latestCoursePractice(scope));
   assert.ok(expiredCheck.result.expired, "expired latestSubmitted must populate expired summary");
   assert.equal(expiredCheck.result.expired.id, "drill-expired-latest");
-  assert.equal(expiredCheck.result.expired.score, 10, "expired attempt with null score must be reconciled via snapshot");
+  assert.equal(expiredCheck.result.expired.score, 10, "expired attempt returns frozen score");
   assert.equal(expiredCheck.result.expired.total, 10);
   assert.equal(expiredCheck.result.expired.answered, 10);
 
-  // Verify DB state was NOT stripped during reconcileScore.
-  const expiredDbRow = await pg.query<{ state: string }>(
-    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+  // Verify DB state was NOT stripped or mutated during latestCoursePractice.
+  const expiredDbRow = await pg.query<{ state: string; revision: number }>(
+    `SELECT state, revision FROM study.finals_attempts WHERE id = $1`,
     ["drill-expired-latest"],
   );
   const expiredDbState = rawJsonParse(expiredDbRow.rows[0].state) as AttemptState;
-  assert.equal(expiredDbState.snapshot?.length, 10, "reconcileScore must preserve snapshot in DB");
-  assert.equal(expiredDbState.flags.length, 3, "reconcileScore must preserve flags in DB");
-  assert.equal(expiredDbState.checked.length, 5, "reconcileScore must preserve checked in DB");
+  assert.equal(expiredDbRow.rows[0].revision, 1, "latestCoursePractice must not mutate submitted row revision");
+  assert.equal(expiredDbState.snapshot?.length, 10, "latestCoursePractice must preserve snapshot in DB");
+  assert.equal(expiredDbState.flags.length, 3, "latestCoursePractice must preserve flags in DB");
+  assert.equal(expiredDbState.checked.length, 5, "latestCoursePractice must preserve checked in DB");
 
-  // 8. Edge case: listAttempts reconciles a submitted row with score=null via find() without clobbering snapshot/flags/checked.
-  const nullScoreState = makeDrillState(sampleQuestions, 7);
+  // 8. Edge case: listAttempts reads submitted rows without mutating score/snapshot/flags/checked in DB.
+  const frozenDrillState = makeDrillState(sampleQuestions, 7);
   await pg.query(
     `INSERT INTO study.finals_attempts
       (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
-     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, NULL, 1, $8, NULL)`,
+     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, 7, 1, $8, NULL)`,
     [
       "drill-null-score",
       userId,
       course,
-      "Needs score repair",
+      "Frozen drill score",
       now - 500,
       now + 10_000,
       now + 10_000,
-      JSON.stringify(nullScoreState),
+      JSON.stringify(frozenDrillState),
     ],
   );
   const repairedPage = await api.listAttempts(scope, 0);
   const repairedSummary = repairedPage.attempts.find((a) => a.id === "drill-null-score");
-  assert.ok(repairedSummary, "repaired attempt must appear in listAttempts");
-  assert.equal(repairedSummary.score, 7, "null-score drill must reconcile score from full snapshot");
+  assert.ok(repairedSummary, "frozen attempt must appear in listAttempts");
+  assert.equal(repairedSummary.score, 7, "submitted drill returns frozen score");
   assert.equal(repairedSummary.answered, 7);
 
-  const repairedDbRow = await pg.query<{ state: string }>(
-    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+  const repairedDbRow = await pg.query<{ state: string; revision: number }>(
+    `SELECT state, revision FROM study.finals_attempts WHERE id = $1`,
     ["drill-null-score"],
   );
   const repairedDbState = rawJsonParse(repairedDbRow.rows[0].state) as AttemptState;
-  assert.equal(repairedDbState.snapshot?.length, 10, "listAttempts repair must preserve snapshot in DB");
-  assert.equal(repairedDbState.flags.length, 3, "listAttempts repair must preserve flags in DB");
-  assert.equal(repairedDbState.checked.length, 5, "listAttempts repair must preserve checked in DB");
+  assert.equal(repairedDbRow.rows[0].revision, 1, "listAttempts must not mutate submitted row revision");
+  assert.equal(repairedDbState.snapshot?.length, 10, "listAttempts must preserve snapshot in DB");
+  assert.equal(repairedDbState.flags.length, 3, "listAttempts must preserve flags in DB");
+  assert.equal(repairedDbState.checked.length, 5, "listAttempts must preserve checked in DB");
 
   // 9. Edge case: legacy attempt without requiredFields uses loadResolveQuestions fallback.
   const firstVersion = Object.keys(fullCourseData.exams)[0];
@@ -729,24 +720,26 @@ try {
     ],
   );
 
-  // First run: unreconciled attempts must fetch full rows, load custom exams, and persist updated scores + gradingRevisions.
+  // First run: submitted attempts remain frozen and skip fetchAttemptsByIds, readySets, and UPDATEs.
   const firstReconcileRun = await measure(() => api.listAttempts(reconcileScope, 0));
   assert.equal(firstReconcileRun.result.attempts.length, 30);
   for (const attempt of firstReconcileRun.result.attempts) {
     assert.equal(
       attempt.score,
-      sampleQuestions.length - 1,
-      `first run must reconcile ${attempt.id} score from ${sampleQuestions.length} to ${sampleQuestions.length - 1}`,
+      sampleQuestions.length,
+      `first run must preserve frozen score ${sampleQuestions.length} for ${attempt.id}`,
     );
   }
   const firstFetchCalls = countQueries(firstReconcileRun.batches, isFetchAttemptsByIds);
   const firstReadySetsCalls = countQueries(firstReconcileRun.batches, isReadySets);
   const firstUpdateCalls = countQueries(firstReconcileRun.batches, isReconcileUpdate);
-  assert.ok(firstFetchCalls > 0, "first run must call fetchAttemptsByIds for unreconciled attempts");
-  assert.ok(firstReadySetsCalls > 0, "first run must call readySets for unreconciled custom exam attempts");
-  assert.equal(firstUpdateCalls, 30, "first run must write reconcile updates for all 30 attempts");
+  assert.equal(firstReconcileRun.batches.length, 1, "first run must execute exactly 1 study_batch RPC");
+  assert.equal(firstFetchCalls, 0, "first run must execute 0 fetchAttemptsByIds calls");
+  assert.equal(firstReadySetsCalls, 0, "first run must execute 0 readySets calls");
+  assert.equal(firstUpdateCalls, 0, "first run must execute 0 reconcile UPDATE statements");
+  assertNoStrippedKeys(firstReconcileRun.batches, "listAttempts (post-correction first run)");
 
-  // Second run: already-reconciled attempts must skip fetchAttemptsByIds, readySets, and UPDATEs.
+  // Second run: repeat listAttempts remains read-only and returns identical summaries.
   const secondReconcileRun = await measure(() => api.listAttempts(reconcileScope, 0));
   assert.deepEqual(
     secondReconcileRun.result,
@@ -760,17 +753,9 @@ try {
   assert.equal(secondFetchCalls, 0, "second run must execute 0 fetchAttemptsByIds calls");
   assert.equal(secondReadySetsCalls, 0, "second run must execute 0 readySets calls");
   assert.equal(secondUpdateCalls, 0, "second run must execute 0 reconcile UPDATE statements");
-  assertNoStrippedKeys(secondReconcileRun.batches, "listAttempts (reconciled repeat)", ["snapshot", "flags", "checked"]);
+  assertNoStrippedKeys(secondReconcileRun.batches, "listAttempts (post-correction repeat)");
 
-  const reconcileByteReduction =
-    (firstReconcileRun.totalBytes - secondReconcileRun.totalBytes) / firstReconcileRun.totalBytes;
-  console.log(
-    `[bench] listAttempts reconciliation (30 attempts, 15 custom): ` +
-      `run1=${firstReconcileRun.batches.length} RPCs (${firstFetchCalls} fetchAttemptsByIds, ${firstReadySetsCalls} readySets, ${firstReconcileRun.totalBytes}B) -> ` +
-      `run2=${secondReconcileRun.batches.length} RPC (${secondFetchCalls} fetchAttemptsByIds, ${secondReadySetsCalls} readySets, ${secondReconcileRun.totalBytes}B, -${(reconcileByteReduction * 100).toFixed(1)}%)`,
-  );
-
-  // 12. Edge case: subsequent correction / rollback produces a new correction.id and triggers reconciliation once.
+  // 12. Edge case: subsequent correction / rollback leaves submitted attempts frozen with 1 RPC and 0 writes.
   await pg.query(
     `INSERT INTO study.finals_question_corrections
       (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
@@ -790,17 +775,18 @@ try {
     assert.equal(
       attempt.score,
       sampleQuestions.length,
-      `rollback correction must reconcile ${attempt.id} score back to ${sampleQuestions.length}`,
+      `rollback correction must preserve frozen score ${sampleQuestions.length} for ${attempt.id}`,
     );
   }
-  assert.equal(countQueries(rollbackRun1.batches, isReconcileUpdate), 30, "rollback must update all 30 attempts");
+  assert.equal(rollbackRun1.batches.length, 1, "post-rollback run must execute 1 study_batch RPC");
+  assert.equal(countQueries(rollbackRun1.batches, isReconcileUpdate), 0, "rollback must execute 0 reconcile updates");
 
   const rollbackRun2 = await measure(() => api.listAttempts(reconcileScope, 0));
   assert.equal(rollbackRun2.batches.length, 1, "post-rollback repeat must execute 1 study_batch RPC");
   assert.equal(countQueries(rollbackRun2.batches, isFetchAttemptsByIds), 0, "post-rollback repeat must execute 0 fetchAttemptsByIds calls");
   assert.equal(countQueries(rollbackRun2.batches, isReadySets), 0, "post-rollback repeat must execute 0 readySets calls");
 
-  // 13. Edge case: calculation question with DB correction row does not falsely trigger reconciliation when requiredFields is present.
+  // 13. Edge case: calculation question with DB correction row does not trigger reconciliation.
   const calcUser = "calc-reconcile-user";
   const calcScope: Scope = { user: calcUser, course, data: fullCourseData };
   const calcQuestion: Question = {
@@ -844,7 +830,7 @@ try {
   assert.equal(calcRun.batches.length, 1, "calculation question with requiredFields must skip fetchAttemptsByIds");
   assert.equal(countQueries(calcRun.batches, isFetchAttemptsByIds), 0);
 
-  // 14. Edge case: publicHealthRepair reconciles once, skips on repeat, and DB correction overrides publicHealthRepair.revision.
+  // 14. Edge case: submitted publicHealthRepair attempt remains frozen on listAttempts (admin backfill is explicit).
   const phpUser = "php-reconcile-user";
   const phpCourse = "public-health-policy";
   const phpScope: Scope = {
@@ -878,12 +864,10 @@ try {
     ["php-attempt-1", phpUser, phpCourse, now - 10_000, now, now, JSON.stringify(phpState)],
   );
   const phpRun1 = await measure(() => api.listAttempts(phpScope, 0));
-  assert.equal(phpRun1.result.attempts[0]?.score, 1, "publicHealthRepair must reconcile php-v1-q11 score to 1");
-  assert.equal(countQueries(phpRun1.batches, isReconcileUpdate), 1);
-
-  const phpRun2 = await measure(() => api.listAttempts(phpScope, 0));
-  assert.equal(phpRun2.batches.length, 1, "reconciled publicHealthRepair attempt must take 1 study_batch RPC");
-  assert.equal(countQueries(phpRun2.batches, isFetchAttemptsByIds), 0);
+  assert.equal(phpRun1.result.attempts[0]?.score, 0, "submitted php-v1-q11 attempt must keep frozen score on listAttempts");
+  assert.equal(phpRun1.batches.length, 1, "submitted php-v1-q11 attempt must take 1 study_batch RPC");
+  assert.equal(countQueries(phpRun1.batches, isReconcileUpdate), 0);
+  assert.equal(countQueries(phpRun1.batches, isFetchAttemptsByIds), 0);
 
   await pg.query(
     `INSERT INTO study.finals_question_corrections
@@ -898,12 +882,10 @@ try {
     ],
   );
   const phpOverrideRun1 = await measure(() => api.listAttempts(phpScope, 0));
-  assert.equal(phpOverrideRun1.result.attempts[0]?.score, 0, "DB correction must override publicHealthRepair.revision");
-  assert.equal(countQueries(phpOverrideRun1.batches, isReconcileUpdate), 1);
-
-  const phpOverrideRun2 = await measure(() => api.listAttempts(phpScope, 0));
-  assert.equal(phpOverrideRun2.batches.length, 1, "DB-overridden php-v1-q11 repeat must take 1 study_batch RPC");
-  assert.equal(countQueries(phpOverrideRun2.batches, isFetchAttemptsByIds), 0);
+  assert.equal(phpOverrideRun1.result.attempts[0]?.score, 0, "DB correction must not mutate submitted php-v1-q11 score");
+  assert.equal(phpOverrideRun1.batches.length, 1, "DB-overridden php-v1-q11 listAttempts must take 1 study_batch RPC");
+  assert.equal(countQueries(phpOverrideRun1.batches, isReconcileUpdate), 0);
+  assert.equal(countQueries(phpOverrideRun1.batches, isFetchAttemptsByIds), 0);
 
   console.log("Attempt summary projection & expiry-guard verification passed.");
 } finally {

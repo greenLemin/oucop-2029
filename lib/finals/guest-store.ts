@@ -33,7 +33,7 @@ export type GuestReviewFlagRecord = {
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; dueDrill?: boolean; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
-  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+  deadline: number | null; submittedAt: number | null; submittedScore?: number; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
   questions: Question[];
   bankRevision?: string;
   reviewSources?: string[];
@@ -146,7 +146,7 @@ function gradeGuestAttempt(item: GuestRecord): GradedAttempt {
       correctByIndex[index] = ok;
       if (ok) totalCorrect++;
     }
-    score = totalCorrect;
+    score = typeof item.submittedScore === "number" ? item.submittedScore : totalCorrect;
   }
   const correctFor = (index: number, question: Question): boolean => {
     const cached = correctByIndex[index];
@@ -169,7 +169,11 @@ function gradeGuestAttempt(item: GuestRecord): GradedAttempt {
 function summary(item: GuestRecord, needsRefresh = false, graded?: Pick<GradedAttempt, "score">): GuestAttemptSummary {
   const score = graded !== undefined
     ? graded.score
-    : item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
+    : item.submittedAt === null
+      ? null
+      : typeof item.submittedScore === "number"
+        ? item.submittedScore
+        : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
     ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
@@ -630,13 +634,14 @@ async function rebuildReadiness(database: IDBDatabase): Promise<Map<string, Gues
 function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
   const shown = item.submittedAt !== null ? null : new Set(item.checked);
   const feedbackEntries: [string, QuestionReview][] = [];
-  let submittedScore = 0;
+  let computedScore = 0;
   for (const q of item.questions) {
     if (shown && !shown.has(q.id)) continue;
     const result = reviewAnswer(q, item.answers[q.id]);
     feedbackEntries.push([q.id, result]);
-    if (item.submittedAt !== null && result.correct) submittedScore++;
+    if (item.submittedAt !== null && result.correct) computedScore++;
   }
+  const submittedScore = typeof item.submittedScore === "number" ? item.submittedScore : computedScore;
   const feedback = Object.fromEntries(feedbackEntries);
   const results = Object.values(feedback);
   const scores = item.submittedAt === null ? [] : objectiveScores(objectives, results);
@@ -659,7 +664,7 @@ function reconcilableDrill(item: GuestRecord): boolean {
   return !preset(item) && item.kind !== "ai" && item.version === null && item.drillType !== "calculation";
 }
 export function reconcileGuestDrill(item: GuestRecord, pool: Question[]): GuestRecord {
-  if (!reconcilableDrill(item)) return item;
+  if (item.submittedAt !== null || !reconcilableDrill(item)) return item;
   const byId = new Map(pool.map((question) => [question.id, question]));
   let changed = false;
   const questions = item.questions.map((question) => {
@@ -672,6 +677,7 @@ export function reconcileGuestDrill(item: GuestRecord, pool: Question[]): GuestR
   return changed ? { ...item, questions } : item;
 }
 export function reconcileGuestPreset(item: GuestRecord, banks?: Record<string, Question[]>): GuestRecord | undefined {
+  if (item.submittedAt !== null) return item;
   if (!preset(item) || !item.version || !banks) return item;
   const current = banks[item.version];
   if (!current) return;
@@ -774,7 +780,7 @@ async function persistBank(item: GuestRecord, revision: string, questions?: Ques
     let result: GuestRecord | undefined;
     request.onsuccess = () => {
       const latest = request.result as GuestRecord | undefined;
-      if (!latest || latest.course !== item.course || latest.version !== item.version) return;
+      if (!latest || latest.submittedAt !== null || latest.course !== item.course || latest.version !== item.version) return;
       if (latest.bankRevision === revision) { result = latest; return; }
       if (latest.bankRevision !== item.bankRevision) return;
       if (latest.version) {
@@ -798,6 +804,7 @@ async function persistBank(item: GuestRecord, revision: string, questions?: Ques
 }
 
 async function currentRecord(item: GuestRecord, banks: GuestBanks) {
+  if (item.submittedAt !== null) return item;
   if (preset(item) && item.version) {
     const revision = banks.revisions?.[item.version];
     if (!revision) return;
@@ -881,7 +888,8 @@ async function finalizeExpiredGuestAttempts(
             records.set(id, latest);
             continue;
           }
-          const next: GuestRecord = { ...latest, submittedAt: now, updatedAt: now };
+          const submittedScore = latest.questions.filter((q) => gradeAnswer(q, latest.answers[q.id])).length;
+          const next: GuestRecord = { ...latest, submittedAt: now, updatedAt: now, submittedScore };
           attemptStore.put(next);
           syncReadiness(readinessStore, next);
           if (flagStore && overrides && next.flags.length) {
@@ -944,7 +952,10 @@ export function computeGuestAttemptTrend(
     records.map((item) => {
       const score = item.submittedAt === null
         ? null
-        : graded?.get(item)?.score ?? item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
+        : graded?.get(item)?.score
+          ?? (typeof item.submittedScore === "number"
+            ? item.submittedScore
+            : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length);
       return {
         id: item.id,
         title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"),
@@ -1069,6 +1080,7 @@ export async function verifyGuestAttempt(course: string, id: string, objectives:
   if (!saved || saved.course !== course) return;
   const overrides = saved.submittedAt !== null ? await readReviewFlags(course) : undefined;
   const overlay = (item: GuestRecord) => (overrides ? overlayAttemptFlags(item, overrides) : item);
+  if (saved.submittedAt !== null) return toAttempt(overlay(saved), objectives, false);
   if (preset(saved) && saved.version) {
     const bank = await banks.load(saved.version);
     if (saved.bankRevision === bank.revision) return toAttempt(overlay(saved), objectives, false);
@@ -1279,7 +1291,10 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
           if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
         }
       }
-      if (shouldSubmit) next.submittedAt = now;
+      if (shouldSubmit) {
+        next.submittedAt = now;
+        next.submittedScore = next.questions.filter((q) => gradeAnswer(q, next.answers[q.id])).length;
+      }
       store.put(next);
       syncReadiness(readinessStore, next);
       if (next.submittedAt !== null) {
