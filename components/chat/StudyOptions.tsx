@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { modes, type Preferences } from "@/lib/chat/study";
 import type { StudySource } from "@/lib/finals/study-items";
@@ -28,7 +28,7 @@ const DIFFICULTY_LABELS: Record<Preferences["difficulty"], string> = {
   challenge: "Challenge",
 };
 
-export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
+export const StudyOptions = memo(function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
   const modeId = useId();
   const panelId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -74,7 +74,7 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
       </div>
     </div>
   );
-}
+});
 export type Library=Omit<ReturnType<typeof useStudy>,"syncRevision"|"patch"> & {href:string; review:string};
 
 function FlashcardItem({
