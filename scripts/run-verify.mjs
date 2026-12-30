@@ -488,6 +488,12 @@ export const OFFLINE_CHECKS = [
     args: ["--test", "scripts/verify-schema-parity.test.mjs"],
   },
   {
+    name: "verify:migrations:push:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/push-supabase-migrations.test.mjs"],
+  },
+  {
     name: "verify:runtime-schema-parity",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -606,6 +612,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-sentry-worker.ts"],
+  },
+  {
+    name: "verify:health-and-cron-alerting",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-health-and-cron-alerting.ts"],
   },
   {
     name: "verify:embed-loop",

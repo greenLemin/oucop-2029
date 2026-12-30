@@ -467,56 +467,70 @@ export async function checkRuntimeSchemaParity(options: {
   };
 }
 
+export class SchemaParityDriftError extends Error {
+  readonly cron: string;
+  readonly report: RuntimeSchemaParityReport;
+
+  constructor(cron: string, report: RuntimeSchemaParityReport) {
+    const preview = report.errors.slice(0, 3).join("; ");
+    const extra =
+      report.errors.length > 3 ? ` (+${report.errors.length - 3} more)` : "";
+    const reason = report.rpcAvailable
+      ? `Schema parity drift detected during cron "${cron}"`
+      : `Schema parity RPC unavailable during cron "${cron}"`;
+    super(preview ? `${reason}: ${preview}${extra}` : reason);
+    this.name = "SchemaParityDriftError";
+    this.cron = cron;
+    this.report = report;
+  }
+}
+
 export async function runScheduledSchemaParityCheck(options: {
   cron: string;
   rpcCaller?: SchemaParityRpcCaller;
   logger?: SchemaParityLogger;
   timeoutMs?: number;
   evaluateOptions?: EvaluateRuntimeParityOptions;
+  failOnDrift?: boolean;
 }): Promise<RuntimeSchemaParityReport> {
   const logger = options.logger ?? console;
+  let report: RuntimeSchemaParityReport;
   try {
-    const report = await checkRuntimeSchemaParity({
+    report = await checkRuntimeSchemaParity({
       rpcCaller: options.rpcCaller,
       timeoutMs: options.timeoutMs,
       evaluateOptions: options.evaluateOptions,
     });
-    if (!report.ok) {
-      logger.error("schema_parity_drift", {
-        cron: options.cron,
-        checkedAt: report.checkedAt,
-        rpcAvailable: report.rpcAvailable,
-        errorCount: report.errors.length,
-        errors: report.errors,
-        warnings: report.warnings,
-        summary: report.summary,
-      });
-    } else if (report.warnings.length > 0) {
-      logger.warn("schema_parity_warning", {
-        cron: options.cron,
-        checkedAt: report.checkedAt,
-        warnings: report.warnings,
-        summary: report.summary,
-      });
-    }
-    return report;
   } catch (caught) {
     const checkedAt = new Date().toISOString();
     const message = caught instanceof Error ? caught.message : String(caught);
-    const report = emptyFailureReport(
+    report = emptyFailureReport(
       checkedAt,
       `Unexpected schema parity check error: ${message}`,
       options.evaluateOptions?.localMigrations ?? EXPECTED_LOCAL_MIGRATIONS,
     );
+  }
+
+  if (!report.ok) {
     logger.error("schema_parity_drift", {
       cron: options.cron,
       checkedAt: report.checkedAt,
-      rpcAvailable: false,
+      rpcAvailable: report.rpcAvailable,
       errorCount: report.errors.length,
       errors: report.errors,
-      warnings: [],
+      warnings: report.warnings,
       summary: report.summary,
     });
-    return report;
+    if (options.failOnDrift) {
+      throw new SchemaParityDriftError(options.cron, report);
+    }
+  } else if (report.warnings.length > 0) {
+    logger.warn("schema_parity_warning", {
+      cron: options.cron,
+      checkedAt: report.checkedAt,
+      warnings: report.warnings,
+      summary: report.summary,
+    });
   }
+  return report;
 }
