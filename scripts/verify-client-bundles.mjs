@@ -481,6 +481,26 @@ for (const entry of readdirSync(clientChunksDir)) {
   );
 }
 
+// 8. Assert local Tesseract OCR assets are emitted under dist/client/guided-ocr
+const guidedOcrDir = path.join(clientDir, "guided-ocr");
+const REQUIRED_GUIDED_OCR_ASSETS = [
+  "worker.min.js",
+  "tesseract-core-lstm.wasm.js",
+  "eng.traineddata.gz",
+];
+for (const assetName of REQUIRED_GUIDED_OCR_ASSETS) {
+  const assetPath = path.join(guidedOcrDir, assetName);
+  assert.ok(
+    existsSync(assetPath),
+    `Missing required local OCR asset: ${assetPath}. Ensure scripts/prepare-study-ocr.mjs ran before build.`,
+  );
+  const bytes = readFileSync(assetPath);
+  assert.ok(
+    bytes.length > 0,
+    `Required local OCR asset is empty: ${assetPath}`,
+  );
+}
+
 console.log("Client bundle verification (non-bootstrap route JS):");
 const rows = [
   ["/ (signed-in: Bookshelf + GuestMerge)", BASELINE.homeSignedIn, homeSignedIn],
