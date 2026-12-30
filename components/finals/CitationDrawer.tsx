@@ -10,6 +10,8 @@ import {
 } from "react";
 import {
   ArrowLeftRight,
+  Bookmark,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
@@ -47,6 +49,11 @@ import {
 } from "@/lib/finals/citation-navigation";
 import { sanitizeDisplaySnippet } from "@/lib/finals/pua-symbols";
 import { courseApi, sourceLink } from "@/lib/finals/links";
+import {
+  buildPdfBookmarkItem,
+  buildPdfClipItem,
+  pdfBookmarkId,
+} from "@/lib/finals/pdf-study";
 import { type CitationRequest } from "./citation-drawer-context";
 import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
 import { PdfPageCanvas } from "./PdfPageCanvas";
@@ -247,6 +254,18 @@ export default function CitationDrawer({
     data?: PageTextResponse;
     error?: string;
   } | null>(null);
+  const [selectionState, setSelectionState] = useState<{
+    key: string;
+    text: string;
+  } | null>(null);
+  const [clipFeedbackState, setClipFeedbackState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const [studyAnnouncementState, setStudyAnnouncementState] = useState<{
+    nonce: number;
+    message: string;
+  } | null>(null);
   const [occlusionState, setOcclusionState] = useState<{
     nonce: number;
     page: number;
@@ -257,6 +276,8 @@ export default function CitationDrawer({
     message: string;
   } | null>(null);
 
+  const study = useStudy(activeCitation.course);
+
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
@@ -264,10 +285,20 @@ export default function CitationDrawer({
   const desktopGroupRef = useGroupRef();
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
+  const textBodyWrapRef = useRef<HTMLDivElement | null>(null);
 
   const docKey = `${activeCitation.course}::${activeCitation.documentId}`;
   const pageKey = `${docKey}::${currentPage}`;
   const tab: CitationTab = tabState.nonce === openNonce ? tabState.tab : "pdf";
+  const selectionScopeKey = `${openNonce}:${pageKey}:${tab}`;
+  const selectedText = selectionState?.key === selectionScopeKey ? selectionState.text : "";
+  const clipFeedback =
+    clipFeedbackState?.key === `${openNonce}:${pageKey}` ? clipFeedbackState : null;
+  const studyAnnouncement =
+    studyAnnouncementState?.nonce === openNonce ? studyAnnouncementState.message : "";
+  const bookmarkId = pdfBookmarkId(activeCitation.documentId, currentPage);
+  const bookmarkItem = study.itemsById.get(bookmarkId);
+  const isBookmarked = Boolean(bookmarkItem && !bookmarkItem.deleted);
   const pageInput = resolvePageInputValue(pageInputState, openNonce, currentPage);
   const cachedPageText = pageTextCache.peek(pageKey);
   const activePageText =
@@ -311,6 +342,31 @@ export default function CitationDrawer({
     asideRef: desktopAsideRef,
     resizeHandleRef: desktopResizeHandleRef,
   });
+
+  // Track text selection inside the Page text panel for Study Desk clipping.
+  useEffect(() => {
+    if (tab !== "text" || typeof document === "undefined") return;
+    const syncSelection = () => {
+      const container = textBodyWrapRef.current;
+      if (!container) return;
+      const selection = window.getSelection();
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        setSelectionState((prev) => (prev?.key === selectionScopeKey ? null : prev));
+        return;
+      }
+      const anchorInside = selection.anchorNode ? container.contains(selection.anchorNode) : false;
+      const focusInside = selection.focusNode ? container.contains(selection.focusNode) : false;
+      if (!anchorInside && !focusInside) return;
+      const text = selection.toString().trim();
+      if (text) {
+        setSelectionState({ key: selectionScopeKey, text });
+      } else {
+        setSelectionState((prev) => (prev?.key === selectionScopeKey ? null : prev));
+      }
+    };
+    document.addEventListener("selectionchange", syncSelection);
+    return () => document.removeEventListener("selectionchange", syncSelection);
+  }, [selectionScopeKey, tab]);
 
   // Fetch indexed CoursePage text lazily when Page text tab is active (including 404 fallback)
   useEffect(() => {
@@ -516,6 +572,52 @@ export default function CitationDrawer({
   const highlightMatchLabel =
     highlightMatchCount !== null ? formatHighlightMatchLabel(highlightMatchCount) : null;
 
+  const handleToggleBookmark = () => {
+    if (isBookmarked) {
+      const removed = study.remove(bookmarkId);
+      setStudyAnnouncementState({
+        nonce: openNonce,
+        message: removed
+          ? `Removed bookmark for ${resolvedTitle}, page ${currentPage}.`
+          : "Still loading study storage. Try again in a moment.",
+      });
+      return;
+    }
+    const item = buildPdfBookmarkItem({
+      course: activeCitation.course,
+      documentId: activeCitation.documentId,
+      page: currentPage,
+      title: resolvedTitle,
+    });
+    const saved = study.save(item);
+    setStudyAnnouncementState({
+      nonce: openNonce,
+      message: saved
+        ? `Bookmarked ${resolvedTitle}, page ${currentPage}.`
+        : `Queued bookmark for ${resolvedTitle}, page ${currentPage}.`,
+    });
+  };
+
+  const handleClipToStudyDesk = (kind: "note" | "card") => {
+    const targetText = selectedText || sanitizedPageText;
+    const item = buildPdfClipItem({
+      kind,
+      course: activeCitation.course,
+      documentId: activeCitation.documentId,
+      page: currentPage,
+      title: resolvedTitle,
+      text: targetText,
+    });
+    if (!item) return;
+    const saved = study.save(item);
+    const kindLabel = kind === "card" ? "flashcard" : "note";
+    const message = saved
+      ? `Saved ${kindLabel} to Study Desk with citation (p. ${currentPage})`
+      : `Queued ${kindLabel} for Study Desk with citation (p. ${currentPage})`;
+    setClipFeedbackState({ key: `${openNonce}:${pageKey}`, message });
+    setStudyAnnouncementState({ nonce: openNonce, message: `${message}.` });
+  };
+
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
       {/* Header */}
@@ -688,49 +790,69 @@ export default function CitationDrawer({
           </button>
         </div>
 
-        {tab === "pdf" && (
-          <div className={styles.utilityRight}>
-            {!activePdfUnavailable && (
-              <button
-                type="button"
-                className={styles.occlusionBtn}
-                aria-expanded={creatingOcclusion}
-                onClick={() => {
-                  setOcclusionNotice(null);
-                  setOcclusionState({
-                    nonce: openNonce,
-                    page: currentPage,
-                    open: !creatingOcclusion,
-                  });
-                }}
-              >
-                <Layers size={15} aria-hidden="true" />
-                <span>{creatingOcclusion ? "Close occlusion" : "Create occlusion card"}</span>
-              </button>
-            )}
-            <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                disabled={zoom <= MIN_ZOOM}
-                onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <span className={styles.zoomLabel}>{zoom}%</span>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                disabled={zoom >= MAX_ZOOM}
-                onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-            </div>
-          </div>
-        )}
+        <div className={styles.utilityActions}>
+          {tab === "pdf" && (
+            <>
+              {!activePdfUnavailable && (
+                <button
+                  type="button"
+                  className={styles.occlusionBtn}
+                  aria-expanded={creatingOcclusion}
+                  onClick={() => {
+                    setOcclusionNotice(null);
+                    setOcclusionState({
+                      nonce: openNonce,
+                      page: currentPage,
+                      open: !creatingOcclusion,
+                    });
+                  }}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>{creatingOcclusion ? "Close occlusion" : "Create occlusion card"}</span>
+                </button>
+              )}
+              <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
+                <button
+                  type="button"
+                  className={styles.zoomBtn}
+                  disabled={zoom <= MIN_ZOOM}
+                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
+                  aria-label="Zoom out"
+                >
+                  −
+                </button>
+                <span className={styles.zoomLabel}>{zoom}%</span>
+                <button
+                  type="button"
+                  className={styles.zoomBtn}
+                  disabled={zoom >= MAX_ZOOM}
+                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
+                  aria-label="Zoom in"
+                >
+                  +
+                </button>
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            className={`${styles.bookmarkBtn}${isBookmarked ? ` ${styles.bookmarkBtnActive}` : ""}`}
+            aria-pressed={isBookmarked}
+            aria-label={
+              isBookmarked
+                ? `Remove bookmark for ${resolvedTitle}, page ${currentPage}`
+                : `Bookmark ${resolvedTitle}, page ${currentPage}`
+            }
+            onClick={handleToggleBookmark}
+          >
+            <Bookmark
+              size={15}
+              fill={isBookmarked ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+            <span>{isBookmarked ? "Bookmarked" : "Bookmark"}</span>
+          </button>
+        </div>
       </div>
 
       {/* Cited Passage Banner */}
@@ -909,12 +1031,66 @@ export default function CitationDrawer({
               </button>
             </div>
           ) : sanitizedPageText ? (
-            <HighlightedPageText
-              text={sanitizedPageText}
-              query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
-              isActive={tab === "text"}
-              showMissNotice={isOnCitedPage}
-            />
+            <>
+              <div
+                className={styles.clipBar}
+                role="region"
+                aria-label="Save page text to Study Desk"
+              >
+                <div className={styles.clipBarInfo}>
+                  <span className={styles.clipBarLabel}>Save to Study Desk</span>
+                  <span className={styles.clipBarScope}>
+                    {selectedText ? "Selected text" : `Full page (p. ${currentPage})`}
+                  </span>
+                </div>
+                <div className={styles.clipBarActions}>
+                  <button
+                    type="button"
+                    className={styles.clipPrimaryBtn}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleClipToStudyDesk("note")}
+                  >
+                    Save as note
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.clipSecondaryBtn}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleClipToStudyDesk("card")}
+                  >
+                    Save as flashcard
+                  </button>
+                </div>
+              </div>
+              <div ref={textBodyWrapRef} className={styles.textBodyWrap}>
+                <HighlightedPageText
+                  text={sanitizedPageText}
+                  query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
+                  isActive={tab === "text"}
+                  showMissNotice={isOnCitedPage}
+                />
+              </div>
+              {clipFeedback && (
+                <div className={styles.clipConfirmation} role="status">
+                  <div className={styles.clipConfirmationContent}>
+                    <CheckCircle2
+                      size={16}
+                      className={styles.clipConfirmationIcon}
+                      aria-hidden="true"
+                    />
+                    <span>{clipFeedback.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.clipConfirmationDismiss}
+                    aria-label="Dismiss save confirmation"
+                    onClick={() => setClipFeedbackState(null)}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
             <p className={styles.textBody}>
               No selectable text was indexed for page {currentPage}.
@@ -927,6 +1103,9 @@ export default function CitationDrawer({
           {widthAnnouncement}
         </span>
       )}
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {studyAnnouncement}
+      </span>
     </div>
   );
 

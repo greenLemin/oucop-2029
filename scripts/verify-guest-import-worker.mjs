@@ -397,14 +397,14 @@ try {
  assert.equal(examReviewRow.missed,0,'latest submission answered q0 correctly');
  assert.equal(examReviewRow.flagged,1,'flag from earlier submission is preserved');
 
- // Retry after renaming the saved exam acknowledges identical owned attempts while withholding diverged same-timestamp retries.
+ // Retry after renaming the saved exam acknowledges matching owned attempts while rejecting diverged retries without duplicating rows.
  await db.prepare("UPDATE finals_custom_exams SET title='Renamed saved exam' WHERE id=?").bind(importedExamId).run();
  const modifiedAttempt={ ...twentyAttempts[0], answers: { [q0.id]: wrongAnswer } };
  const examRetryRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
  assert.equal(examRetryRes.status,201,await examRetryRes.clone().text());
  const examRetryBody=await examRetryRes.json();
- assert.deepEqual(examRetryBody.acknowledgedIds,[twentyAttempts[1].id],'identical owned retry must be acknowledged while same-timestamp diverged attempt is withheld');
- assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],undefined,'unacknowledged diverged attempt must be omitted from attemptIdMap');
+ assert.deepEqual(examRetryBody.acknowledgedIds,[twentyAttempts[1].id],'matching owned attempts must be acknowledged on retry while diverged attempts remain unacknowledged');
+ assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],undefined,'diverged retry must be omitted from attemptIdMap');
  assert.equal(examRetryBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
 
  // Conflicting stored exam owned by a different user returns 409.
