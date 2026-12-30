@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { relative, resolve } from "node:path";
+import { env } from "cloudflare:workers";
 import {
   getCronTelemetry,
   getRequestId,
@@ -18,8 +20,42 @@ import {
   logInfo,
   logWarn,
 } from "../lib/observability/logger";
-import { errorResponse, FinalsError, json } from "../lib/finals/db";
 import { runStorageGc } from "../lib/storage-gc";
+import { AUTH_OUTAGE_ERROR_MESSAGE, AUTH_OUTAGE_HEADER } from "../lib/auth-outage";
+
+type TestHeadersGlobal = typeof globalThis & {
+  __observabilityTestHeaders?: Record<string, string>;
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/headers") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export async function headers() {
+              return new Headers(globalThis.__observabilityTestHeaders ?? {});
+            }`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "next/navigation") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export function redirect(url) { throw new Error("redirect:" + url); }`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { errorResponse, FinalsError, json } = await import("../lib/finals/db");
 
 const root = resolve(import.meta.dirname, "..");
 const UUID_V4_RE =
@@ -93,18 +129,55 @@ async function captureConsoleAsync<T>(fn: () => Promise<T>): Promise<{
   );
 }
 
-// 2. worker/index.ts has no raw console.* calls and preserves HTTP 101 passthrough
+// 2. Server modules across app/, db/, lib/, worker/ have no raw console.* calls
+// (excluding lib/observability/logger.ts and client-only "use client" modules)
+// and worker/index.ts preserves HTTP 101 passthrough
 {
   const workerSource = readFileSync(resolve(root, "worker/index.ts"), "utf8");
-  assert.doesNotMatch(
-    workerSource,
-    /\bconsole\.(?:log|warn|error)\s*\(/,
-    "worker/index.ts must use structured logger instead of raw console.*",
-  );
   assert.match(
     workerSource,
     /if\s*\(\s*response\.status\s*===\s*101\s*\)\s*return\s+response;/,
     "withSecurityHeaders must preserve HTTP 101 WebSocket passthrough",
+  );
+
+  const RAW_CONSOLE_RE = /\bconsole\.(?:log|info|warn|error)\s*\(|\bconsole\s*\[/;
+  const USE_CLIENT_RE = /^\s*["']use client["']\s*;?/;
+  const SOURCE_EXT_RE = /\.(?:ts|tsx|js|mjs)$/;
+  const SCAN_ROOTS = ["app", "db", "lib", "worker"];
+  const ALLOWED_LOGGER_FILE = "lib/observability/logger.ts";
+
+  function collectSourceFiles(dir: string): string[] {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = resolve(dir, entry.name);
+      if (entry.isDirectory()) {
+        out.push(...collectSourceFiles(full));
+      } else if (SOURCE_EXT_RE.test(entry.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  const violations: string[] = [];
+  for (const dirName of SCAN_ROOTS) {
+    for (const filePath of collectSourceFiles(resolve(root, dirName))) {
+      const rel = relative(root, filePath).replaceAll("\\", "/");
+      if (rel === ALLOWED_LOGGER_FILE) continue;
+      const content = readFileSync(filePath, "utf8");
+      if (USE_CLIENT_RE.test(content)) continue;
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        if (RAW_CONSOLE_RE.test(lines[i])) {
+          violations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
+        }
+      }
+    }
+  }
+  assert.equal(
+    violations.length,
+    0,
+    `Raw console.* calls are forbidden in server modules; use lib/observability/logger.ts instead:\n${violations.join("\n")}`,
   );
 }
 
@@ -337,6 +410,250 @@ async function testFinalsDbHelpers() {
   assert.equal(err503.cfRay, "ray-finals-CMH");
   assert.equal(err503.method, "POST");
   assert.equal(err503.route, "/api/finals/pda/study");
+
+  // 7b. Enriched errorResponse metadata extraction + PII redaction
+  const fakeJwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTk5OSJ9.sigpart987654321";
+  const dbErr = Object.assign(
+    new Error(`relation missing for student@ou.edu Bearer ${fakeJwt}`),
+    {
+      code: "42P01",
+      status: 502,
+      cause: Object.assign(
+        new RangeError("socket closed for private@ou.edu"),
+        { code: "ECONNRESET" },
+      ),
+    },
+  );
+  const finalsWithCause = new FinalsError("Upstream unavailable", 503);
+  (finalsWithCause as unknown as { cause?: unknown; code?: string }).cause = {
+    name: "UpstreamTimeoutError",
+    code: `timeout for leak@ou.edu ${fakeJwt}`,
+    status: 504,
+  };
+  (finalsWithCause as unknown as { code?: string }).code = "upstream_timeout";
+
+  const enrichedCaptured = captureConsole(() =>
+    runWithRequestTelemetry(
+      {
+        requestId: "req-enriched-456",
+        cfRay: "ray-enriched-DFW",
+        method: "POST",
+        route: "/api/finals/pda/attempts",
+        startedAtMs: Date.now(),
+      },
+      () => {
+        const res1 = errorResponse(dbErr);
+        const res2 = errorResponse(finalsWithCause);
+        logWarn("upstream_provider_probe", {
+          requestId: "upstream-provider-req-999",
+          status: 502,
+        });
+        return { res1, res2 };
+      },
+    ),
+  );
+
+  assert.equal(enrichedCaptured.result.res1.status, 503);
+  assert.equal(enrichedCaptured.result.res2.status, 503);
+  assert.equal(enrichedCaptured.errors.length, 2);
+
+  for (const forbidden of ["student@ou.edu", "private@ou.edu", "leak@ou.edu", fakeJwt]) {
+    assert.ok(
+      !enrichedCaptured.errors[0].includes(forbidden),
+      `unexpected error log must not leak ${forbidden}`,
+    );
+    assert.ok(
+      !enrichedCaptured.errors[1].includes(forbidden),
+      `finals error log must not leak ${forbidden}`,
+    );
+  }
+
+  const dbErrLog = JSON.parse(enrichedCaptured.errors[0]) as Record<string, unknown>;
+  assert.equal(dbErrLog.event, "finals_request_error");
+  assert.equal(dbErrLog.errorKind, "unexpected_error");
+  assert.equal(dbErrLog.errorCode, "42P01");
+  assert.equal(dbErrLog.upstreamStatus, 502);
+  assert.equal(dbErrLog.causeName, "RangeError");
+  assert.equal(dbErrLog.causeCode, "ECONNRESET");
+  assert.equal(dbErrLog.requestId, "req-enriched-456");
+  assert.equal(dbErrLog.cfRay, "ray-enriched-DFW");
+  assert.equal("message" in dbErrLog, false);
+  assert.equal("stack" in dbErrLog, false);
+
+  const finalsCauseLog = JSON.parse(enrichedCaptured.errors[1]) as Record<string, unknown>;
+  assert.equal(finalsCauseLog.event, "finals_request_error");
+  assert.equal(finalsCauseLog.errorKind, "finals_error");
+  assert.equal(finalsCauseLog.errorCode, "upstream_timeout");
+  assert.equal(finalsCauseLog.upstreamStatus, 504);
+  assert.equal(finalsCauseLog.causeName, "UpstreamTimeoutError");
+  assert.equal(typeof finalsCauseLog.causeCode, "string");
+  assert.ok(
+    String(finalsCauseLog.causeCode).includes("[REDACTED]"),
+    "sensitive tokens in causeCode must be redacted via sanitizeValue",
+  );
+
+  // Worker requestId must never be overwritten by an upstream provider requestId field
+  assert.equal(enrichedCaptured.warns.length, 1);
+  const upstreamProbeLog = JSON.parse(enrichedCaptured.warns[0]) as Record<string, unknown>;
+  assert.equal(upstreamProbeLog.requestId, "req-enriched-456");
+  assert.equal(upstreamProbeLog.upstreamRequestId, "upstream-provider-req-999");
+}
+
+// 9. app/account.ts & app/api/session/route.ts correlated outage/error/exception logging
+async function testAccountAndSessionTelemetry() {
+  const { getAccountStatus } = await import("../app/account");
+  const { GET: sessionGET } = await import("../app/api/session/route");
+
+  const mutableEnv = env as unknown as Record<string, unknown>;
+  const origSupabaseUrl = mutableEnv.SUPABASE_URL;
+  const origSupabaseSecret = mutableEnv.SUPABASE_SECRET_KEY;
+  const origSupabasePub = mutableEnv.SUPABASE_PUBLISHABLE_KEY;
+  const origFetch = globalThis.fetch;
+  const testGlobal = globalThis as TestHeadersGlobal;
+
+  mutableEnv.SUPABASE_URL = "https://supabase.test";
+  mutableEnv.SUPABASE_SECRET_KEY = "test-secret-key";
+  mutableEnv.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
+
+  const fakeAccessJwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdHVkZW50LTEifQ.sigvalue12345678";
+
+  try {
+    // 9a. Propagated refresh outage header without access cookie -> account_auth_outage warn + HTTP 503
+    testGlobal.__observabilityTestHeaders = {
+      [AUTH_OUTAGE_HEADER]: "1",
+    };
+    const refreshCaptured = await captureConsoleAsync(() =>
+      runWithRequestTelemetry(
+        {
+          requestId: "req-auth-refresh-1",
+          cfRay: "ray-auth-CMH",
+          method: "GET",
+          route: "/api/session",
+          startedAtMs: Date.now(),
+        },
+        () => sessionGET(),
+      ),
+    );
+    assert.equal(refreshCaptured.result.status, 503);
+    assert.equal(
+      refreshCaptured.result.headers.get(REQUEST_ID_HEADER),
+      "req-auth-refresh-1",
+    );
+    assert.deepEqual(await refreshCaptured.result.json(), {
+      error: AUTH_OUTAGE_ERROR_MESSAGE,
+    });
+    const refreshWarns = refreshCaptured.warns.map(
+      (line) => JSON.parse(line) as Record<string, unknown>,
+    );
+    assert.ok(
+      refreshWarns.some(
+        (entry) =>
+          entry.event === "account_auth_outage" &&
+          entry.reason === "refresh_header" &&
+          entry.outage === true &&
+          entry.requestId === "req-auth-refresh-1" &&
+          entry.cfRay === "ray-auth-CMH" &&
+          entry.route === "/api/session",
+      ),
+      "app/account.ts must emit correlated account_auth_outage warning on AUTH_OUTAGE_HEADER",
+    );
+    assert.ok(
+      refreshWarns.some(
+        (entry) =>
+          entry.event === "account_auth_outage" &&
+          entry.source === "api_session" &&
+          entry.outage === true &&
+          entry.requestId === "req-auth-refresh-1" &&
+          entry.cfRay === "ray-auth-CMH",
+      ),
+      "app/api/session/route.ts must emit correlated account_auth_outage warning when authUnavailable is true",
+    );
+
+    // 9b. Upstream Auth API 503 outage -> account_auth_error error + api_session warn, zero token leakage
+    testGlobal.__observabilityTestHeaders = {
+      cookie: `oucop_access=${fakeAccessJwt}`,
+    };
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ msg: "service unavailable for student@ou.edu" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    const apiErrCaptured = await captureConsoleAsync(() =>
+      runWithRequestTelemetry(
+        {
+          requestId: "req-auth-503-2",
+          cfRay: "ray-auth-DFW",
+          method: "GET",
+          route: "/api/session",
+          startedAtMs: Date.now(),
+        },
+        () => sessionGET(),
+      ),
+    );
+    assert.equal(apiErrCaptured.result.status, 503);
+    assert.deepEqual(await apiErrCaptured.result.json(), {
+      error: AUTH_OUTAGE_ERROR_MESSAGE,
+    });
+    const allApiErrLines = [...apiErrCaptured.errors, ...apiErrCaptured.warns].join("\n");
+    assert.ok(!allApiErrLines.includes(fakeAccessJwt), "must not leak access JWT");
+    assert.ok(!allApiErrLines.includes("student@ou.edu"), "must not leak email");
+    const authErrRecord = apiErrCaptured.errors
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.event === "account_auth_error");
+    assert.ok(authErrRecord, "expected correlated account_auth_error log");
+    assert.equal(authErrRecord.outage, true);
+    assert.equal(authErrRecord.requestId, "req-auth-503-2");
+    assert.equal(authErrRecord.cfRay, "ray-auth-DFW");
+    assert.equal(authErrRecord.route, "/api/session");
+
+    // 9c. Thrown Auth exception -> account_auth_exception error, zero token/email leakage
+    const { database } = await import("../db");
+    const authClient = database().auth;
+    const origGetUser = authClient.getUser.bind(authClient);
+    authClient.getUser = (async () => {
+      throw new TypeError(`fetch failed for student@ou.edu Bearer ${fakeAccessJwt}`);
+    }) as typeof authClient.getUser;
+
+    let excCaptured: Awaited<ReturnType<typeof captureConsoleAsync<Awaited<ReturnType<typeof getAccountStatus>>>>>;
+    try {
+      excCaptured = await captureConsoleAsync(() =>
+        runWithRequestTelemetry(
+          {
+            requestId: "req-auth-exc-3",
+            cfRay: "ray-auth-ORD",
+            method: "GET",
+            route: "/api/session",
+            startedAtMs: Date.now(),
+          },
+          () => getAccountStatus(),
+        ),
+      );
+    } finally {
+      authClient.getUser = origGetUser;
+    }
+    assert.deepEqual(excCaptured.result, { user: null, authUnavailable: true });
+    const excAllLines = excCaptured.errors.join("\n");
+    assert.ok(!excAllLines.includes(fakeAccessJwt), "must not leak JWT on exception");
+    assert.ok(!excAllLines.includes("student@ou.edu"), "must not leak email on exception");
+    const excRecord = excCaptured.errors
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.event === "account_auth_exception");
+    assert.ok(excRecord, "expected correlated account_auth_exception log");
+    assert.equal(excRecord.name, "TypeError");
+    assert.equal(excRecord.outage, true);
+    assert.equal(excRecord.requestId, "req-auth-exc-3");
+    assert.equal(excRecord.cfRay, "ray-auth-ORD");
+    assert.equal(excRecord.route, "/api/session");
+  } finally {
+    delete testGlobal.__observabilityTestHeaders;
+    globalThis.fetch = origFetch;
+    mutableEnv.SUPABASE_URL = origSupabaseUrl;
+    mutableEnv.SUPABASE_SECRET_KEY = origSupabaseSecret;
+    mutableEnv.SUPABASE_PUBLISHABLE_KEY = origSupabasePub;
+  }
 }
 
 // 8. Cron runWithCronTelemetry + createStorageGcLogger with runStorageGc
@@ -401,6 +718,7 @@ async function testCronStorageGcLogger() {
 await testConcurrentIsolation();
 await testFinalsDbHelpers();
 await testCronStorageGcLogger();
+await testAccountAndSessionTelemetry();
 
 console.log(
   "All request context, X-Request-Id sanitization, structured JSON logger, finals db, and cron GC observability assertions passed.",

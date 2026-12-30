@@ -78,21 +78,33 @@ type LogEntry = { level: "info" | "warn"; payload: Record<string, unknown> };
 
 function captureBuilderAttemptLogs() {
   const logs: LogEntry[] = [];
+  const origLog = console.log;
   const origInfo = console.info;
   const origWarn = console.warn;
-  console.info = (...args: unknown[]) => {
+  const push = (fallbackLevel: "info" | "warn", args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (parsed.event === "finals_builder_model_attempt") {
+          const level = parsed.level === "warn" ? "warn" : "info";
+          logs.push({ level, payload: parsed });
+          return;
+        }
+      } catch {
+        // Ignore non-JSON lines.
+      }
+    }
     if (args[0] === "finals_builder_model_attempt" && args[1] && typeof args[1] === "object") {
-      logs.push({ level: "info", payload: args[1] as Record<string, unknown> });
+      logs.push({ level: fallbackLevel, payload: args[1] as Record<string, unknown> });
     }
   };
-  console.warn = (...args: unknown[]) => {
-    if (args[0] === "finals_builder_model_attempt" && args[1] && typeof args[1] === "object") {
-      logs.push({ level: "warn", payload: args[1] as Record<string, unknown> });
-    }
-  };
+  console.log = (...args: unknown[]) => push("info", args);
+  console.info = (...args: unknown[]) => push("info", args);
+  console.warn = (...args: unknown[]) => push("warn", args);
   return {
     logs,
     restore() {
+      console.log = origLog;
       console.info = origInfo;
       console.warn = origWarn;
     },

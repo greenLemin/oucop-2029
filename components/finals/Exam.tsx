@@ -57,6 +57,13 @@ import {
 } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
+  formatActiveFilterClearedMessage,
+  formatQuestionSubsetSuffix,
+  resolveActiveFilterTargetIndex,
+  resolveExamNavigation,
+  type ActiveExamFilter,
+} from "@/lib/finals/exam-navigation";
+import {
   EXAM_SHORTCUTS_CHANGE_EVENT,
   EXAM_SHORTCUTS_STORAGE_KEY,
   formatExamShortcutHint,
@@ -70,7 +77,7 @@ import {
 } from "@/lib/finals/exam-focus-clearance";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./MistakeNoteControls";
 import {
   getDefaultTimerHiddenPreference,
   getTimerMilestoneAnnouncements,
@@ -104,7 +111,7 @@ const LazyExamCalculator = lazy(() => import("./ExamCalculator"));
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
 type ResultFilter = typeof resultFilters[number];
 
-type ActiveFilter = "all" | "unanswered" | "partial" | "flagged";
+type ActiveFilter = ActiveExamFilter;
 
 const emptyQueueSnapshot: ExamQueueSnapshot = {
   optimisticAnswers: {},
@@ -382,6 +389,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [reload, setReload] = useState(0);
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
+  const [filterDrainNotice, setFilterDrainNotice] = useState<{ attemptId: string; message: string } | null>(null);
   const [queueState, setQueueState] = useState<ExamQueueSnapshot>(emptyQueueSnapshot);
   const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>({});
   const [struckLoadedId, setStruckLoadedId] = useState<string | null>(null);
@@ -1206,54 +1214,79 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     partial: partiallyAnswered,
     flagged,
   } : undefined;
-  const shown = attempt
+  const rawShown = attempt
     ? (submitted ? groups![resultFilter] : activeGroups![activeFilter])
     : [];
+  const rawShownIndices: number[] = [];
+  for (const q of rawShown) {
+    const at = questionIndexById.get(q.id);
+    if (at !== undefined) rawShownIndices.push(at);
+  }
+  const nav = resolveExamNavigation({
+    submitted,
+    totalQuestions: attempt?.questions.length ?? 0,
+    currentIndex: index,
+    activeFilter,
+    shownIndices: rawShownIndices,
+  });
+  const effectiveActiveFilter = nav.effectiveActiveFilter;
+  const shown = attempt
+    ? (submitted ? groups![resultFilter] : activeGroups![effectiveActiveFilter])
+    : [];
+  const activeIndex = nav.activeIndex;
+  const canGoPrev = nav.canGoPrev;
+  const canGoNext = nav.canGoNext;
+  const footerCta = nav.footerCta;
   const navFilterStatus = useFilterStatusAnnouncement({
     count: shown.length,
     singular: "question",
     plural: "questions",
-    emptyMessage: activeFilter === "all" ? "No questions." : `No ${activeFilter} questions.`,
-    filterKey: activeFilter,
+    emptyMessage: effectiveActiveFilter === "all" ? "No questions." : `No ${effectiveActiveFilter} questions.`,
+    filterKey: effectiveActiveFilter,
     loading: !attempt,
     enabled: Boolean(attempt) && !submitted,
   });
-  const activeIndex = current
-    ? (shown === attempt?.questions ? index : shown.findIndex((q) => q.id === current.id))
-    : -1;
+  const activeFilterDrainNotice = filterDrainNotice?.attemptId === id ? filterDrainNotice.message : "";
+
+  useEffect(() => {
+    if (!attempt || submitted || !nav.didFallbackToAll || activeFilter === "all") return;
+    const drainedFilter = activeFilter;
+    const total = attempt.questions.length;
+    const timer = window.setTimeout(() => {
+      setActiveFilter("all");
+      setFilterDrainNotice({
+        attemptId: id,
+        message: formatActiveFilterClearedMessage(drainedFilter, total),
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [attempt, submitted, nav.didFallbackToAll, activeFilter, id]);
+
+  const selectActiveFilter = (filter: ActiveFilter) => {
+    if (!attempt || submitted || !activeGroups) return;
+    const list = activeGroups[filter];
+    if (filter !== "all" && list.length === 0) return;
+    setFilterDrainNotice(null);
+    setActiveFilter(filter);
+    const matchingIndices: number[] = [];
+    for (const q of list) {
+      const at = questionIndexById.get(q.id);
+      if (at !== undefined) matchingIndices.push(at);
+    }
+    const target = resolveActiveFilterTargetIndex({
+      filter,
+      matchingIndices,
+      currentIndex: index,
+    });
+    if (target !== null) {
+      jump(target);
+    }
+  };
 
   const jumpTo = (offset: number) => {
-    if (!attempt || !shown.length) return;
-    if (activeIndex >= 0) {
-      const question = shown[activeIndex + offset];
-      if (question) {
-        const at = questionIndexById.get(question.id);
-        if (at !== undefined) jump(at);
-      }
-      return;
-    }
-    // Current question was filtered out (e.g. answered while viewing Unanswered): move relative to current index
-    if (offset > 0) {
-      const nextQ = shown.find((q) => (questionIndexById.get(q.id) ?? -1) > index) ?? shown[0];
-      if (nextQ) {
-        const at = questionIndexById.get(nextQ.id);
-        if (at !== undefined) jump(at);
-      }
-    } else {
-      let prevQ: Attempt["questions"][number] | undefined;
-      for (let i = shown.length - 1; i >= 0; i -= 1) {
-        const candidate = shown[i];
-        if ((questionIndexById.get(candidate.id) ?? -1) < index) {
-          prevQ = candidate;
-          break;
-        }
-      }
-      prevQ ??= shown.at(-1);
-      if (prevQ) {
-        const at = questionIndexById.get(prevQ.id);
-        if (at !== undefined) jump(at);
-      }
-    }
+    if (!attempt) return;
+    const target = offset < 0 ? nav.prevIndex : nav.nextIndex;
+    if (target !== null) jump(target);
   };
 
   const selectChoice = (qid: string, letter: Choice) => {
@@ -1321,8 +1354,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         canSelect: canSelectCurrent,
         flagBusy: flagBusyRef.current,
         shortcutsEnabled,
-        canGoPrev: activeIndex > 0 || (activeIndex === -1 && shown.length > 0),
-        canGoNext: (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0),
+        canGoPrev,
+        canGoNext,
       });
       if (!action) return;
 
@@ -1350,7 +1383,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     };
   });
 
-  // Global keyboard shortcuts (A-E select, C check in study mode, ArrowLeft/ArrowRight navigate, F flag)
+  // Global keyboard shortcuts (A-E select, Enter check in study mode, ArrowLeft/ArrowRight navigate, F flag)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       keyHandlerRef.current(event);
@@ -1379,6 +1412,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   };
   const checkBeforeSubmit = (questions: Attempt["questions"], filterToApply?: ActiveFilter) => {
     setSubmitDialogOpen(false);
+    setFilterDrainNotice(null);
     if (filterToApply) setActiveFilter(filterToApply);
     jump(nextIndex(questions));
   };
@@ -1441,10 +1475,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       return { ...prev, [questionId]: value };
     });
   };
-  const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
-  const canGoNext = (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0);
-  const isLastInShown = shown.length > 0 && activeIndex === shown.length - 1;
-
   const activeFilterOptions: { key: ActiveFilter; label: string; count: number }[] = [
     { key: "all", label: "All", count: attempt.questions.length },
     { key: "unanswered", label: "Unanswered", count: unanswered.length },
@@ -1468,15 +1498,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <button
               key={key}
               type="button"
-              aria-pressed={activeFilter === key}
-              onClick={() => setActiveFilter(key)}
+              disabled={key !== "all" && count === 0 && effectiveActiveFilter !== key}
+              aria-pressed={effectiveActiveFilter === key}
+              onClick={() => selectActiveFilter(key)}
             >
               <span>{label}</span>
               <span className={styles.navFilterCount}>{count}</span>
             </button>
           ))}
         </div>
-        <FilterStatusRegion message={navFilterStatus} />
+        <FilterStatusRegion message={activeFilterDrainNotice || navFilterStatus} />
       </>
     )}
     <div className="question-numbers-scroll">
@@ -1498,8 +1529,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         })}</div>
       ) : (
         <div className={styles.navEmpty}>
-          <p>No {activeFilter} questions.</p>
-          <button type="button" className="inline-action" onClick={() => setActiveFilter("all")}>Show all</button>
+          <p>No {effectiveActiveFilter} questions.</p>
+          <button type="button" className="inline-action" onClick={() => selectActiveFilter("all")}>Show all</button>
         </div>
       )}
     </div>
@@ -1759,7 +1790,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
+          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{formatQuestionSubsetSuffix({ submitted, resultFilter, activeFilter: effectiveActiveFilter, activeIndex, shownCount: shown.length })}</span></h2>
           <div className={styles.questionMetaActions}>
             {currentHighlightCount > 0 && (
               <button
@@ -1950,7 +1981,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
             onClick={checkCurrentAnswer}>
             <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
-            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
+            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">Enter</kbd>}
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
@@ -1984,15 +2015,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </button>
           </div>
           <div className="question-controls-right">
-            {canGoNext && (
+            {footerCta === "next" && (
               <button className="button primary" type="button" disabled={expired || submitting} onClick={() => jumpTo(1)}>
                 Next question
                 <ArrowRight size={15} aria-hidden="true" />
               </button>
             )}
-            {submitted && isLastInShown &&
-              <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
-            {!submitted && (isLastInShown || !canGoNext) && (
+            {footerCta === "show-all" && (
+              <button
+                className="button secondary"
+                type="button"
+                disabled={expired || submitting}
+                onClick={() => selectActiveFilter("all")}
+              >
+                Show all questions
+              </button>
+            )}
+            {footerCta === "finish-review" && (
+              <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>
+            )}
+            {footerCta === "submit" && (
               <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>
                 Submit {isExam ? "exam" : "drill"}
               </button>
