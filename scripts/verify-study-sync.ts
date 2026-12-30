@@ -1148,18 +1148,19 @@ for (const fixture of fixtures) {
 // ---------------------------------------------------------------------------
 {
   const studyDeskSource = readFileSync("components/finals/StudyDesk.tsx", "utf8");
+  const mistakeNoteSource = readFileSync("components/finals/MistakeNoteControls.tsx", "utf8");
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /window\.addEventListener\('pagehide',\s*handlePageHide\)/,
     "MistakeNoteDrawer must register a pagehide listener to flush debounced notes on unload",
   );
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /document\.addEventListener\('visibilitychange',\s*handleVisibilityChange\)/,
     "MistakeNoteDrawer must register a visibilitychange listener to flush debounced notes when hidden",
   );
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /document\.visibilityState === 'hidden'[\s\S]{0,80}flushPendingSync\(\)/,
     "MistakeNoteDrawer visibilitychange handler must flush pendingRef.current when hidden",
   );
