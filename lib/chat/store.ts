@@ -1,4 +1,6 @@
+import type { BatchItem } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   MAIN_TURN_RESERVE,
   remainingSubrequests,
@@ -12,6 +14,7 @@ import {
   quotaBatchGate,
   quotaLockScopeForTier,
   quotaPolicyForTier,
+  quotaTierForOwner,
   saveRunQuotaSql,
   type ChatQuotaTier,
 } from "./guest-limits";
@@ -319,8 +322,10 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
+  const ownerTier = quotaTierForOwner(owner);
+  const lockScope = ownerTier ? quotaLockScopeForTier(ownerTier) : null;
   const cutoff = Date.now() - UPLOAD_LEASE_MS;
-  const reserved = await db()
+  const reserveStatement = db()
     .prepare(
       `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
@@ -329,8 +334,11 @@ export async function deleteThread(owner: string, id: string) {
          AND ((s.state IS NULL AND a.created_at >= ?) OR (s.state NOT IN ('open','complete') AND s.lease_at >= ?)))
      RETURNING id`,
     )
-    .bind(id, owner, cutoff, cutoff)
-    .first();
+    .bind(id, owner, cutoff, cutoff);
+  const reserved = lockScope
+    ? ((await db().batch([guestQuotaLock(lockScope), reserveStatement]))[1]
+        ?.results[0] ?? null)
+    : await reserveStatement.first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);
   const { results } = await db()
@@ -348,6 +356,7 @@ export async function deleteThread(owner: string, id: string) {
     upload_id: string;
     lease_token: string;
   }> = [];
+  let threadDeleted = false;
   try {
     uploads = (
       await db()
@@ -361,7 +370,16 @@ export async function deleteThread(owner: string, id: string) {
       ...upload,
       lease_token: encodeUploadLeaseToken(crypto.randomUUID(), upload.object_key),
     }));
-    const statements = [
+    const statements: BatchItem[] = [];
+    if (lockScope) statements.push(guestQuotaLock(lockScope));
+    statements.push(
+      quotaBatchGate(
+        db()
+          .prepare(
+            "SELECT 1 AS ok FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id='deleting'",
+          )
+          .bind(id, owner),
+      ),
       db()
         .prepare(
           "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id=?)",
@@ -414,55 +432,87 @@ export async function deleteThread(owner: string, id: string) {
           "DELETE FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id='deleting'",
         )
         .bind(id, owner),
-    ];
-    await db().batch(statements);
+    );
+    const batchResults = await db().batch(statements);
+    threadDeleted =
+      Number(batchResults[batchResults.length - 1]?.meta.changes ?? 0) === 1;
   } catch (error) {
-    await settleCleanup(() =>
-      db()
+    await settleCleanup(async () => {
+      const restoreStatement = db()
         .prepare(
           "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id='deleting'",
         )
-        .bind(id, owner)
-        .run(),
-    );
+        .bind(id, owner);
+      if (lockScope) {
+        await db().batch([guestQuotaLock(lockScope), restoreStatement]);
+      } else {
+        await restoreStatement.run();
+      }
+    });
     throw error;
   }
-  for (const { attachment_id, object_key, upload_id, lease_token } of uploads) {
+  if (!threadDeleted) return;
+  const r2Keys = [
+    ...new Set(results.map(({ object_key }) => object_key).filter(Boolean)),
+  ];
+  const r2DeleteChunks = Math.ceil(r2Keys.length / 1000);
+  const cleanupReserve = r2DeleteChunks + (uploads.length > 0 ? 1 : 0);
+  const abortedUploads: Array<{ attachment_id: string; lease_token: string }> = [];
+  for (let i = 0; i < uploads.length; i++) {
+    if (remainingSubrequests(cleanupReserve) <= 0) {
+      logWarn("chat_thread_multipart_abort_deferred", {
+        threadId: id,
+        aborted: abortedUploads.length,
+        deferred: uploads.length - i,
+      });
+      break;
+    }
+    const { attachment_id, object_key, upload_id, lease_token } = uploads[i];
     try {
       await abortMultipartUploadIfExists(object_key, upload_id);
-      await settleCleanup(async () => {
-        try {
-          await db()
-            .prepare(
-              "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
-            )
-            .bind(attachment_id, lease_token)
-            .run();
-        } catch (error) {
-          console.warn("chat_thread_multipart_abort_failed", {
-            threadId: id,
-            objectKey: object_key,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
+      abortedUploads.push({ attachment_id, lease_token });
     } catch (error) {
-      console.warn("chat_thread_multipart_abort_failed", {
+      logWarn("chat_thread_multipart_abort_failed", {
         threadId: id,
         objectKey: object_key,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
-  const r2Keys = [
-    ...new Set(results.map(({ object_key }) => object_key).filter(Boolean)),
-  ];
+  if (abortedUploads.length > 0 && remainingSubrequests(r2DeleteChunks) > 0) {
+    await settleCleanup(async () => {
+      try {
+        await db().batch(
+          abortedUploads.map((upload) =>
+            db()
+              .prepare(
+                "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+              )
+              .bind(upload.attachment_id, upload.lease_token),
+          ),
+        );
+      } catch (error) {
+        logWarn("chat_thread_upload_sessions_delete_failed", {
+          threadId: id,
+          count: abortedUploads.length,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  }
   for (let i = 0; i < r2Keys.length; i += 1000) {
+    if (remainingSubrequests() <= 0) {
+      logWarn("chat_thread_r2_delete_deferred", {
+        threadId: id,
+        remainingKeys: r2Keys.length - i,
+      });
+      break;
+    }
     const chunk = r2Keys.slice(i, i + 1000);
     try {
       await bucket().delete(chunk);
     } catch (error) {
-      console.warn("chat_thread_r2_delete_failed", {
+      logWarn("chat_thread_r2_delete_failed", {
         threadId: id,
         count: chunk.length,
         error: error instanceof Error ? error.message : String(error),
@@ -1208,7 +1258,7 @@ export async function beginRun(
           .bind(threadId, owner, runId),
       ]);
     } catch (cleanupError) {
-      console.warn("chat_begin_run_pagination_cleanup_failed", {
+      logWarn("chat_begin_run_pagination_cleanup_failed", {
         threadId,
         runId,
         error:

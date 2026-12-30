@@ -1,3 +1,4 @@
+import { withSentry } from "@sentry/cloudflare";
 import handler from "vinext/server/fetch-handler";
 import { AuthClient, type Session } from "@supabase/auth-js";
 import { database, normalizeSupabaseBaseUrl, study, supabaseFetch } from "../db";
@@ -21,7 +22,16 @@ import {
   resolveAuthErrorStatus,
 } from "../lib/auth-outage";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
-import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
+import {
+  isDryRunEnabled,
+  runStorageGc,
+  SAFE_SUBREQUEST_BUDGET,
+  type StorageGcSummary,
+} from "../lib/storage-gc";
+import {
+  CRON_ALERT_SUBREQUEST_RESERVE,
+  handleStorageGcResult,
+} from "../lib/cron-alert";
 import { runScheduledSchemaParityCheck } from "../lib/schema-parity";
 import {
   createStorageGcLogger,
@@ -30,6 +40,12 @@ import {
   logInfo,
   logWarn,
 } from "../lib/observability/logger";
+import {
+  attachSentryCronContext,
+  attachSentryRequestContext,
+  createWorkerSentryOptions,
+  withStorageGcCronCheckIn,
+} from "../lib/observability/sentry";
 import {
   getRequestId,
   REQUEST_ID_HEADER,
@@ -159,8 +175,9 @@ const worker = {
 
     return runWithRequestTelemetry(
       { requestId, cfRay, method, route, startedAtMs },
-      () =>
-        runWithCatalogRequestScope(() =>
+      () => {
+        attachSentryRequestContext(env);
+        return runWithCatalogRequestScope(() =>
           runWithExecutionContext(ctx, () =>
             runWithRequestSignal(request.signal, () =>
               runWithSubrequestBudget(async () => {
@@ -699,7 +716,8 @@ const worker = {
               }),
             ),
           ),
-        ),
+        );
+      },
     );
   },
   async scheduled(
@@ -711,82 +729,141 @@ const worker = {
     const task = runWithCronTelemetry(
       { runId, cron: controller.cron, startedAtMs: Date.now() },
       async () => {
-        const parityPromise = runScheduledSchemaParityCheck({
-          cron: controller.cron,
-        });
-        try {
-          await runStorageGc(
-            {
-              db: study,
-              bucket: env.COURSE_PDFS,
-              sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
-                const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
-                  p_now: now,
-                  p_batch_size: batchSize,
-                  p_dry_run: dryRun,
-                  p_calls_cutoff_day: callsCutoffDay,
-                });
-                if (error) throw new Error(error.message);
-                const row = (data ?? {}) as Record<string, unknown>;
-                return {
-                  finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
-                  finalsAiActive: Number(row.finals_ai_active ?? 0),
-                  finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
-                  finalsAiCalls: Number(row.finals_ai_calls ?? 0),
-                  hasMore: Boolean(row.has_more),
-                };
-              },
-              loadCatalogDocumentKeys: async (courseIds) => {
-                if (!courseIds.length) return { documents: [], manifests: {} };
-                const client = database();
-                const [documentsResult, coursesResult] = await Promise.all([
-                  client
-                    .from("documents")
-                    .select("course,id,sha256,pages,r2_key")
-                    .in("course", courseIds),
-                  client
-                    .from("courses")
-                    .select("id,manifest,revision")
-                    .in("id", courseIds),
-                ]);
-                if (documentsResult.error) throw new Error(documentsResult.error.message);
-                if (coursesResult.error) throw new Error(coursesResult.error.message);
-                return {
-                  documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
-                    course: typeof row.course === "string" ? row.course : "",
-                    id: typeof row.id === "string" ? row.id : "",
-                    sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-                    pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
-                    r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
-                  })),
-                  manifests: Object.fromEntries(
-                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                      typeof row.id === "string" ? row.id : "",
-                      typeof row.manifest === "string" ? row.manifest : "",
-                    ]),
-                  ),
-                  revisions: Object.fromEntries(
-                    (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
-                      typeof row.id === "string" ? row.id : "",
-                      typeof row.revision === "string" ? row.revision : "",
-                    ]),
-                  ),
-                };
-              },
-            },
-            {
+        const gcLogger = createStorageGcLogger();
+        attachSentryCronContext(env);
+        const summary: StorageGcSummary = await withStorageGcCronCheckIn(
+          {
+            cron: controller.cron,
+            env,
+            isOk: (gcSummary) => gcSummary.errors === 0,
+          },
+          async () => {
+            const parityPromise = runScheduledSchemaParityCheck({
               cron: controller.cron,
-              dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
-              logger: createStorageGcLogger(),
-            },
-          );
-        } finally {
-          await parityPromise;
-        }
+              failOnDrift: true,
+            }).then(
+              (report) => ({ status: "fulfilled" as const, report }),
+              (error: unknown) => ({ status: "rejected" as const, error }),
+            );
+            let gcFailed = false;
+            try {
+              return await runStorageGc(
+                {
+                  db: study,
+                  bucket: env.COURSE_PDFS,
+                  sweepExpiredAiAdmissions: async ({ now, batchSize, dryRun, callsCutoffDay }) => {
+                    const { data, error } = await database().rpc("sweep_expired_ai_admissions", {
+                      p_now: now,
+                      p_batch_size: batchSize,
+                      p_dry_run: dryRun,
+                      p_calls_cutoff_day: callsCutoffDay,
+                    });
+                    if (error) throw new Error(error.message);
+                    const row = (data ?? {}) as Record<string, unknown>;
+                    return {
+                      finalsAiAdmissions: Number(row.finals_ai_admissions ?? 0),
+                      finalsAiActive: Number(row.finals_ai_active ?? 0),
+                      finalsAiRateCounters: Number(row.finals_ai_rate_counters ?? 0),
+                      finalsAiCalls: Number(row.finals_ai_calls ?? 0),
+                      hasMore: Boolean(row.has_more),
+                    };
+                  },
+                  loadCatalogDocumentKeys: async (courseIds, options) => {
+                    const revisionCourseIds = options?.revisionCourseIds ?? [];
+                    const allCourseIds = [...new Set([...courseIds, ...revisionCourseIds])];
+                    if (!courseIds.length && !allCourseIds.length) {
+                      return { documents: [], manifests: {}, revisions: {} };
+                    }
+                    const client = database();
+                    const [documentsResult, coursesResult] = await Promise.all([
+                      courseIds.length
+                        ? client
+                            .from("documents")
+                            .select("course,id,sha256,pages,r2_key")
+                            .in("course", courseIds)
+                        : Promise.resolve({ data: [], error: null }),
+                      client
+                        .from("courses")
+                        .select("id,manifest,revision")
+                        .in("id", allCourseIds),
+                    ]);
+                    if (documentsResult.error) throw new Error(documentsResult.error.message);
+                    if (coursesResult.error) throw new Error(coursesResult.error.message);
+                    return {
+                      documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+                        course: typeof row.course === "string" ? row.course : "",
+                        id: typeof row.id === "string" ? row.id : "",
+                        sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+                        pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+                        r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+                      })),
+                      manifests: Object.fromEntries(
+                        (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.manifest === "string" ? row.manifest : "",
+                        ]),
+                      ),
+                      revisions: Object.fromEntries(
+                        (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.revision === "string" ? row.revision : "",
+                        ]),
+                      ),
+                    };
+                  },
+                  loadCourseRevisions: async (courseIds) => {
+                    if (!courseIds.length) return { manifests: {}, revisions: {} };
+                    const { data, error } = await database()
+                      .from("courses")
+                      .select("id,manifest,revision")
+                      .in("id", courseIds);
+                    if (error) throw new Error(error.message);
+                    return {
+                      manifests: Object.fromEntries(
+                        (data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.manifest === "string" ? row.manifest : "",
+                        ]),
+                      ),
+                      revisions: Object.fromEntries(
+                        (data ?? []).map((row: Record<string, unknown>) => [
+                          typeof row.id === "string" ? row.id : "",
+                          typeof row.revision === "string" ? row.revision : "",
+                        ]),
+                      ),
+                    };
+                  },
+                },
+                {
+                  cron: controller.cron,
+                  dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+                  limits: {
+                    maxSubrequestsPerRun:
+                      SAFE_SUBREQUEST_BUDGET - CRON_ALERT_SUBREQUEST_RESERVE,
+                  },
+                  logger: gcLogger,
+                },
+              );
+            } catch (error) {
+              gcFailed = true;
+              throw error;
+            } finally {
+              const parityResult = await parityPromise;
+              if (!gcFailed && parityResult.status === "rejected") {
+                throw parityResult.error;
+              }
+            }
+          },
+        );
+        await handleStorageGcResult({
+          summary,
+          webhookUrl: env.ALERT_WEBHOOK_URL,
+          logger: gcLogger,
+        });
       },
     );
-    ctx.waitUntil(task);
+    ctx.waitUntil(task.catch(() => undefined));
     await task;
   },
 };
-export default worker;
+export default withSentry(createWorkerSentryOptions, worker);

@@ -1,0 +1,137 @@
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.overlayReview {
+  pointer-events: none;
+}
+
+.overlayEdit {
+  cursor: crosshair;
+}
+
+.mask {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-mono-code);
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mask {
+    transition: opacity var(--motion-surface-exit), background-color var(--motion-state-change);
+  }
+}
+
+.maskSibling {
+  background: var(--paper-raised);
+  border: 1px solid var(--control-line);
+  color: var(--ink);
+}
+
+.maskTarget {
+  justify-content: space-between;
+  background: var(--caution-bg);
+  border: 2px solid var(--caution);
+  color: var(--caution);
+}
+
+.maskTargetRevealed {
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: 0.25rem;
+  background: transparent;
+  border: 2px dashed var(--caution);
+  color: var(--caution);
+}
+
+.maskEditable {
+  pointer-events: auto;
+  cursor: move;
+  background: color-mix(in srgb, var(--paper-raised) 92%, transparent);
+  border: 1.5px solid var(--control-line);
+  color: var(--ink);
+}
+
+.maskEditable:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: 2px;
+}
+
+.maskSelected {
+  background: color-mix(in srgb, var(--caution-bg) 92%, transparent);
+  border: 2px solid var(--caution);
+  color: var(--caution);
+}
+
+.maskDraft {
+  pointer-events: none;
+  background: color-mix(in srgb, var(--caution-bg) 65%, transparent);
+  border: 2px dashed var(--caution);
+}
+
+.targetTag {
+  font-size: var(--type-mono-code);
+  font-weight: 600;
+  color: var(--caution);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.25rem;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.badgeSibling {
+  background: var(--muted);
+  color: var(--surface);
+}
+
+.badgeTarget {
+  background: var(--caution);
+  color: var(--surface);
+}
+
+.badgeRevealed {
+  background: var(--caution);
+  color: var(--surface);
+  opacity: 0.85;
+}
+
+.resizeHandle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--caution);
+  border: 2px solid var(--surface);
+  cursor: nwse-resize;
+}

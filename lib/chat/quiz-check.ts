@@ -54,6 +54,10 @@ function hasUnknownCitation(
   return false;
 }
 
+export type VerifyQuizOptions = {
+  requireGrounded?: boolean;
+};
+
 function isNativeMediaPlaceholderQuote(rawQuote: string): boolean {
   const normalized = canonicalQuote(rawQuote)
     .toLowerCase()
@@ -106,8 +110,13 @@ export async function verifyQuiz(
   evidence: QuizEvidence[],
   complete: (messages: ProviderMessage[]) => Promise<string>,
   mediaParts?: readonly ChatContent[],
+  options?: VerifyQuizOptions,
 ) {
-  const grounded = evidence.length > 0;
+  const requireGrounded = Boolean(options?.requireGrounded);
+  if (requireGrounded && evidence.length === 0) {
+    throw new FinalsError(VERIFY_QUIZ_FAILED, 422);
+  }
+  const grounded = requireGrounded || evidence.length > 0;
   const hasNativeMedia = evidence.some((s) => Boolean(s.nativeMedia));
   const payload = JSON.stringify({
     questions: questions.map(({ prompt, choices, rationale }, index) => ({
