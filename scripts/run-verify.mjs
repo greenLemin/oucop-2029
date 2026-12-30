@@ -416,6 +416,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-history-pgvector.ts"],
   },
   {
+    name: "verify:chat-followup-isolation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-chat-followup-isolation.ts"],
+  },
+  {
     name: "verify:finals-provider-hardening",
     phase: "Phase 1 (offline)",
     bin: "tsx",
