@@ -32,8 +32,7 @@ import type { QuickDrillLaunchConfig } from "./QuickDrillsPanel";
 import type { ReviewQueueRow } from "./ReviewQueuePanel";
 
 const LazyExam = lazy(() => import("./Exam").then((mod) => ({ default: mod.Exam })));
-const LazyStudyDesk = lazy(() => import("./StudyDesk"));
-const LazyNextFocusRibbon = lazy(() => import("./StudyDesk").then((mod) => ({ default: mod.NextFocusRibbon })));
+const LazyStudyDeskPanel = lazy(() => import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })));
 const LazyGuestAIExams = lazy(() => import("./GuestAIExams").then((mod) => ({ default: mod.GuestAIExams })));
 const LazyReviewHistory = lazy(() => import("./ReviewHistory").then((mod) => ({ default: mod.ReviewHistory })));
 const LazyObjectivesMatrix = lazy(() => import("./ObjectivesMatrix").then((mod) => ({ default: mod.ObjectivesMatrix })));
@@ -863,13 +862,13 @@ export function GuestPractice({
       )}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : (
         <Suspense fallback={<CourseViewFallback label="Loading study desk…" />}>
-          <LazyNextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
-          <LazyStudyDesk
+          <LazyStudyDeskPanel
             course={course}
             coverage={objectiveCoverage}
             misses={reviewSignals}
             study={study}
             documents={documents}
+            clock={reviewClock}
             hasDrills={hasDrills}
             customOnly={customOnly}
             initialSection={deskIntent}

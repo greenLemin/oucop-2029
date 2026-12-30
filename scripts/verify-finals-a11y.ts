@@ -539,28 +539,37 @@ assert.ok(
   "latest score in list view must link to ?view=review&section=history",
 );
 
-// 5b. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
-const myNoteFieldMatches = Array.from(
-  studyDeskSource.matchAll(
+// 5b. StudyDesk, MistakeNoteControls & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const mistakeNoteControlsSource = read("components/finals/MistakeNoteControls.tsx");
+const myNoteFieldMatches = [
+  ...studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{(?:styles|noteStyles)\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+  ...mistakeNoteControlsSource.matchAll(
     /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
   ),
-);
+];
 assert.ok(
   myNoteFieldMatches.length >= 2,
-  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+  `expected at least 2 "My note" textarea labels across StudyDesk.tsx and MistakeNoteControls.tsx, found ${myNoteFieldMatches.length}`,
 );
 for (const [, textareaAttrs] of myNoteFieldMatches) {
   assert.doesNotMatch(
     textareaAttrs,
     /\baria-label\s*=/,
-    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+    'StudyDesk/MistakeNoteControls "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
   );
 }
-assert.doesNotMatch(
-  studyDeskSource,
-  /aria-label=["']Edit mistake note["']/,
-  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
-);
+for (const [label, src] of [
+  ["StudyDesk.tsx", studyDeskSource],
+  ["MistakeNoteControls.tsx", mistakeNoteControlsSource],
+] as const) {
+  assert.doesNotMatch(
+    src,
+    /aria-label=["']Edit mistake note["']/,
+    `${label} must not override "My note" with aria-label="Edit mistake note"`,
+  );
+}
 
 const examSource = read("components/finals/Exam.tsx");
 const shortcutToggleMatch =
