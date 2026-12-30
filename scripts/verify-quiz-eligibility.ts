@@ -51,6 +51,13 @@ assert.equal(
 );
 assert.equal(
   quizEligibility(
+    "I couldn’t verify enough cited evidence in the selected sources to answer. Choose a specific lecture, name the topic or attach relevant notes.",
+  ),
+  false,
+  "uncited evidence-only fallback is not eligible",
+);
+assert.equal(
+  quizEligibility(
     "I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.",
   ),
   false,

@@ -14,6 +14,7 @@ import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builde
 import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
+import { logEvent, logInfo, logWarn } from "../observability/logger";
 import { settleCleanup } from "../worker-context";
 import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { builderModelProfiles } from "./tutor-ai";
@@ -147,7 +148,7 @@ function publicValidationCode(value: unknown) {
 
 function logModelResult(meta: AttemptMeta, result: "success" | "failure", extra: Record<string, unknown> = {}) {
   const level = result === "success" ? "info" : "warn";
-  console[level]("finals_builder_model_attempt", {
+  logEvent(level, "finals_builder_model_attempt", {
     result, stage: meta.stage, attempt: meta.attempt, model: meta.model, profile: meta.profile,
     strategy: meta.strategy, elapsedBucket: latencyBucket(meta.elapsedMs), status: meta.status,
     finishReason: publicFinishReason(meta.finishReason), serviceCode: publicServiceCode(
@@ -233,7 +234,7 @@ export async function runBuilderCall(
         retryAfterMs: cause.retryAfterMs,
       });
     } else {
-      console.warn("finals_builder_model_attempt", {
+      logWarn("finals_builder_model_attempt", {
         result: "failure", stage, model: plan.model, profile: plan.label, strategy: plan.strategy,
         elapsedBucket: latencyBucket(Date.now() - started),
         kind: isFinalsError(cause) ? "capacity" : "internal",
@@ -1032,7 +1033,7 @@ function resolveBuilderFailure(
       ? applyCourseFailure(scope, state, objectives, stage, error) : "none";
     if (courseAction === "fallback") {
       advancedPending = true;
-      console.info("finals_builder_output_fallback", {
+      logInfo("finals_builder_output_fallback", {
         course: scope.course, stage, attempts, code: error.serviceCode,
       });
     } else {
@@ -1043,7 +1044,7 @@ function resolveBuilderFailure(
         const unavailable = state.unavailableProposalObjectives ??= [];
         if (!unavailable.includes(proposing)) {
           unavailable.push(proposing);
-          console.info("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
+          logInfo("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
         }
       }
       const pending = state.pending;
@@ -1189,7 +1190,7 @@ export async function probeBuilderProfile(
     };
   } catch (cause) {
     await recordCanary(profileName, sourceProfile, cycle, sampleHash, false).catch(() => undefined);
-    console.warn("finals_builder_canary_failed", {
+    logWarn("finals_builder_canary_failed", {
       profile: profileName, stage, kind: cause instanceof OuError ? cause.kind : "invalid_output",
       code: cause instanceof OuError ? publicServiceCode(cause.serviceCode)
         : cause instanceof BuilderOutputError ? publicValidationCode(cause.code) : undefined,
@@ -1405,7 +1406,7 @@ export async function runBuildStep(
     } else if (error instanceof OuError) {
       const providerKind = providerPauseKind(error);
       const stage = failedBuilderStage(activeStage, error);
-      console.warn("finals_builder_upstream", {
+      logWarn("finals_builder_upstream", {
         kind: error.kind, status: error.status, code: publicServiceCode(error.serviceCode), requestId: safeTraceId(error.requestId),
         correlationId: safeTraceId(error.correlationId), stage, providerKind,
         attempts: (state.providerFailure?.attempts ?? 0) + Number(Boolean(providerKind)),

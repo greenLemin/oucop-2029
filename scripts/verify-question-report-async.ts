@@ -391,9 +391,22 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const originalWarn = console.warn;
 console.warn = (...args: unknown[]) => {
-  if (typeof args[0] === "string" && args[0].startsWith("finals_question_report")) {
-    warnings.push({ tag: args[0], payload: args[1] });
-    return;
+  if (typeof args[0] === "string") {
+    if (args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string" && parsed.event.startsWith("finals_question_report")) {
+          warnings.push({ tag: parsed.event, payload: parsed });
+          return;
+        }
+      } catch {
+        // Fall through to raw check.
+      }
+    }
+    if (args[0].startsWith("finals_question_report")) {
+      warnings.push({ tag: args[0], payload: args[1] });
+      return;
+    }
   }
   originalWarn(...args);
 };

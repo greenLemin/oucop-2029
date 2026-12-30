@@ -11,6 +11,7 @@ import {
   retryDelayMs,
   waitForRetry,
 } from "../ai-transport";
+import { logWarn } from "../observability/logger";
 import { remainingSubrequests, trackedFetch } from "../subrequest-budget";
 import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
@@ -322,7 +323,7 @@ export async function completeWithOu(
               deadlineMs: deadline,
             })
           ) {
-            console.warn("ou_provider_retry", {
+            logWarn("ou_provider_retry", {
               attempt: attempt + 1,
               delayMs: delay,
               errorKind: connectFailureCode(cause) ?? "transport",
@@ -351,7 +352,7 @@ export async function completeWithOu(
             deadlineMs: deadline,
           })
         ) {
-          console.warn("ou_provider_retry", {
+          logWarn("ou_provider_retry", {
             attempt: attempt + 1,
             delayMs: delay,
             status: response.status,
