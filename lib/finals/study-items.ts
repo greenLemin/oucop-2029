@@ -18,7 +18,7 @@ export type StudyOcclusion = {
 };
 
 export type StudyItem = {
-  id:string; kind:"card"|"guide"|"quiz"|"note"|"plan"; title:string; body:string;
+  id:string; kind:"card"|"guide"|"quiz"|"note"|"plan"|"bookmark"; title:string; body:string;
   href?:string; sources?:StudySource[]; objectiveIds?:string[];
   occlusion?:StudyOcclusion;
   dueAt?:number; streak?:number; ease?:number; intervalDays?:number; lapses?:number; lastReviewedAt?:number;

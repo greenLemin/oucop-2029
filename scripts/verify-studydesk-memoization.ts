@@ -290,7 +290,7 @@ const closedNoDueHtml = renderToStaticMarkup(
 assert.ok(closedNoDueHtml.includes("Review flashcards · 0 due"), "Closed StudyDesk must show 0 due cards count");
 assert.ok(closedNoDueHtml.includes("Upcoming cards · 10"), "Closed StudyDesk must show upcoming count");
 assert.ok(closedNoDueHtml.includes("Suspended cards · 10"), "Closed StudyDesk must show suspended count");
-assert.ok(closedNoDueHtml.includes("Saved guides and quizzes · 10"), "Closed StudyDesk must show saved guides count");
+assert.ok(closedNoDueHtml.includes("Saved guides, quizzes &amp; notes · 10"), "Closed StudyDesk must show saved guides count");
 assert.equal(closedNoDueHtml.includes("chat-markdown"), false, "Closed disclosures must not mount ChatMarkdown");
 assert.equal(closedNoDueHtml.includes("chat-inline-cite"), false, "Closed disclosures must not render inline citations");
 assert.equal(closedNoDueHtml.includes("Guide 0 Summary"), false, "Closed saved disclosure must not render saved guide bodies");
@@ -731,9 +731,9 @@ try {
     });
   };
 
-  // Open Saved guides and quizzes disclosure.
+  // Open Saved guides, quizzes & notes disclosure.
   const savedSummary = container.querySelectorAll(
-    (el) => el.tagName === "SUMMARY" && el.textContent.includes("Saved guides and quizzes"),
+    (el) => el.tagName === "SUMMARY" && el.textContent.includes("Saved guides, quizzes & notes"),
   )[0];
   assert.ok(savedSummary, "Saved guides summary must be present");
   await act(async () => {
