@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {getAccount} from "@/app/account";
+import {getApiAccount} from "@/app/account";
 import {findCourse} from "@/lib/finals/catalog";
 import {db, json, FinalsError, errorResponse, requireApiUser} from "@/lib/finals/db";
 import {parseMediaType, readBoundedText} from "@/lib/bounded-body";
@@ -12,7 +12,7 @@ const stamp=z.number().int().nonnegative();
 const item=z.object({
   id:z.string().min(1).max(260),kind:z.enum(["card","guide","quiz","note","plan"]),
   title:z.string().max(4000),body:z.string().max(65000),href:link.optional(),
-  sources:z.array(z.object({id:z.string().max(24).optional(),label:z.string().max(800),href:link})).max(25).optional(),
+  sources:z.array(z.object({id:z.string().max(24).optional(),label:z.string().max(800),href:link,excerpt:z.string().max(1000).optional()})).max(25).optional(),
   objectiveIds:z.array(z.string().max(120)).max(100).optional(),dueAt:stamp.optional(),streak:stamp.optional(),
   ease:z.number().min(1.3).max(5).optional(),intervalDays:z.number().min(0).max(3650).optional(),
   lapses:stamp.optional(),lastReviewedAt:stamp.optional(),
@@ -24,7 +24,7 @@ export async function GET(request:Request,{params}:Context) {
   try {
     const {course}=await params;
     if(!findCourse(course))throw new FinalsError("Unknown course.",404);
-    const user=await getAccount();
+    const user=await getApiAccount();
     if(!user)return json({account:null,items:[]});
     const after=new URL(request.url).searchParams.get("after")||"";
     const rows=await db().prepare("SELECT id,payload FROM finals_study_items WHERE user_id=? AND course=? AND id>? ORDER BY id LIMIT 50")

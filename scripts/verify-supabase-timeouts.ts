@@ -951,10 +951,12 @@ assert.equal(
           b.onLoad({ filter: /^catalog-mock$/, namespace: "fixture" }, () => ({
             contents: `
               export const courses = [{ id: "pharmacokinetics", title: "Pharmacokinetics" }];
+              export const activeCourses = courses;
               export const findCourse = (id) =>
                 id === "pharmacokinetics"
                   ? { id, title: "Pharmacokinetics", data: globalThis.__timeoutRetrievalFixture.courseData }
                   : undefined;
+              export const findActiveCourse = findCourse;
               export const findDocument = (data, id) => data.documents.find((d) => d.id === id);
               export const loadCourseExam = async () => undefined;
             `,
