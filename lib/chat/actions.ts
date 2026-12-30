@@ -7,9 +7,17 @@ import {
   releaseProviderCall,
 } from "@/lib/finals/ai-admission";
 import {settleCleanup} from "@/lib/worker-context";
+import { logInfo } from "../observability/logger";
 import { z } from "zod";
 import { tutorQuotaTier, type ChatQuotaTier, type TutorScope } from "./tutor";
-import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
+import {
+  deleteAttachment,
+  listAttachments,
+  readAttachment,
+  readAttachmentSource,
+  saveExtractedPages,
+  uploadAttachment,
+} from "./files";
 import { completeMultipart, startMultipart, uploadPart } from "./multipart";
 import { chatConfiguration, runProbe } from "@/lib/chat/models";
 import { courseSources, indexAttachment } from "@/lib/chat/retrieval";
@@ -165,7 +173,7 @@ export async function chatAction(request: Request, path: string[], owner: string
       throw error;
     } finally {
       await settleCleanup(() => releaseProviderCall(id));
-      console.info("chat_provider", {
+      logInfo("chat_provider", {
         pool,
         kind,
         success,
@@ -431,6 +439,10 @@ async function attachmentAction(
   }
   if (id.safeParse(file).success && path.length <= 3) {
     if (!action && method === "GET") return readAttachment(request, thread, owner, file);
+    if (action === "source" && !part && method === "GET") {
+      const chunk = new URL(request.url).searchParams.get("chunk") || undefined;
+      return json(await readAttachmentSource(thread, owner, file, chunk));
+    }
     if (!action && method === "DELETE") {
       await deleteAttachment(thread, owner, file);
       return new Response(null, { status: 204 });

@@ -35,6 +35,22 @@ import {
   type Turn,
 } from "./store";
 import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
+import type { StudyMode } from "./study";
+
+const BROAD_STUDY_MODES = new Set<StudyMode>(["compare", "quiz", "cards", "guide"]);
+const BROAD_STUDY_INTENT_PATTERN =
+  /\b(?:summari[sz]e|summary|overview|outline|recap|takeaways?|key\s+points?|main\s+points?|highlights?|compare|comparison|contrast|differences?|similarities|quiz|flashcards?|cards?|study\s+guide|review\s+sheet|cheat\s+sheet)\b/i;
+const BROAD_STUDY_GENERIC_TERMS = new Set(
+  "all both brief build card cheat compare comparison comprehensive concise concept content contrast create deck detail detailed difference document entire everything exam file flashcard full generate give guide handout help highlight key knowledge lecture main material module note outline overview pdf point practice quick reading recap review section select sheet short similaritie slide source standard study summaris summarize summary takeaway test topic two unit whole write".split(
+    " ",
+  ),
+);
+
+function isBroadWorkspaceStudyQuery(query: string, terms: readonly string[]) {
+  if (!terms.length) return true;
+  if (!BROAD_STUDY_INTENT_PATTERN.test(query)) return false;
+  return terms.every((term) => BROAD_STUDY_GENERIC_TERMS.has(term));
+}
 
 export type Attachment = AttachmentRow;
 type Chunk = {
@@ -157,9 +173,28 @@ function chunksAtStatement(
         .bind(thread, owner, ...ids);
 }
 
-function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?: string) {
-  const base = course ? "/api/finals/" + course + "/tutor-chat" : "/api/chat";
-  const path = base + "/threads/" + thread + "/attachments/" + attachment.id;
+function isPdfAttachment(attachment: Pick<Attachment, "name" | "mime_type">) {
+  return (
+    /\.pdf$/i.test(attachment.name) ||
+    attachment.mime_type?.split(";")[0].trim().toLowerCase() === "application/pdf"
+  );
+}
+
+export function fileLink(
+  thread: string,
+  attachment: Pick<Attachment, "id" | "name" | "mime_type">,
+  chunk?: Pick<Chunk, "id" | "locator">,
+  course?: string,
+) {
+  const base = course
+    ? "/api/finals/" + encodeURIComponent(course) + "/tutor-chat"
+    : "/api/chat";
+  const path =
+    base +
+    "/threads/" +
+    encodeURIComponent(thread) +
+    "/attachments/" +
+    encodeURIComponent(attachment.id);
   let locator: Location = {};
   if (chunk?.locator) {
     try {
@@ -168,7 +203,7 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?
       /* use attachment link */
     }
   }
-  if (locator.page && /\.pdf$/i.test(attachment.name))
+  if (locator.page && isPdfAttachment(attachment))
     return {
       href: path + "#page=" + locator.page,
       position: " · p. " + locator.page,
@@ -183,14 +218,15 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?
   }
   return {
     href:
-      !chunk || mediaKind(attachment) || course
+      !chunk || mediaKind(attachment as Attachment)
         ? path
         : "/chat/source/" +
-          thread +
+          encodeURIComponent(thread) +
           "/" +
-          attachment.id +
+          encodeURIComponent(attachment.id) +
           "?chunk=" +
-          encodeURIComponent(chunk.id),
+          encodeURIComponent(chunk.id) +
+          (course ? "&course=" + encodeURIComponent(course) : ""),
     position: locator.slide
       ? " · slide " + locator.slide
       : locator.section
@@ -595,6 +631,8 @@ export async function retrieveContext(input: {
   preloadedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
+  studyMode?: StudyMode;
+  broadFallback?: boolean;
   credential: string;
   embedding?: VerifiedEmbedding;
   model: ChatModel;
@@ -606,6 +644,10 @@ export async function retrieveContext(input: {
   signal.throwIfAborted();
   const trimmedQuery = query.trim();
   const terms = askTerms(query);
+  const broadStudyIntent =
+    Boolean(input.broadFallback) ||
+    Boolean(input.studyMode && BROAD_STUDY_MODES.has(input.studyMode)) ||
+    isBroadWorkspaceStudyQuery(query, terms);
   const hasSearchableQuery =
     terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
   const fts = fullTextQuery(ftsTerms(query).join(" "));
@@ -796,6 +838,7 @@ export async function retrieveContext(input: {
           signal,
           input.tutorPrompt,
           revisions ? (revisions.get(id) ?? null) : null,
+          { allowBroadFallback: Boolean(include?.size && broadStudyIntent) },
         );
         return matches.map((match) => ({
           score: match.score,

@@ -126,12 +126,14 @@ assert.ok(
   guestPracticeDynamic.length > 0,
   "Expected GuestPractice to dynamically import calculation-templates",
 );
-const calcChunkKey = guestPracticeDynamic.find((key) => {
-  const entry = manifest[key];
-  if (!entry?.file) return false;
-  const text = readFileSync(path.join(clientDir, entry.file), "utf8");
-  return /DecimalError|calculation/i.test(text);
-});
+const calcChunkKey =
+  guestPracticeDynamic.find((key) => key === "lib/finals/calculation-templates.ts") ??
+  guestPracticeDynamic.find((key) => {
+    const entry = manifest[key];
+    if (!entry?.file) return false;
+    const text = readFileSync(path.join(clientDir, entry.file), "utf8");
+    return /\[DecimalError\]/.test(text);
+  });
 assert.ok(
   calcChunkKey,
   "Expected GuestPractice dynamicImports to contain the calculation-templates / decimal.js chunk",
@@ -148,6 +150,26 @@ assert.ok(
   "Expected Exam to dynamically import components/finals/ExamCalculator.tsx",
 );
 const examCalcChunkFile = "/" + manifest[examCalcChunkKey].file;
+
+// 5b. Assert StudyDesk emits its own async chunk dynamically imported by Review (not statically bundled by Exam, Review, or GuestPractice)
+const studyDeskKey = "components/finals/StudyDesk.tsx";
+const studyDeskEntry = manifest[studyDeskKey];
+assert.ok(
+  studyDeskEntry?.file,
+  `Expected StudyDesk (${studyDeskKey}) to emit its own async chunk in dist/client/.vite/manifest.json`,
+);
+const studyDeskFile = "/" + studyDeskEntry.file;
+const studyDeskSizes = fileSizes(studyDeskFile);
+const studyDeskCssFiles = (studyDeskEntry.css ?? []).map((cssFile) => "/" + cssFile);
+assert.ok(
+  studyDeskCssFiles.length > 0,
+  `Expected StudyDesk (${studyDeskKey}) to own its deferred CSS asset`,
+);
+const reviewEntry = viewFiles.get("Review").entry;
+assert.ok(
+  (reviewEntry.dynamicImports ?? []).includes(studyDeskKey),
+  `Expected Review to dynamically import ${studyDeskKey}`,
+);
 
 // Helper: collect all transitive static JS imports for manifest keys (excluding app bootstrap modules)
 function collectStaticClosure(manifestKeys, extraFiles = []) {
@@ -204,6 +226,46 @@ const materialsDropPct = (1 - courseMaterials.raw / BASELINE.courseSpecBaselineR
 assert.ok(
   materialsDropPct >= 60,
   `Signed-in ?view=materials initial JS (${formatKiB(courseMaterials.raw)}) dropped ${materialsDropPct.toFixed(1)}% vs 278.96 KiB baseline (expected >= 60%)`,
+);
+
+// 6b. Assert /courses/[course] (guest) lazy-loads sub-views and guest-store and stays under the raw JS cap
+const GUEST_COURSE_RAW_CAP = 160 * 1024;
+const guestLazyViewKeys = [
+  ["Exam", "components/finals/Exam.tsx"],
+  ["StudyDesk", "components/finals/StudyDesk.tsx"],
+  ["QuickDrillsPanel", "components/finals/QuickDrillsPanel.tsx"],
+  ["ReviewQueuePanel", "components/finals/ReviewQueuePanel.tsx"],
+  ["GuestAIExams", "components/finals/GuestAIExams.tsx"],
+  ["ObjectivesMatrix", "components/finals/ObjectivesMatrix.tsx"],
+  ["ReviewHistory", "components/finals/ReviewHistory.tsx"],
+];
+assert.ok(
+  guestPracticeDynamic.includes("lib/finals/guest-store.ts"),
+  "Expected GuestPractice to dynamically import lib/finals/guest-store.ts",
+);
+assert.ok(
+  !courseGuest.files.includes(guestStoreFile),
+  `Guest course initial bundle unexpectedly statically imports guest-store (${guestStoreFile})`,
+);
+for (const [label, key] of guestLazyViewKeys) {
+  const entry = manifest[key];
+  assert.ok(
+    entry?.file,
+    `Expected lazy guest view ${label} (${key}) to emit its own chunk in dist/client/.vite/manifest.json`,
+  );
+  assert.ok(
+    guestPracticeDynamic.includes(key),
+    `Expected GuestPractice dynamicImports to include ${label} (${key})`,
+  );
+  const file = "/" + entry.file;
+  assert.ok(
+    !courseGuest.files.includes(file),
+    `Guest course initial bundle unexpectedly statically imports ${label} (${file})`,
+  );
+}
+assert.ok(
+  courseGuest.raw <= GUEST_COURSE_RAW_CAP,
+  `Guest course initial JS (${formatKiB(courseGuest.raw)}) exceeds ${formatKiB(GUEST_COURSE_RAW_CAP)} cap`,
 );
 
 // 7. Assert ChatMarkdown, QuizText, math plugins, and highlight plugins emit separate async chunks
@@ -385,7 +447,7 @@ assert.ok(
   `Core ChatMarkdown static closure gzip ${formatKiB(chatMarkdownClosure.gzip)} exceeds ${formatKiB(CHAT_MARKDOWN_GZIP_CAP)} cap`,
 );
 
-// Ensure signed-in course views never pull guest-store, Practice/GuestPractice never statically bundle calculation-templates, and no signed-in or initial guest route bundles decimal.js
+// Ensure signed-in course views never pull guest-store, Practice/GuestPractice never statically bundle calculation-templates, Exam/Review/GuestPractice never statically bundle StudyDesk, and no signed-in or initial guest route bundles decimal.js
 for (const [label, bundle] of [
   ["/", homeSignedIn],
   ["/chat", chatSignedIn],
@@ -402,6 +464,10 @@ for (const [label, bundle] of [
     !bundle.files.includes(calcChunkFile),
     `Signed-in ${label} unexpectedly bundles calculation-templates (${calcChunkFile})`,
   );
+  assert.ok(
+    !bundle.files.includes(studyDeskFile),
+    `Signed-in ${label} unexpectedly statically imports StudyDesk (${studyDeskFile})`,
+  );
   for (const file of bundle.files) {
     const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
     assert.ok(
@@ -410,10 +476,45 @@ for (const [label, bundle] of [
     );
   }
 }
+for (const [label, key] of [
+  ["/courses/[course]?attempt=...", "components/finals/Exam.tsx"],
+  ["/courses/[course]?view=review", "components/finals/Review.tsx"],
+]) {
+  const staticAssets = collectStaticAssets(key);
+  assert.ok(
+    !staticAssets.files.includes(studyDeskFile),
+    `${label} static closure unexpectedly includes StudyDesk JS (${studyDeskFile})`,
+  );
+  for (const cssFile of studyDeskCssFiles) {
+    assert.ok(
+      !staticAssets.css.includes(cssFile),
+      `${label} static CSS unexpectedly includes StudyDesk CSS (${cssFile})`,
+    );
+  }
+}
+assert.ok(
+  !courseGuest.files.includes(studyDeskFile),
+  `Guest course initial bundle unexpectedly statically imports StudyDesk (${studyDeskFile})`,
+);
 assert.ok(
   !courseGuest.files.includes(calcChunkFile),
   `Guest course initial bundle unexpectedly statically imports calculation-templates (${calcChunkFile})`,
 );
+const guestPracticeStaticAssets = collectStaticAssets("components/finals/GuestPractice.tsx");
+for (const [label, key] of [
+  ["Exam", "components/finals/Exam.tsx"],
+  ["StudyDesk", "components/finals/StudyDesk.tsx"],
+  ["QuickDrillsPanel", "components/finals/QuickDrillsPanel.tsx"],
+  ["ReviewQueuePanel", "components/finals/ReviewQueuePanel.tsx"],
+]) {
+  const viewCss = (manifest[key]?.css ?? []).map((cssFile) => "/" + cssFile);
+  for (const cssFile of viewCss) {
+    assert.ok(
+      !guestPracticeStaticAssets.css.includes(cssFile),
+      `GuestPractice initial CSS unexpectedly statically bundles ${label} stylesheet (${cssFile})`,
+    );
+  }
+}
 for (const file of courseGuest.files) {
   const text = readFileSync(path.join(clientDir, file.replace(/^\//, "")), "utf8");
   assert.ok(
@@ -456,6 +557,6 @@ for (const [label, before, after] of rows) {
   );
 }
 console.log(
-  `  Deferred chunks: guest-store=${formatKiB(guestStoreSizes.raw)} (${formatKiB(guestStoreSizes.gzip)} gz), calculation-templates=${formatKiB(calcChunkSizes.raw)} (${formatKiB(calcChunkSizes.gzip)} gz), QuizText=${formatKiB(quizTextChunkSizes.raw)} (${formatKiB(quizTextChunkSizes.gzip)} gz), math-plugins=${formatKiB(mathChunkSizes.raw)} (${formatKiB(mathChunkSizes.gzip)} gz), highlight-plugins=${formatKiB(highlightChunkSizes.raw)} (${formatKiB(highlightChunkSizes.gzip)} gz)`,
+  `  Deferred chunks: StudyDesk=${formatKiB(studyDeskSizes.raw)} (${formatKiB(studyDeskSizes.gzip)} gz), guest-store=${formatKiB(guestStoreSizes.raw)} (${formatKiB(guestStoreSizes.gzip)} gz), calculation-templates=${formatKiB(calcChunkSizes.raw)} (${formatKiB(calcChunkSizes.gzip)} gz), QuizText=${formatKiB(quizTextChunkSizes.raw)} (${formatKiB(quizTextChunkSizes.gzip)} gz), math-plugins=${formatKiB(mathChunkSizes.raw)} (${formatKiB(mathChunkSizes.gzip)} gz), highlight-plugins=${formatKiB(highlightChunkSizes.raw)} (${formatKiB(highlightChunkSizes.gzip)} gz)`,
 );
 console.log("Client bundle preload and code-splitting invariants passed.");
