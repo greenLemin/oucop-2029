@@ -1,6 +1,6 @@
 import { study } from "@/db";
 import { env } from "cloudflare:workers";
-import { getAccount } from "@/app/account";
+import { getApiAccount } from "@/app/account";
 import { meteredBucket } from "@/lib/subrequest-budget";
 import {
   extractErrorMetadata,
@@ -38,7 +38,7 @@ export function assertSameOrigin(request: Request) {
 
 export async function requireApiUser(request: Request) {
   assertSameOrigin(request);
-  const user = await getAccount();
+  const user = await getApiAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;
 }

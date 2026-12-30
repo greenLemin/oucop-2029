@@ -21,7 +21,7 @@ import {
   logWarn,
 } from "../lib/observability/logger";
 import { runStorageGc } from "../lib/storage-gc";
-import { AUTH_OUTAGE_HEADER } from "../lib/auth-outage";
+import { AUTH_OUTAGE_ERROR_MESSAGE, AUTH_OUTAGE_HEADER } from "../lib/auth-outage";
 
 type TestHeadersGlobal = typeof globalThis & {
   __observabilityTestHeaders?: Record<string, string>;
@@ -520,7 +520,7 @@ async function testAccountAndSessionTelemetry() {
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdHVkZW50LTEifQ.sigvalue12345678";
 
   try {
-    // 9a. Propagated refresh outage header without access cookie -> account_auth_outage warn + { signedIn: false }
+    // 9a. Propagated refresh outage header without access cookie -> account_auth_outage warn + HTTP 503
     testGlobal.__observabilityTestHeaders = {
       [AUTH_OUTAGE_HEADER]: "1",
     };
@@ -536,12 +536,14 @@ async function testAccountAndSessionTelemetry() {
         () => sessionGET(),
       ),
     );
-    assert.equal(refreshCaptured.result.status, 200);
+    assert.equal(refreshCaptured.result.status, 503);
     assert.equal(
       refreshCaptured.result.headers.get(REQUEST_ID_HEADER),
       "req-auth-refresh-1",
     );
-    assert.deepEqual(await refreshCaptured.result.json(), { signedIn: false });
+    assert.deepEqual(await refreshCaptured.result.json(), {
+      error: AUTH_OUTAGE_ERROR_MESSAGE,
+    });
     const refreshWarns = refreshCaptured.warns.map(
       (line) => JSON.parse(line) as Record<string, unknown>,
     );
@@ -591,8 +593,10 @@ async function testAccountAndSessionTelemetry() {
         () => sessionGET(),
       ),
     );
-    assert.equal(apiErrCaptured.result.status, 200);
-    assert.deepEqual(await apiErrCaptured.result.json(), { signedIn: false });
+    assert.equal(apiErrCaptured.result.status, 503);
+    assert.deepEqual(await apiErrCaptured.result.json(), {
+      error: AUTH_OUTAGE_ERROR_MESSAGE,
+    });
     const allApiErrLines = [...apiErrCaptured.errors, ...apiErrCaptured.warns].join("\n");
     assert.ok(!allApiErrLines.includes(fakeAccessJwt), "must not leak access JWT");
     assert.ok(!allApiErrLines.includes("student@ou.edu"), "must not leak email");

@@ -323,10 +323,12 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           if (!tutor && input.studyContext) throw new FinalsError("Invalid study context.");
           if (tutor && config.FINALS_LIVE_AI === "false")
             throw new FinalsError("AI tutoring is temporarily unavailable.", 503);
-          if (tutor && input.sourceIds?.length) {
-            const allowed = new Set(courseSources(tutor.course).map(({ id }) => id));
+          if (input.sourceIds?.length) {
+            const allowed = new Set(courseSources(tutor?.course).map(({ id }) => id));
             if (input.sourceIds.some((key) => !allowed.has(key)))
-              throw new FinalsError("Choose materials from this course.");
+              throw new FinalsError(
+                tutor ? "Choose materials from this course." : "Choose materials from active courses.",
+              );
           }
           const policy = quotaPolicyForTier(tier);
           if (
