@@ -10,6 +10,7 @@ import {
   createSaved,
   dedupEntryFromQuestion,
   finalizeSavedPartial,
+  findSaved,
   finishSaved,
   listSaved,
   previousQuestions,
@@ -415,17 +416,19 @@ try {
   capturedBatches.length = 0;
   const created = await createSaved(scope, writeId, "Write Path Exam", initialWriteState);
   assert.ok(capturedBatches[0].statements[0].query.includes("dedup_json"), "createSaved must write dedup_json in INSERT");
-  assert.equal(created.dedup_json, serializeDedup(initialWriteState));
+  assert.equal((await findSaved(scope, writeId)).dedup_json, serializeDedup(initialWriteState));
 
   capturedBatches.length = 0;
   const paused = await setSavedStatus(scope, writeId, "paused", false, created.revision);
   assert.ok(capturedBatches[1].statements[0].query.includes("dedup_json="), "setSavedStatus(paused) must write dedup_json in UPDATE");
-  assert.equal(paused.dedup_json, serializeDedup(JSON.parse(paused.state) as BuildState));
+  const pausedFull = await findSaved(scope, writeId);
+  assert.equal(pausedFull.dedup_json, serializeDedup(JSON.parse(pausedFull.state) as BuildState));
 
   capturedBatches.length = 0;
   const resumed = await setSavedStatus(scope, writeId, "building", false, paused.revision);
   assert.ok(capturedBatches[1].statements[0].query.includes("dedup_json="), "setSavedStatus(building) must write dedup_json in UPDATE");
-  assert.equal(resumed.dedup_json, serializeDedup(JSON.parse(resumed.state) as BuildState));
+  const resumedFull = await findSaved(scope, writeId);
+  assert.equal(resumedFull.dedup_json, serializeDedup(JSON.parse(resumedFull.state) as BuildState));
 
   const claimed = await claimSaved(scope, writeId, "lease-tok-1", resumed.revision);
   assert.ok(claimed, "claimSaved must acquire lease");
@@ -439,12 +442,14 @@ try {
   const finished = await finishSaved(scope, claimed, claimed.lease!, finishedState, "paused");
   assert.equal(finished.committed, true);
   assert.ok(capturedBatches[0].statements[0].query.includes("dedup_json="), "finishSaved must write dedup_json in UPDATE");
-  assert.equal(finished.row.dedup_json, serializeDedup(finishedState));
+  assert.equal((await findSaved(scope, writeId)).dedup_json, serializeDedup(finishedState));
 
   capturedBatches.length = 0;
   const finalized = await finalizeSavedPartial(scope, writeId, finished.row.revision);
   assert.ok(capturedBatches[1].statements[0].query.includes("dedup_json="), "finalizeSavedPartial must write dedup_json in UPDATE");
-  assert.equal(finalized.dedup_json, serializeDedup(JSON.parse(finalized.state) as BuildState));
+  assert.equal(finalized.status, "ready");
+  const finalizedFull = await findSaved(scope, writeId);
+  assert.equal(finalizedFull.dedup_json, serializeDedup(JSON.parse(finalizedFull.state) as BuildState));
 
   // Verify guest import routes write dedup_json in the same INSERT statement as state.
   const importExamSrc = readFileSync(new URL("../app/api/guest/import-exam/route.ts", import.meta.url), "utf8");

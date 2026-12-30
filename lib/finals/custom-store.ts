@@ -109,6 +109,12 @@ type SavedSummaryRow = {
 type SavedListRow = SavedSummaryRow & {
   summary_json: string | null;
 };
+export type SavedCompactRow = SavedSummaryRow & {
+  summary_json?: string | null;
+  lease: string | null;
+  lease_until: number;
+  state?: string;
+};
 
 const activeAttempt = `(SELECT a.id FROM finals_attempts a
   WHERE a.custom_exam_id=e.id AND a.user_id=e.user_id AND a.course=e.course AND a.submitted_at IS NULL
@@ -118,6 +124,8 @@ const activeAttempt = `(SELECT a.id FROM finals_attempts a
     WHERE a.custom_exam_id=e.id AND a.user_id=e.user_id AND a.course=e.course AND a.submitted_at IS NOT NULL
     ORDER BY a.submitted_at DESC, a.id DESC LIMIT 1) AS latest_submitted_attempt_id,
   EXISTS(SELECT 1 FROM finals_attempts a WHERE a.custom_exam_id=e.id AND a.user_id=e.user_id AND a.course=e.course) AS has_attempts`;
+
+const compactSummaryColumns = `e.id,e.title,e.status,e.revision,e.updated_at,e.summary_json,e.lease,e.lease_until, ${activeAttempt}`;
 
 export function buildState(row: SavedRow): BuildState {
   const parsed = JSON.parse(row.state) as BuildState;
@@ -254,8 +262,13 @@ function summaryFromStored(row: SavedSummaryRow, summary: StoredSummary): Custom
   };
 }
 
-export function customSummary(row: SavedRow): CustomSummary {
-  return summaryFromStored(row, buildStoredSummary(buildState(row)));
+export function customSummary(row: SavedRow | SavedCompactRow): CustomSummary {
+  const stored = parseStoredSummary(row.summary_json);
+  if (stored) return summaryFromStored(row, stored);
+  if (typeof row.state !== "string") {
+    throw new FinalsError("This saved exam summary is unavailable.", 500);
+  }
+  return summaryFromStored(row, buildStoredSummary(buildState(row as SavedRow)));
 }
 
 function findSavedStatement(scope: SavedScope, id: string, now = Date.now()) {
@@ -263,10 +276,30 @@ function findSavedStatement(scope: SavedScope, id: string, now = Date.now()) {
     WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(now, id, scope.user, scope.course);
 }
 
+function findSavedSummaryStatement(scope: SavedScope, id: string, now = Date.now()) {
+  return db().prepare(`SELECT ${compactSummaryColumns} FROM finals_custom_exams e
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(now, id, scope.user, scope.course);
+}
+
+async function ensureSummaryRow(scope: SavedScope, row: SavedCompactRow): Promise<SavedCompactRow> {
+  if (parseStoredSummary(row.summary_json) || typeof row.state === "string") return row;
+  const fallback = await db().prepare(
+    `SELECT state FROM finals_custom_exams WHERE id=? AND user_id=? AND course=? AND status<>'deleted'`,
+  ).bind(row.id, scope.user, scope.course).first<{ state: string }>();
+  if (!fallback) throw new FinalsError("This saved exam could not be found.", 404);
+  return { ...row, state: fallback.state };
+}
+
 export async function findSaved(scope: SavedScope, id: string) {
   const row = await findSavedStatement(scope, id).first<SavedRow>();
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
   return row;
+}
+
+export async function findSavedSummary(scope: SavedScope, id: string) {
+  const row = await findSavedSummaryStatement(scope, id).first<SavedCompactRow>();
+  if (!row) throw new FinalsError("This saved exam could not be found.", 404);
+  return ensureSummaryRow(scope, row);
 }
 
 // Attempts may still need the original question set for scoring and review.
@@ -313,24 +346,25 @@ export async function listSaved(scope: SavedScope, offset = 0) {
   return { exams, more: result.results.length > 30 };
 }
 
-export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState) {
+export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState): Promise<SavedCompactRow> {
   const now = Date.now();
   const status: CustomStatus = state.questions.length === state.settings.total ? "ready" : state.issue ? "paused" : "building";
   const [inserted, existing] = await db().batch([
     db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json,dedup_json)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *`)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+      RETURNING id,title,status,revision,updated_at,summary_json,lease,lease_until`)
       .bind(id, scope.user, scope.course, title, status, now, JSON.stringify(state), serializeSummary(state), serializeDedup(state)),
-    findSavedStatement(scope, id, now),
+    findSavedSummaryStatement(scope, id, now),
   ]);
-  const row = (existing.results[0] as unknown as SavedRow | undefined)
-    ?? (inserted.results[0] as unknown as SavedRow | undefined);
+  const insertedRow = inserted.results[0] as unknown as SavedCompactRow | undefined;
+  const row = (existing.results[0] as unknown as SavedCompactRow | undefined) ?? insertedRow;
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
-  return row;
+  return insertedRow ? row : ensureSummaryRow(scope, row);
 }
 
 export async function setSavedStatus(
   scope: SavedScope, id: string, status: "paused" | "building", automatic = false, expectedRevision?: number,
-) {
+): Promise<SavedCompactRow> {
   for (let cycle = 0; cycle < 4; cycle++) {
     const row = await findSaved(scope, id);
     if (row.status === "ready" || (row.status === status && status === "building")) return row;
@@ -351,27 +385,30 @@ export async function setSavedStatus(
     const serializedState = JSON.stringify(state);
     const serializedSummary = serializeSummary(state);
     const serializedDedup = serializeDedup(state);
-    const result = status === "paused"
-      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
-          WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused') AND revision=?`)
-        .bind(serializedState, serializedSummary, serializedDedup, Date.now(), id, scope.user, scope.course, row.revision).run()
-      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
-          WHERE id=? AND user_id=? AND course=? AND status='paused' AND revision=?`)
-        .bind(serializedState, serializedSummary, serializedDedup, Date.now(), id, scope.user, scope.course, row.revision).run();
-    if (Number(result.meta.changes ?? 0) === 1) return findSaved(scope, id);
+    const now = Date.now();
+    const updated = status === "paused"
+      ? await db().prepare(`UPDATE finals_custom_exams e SET status='paused',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
+          WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status IN ('building','paused') AND e.revision=?
+          RETURNING ${compactSummaryColumns}`)
+        .bind(serializedState, serializedSummary, serializedDedup, now, id, scope.user, scope.course, row.revision, now).first<SavedCompactRow>()
+      : await db().prepare(`UPDATE finals_custom_exams e SET status='building',state=?,summary_json=?,dedup_json=?,updated_at=?,revision=revision+1
+          WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status='paused' AND e.revision=?
+          RETURNING ${compactSummaryColumns}`)
+        .bind(serializedState, serializedSummary, serializedDedup, now, id, scope.user, scope.course, row.revision, now).first<SavedCompactRow>();
+    if (updated) return updated;
     expectedRevision = undefined;
   }
-  return findSaved(scope, id);
+  return findSavedSummary(scope, id);
 }
 
-export async function renameSaved(scope: SavedScope, id: string, title: string) {
+export async function renameSaved(scope: SavedScope, id: string, title: string): Promise<SavedCompactRow> {
   const now = Date.now();
   const row = await db().prepare(`UPDATE finals_custom_exams e SET title=?,updated_at=?
     WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'
-    RETURNING e.*, ${activeAttempt}`)
-    .bind(title, now, id, scope.user, scope.course, now).first<SavedRow>();
+    RETURNING ${compactSummaryColumns}`)
+    .bind(title, now, id, scope.user, scope.course, now).first<SavedCompactRow>();
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
-  return row;
+  return ensureSummaryRow(scope, row);
 }
 
 export async function claimSaved(scope: SavedScope, id: string, token: string, revision?: number, clientTabId?: string) {
@@ -390,14 +427,14 @@ export async function finishSaved(scope: SavedScope, row: SavedRow, token: strin
   const [updated, current] = await db().batch([
     db().prepare(`UPDATE finals_custom_exams e SET state=?,summary_json=?,dedup_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
       WHERE e.id=? AND e.user_id=? AND e.course=? AND e.revision=? AND e.lease=? AND e.status='building'
-      RETURNING e.*, ${activeAttempt}`)
+      RETURNING ${compactSummaryColumns}`)
       .bind(json, serializeSummary(state), serializeDedup(state), status, now, row.id, scope.user, scope.course, row.revision, token, now),
-    findSavedStatement(scope, row.id, now),
+    findSavedSummaryStatement(scope, row.id, now),
   ]);
-  const committedRow = updated.results[0] as unknown as SavedRow | undefined;
-  const saved = committedRow ?? (current.results[0] as unknown as SavedRow | undefined);
+  const committedRow = updated.results[0] as unknown as SavedCompactRow | undefined;
+  const saved = committedRow ?? (current.results[0] as unknown as SavedCompactRow | undefined);
   if (!saved) throw new FinalsError("This saved exam could not be found.", 404);
-  return { row: saved, committed: Boolean(committedRow) };
+  return { row: committedRow ? saved : await ensureSummaryRow(scope, saved), committed: Boolean(committedRow) };
 }
 
 export async function releaseSaved(scope: SavedScope, id: string, token: string) {
@@ -405,7 +442,7 @@ export async function releaseSaved(scope: SavedScope, id: string, token: string)
     .bind(id, scope.user, scope.course, token).run();
 }
 
-export async function finalizeSavedPartial(scope: SavedScope, id: string, revision: number) {
+export async function finalizeSavedPartial(scope: SavedScope, id: string, revision: number): Promise<SavedCompactRow> {
   const row = await findSaved(scope, id);
   if (row.revision !== revision)
     throw new FinalsError("This exam changed. Refresh and try again.", 409);
@@ -416,14 +453,16 @@ export async function finalizeSavedPartial(scope: SavedScope, id: string, revisi
   if (new TextEncoder().encode(json).byteLength > 900_000)
     throw new FinalsError("This build is too large to save.", 422);
   const now = Date.now();
-  const result = await db().prepare(`UPDATE finals_custom_exams
+  const updated = await db().prepare(`UPDATE finals_custom_exams e
     SET state=?,summary_json=?,dedup_json=?,status='ready',lease=NULL,lease_until=0,updated_at=?,revision=revision+1
-    WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused')
-      AND revision=? AND (lease IS NULL OR lease_until<=?)`)
-    .bind(json, serializeSummary(state), serializeDedup(state), now, id, scope.user, scope.course, revision, now).run();
-  if (Number(result.meta.changes ?? 0) !== 1)
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status IN ('building','paused')
+      AND e.revision=? AND (e.lease IS NULL OR e.lease_until<=?)
+    RETURNING ${compactSummaryColumns}`)
+    .bind(json, serializeSummary(state), serializeDedup(state), now, id, scope.user, scope.course, revision, now, now)
+    .first<SavedCompactRow>();
+  if (!updated)
     throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
-  return findSaved(scope, id);
+  return updated;
 }
 
 export async function readySet(scope: SavedScope, id: string) {
