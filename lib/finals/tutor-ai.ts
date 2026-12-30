@@ -1,3 +1,4 @@
+import { logInfo, logWarn } from "../observability/logger";
 import { completeWithOu, OuError, ouBytes } from "./ou-provider";
 import type { OuCompletion, OuRequest } from "./ou-provider";
 import { config, db, FinalsError } from "./db";
@@ -186,7 +187,7 @@ export async function generateTutorReply(input: TutorPrompt & {
       lastRequestId = answer.requestId;
       lastCorrelationId = answer.correlationId;
       const reply = parseTutorReply(answer.text, evidence, input.mode, exactLookup);
-      console.info("finals_tutor_ready", {
+      logInfo("finals_tutor_ready", {
         elapsedMs: Date.now() - generationStarted,
         mode: input.mode,
         status: reply.status,
@@ -209,7 +210,7 @@ export async function generateTutorReply(input: TutorPrompt & {
         lastRetryAfterMs = error.retryAfterMs;
         lastRequestId = requestId;
         lastCorrelationId = correlationId;
-        console.warn("finals_tutor_upstream", {
+        logWarn("finals_tutor_upstream", {
           failure: error.kind,
           status: error.status,
           code: error.serviceCode,
@@ -232,7 +233,7 @@ export async function generateTutorReply(input: TutorPrompt & {
       }
     }
   }
-  console.info("finals_tutor_no_reply", {
+  logInfo("finals_tutor_no_reply", {
     mode: input.mode,
     attempts,
     elapsedMs: Date.now() - generationStarted,

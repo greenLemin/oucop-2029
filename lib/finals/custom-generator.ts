@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { z } from "zod";
 import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
-import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates } from "./calculation-templates";
+import { calculationQuestion, calculationSignature, calculationTemplateMetadata, eligibleTemplates, templateCapacity } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
@@ -14,8 +14,9 @@ import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builde
 import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
+import { logEvent, logInfo, logWarn } from "../observability/logger";
 import { settleCleanup } from "../worker-context";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "./source-quote";
+import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { builderModelProfiles } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Objective, Question } from "./types";
@@ -33,6 +34,7 @@ const providerTimeoutMs = 75_000;
 const stepWorkMs = 85_000;
 const persistenceReserveMs = 7_000;
 const minRetryBudgetMs = 12_000;
+const failoverJitterMs = 500;
 const maxProviderCallsPerStep = 2;
 const objectiveFailureLimit = 2;
 const questionStyles = [
@@ -73,10 +75,17 @@ function repairableOutput(code?: string) {
   return code !== "output_limit" && code !== "proposal_empty" && code !== "knowledge_proposal_empty";
 }
 
-function generationPlan(attempt: number, profiles: BuilderProfile[]) {
+function failoverEligibleError(error: OuError) {
+  return error.serviceCode !== "step_budget" && (
+    error.kind === "timeout" || error.kind === "unavailable" || error.kind === "connection" ||
+    error.kind === "model_access" || error.kind === "rate_limit"
+  );
+}
+
+export function generationPlan(attempt: number, profiles: BuilderProfile[]) {
   const primary = profiles[0];
   const alternate = profiles[1];
-  const useAlternate = Boolean(alternate) && attempt >= 2 && attempt !== 4;
+  const useAlternate = Boolean(alternate) && attempt >= 2;
   const profile = useAlternate ? alternate! : primary;
   const useSchema = attempt < 4 && attempt % 2 === 0;
   return {
@@ -87,6 +96,21 @@ function generationPlan(attempt: number, profiles: BuilderProfile[]) {
     label: useAlternate ? "alternate" as const : "primary" as const,
     strategy: useSchema ? "json-schema" : referenceStrategy(attempt),
     itemLimit: attempt >= 4 ? 1 : undefined,
+  };
+}
+
+export function repairPlanFor(plan: ReturnType<typeof generationPlan>, profiles: BuilderProfile[]) {
+  const alternate = profiles[1];
+  const useAlternate = plan.label === "primary" && plan.attempt >= 1 && Boolean(alternate);
+  return {
+    ...plan,
+    ...(useAlternate ? {
+      model: alternate!.model,
+      reasoningOptions: plan.attempt < 4 ? alternate!.reasoningOptions : false,
+      label: "alternate" as const,
+    } : {}),
+    jsonOnly: true,
+    strategy: "same-request-repair",
   };
 }
 
@@ -124,7 +148,7 @@ function publicValidationCode(value: unknown) {
 
 function logModelResult(meta: AttemptMeta, result: "success" | "failure", extra: Record<string, unknown> = {}) {
   const level = result === "success" ? "info" : "warn";
-  console[level]("finals_builder_model_attempt", {
+  logEvent(level, "finals_builder_model_attempt", {
     result, stage: meta.stage, attempt: meta.attempt, model: meta.model, profile: meta.profile,
     strategy: meta.strategy, elapsedBucket: latencyBucket(meta.elapsedMs), status: meta.status,
     finishReason: publicFinishReason(meta.finishReason), serviceCode: publicServiceCode(
@@ -147,14 +171,21 @@ function outputOuError(meta: AttemptMeta, failure: BuilderOutputError) {
     undefined, undefined, meta.correlationId, meta.finishReason);
 }
 
-async function runBuilderCall(
+export async function runBuilderCall(
   scope: Scope, content: object, plan: ReturnType<typeof generationPlan>, stage: BuilderStage,
   tokens: number, signal: AbortSignal, budget: BuilderBudget, schema?: { name: string; definition: object },
 ): Promise<ModelResult> {
   signal.throwIfAborted();
   const body = JSON.stringify(content);
   if (ouBytes(body) > batchBytes) throw new FinalsError("This batch is too large to check. Your draft is saved.", 422);
-  const timeoutMs = Math.min(budget.providerTimeoutMs, remainingProviderMs(budget));
+  const remainingMs = remainingProviderMs(budget);
+  const reserveForFailover = plan.label === "primary" && Boolean(budget.profiles[1]) &&
+    budget.calls + 1 < budget.maxCalls;
+  const failoverCapMs = remainingMs - minRetryBudgetMs - failoverJitterMs;
+  const timeoutMs = Math.min(
+    budget.providerTimeoutMs,
+    reserveForFailover && failoverCapMs >= 1_000 ? failoverCapMs : remainingMs,
+  );
   if (budget.calls >= budget.maxCalls || timeoutMs < 1_000)
     throw new OuError("timeout", undefined, undefined, "step_budget");
   budget.calls++;
@@ -203,7 +234,7 @@ async function runBuilderCall(
         retryAfterMs: cause.retryAfterMs,
       });
     } else {
-      console.warn("finals_builder_model_attempt", {
+      logWarn("finals_builder_model_attempt", {
         result: "failure", stage, model: plan.model, profile: plan.label, strategy: plan.strategy,
         elapsedBucket: latencyBucket(Date.now() - started),
         kind: isFinalsError(cause) ? "capacity" : "internal",
@@ -240,11 +271,16 @@ export function validateSettings(scope: Scope, settings: CustomSettings) {
 
 export function settingsIssue(scope: Scope, settings: CustomSettings) {
   const objectives = selectedObjectives(finalObjectives(scope.data), settings.focus);
-  const templates = eligibleTemplates(scope.course, objectives).filter(t=>!settings.documentIds?.length||t.sourceRefs.every(r=>settings.documentIds!.includes(r.documentId)));
+  const templates = eligibleTemplates(scope.course, objectives, scope.data).filter(t=>!settings.documentIds?.length||t.sourceRefs.every(r=>settings.documentIds!.includes(r.documentId)));
   if (settings.calculations && !templates.length)
     return "No supported calculation formulas are available for this focus. Choose multiple choice only or select a focus with calculations.";
-  const capacity = templates.reduce((sum, { inputs }) => sum + inputs.reduce((variants, { min, max, step }) => variants * (1 + Math.round((max - min) / step)), 1), 0);
-  return settings.calculations > capacity ? narrowCalculations : null;
+  if (!settings.calculations) return null;
+  let capacity = 0;
+  for (const template of templates) {
+    capacity += templateCapacity(template, settings.calculations - capacity);
+    if (capacity >= settings.calculations) return null;
+  }
+  return narrowCalculations;
 }
 
 export function focusIssue(scope: Scope, settings: CustomSettings) {
@@ -299,7 +335,7 @@ function newStem(stem: string, prior: Set<string>[]) {
   });
 }
 
-async function ask<T>(
+export async function ask<T>(
   scope: Scope, content: object, attempt: number, tokens: number, signal: AbortSignal, stage: BuilderStage,
   budget: BuilderBudget, schema: { name: string; definition: object }, validate: (value: unknown) => T,
 ): Promise<{ data: T; meta: AttemptMeta }> {
@@ -331,21 +367,29 @@ async function ask<T>(
       return validated(await runBuilderCall(scope, content, compatibilityPlan, stage, tokens, signal,
         budget, plan.strategy === "json-schema" ? schema : undefined));
     }
+    const alternate = budget.profiles[1];
+    if (plan.label === "primary" && alternate && retryBudgetAvailable(budget) && failoverEligibleError(cause)) {
+      const failoverPlan = {
+        ...plan,
+        model: alternate.model,
+        reasoningOptions: plan.attempt < 4 ? alternate.reasoningOptions : false,
+        label: "alternate" as const,
+        strategy: plan.strategy + "-failover",
+      };
+      return validated(await runBuilderCall(scope, content, failoverPlan, stage, tokens, signal,
+        budget, plan.strategy === "json-schema" ? schema : undefined));
+    }
     if (!retryBudgetAvailable(budget) || !repairableOutput(cause.serviceCode) ||
         cause.kind !== "invalid_output" && !(cause.kind === "parameter" && cause.parameter === "response_format"))
       throw cause;
-    const repairPlan = {
-      ...plan, jsonOnly: true, strategy: "same-request-repair", itemLimit: undefined,
-    };
+    const repairPlan = repairPlanFor(plan, budget.profiles);
     return validated(await runBuilderCall(scope, repairContent(content), repairPlan, stage, tokens, signal, budget));
   }
   try {
     return validated(first);
   } catch (cause) {
     if (!(cause instanceof OuError) || !retryBudgetAvailable(budget) || !repairableOutput(cause.serviceCode)) throw cause;
-    const repairPlan = {
-      ...plan, jsonOnly: true, strategy: "same-request-repair", itemLimit: undefined,
-    };
+    const repairPlan = repairPlanFor(plan, budget.profiles);
     return validated(await runBuilderCall(scope, repairContent(content), repairPlan, stage, tokens, signal, budget));
   }
 }
@@ -829,8 +873,8 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
   const accepted = candidates.slice(0, content.items.length).flatMap(({ question, excerpt }, i) => {
     const result = responses.get(i);
     if (!result || result.answer !== question.answer) return [];
-    const quote = normalizedQuote(result.quote);
-    if (quote.length < 15 || quoteQualityIssue(quote) || !quoteMatchesSource(excerpt.text, result.quote)) return [];
+    const quote = validNormalizedQuote(result.quote);
+    if (!quote || !quoteMatchesSource(excerpt.text, result.quote)) return [];
     if(detailed&&(!result.reasoning||!result.trap||result.explanations?.length!==width))return [];
     const rationale=detailed?[result.reasoning,...result.explanations!.map((t,i)=>choices[i]+". "+t),"Common pitfall: "+result.trap,"Course evidence: “"+quote+"”"].join("\n\n"):"“"+quote+"”";
     return [{ ...question, rationale, provenance: "course-evidence" as const }];
@@ -854,7 +898,7 @@ async function verify(scope: Scope, state: BuildState, signal: AbortSignal, budg
 }
 
 function calculations(scope: Scope, state: BuildState, allowed: Objective[], count: number, seen: SeenQuestion[]) {
-  const templates = eligibleTemplates(scope.course, allowed).filter(t=>!state.settings.documentIds?.length||t.sourceRefs.every(r=>state.settings.documentIds!.includes(r.documentId)));
+  const templates = eligibleTemplates(scope.course, allowed, scope.data).filter(t=>!state.settings.documentIds?.length||t.sourceRefs.every(r=>state.settings.documentIds!.includes(r.documentId)));
   const ids = allowed.map(({ id }) => id);
   const signatures = new Set<string>();
   for (const template of templates) for (const question of seen) {
@@ -988,7 +1032,7 @@ function resolveBuilderFailure(
       ? applyCourseFailure(scope, state, objectives, stage, error) : "none";
     if (courseAction === "fallback") {
       advancedPending = true;
-      console.info("finals_builder_output_fallback", {
+      logInfo("finals_builder_output_fallback", {
         course: scope.course, stage, attempts, code: error.serviceCode,
       });
     } else {
@@ -999,7 +1043,7 @@ function resolveBuilderFailure(
         const unavailable = state.unavailableProposalObjectives ??= [];
         if (!unavailable.includes(proposing)) {
           unavailable.push(proposing);
-          console.info("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
+          logInfo("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
         }
       }
       const pending = state.pending;
@@ -1102,6 +1146,7 @@ export async function probeBuilderProfile(
     const solution = solved.safeParse(parseSolvedItems(verification.value, 1)[0]);
     const expected = choices[proposed.data.answer];
     if (!solution.success || solution.data.answer !== expected ||
+        !validNormalizedQuote(solution.data.quote) ||
         !quoteMatchesSource(citation.text, solution.data.quote)) {
       const failure = new BuilderOutputError("canary_course_verification", "items.0");
       logOutputFailure(verification.meta, failure);
@@ -1144,7 +1189,7 @@ export async function probeBuilderProfile(
     };
   } catch (cause) {
     await recordCanary(profileName, sourceProfile, cycle, sampleHash, false).catch(() => undefined);
-    console.warn("finals_builder_canary_failed", {
+    logWarn("finals_builder_canary_failed", {
       profile: profileName, stage, kind: cause instanceof OuError ? cause.kind : "invalid_output",
       code: cause instanceof OuError ? publicServiceCode(cause.serviceCode)
         : cause instanceof BuilderOutputError ? publicValidationCode(cause.code) : undefined,
@@ -1256,7 +1301,7 @@ function preferredFinalObjectives(scope: Scope, state: BuildState, allowed: Obje
   const total = math ? state.settings.calculations : state.settings.multipleChoice;
   for (const target of finalQuestionTargets(scope.data, state.questions, total, math)) {
     const objectives = allowed.filter(({ id }) => target.objectiveIds.includes(id));
-    if (!objectives.length || (math && !eligibleTemplates(scope.course, objectives).length)) continue;
+    if (!objectives.length || (math && !eligibleTemplates(scope.course, objectives, scope.data).length)) continue;
     return { objectives, remaining: target.remaining };
   }
 }
@@ -1360,7 +1405,7 @@ export async function runBuildStep(
     } else if (error instanceof OuError) {
       const providerKind = providerPauseKind(error);
       const stage = failedBuilderStage(activeStage, error);
-      console.warn("finals_builder_upstream", {
+      logWarn("finals_builder_upstream", {
         kind: error.kind, status: error.status, code: publicServiceCode(error.serviceCode), requestId: safeTraceId(error.requestId),
         correlationId: safeTraceId(error.correlationId), stage, providerKind,
         attempts: (state.providerFailure?.attempts ?? 0) + Number(Boolean(providerKind)),

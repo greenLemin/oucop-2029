@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import type { BuildState } from "../lib/finals/custom-store";
 import { excerpt, overlappingPassages } from "../lib/finals/evidence";
-import { normalizedQuote, quoteMatchesSource, quoteQualityIssue, validNormalizedQuote } from "../lib/finals/source-quote";
+import {
+  extractMatchedSourceQuote,
+  normalizedQuote,
+  quoteMatchesSource,
+  quoteQualityIssue,
+  validNormalizedQuote,
+} from "../lib/finals/source-quote";
+import { stripCitationMarkers } from "../lib/chat/citations";
 
 register("./verify-quote-quality-hooks.mjs", import.meta.url);
 
@@ -20,9 +28,16 @@ mockGlobal.__mockCorrections = [];
 const { OuError, parseOuJson } = await import("../lib/finals/ou-provider");
 const { manifestDigest, verifyTeachingQuotes } = await import("../lib/finals/corpus");
 const { parseTutorReply, validateTutorCitations } = await import("../lib/finals/tutor-output");
+const { builderBudget, runBuildStep } = await import("../lib/finals/custom-generator");
 const { isFinalsError } = await import("../lib/finals/db");
 const { jsonOutput } = await import("../lib/chat/context");
-const { verifyQuiz } = await import("../lib/chat/quiz-check");
+const { NATIVE_MEDIA_PLACEHOLDER, verifyQuiz } = await import("../lib/chat/quiz-check");
+const {
+  formatVerifiedFlashcards,
+  parseFlashcardCandidates,
+  verifyFlashcards,
+} = await import("../lib/chat/flashcard-check");
+const { parseFlashcardSegments } = await import("../components/chat/flashcards");
 const { normalizeQuizChoiceKey, quizOutput } = await import("../lib/chat/runs");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
@@ -40,11 +55,58 @@ assert.equal(quoteQualityIssue("Vancomycin | Inhibits cell wall synthesis"), "co
 assert.equal(excerpt(pipeSource, []), overlappingPassages(pipeSource)[0]);
 assert.ok(!overlappingPassages(pipeSource)[0].includes("|"));
 
-// NFKC symbols (fractions, micro sign, math italics)
+// Targeted NFC + canonical folding (standalone fractions, micro sign, math italics)
 const nfkcSource = "Administer 10 µL of ½-strength solution when 𝐶max exceeds threshold.";
 assert.equal(quoteMatchesSource(nfkcSource, "Administer 10 μL of 1⁄2-strength solution when Cmax exceeds threshold."), true);
 assert.equal(quoteMatchesSource(nfkcSource, "10 µL of ½-strength"), true);
+assert.equal(
+  extractMatchedSourceQuote(nfkcSource, "10 μL of 1/2-strength solution when Cmax exceeds"),
+  "10 µL of ½-strength solution when 𝐶max exceeds",
+);
 assert.equal(overlappingPassages(nfkcSource)[0], excerpt(nfkcSource, []));
+
+// Preserve vulgar fractions and Unicode super/subscripts in display/excerpts and reject altered numbers
+const clinicalNotationSource =
+  "Infuse D5½NS at 20 mL/hr IV; eGFR 48 mL/min/1.73 m²; scale 10² to 10⁻³ at 0.5 h⁻¹ (Ca²⁺, A₂, LTA₄).";
+assert.equal(normalizedQuote(clinicalNotationSource), clinicalNotationSource);
+assert.equal(validNormalizedQuote(clinicalNotationSource), clinicalNotationSource);
+assert.equal(excerpt(clinicalNotationSource, []), clinicalNotationSource);
+assert.equal(overlappingPassages(clinicalNotationSource)[0], clinicalNotationSource);
+for (const verbatimQuote of [
+  "Infuse D5½NS at 20 mL/hr IV",
+  "eGFR 48 mL/min/1.73 m²",
+  "scale 10² to 10⁻³ at 0.5 h⁻¹",
+]) {
+  assert.equal(normalizedQuote(verbatimQuote), verbatimQuote);
+  assert.equal(validNormalizedQuote(verbatimQuote), verbatimQuote);
+  assert.equal(quoteMatchesSource(clinicalNotationSource, verbatimQuote), true);
+  assert.equal(extractMatchedSourceQuote(clinicalNotationSource, verbatimQuote), verbatimQuote);
+}
+for (const alteredQuote of [
+  "Infuse D51/2NS at 20 mL/hr IV",
+  "Infuse D51⁄2NS at 20 mL/hr IV",
+  "eGFR 48 mL/min/1.73 m2",
+  "scale 102 to 10⁻³",
+  "scale 10² to 10-3",
+  "at 0.5 h-1",
+]) {
+  assert.equal(
+    quoteMatchesSource(clinicalNotationSource, alteredQuote),
+    false,
+    `quoteMatchesSource must reject numerically altered quote: ${alteredQuote}`,
+  );
+  assert.equal(
+    quoteMatchesSource(clinicalNotationSource, alteredQuote, { caseInsensitive: true }),
+    false,
+    `case-insensitive quoteMatchesSource must reject numerically altered quote: ${alteredQuote}`,
+  );
+}
+// Offset parity when length-changing folds (½, 𝐶) precede a compacted soft wrap
+const foldedBeforeWrap = "Use ½-strength 𝐶max for obser- vational monitoring.";
+assert.equal(
+  extractMatchedSourceQuote(foldedBeforeWrap, "1/2-strength Cmax for observational monitoring"),
+  "½-strength 𝐶max for observational monitoring",
+);
 
 // Hyphen-newline wraps (raw source and already-compacted excerpts)
 const rawWrapped = "Review vancomycin-mechanism-of-\naction and give as a 1-\nhour infusion for vitamin-\nK-dependent factors.";
@@ -218,8 +280,43 @@ const verifiedQuiz = await verifyQuiz(
 );
 assert.equal(verifiedQuiz.length, 1);
 assert.equal(verifiedQuiz[0].source?.id, "S1");
+assert.equal(verifiedQuiz[0].source?.excerpt, "Vancomycin Administer as a 1-hour infusion");
 assert.equal(capturedVerifierPayload?.questions[0]?.rationale, quizQuestions[0].rationale);
 assert.equal(capturedVerifierPayload?.questions[0]?.answer, undefined);
+
+// extractMatchedSourceQuote preserves original source casing across direct, pipe, and line-wrap matches
+assert.equal(
+  extractMatchedSourceQuote(
+    "Administer 5 mg IV or 10 mL oral solution every 8 hours.",
+    "administer 5 Mg iv or 10 ML oral solution",
+    { caseInsensitive: true },
+  ),
+  "Administer 5 mg IV or 10 mL oral solution",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Searches targeted controlled clinical trials, obser-\nvational studies, and meta-\nanalyses.",
+    "controlled clinical trials, observational studies, and meta-analyses",
+    { caseInsensitive: true },
+  ),
+  "controlled clinical trials, observational studies, and meta-analyses",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Evaluate first- generation antihistamines with 5 mg IV dose.",
+    "first-generation antihistamines with 5 Mg iv dose",
+    { caseInsensitive: true },
+  ),
+  "first-generation antihistamines with 5 mg IV dose",
+);
+assert.equal(
+  extractMatchedSourceQuote(
+    "Administer 5 mg IV over 1 hour.",
+    "administer 50 mg iv over 1 hour",
+    { caseInsensitive: true },
+  ),
+  null,
+);
 
 const isFinalsStatus = (status: number) => (error: unknown) =>
   isFinalsError(error) && error.status === status;
@@ -324,6 +421,81 @@ const validCitedQuiz = await verifyQuiz(
 );
 assert.equal(validCitedQuiz.length, 1);
 
+// verifyQuiz accepts lowercase/trimmed check.source and stores source-cased clinical units from cited.text
+const multiQuizEvidence = [
+  {
+    id: "S1",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 4",
+    text: "Administer 5 mg IV or 10 mL oral solution as a 1-\nhour infusion to reduce reactions.",
+  },
+  {
+    id: "S2",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 5",
+    text: "Monitor serum creatinine daily during therapy.",
+  },
+];
+const lowercaseSourceQuiz = await verifyQuiz(
+  [{
+    prompt: "Which dose is recommended for [15-20 mg/L] target?",
+    choices: ["5 mg IV [15-20 mg/L]", "10 mg IV", "20 mg IV", "50 mg IV"],
+    answer: 0,
+    rationale: "Give 5 mg IV to maintain [15-20 mg/L] [s1].",
+  }],
+  multiQuizEvidence,
+  async () => JSON.stringify({
+    checks: [{
+      index: 0,
+      answer: 0,
+      unambiguous: true,
+      rationaleAligned: true,
+      source: " s1 ",
+      quote: "administer 5 Mg iv or 10 ML oral solution as a 1-hour infusion",
+    }],
+  }),
+);
+assert.equal(lowercaseSourceQuiz.length, 1);
+assert.equal(lowercaseSourceQuiz[0].source?.id, "S1");
+assert.equal(
+  lowercaseSourceQuiz[0].source?.excerpt,
+  "Administer 5 mg IV or 10 mL oral solution as a 1-hour infusion",
+);
+
+// verifyQuiz rejects [S#] markers in prompts, choices, and unbound turn evidence IDs in rationales
+for (const badQuestion of [
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S99]?" },
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S1]?" },
+  { ...quizQuestions[0], choices: ["Over 1 hour [S88]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], choices: ["Over 1 hour [s1]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S2]." },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S1, S2]." },
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      [badQuestion],
+      multiQuizEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: "administer 5 Mg iv or 10 ML oral solution",
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// stripCitationMarkers removes dangling [S#] tags while preserving clinical bracket ranges
+assert.equal(
+  stripCitationMarkers("Maintain target [15-20 mg/L] during therapy [S1, S2]."),
+  "Maintain target [15-20 mg/L] during therapy.",
+);
+
 for (const badRationale of [
   "Give as a 1-hour infusion [S99].",
   "Give as a 1-hour infusion [S1, S99].",
@@ -366,23 +538,117 @@ const ungroundedVerified = await verifyQuiz(
 assert.equal(ungroundedVerified.length, 1);
 assert.equal(ungroundedVerified[0].source, undefined);
 
+for (const badUngrounded of [
+  { ...quizQuestions[0], prompt: "How should vancomycin be infused [S99]?" },
+  { ...quizQuestions[0], choices: ["Over 1 hour [S88]", "As an IV push", "Intramuscularly", "Subcutaneously"] },
+  { ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S99]." },
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      [badUngrounded],
+      [],
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "",
+          quote: "",
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// requireGrounded: true throws FinalsError 422 on empty evidence without calling complete
+let groundedQuizCalled = false;
 await assert.rejects(
   verifyQuiz(
-    [{ ...quizQuestions[0], rationale: "Give as a 1-hour infusion [S99]." }],
+    quizQuestions,
     [],
-    async () => JSON.stringify({
-      checks: [{
-        index: 0,
-        answer: 0,
-        unambiguous: true,
-        rationaleAligned: true,
-        source: "",
-        quote: "",
-      }],
-    }),
+    async () => {
+      groundedQuizCalled = true;
+      return "{}";
+    },
+    undefined,
+    { requireGrounded: true },
   ),
   isFinalsStatus(422),
 );
+assert.equal(groundedQuizCalled, false, "verifyQuiz(requireGrounded: true) must reject empty evidence before calling provider");
+
+// verifyFlashcards checks claim support, clinical contradictions, source IDs, quote quality, and formatting
+const flashcardEvidence = [{
+  id: "S1",
+  href: "/api/finals/pk/file/pk1#page=3",
+  label: "PK Lecture 1 · p. 3",
+  text: "Vancomycin inhibits bacterial cell wall synthesis and should be administered as a 1-hour infusion to reduce infusion reactions.",
+}];
+const parsedLineCards = parseFlashcardCandidates([
+  "How should vancomycin be infused? :: Administer over 1 hour [s1]",
+  "How should vancomycin be infused? (contradicted) :: Administer as rapid IV push [S1]",
+  "What is the fabricated card? :: Unsupported claim [S99]",
+].join("\n"));
+assert.equal(parsedLineCards.length, 3);
+const verifiedCards = await verifyFlashcards(
+  parsedLineCards,
+  flashcardEvidence,
+  async () => JSON.stringify({
+    checks: [
+      {
+        index: 0,
+        supported: true,
+        contradicted: false,
+        source: "S1",
+        quote: "should be administered as a 1-hour infusion to reduce infusion reactions",
+      },
+      {
+        index: 1,
+        supported: false,
+        contradicted: true,
+        source: "S1",
+        quote: "should be administered as a 1-hour infusion to reduce infusion reactions",
+      },
+      {
+        index: 2,
+        supported: true,
+        contradicted: false,
+        source: "S1",
+        quote: "should be administered as a 1-hour infusion to reduce infusion reactions",
+      },
+    ],
+  }),
+);
+assert.equal(verifiedCards.length, 1, "verifyFlashcards keeps supported card and rejects contradicted [S1] and fabricated [S99] cards");
+assert.equal(verifiedCards[0].source.id, "S1");
+const formattedCards = formatVerifiedFlashcards(verifiedCards);
+assert.equal(formattedCards, "How should vancomycin be infused? :: Administer over 1 hour [S1]");
+const parsedUiSegments = parseFlashcardSegments(formattedCards);
+assert.equal(parsedUiSegments.length, 1);
+assert.equal(parsedUiSegments[0].kind, "cards");
+if (parsedUiSegments[0].kind === "cards") {
+  assert.equal(parsedUiSegments[0].cards.length, 1);
+  assert.equal(parsedUiSegments[0].cards[0].title, "How should vancomycin be infused?");
+  assert.equal(parsedUiSegments[0].cards[0].body, "Administer over 1 hour [S1]");
+}
+
+// verifyFlashcards rejects non-verbatim, short, or pipe-separated quotes
+const badQuoteCards = await verifyFlashcards(
+  [{ question: "How should vancomycin be infused?", answer: "Over 1 hour" }],
+  flashcardEvidence,
+  async () => JSON.stringify({
+    checks: [{
+      index: 0,
+      supported: true,
+      contradicted: false,
+      source: "S1",
+      quote: "Vancomycin | rapid push",
+    }],
+  }),
+);
+assert.equal(badQuoteCards.length, 0, "verifyFlashcards rejects pipe-separated / non-verbatim quotes");
 
 // verifyQuiz rejects 20-hyphen divider quotes and pipe-separator quotes via quoteQualityIssue
 const dividerEvidence = [{
@@ -422,6 +688,242 @@ await assert.rejects(
         quote: "Vancomycin | Administer as a 1-hour infusion",
       }],
     }),
+  ),
+  isFinalsStatus(422),
+);
+
+// Native media quiz verification: reject placeholder quotes, fail closed when mediaParts is missing, and verify with attached mediaParts
+const nativeSlideEvidence = [{
+  id: "S1",
+  href: "/api/chat/threads/t1/attachments/att-slide",
+  label: "pharmacology-slide.png",
+  text: NATIVE_MEDIA_PLACEHOLDER,
+  nativeMedia: "image" as const,
+}];
+const nativeSlideMediaParts = [
+  { type: "text" as const, text: "Attached source [S1]: pharmacology-slide.png" },
+  {
+    type: "image_url" as const,
+    image_url: { media: { mime: "image/png", bytes: new Uint8Array([137, 80, 78, 71]) } },
+  },
+];
+const mrsaQuestions = [{
+  prompt: "Which route of vancomycin is appropriate for MRSA bacteremia?",
+  choices: ["Intravenous vancomycin", "Oral vancomycin", "Topical vancomycin", "Inhaled vancomycin"],
+  answer: 0,
+  rationale: "Systemic MRSA bacteremia requires IV vancomycin because oral vancomycin is not absorbed [S1].",
+}];
+
+// Reject exact placeholder quote and variants even when mediaParts is present or nativeMedia metadata is absent
+for (const placeholderQuote of [
+  NATIVE_MEDIA_PLACEHOLDER,
+  "native attachment supplied in this request",
+  "S1: Native attachment supplied in this request.",
+  "Native attachment supplied in this",
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: placeholderQuote,
+        }],
+      }),
+      nativeSlideMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      [{ ...nativeSlideEvidence[0], nativeMedia: undefined }],
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: placeholderQuote,
+        }],
+      }),
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Fail closed with 422 when citing a native media source without matching mediaParts
+for (const badMediaParts of [
+  undefined,
+  [],
+  [{ type: "text" as const, text: "Attached source [S1]: pharmacology-slide.png" }],
+  [
+    { type: "text" as const, text: "Attached source [S2]: other-slide.png" },
+    {
+      type: "image_url" as const,
+      image_url: { media: { mime: "image/png", bytes: new Uint8Array([137, 80, 78, 71]) } },
+    },
+  ],
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: "IV vancomycin is first-line for MRSA bacteremia; oral vancomycin is for C. difficile only.",
+        }],
+      }),
+      badMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Accept valid native-media question when mediaParts is forwarded with matching [S1] label and save observed excerpt
+let capturedNativeMessages: import("../lib/chat/provider").ProviderMessage[] = [];
+const observedSlideExcerpt =
+  "Slide table: IV vancomycin is indicated for MRSA bacteremia; oral vancomycin is not systemically absorbed.";
+const verifiedNativeQuiz = await verifyQuiz(
+  mrsaQuestions,
+  nativeSlideEvidence,
+  async (messages) => {
+    capturedNativeMessages = messages;
+    return JSON.stringify({
+      checks: [{
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: observedSlideExcerpt,
+      }],
+    });
+  },
+  nativeSlideMediaParts,
+);
+assert.equal(verifiedNativeQuiz.length, 1);
+assert.equal(verifiedNativeQuiz[0].source?.id, "S1");
+assert.equal(verifiedNativeQuiz[0].source?.excerpt, observedSlideExcerpt);
+assert.ok(Array.isArray(capturedNativeMessages[1]?.content), "verifyQuiz must forward mediaParts as multimodal content");
+const nativeUserParts = capturedNativeMessages[1].content as import("../lib/chat/provider").ChatContent[];
+assert.equal(nativeUserParts.length, 3);
+assert.equal(nativeUserParts[0]?.type, "text");
+assert.equal(nativeUserParts[1]?.type, "text");
+if (nativeUserParts[1]?.type === "text") {
+  assert.ok(nativeUserParts[1].text.includes("[S1]"));
+}
+assert.equal(nativeUserParts[2]?.type, "image_url");
+if (nativeUserParts[0]?.type === "text") {
+  const nativePayload = JSON.parse(nativeUserParts[0].text) as {
+    evidence: { id: string; text?: string; nativeMedia?: string }[];
+  };
+  assert.equal(nativePayload.evidence[0]?.nativeMedia, "image");
+  assert.equal(nativePayload.evidence[0]?.text, undefined);
+}
+
+// Reject short or low-quality quotes on native-media evidence
+for (const lowQualityQuote of [
+  "Too short quote",
+  "Vancomycin | IV only for MRSA bacteremia",
+  "--------------------",
+]) {
+  await assert.rejects(
+    verifyQuiz(
+      mrsaQuestions,
+      nativeSlideEvidence,
+      async () => JSON.stringify({
+        checks: [{
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: lowQualityQuote,
+        }],
+      }),
+      nativeSlideMediaParts,
+    ),
+    isFinalsStatus(422),
+  );
+}
+
+// Mixed native-media + text evidence: enforce quoteMatchesSource on text sources while verifying native media against mediaParts
+const mixedEvidence = [
+  nativeSlideEvidence[0],
+  {
+    id: "S2",
+    href: "/finals/pharmacokinetics",
+    label: "PK · p. 4",
+    text: "Vancomycin | Administer as a 1-\nhour infusion to reduce infusion reactions.",
+  },
+];
+const mixedQuestions = [mrsaQuestions[0], quizQuestions[0]];
+const verifiedMixedQuiz = await verifyQuiz(
+  mixedQuestions,
+  mixedEvidence,
+  async () => JSON.stringify({
+    checks: [
+      {
+        index: 0,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S1",
+        quote: observedSlideExcerpt,
+      },
+      {
+        index: 1,
+        answer: 0,
+        unambiguous: true,
+        rationaleAligned: true,
+        source: "S2",
+        quote: "vancomycin administer as a 1-hour infusion",
+      },
+    ],
+  }),
+  nativeSlideMediaParts,
+);
+assert.equal(verifiedMixedQuiz.length, 2);
+assert.equal(verifiedMixedQuiz[0].source?.excerpt, observedSlideExcerpt);
+assert.equal(verifiedMixedQuiz[1].source?.id, "S2");
+
+await assert.rejects(
+  verifyQuiz(
+    mixedQuestions,
+    mixedEvidence,
+    async () => JSON.stringify({
+      checks: [
+        {
+          index: 0,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S1",
+          quote: observedSlideExcerpt,
+        },
+        {
+          index: 1,
+          answer: 0,
+          unambiguous: true,
+          rationaleAligned: true,
+          source: "S2",
+          quote: "vancomycin administer as a 4-hour infusion",
+        },
+      ],
+    }),
+    nativeSlideMediaParts,
   ),
   isFinalsStatus(422),
 );
@@ -631,5 +1133,163 @@ const batchMixed = await verifyTeachingQuotes(teachingScope, [
 ]);
 assert.deepEqual(batchMixed, [false, true, false]);
 assert.equal(mockGlobal.__mockPageReads, 2);
+
+// Regression tests: validateTutorCitations, parseTutorReply, and custom exam verification enforce validNormalizedQuote
+const malformedPassage =
+  "Header -------------------- Vancomycin | Inhibits cell wall synthesis. " +
+  "Give as a 1-\nhour infusion. " +
+  "Study reversed acute kidney1986-transplant rejection and reversed acute kidney１９８６-transplant rejection. " +
+  "a                      b and a          b           c.";
+const malformedQuotes = [
+  { label: "pipe splice", quote: "Vancomycin | Inhibits cell wall synthesis" },
+  { label: "20-hyphen divider", quote: "--------------------" },
+  { label: "glued metadata (ASCII)", quote: "reversed acute kidney1986-transplant rejection" },
+  { label: "glued metadata (NFKC fullwidth)", quote: "reversed acute kidney１９８６-transplant rejection" },
+  { label: "space-padded two-word fragment", quote: spacePadded24 },
+  { label: "space-padded three-word fragment", quote: spacePaddedThreeWords24 },
+];
+const malformedTutorEvidenceEntry = {
+  id: "S1",
+  text: malformedPassage,
+  source: teachingSource,
+};
+const malformedTutorEvidence = new Map([["S1", malformedTutorEvidenceEntry]]);
+const isQuoteMismatch = (error: unknown) =>
+  error instanceof OuError && error.kind === "invalid_output" && error.serviceCode === "quote_mismatch";
+
+for (const { label, quote } of malformedQuotes) {
+  assert.throws(
+    () => validateTutorCitations([{ id: "S1", quote }], "Vancomycin inhibits cell wall synthesis [S1].", malformedTutorEvidence),
+    isQuoteMismatch,
+    `validateTutorCitations must reject ${label}`,
+  );
+  assert.throws(
+    () => parseTutorReply(
+      JSON.stringify({
+        status: "grounded",
+        blocks: [{ text: "Vancomycin inhibits cell wall synthesis [S1].", citations: [{ id: "S1", quote }] }],
+      }),
+      [malformedTutorEvidenceEntry],
+      "ask",
+    ),
+    isQuoteMismatch,
+    `parseTutorReply must reject ${label}`,
+  );
+}
+
+// Valid pipe-free quote matching pipe-delimited passage and line-wrap hyphen quote continue to pass tutor checks
+const validPipeFreeQuote = "Vancomycin Inhibits cell wall synthesis";
+const validTutorCitation = validateTutorCitations(
+  [{ id: "S1", quote: validPipeFreeQuote }],
+  "Vancomycin inhibits cell wall synthesis [S1].",
+  malformedTutorEvidence,
+);
+assert.equal(validTutorCitation.length, 1);
+assert.equal(validTutorCitation[0].quote, validPipeFreeQuote);
+const validTutorReply = parseTutorReply(
+  JSON.stringify({
+    status: "grounded",
+    blocks: [{ text: "Vancomycin inhibits cell wall synthesis [S1].", citations: [{ id: "S1", quote: validPipeFreeQuote }] }],
+  }),
+  [malformedTutorEvidenceEntry],
+  "ask",
+);
+assert.equal(validTutorReply.status, "grounded");
+
+// Custom exam verification (runBuildStep) enforces validNormalizedQuote while preserving pipe-free & line-wrap matching
+const mockEnv = (mockGlobal.__mockEnv ??= {});
+const previousBaseUrl = mockEnv.OU_LITELLM_BASE_URL;
+const previousApiKey = mockEnv.OU_LITELLM_API_KEY;
+const previousRateLimitKey = mockEnv.FINALS_RATE_LIMIT_KEY;
+const originalFetch = globalThis.fetch;
+mockEnv.OU_LITELLM_BASE_URL = "https://mock.litellm.invalid";
+mockEnv.OU_LITELLM_API_KEY = "test-key";
+mockEnv.FINALS_RATE_LIMIT_KEY = "test-rate-limit-key";
+try {
+  const customCourseData: Parameters<typeof manifestDigest>[0] = {
+    ...teachingCourseData,
+    objectives: [{ id: "OBJ-1", title: "Explain vancomycin mechanism of action", topic: "Antimicrobials" }],
+  };
+  const customScope = {
+    user: "student-1",
+    course: "test-course",
+    courseTitle: "Test Course",
+    data: customCourseData,
+    customOnly: true,
+  };
+  const verifyCustomQuote = async (quote: string) => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl_quote_quality",
+          choices: [{
+            message: { content: JSON.stringify({ items: [{ i: 0, answer: "A", quote }] }) },
+            finish_reason: "stop",
+          }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+    const state: BuildState = {
+      settings: {
+        total: 1,
+        multipleChoice: 1,
+        calculations: 0,
+        focus: { kind: "all" as const },
+        mode: "study" as const,
+      },
+      questions: [],
+      pending: {
+        items: [{
+          id: "custom-q1",
+          number: 1,
+          stem: "How does vancomycin act on bacteria?",
+          options: [
+            "Inhibits cell wall synthesis",
+            "Inhibits 30S ribosomal subunit",
+            "Inhibits DNA gyrase",
+            "Inhibits folate synthesis",
+          ],
+          answer: "A" as const,
+          objectiveIds: ["OBJ-1"],
+          sources: [teachingSource],
+        }],
+        evidence: [malformedTutorEvidenceEntry],
+        provenance: "course-evidence" as const,
+        requestedCount: 1,
+      },
+      stalls: 0,
+      issue: null,
+    };
+    const budget = builderBudget(30_000, 1, 10_000, [{
+      model: "fixture-model",
+      reasoningOptions: false,
+      jsonOnly: false,
+    }]);
+    await runBuildStep(customScope, state, new AbortController().signal, budget, async () => []);
+    assert.equal(fetchCalls, 1, "Custom exam verifier must invoke provider fetch");
+    return state.questions;
+  };
+
+  for (const { label, quote } of malformedQuotes) {
+    const accepted = await verifyCustomQuote(quote);
+    assert.equal(accepted.length, 0, `Custom exam verification must reject ${label}`);
+  }
+
+  const acceptedPipeFree = await verifyCustomQuote(validPipeFreeQuote);
+  assert.equal(acceptedPipeFree.length, 1, "Custom exam verification must accept valid pipe-free quote on pipe-delimited source");
+  assert.equal(acceptedPipeFree[0].rationale, `“${validPipeFreeQuote}”`);
+
+  const acceptedLineWrap = await verifyCustomQuote("Give as a 1-hour infusion.");
+  assert.equal(acceptedLineWrap.length, 1, "Custom exam verification must preserve raw line-wrap hyphen matching");
+  assert.equal(acceptedLineWrap[0].rationale, "“Give as a 1-hour infusion.”");
+} finally {
+  globalThis.fetch = originalFetch;
+  mockEnv.OU_LITELLM_BASE_URL = previousBaseUrl;
+  mockEnv.OU_LITELLM_API_KEY = previousApiKey;
+  mockEnv.FINALS_RATE_LIMIT_KEY = previousRateLimitKey;
+}
 
 console.log("Quote quality checks passed.");

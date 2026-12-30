@@ -3,6 +3,10 @@
 import { useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { Check, Search } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import type { DrillPool, DrillPoolItem } from "@/lib/finals/drill-pool";
 import {
   commitNumericDraft,
@@ -189,6 +193,29 @@ export function QuickDrillsPanel({
   };
 
   const activePoolOption = DRILL_POOL_OPTIONS.find((option) => option.value === pool) ?? DRILL_POOL_OPTIONS[0];
+  const trimmedTopicSearch = topicSearch.trim();
+  const topicFilterStatus = useFilterStatusAnnouncement({
+    count: filteredTopics.length,
+    singular: "topic",
+    plural: "topics",
+    emptyMessage: trimmedTopicSearch
+      ? `No topics match “${trimmedTopicSearch}”.`
+      : "No matching topics.",
+    searchQuery: topicSearch,
+    enabled: topics.length > 0,
+  });
+  const availabilityFilterKey = useMemo(
+    () => `${pool}:${activeObjective?.id ?? ""}:${[...selectedTopics].sort().join("|")}`,
+    [activeObjective?.id, pool, selectedTopics],
+  );
+  const availabilityStatus = useFilterStatusAnnouncement({
+    count: availableCount ?? 0,
+    singular: `matching ${activePoolOption.noun.replace(/s$/, "")}`,
+    plural: `matching ${activePoolOption.noun}`,
+    emptyMessage: `No matching ${activePoolOption.noun} available.`,
+    filterKey: availabilityFilterKey,
+    loading: drillPoolLoading || availableCount === undefined,
+  });
   const launchCountLabel = `${effectiveLaunchCount} ${effectiveLaunchCount === 1 ? "question" : "questions"}`;
   const startButtonLabel = busy
     ? "Starting…"
@@ -251,28 +278,27 @@ export function QuickDrillsPanel({
 
             {/* 2. Topics */}
             <fieldset className="drill-section">
-              <div className="drill-topics-head">
-                <legend className="drill-section-label">Topics</legend>
-                <div className="drill-topics-meta">
-                  <button
-                    type="button"
-                    className="drill-all-toggle"
-                    aria-pressed={isAllTopics}
-                    onClick={selectAllTopics}
-                  >
-                    All topics
-                  </button>
-                  {selectedTopics.length > 0 && !activeObjective && (
-                    <>
-                      <span className="drill-tabular muted">{selectedTopics.length} selected</span>
-                      <span className="muted" aria-hidden="true">·</span>
-                      <button type="button" className="inline-action" onClick={selectAllTopics}>
-                        Clear
-                      </button>
-                    </>
-                  )}
-                </div>
+              <legend className="drill-section-label">Topics</legend>
+              <div className="drill-topics-meta">
+                <button
+                  type="button"
+                  className="drill-all-toggle"
+                  aria-pressed={isAllTopics}
+                  onClick={selectAllTopics}
+                >
+                  All topics
+                </button>
+                {selectedTopics.length > 0 && !activeObjective && (
+                  <>
+                    <span className="drill-tabular muted">{selectedTopics.length} selected</span>
+                    <span className="muted" aria-hidden="true">·</span>
+                    <button type="button" className="inline-action" onClick={selectAllTopics}>
+                      Clear
+                    </button>
+                  </>
+                )}
               </div>
+              <FilterStatusRegion message={topicFilterStatus} />
 
               {activeObjective && (
                 <div className="drill-objective-banner" role="status">
@@ -376,6 +402,7 @@ export function QuickDrillsPanel({
                       ? "Checking available questions…"
                       : `Up to ${MAX_DRILL_COUNT} questions`}
                 </span>
+                <FilterStatusRegion message={availabilityStatus} />
               </div>
             </fieldset>
 

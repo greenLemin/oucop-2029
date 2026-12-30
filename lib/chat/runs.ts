@@ -1,8 +1,15 @@
 import { z } from "zod";
 import { tutorQuotaTier, type TutorScope } from "./tutor";
 import {directions} from "./study";
+import {
+  formatVerifiedFlashcards,
+  NO_FLASHCARDS_EVIDENCE_REFUSAL,
+  parseFlashcardCandidates,
+  verifyFlashcards,
+} from "./flashcard-check";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
 import {
   runWithDetachedSupabaseContext,
@@ -53,6 +60,10 @@ const defaultAnswerLimit = 140_000;
 const defaultReasoningLimit = 180_000;
 const SAVE_QUIZ_SUBREQUESTS = 1;
 const INDEX_HISTORY_TIMEOUT_MS = 3500;
+const INSUFFICIENT_EVIDENCE_REFUSAL =
+  "I couldn’t find enough evidence in the selected sources to answer. Choose a specific lecture, name the topic or attach relevant notes.";
+const UNCITED_EVIDENCE_ONLY_REFUSAL =
+  "I couldn’t verify enough cited evidence in the selected sources to answer. Choose a specific lecture, name the topic or attach relevant notes.";
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
 export function normalizeQuizChoiceKey(value: string): string {
@@ -323,10 +334,10 @@ async function startRunWithinBudget(
       409,
     );
   }
-  const timing = AbortSignal.timeout(120_000);
+  const timing = AbortSignal.timeout(TURN_TIMEOUT_MS);
   const timingStartedAt = Date.now();
   const stopper = new AbortController();
-  const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
+  const signal = AbortSignal.any([timing, stopper.signal]);
   const tier = tutorQuotaTier(tutor);
   const policy = quotaPolicyForTier(tier);
   const capped = policy !== null;
@@ -377,7 +388,18 @@ async function startRunWithinBudget(
   let finalizing = false;
   let heartbeatTask: Promise<void> | null = null;
   let heartbeatFailure: FinalsError | undefined;
+  let clientDetached = false;
   let writerClosed = false;
+  const detachClient = () => {
+    clientDetached = true;
+    writerClosed = true;
+  };
+  const onRequestAbort = () => {
+    if (clientDetached) return;
+    clientDetached = true;
+    writerClosed = true;
+    void writer.abort().catch(() => {});
+  };
   const postStreamReserve = POST_STREAM_RESERVE;
   const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== undefined) {
@@ -424,15 +446,30 @@ async function startRunWithinBudget(
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
-    await writer.write(
-      encoder.encode(
-        "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
-      ),
-    );
+    if (clientDetached) return;
+    try {
+      await writer.write(
+        encoder.encode(
+          "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
+        ),
+      );
+    } catch {
+      detachClient();
+    }
   };
   const emitStatus = async () => {
-    while (statusEvents.length)
-      await emit("status", { text: statusEvents.shift() });
+    if (clientDetached) {
+      statusEvents.length = 0;
+      return;
+    }
+    while (statusEvents.length) {
+      const next = statusEvents.shift();
+      if (clientDetached) {
+        statusEvents.length = 0;
+        return;
+      }
+      await emit("status", { text: next });
+    }
   };
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
@@ -475,7 +512,7 @@ async function startRunWithinBudget(
       Promise.resolve()
         .then(work)
         .catch((error) => {
-          console.warn(
+          logWarn(
             tutor ? "course_tutor_checkpoint" : "private_chat_checkpoint",
             {
               runId: options.id,
@@ -535,14 +572,16 @@ async function startRunWithinBudget(
     const task = heartbeatTask;
     if (task) await task.catch(() => {});
   };
-  const isStopped = () =>
-    cancelled || request.signal.aborted || stopper.signal.aborted;
-  void writer.closed.catch(() => {
-    cancelled = true;
-    stopper.abort();
-  });
+  const isStopped = () => cancelled || stopper.signal.aborted;
+  if (request.signal.aborted) {
+    onRequestAbort();
+  } else {
+    request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  }
+  void writer.closed.then(detachClient, detachClient);
 
-  const streamTask = (async () => {
+  const streamTask = runWithDetachedSupabaseContext(() =>
+    (async () => {
     try {
       scheduleHeartbeat();
       await emit("start", {
@@ -567,9 +606,12 @@ async function startRunWithinBudget(
             ? { ...turn, text: stripCitationMarkers(turn.text) }
             : turn,
         );
+      const precursorText = precursor
+        ? stripCitationMarkers(precursor.text)
+        : "";
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
-      let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
+      let query = precursor ? precursorText.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
       if (tutor && run.input.studyContext) {
         // Search for the substance of the question, not generic instructions
         // like "explain this practice question" or the exam title.
@@ -581,6 +623,11 @@ async function startRunWithinBudget(
         const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
         query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
       }
+      const preference = run.input.preferences;
+      const wantsQuiz = Boolean(
+        !run.input.drillQuizId &&
+          (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text)),
+      );
       const [context] = await Promise.all([
         retrieveContext({
           course: tutor?.course,
@@ -595,6 +642,8 @@ async function startRunWithinBudget(
             ? run.input.sourceIds
             : selectedSources(precursor?.citations ?? []),
           evidenceOnly: Boolean(run.input.evidenceOnly),
+          studyMode: preference?.mode,
+          broadFallback: wantsQuiz,
           credential: registry.key,
           embedding: registry.embedding,
           model,
@@ -625,7 +674,6 @@ async function startRunWithinBudget(
         href,
         excerpt: text.slice(0, 1250),
       }));
-      const preference=run.input.preferences;
       const contextText = systemPrompt({
         tutor,
         study: Boolean(run.input.study),
@@ -635,7 +683,7 @@ async function startRunWithinBudget(
         earlier: context.history.map(stripCitationMarkers),
         focus: precursor
           ? "Make a quiz based on this finished answer:\n" +
-            precursor.text.slice(0, 12_000)
+            precursorText.slice(0, 12_000)
           : missed
             ? "Tutor the user on these missed items, without giving all answers immediately:\n" +
               JSON.stringify(missed)
@@ -681,19 +729,29 @@ async function startRunWithinBudget(
 
       let checkQuizEligibility = false;
       let createdQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
-      const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
-      const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
-      if (comparisonMissing){
-        text="I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";
-        await emit("delta",{text});
-      }else if ((run.input.evidenceOnly || (tutor&&(wantsQuiz||preference?.mode==="cards"||preference?.mode==="guide"))) && !evidence.length) {
+      const hasScopedSources = Boolean(run.input.sourceIds?.length);
+      const requiresGrounding = Boolean(
+        tutor || run.input.evidenceOnly || hasScopedSources,
+      );
+      const isStructuredStudyMode =
+        wantsQuiz ||
+        preference?.mode === "cards" ||
+        preference?.mode === "guide";
+      const comparisonMissing =
+        preference?.mode === "compare" &&
+        run.input.sourceIds?.some((id) => !selectedSources(evidence).includes(id));
+      if (comparisonMissing) {
         text =
-          "I couldn’t find enough evidence in the selected sources to answer. Choose a specific lecture, name the topic or attach relevant notes.";
+          "I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";
         await emit("delta", { text });
       } else if (
-        !run.input.drillQuizId &&
-        (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text))
+        (run.input.evidenceOnly ||
+          (requiresGrounding && isStructuredStudyMode)) &&
+        !evidence.length
       ) {
+        text = INSUFFICIENT_EVIDENCE_REFUSAL;
+        await emit("delta", { text });
+      } else if (wantsQuiz) {
         const verifyReserve = postStreamReserve + SAVE_QUIZ_SUBREQUESTS;
         if (remainingSubrequests(verifyReserve) < 2) {
           throw new FinalsError(
@@ -758,6 +816,8 @@ async function startRunWithinBudget(
               includeUsage: model.includeUsage,
               maxTokens: 5200,
             }),
+          context.mediaParts,
+          { requireGrounded: requiresGrounding },
         );
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
@@ -773,6 +833,175 @@ async function startRunWithinBudget(
         );
         text = parsed.data.title;
         await emit("delta", { text });
+      } else if (
+        preference?.mode === "cards" &&
+        (requiresGrounding || evidence.length > 0)
+      ) {
+        const flashcardReserve = postStreamReserve;
+        if (remainingSubrequests(flashcardReserve) < 2) {
+          throw new FinalsError(
+            "Flashcard generation paused because this turn is low on request budget. Ask me to create flashcards in a new message.",
+            503,
+          );
+        }
+        await emit("status", { text: "Creating your flashcards…" });
+        const cardMessages: ProviderMessage[] = [
+          ...messages,
+          {
+            role: "user",
+            content:
+              'Create flashcards using the request and supplied evidence above. Return valid JSON only with key "cards" containing an array of objects, each with "question" (concise testable prompt), "answer" (short factual answer without citation markers), and "source" (supporting source ID such as "S1"). Use only the provided passages. Make up to ' +
+              preference.count +
+              " " +
+              preference.difficulty +
+              " cards. Skip unsupported facts.",
+          },
+        ];
+        const output = await collectCompletion(
+          {
+            key: registry.key,
+            alias: model.alias,
+            effort: options.effort,
+            signal,
+            messages: cardMessages,
+            includeUsage: model.includeUsage,
+            subrequestReserve: flashcardReserve + 1,
+            maxTokens: 5200,
+            callbacks: {
+              usage(value) {
+                usage = { ...value, context: model.context, estimated: false };
+              },
+            },
+          },
+          55_000,
+        );
+        const candidates = parseFlashcardCandidates(output);
+        if (candidates.length > 0) {
+          if (remainingSubrequests(flashcardReserve) < 1) {
+            throw new FinalsError(
+              "Flashcard verification paused because this turn is low on request budget. No flashcards were saved; ask me to create flashcards in a new message.",
+              503,
+            );
+          }
+          await emit("status", {
+            text: "Verifying flashcards against sources…",
+          });
+          const verifiedCards = await verifyFlashcards(
+            candidates,
+            evidence,
+            (verifyMessages) =>
+              collectCompletion({
+                messages: verifyMessages,
+                key: registry.key,
+                alias: model.alias,
+                effort: auxiliaryEffort(model),
+                subrequestReserve: flashcardReserve,
+                signal,
+                includeUsage: model.includeUsage,
+                maxTokens: 5200,
+              }),
+          );
+          if (verifiedCards.length > 0) {
+            text = formatVerifiedFlashcards(verifiedCards, preference.count);
+            citations = filterReferencedCitations(text, candidateCitations);
+            checkQuizEligibility = true;
+          } else {
+            text = NO_FLASHCARDS_EVIDENCE_REFUSAL;
+            citations = [];
+          }
+        } else {
+          text = NO_FLASHCARDS_EVIDENCE_REFUSAL;
+          citations = [];
+        }
+        if (!signal.aborted) {
+          if (citations.length)
+            await emit("citations", { citations }).catch(() => {});
+          if (usage) await emit("usage", usage).catch(() => {});
+          await emit("delta", { text }).catch(() => {});
+        }
+      } else if (run.input.evidenceOnly) {
+        let bufferedText = "";
+        let bufferedReasoning = "";
+        let bufferedReasoningSummary = "";
+        await emit("status", { text: "Drafting cited answer…" });
+        const result = await streamCompletion({
+          key: registry.key,
+          alias: model.alias,
+          effort: options.effort,
+          signal,
+          messages,
+          includeUsage: model.includeUsage,
+          callbacks: {
+            delta(delta) {
+              if (bufferedText.length + delta.length > answerLimit)
+                throw new ProviderError("output_limit");
+              bufferedText += delta;
+            },
+            reasoning(delta, summary) {
+              const buffer = summary
+                ? bufferedReasoningSummary
+                : bufferedReasoning;
+              const allowed = delta.slice(0, reasoningLimit - buffer.length);
+              if (!allowed) return;
+              if (summary) bufferedReasoningSummary += allowed;
+              else bufferedReasoning += allowed;
+            },
+            usage(value) {
+              usage = { ...value, context: model.context, estimated: false };
+            },
+          },
+        });
+        lastRequestId = result.requestId;
+        lastRetries = result.retries;
+        if (!bufferedText.trim())
+          throw new ProviderError(
+            "empty_answer",
+            undefined,
+            undefined,
+            result.requestId,
+            result.retries,
+          );
+        await emit("status", { text: "Verifying citations…" });
+        const finalizedResult = finalizeCitationText(
+          bufferedText,
+          candidateCitations,
+        );
+        if (result.finish !== "stop") {
+          if (finalizedResult.citations.length > 0) {
+            text = finalizedResult.text;
+            citations = finalizedResult.citations;
+            reasoning = bufferedReasoning;
+            reasoningSummary = bufferedReasoningSummary;
+            await emit("citations", { citations });
+          } else {
+            text = "";
+            citations = [];
+          }
+          if (usage) await emit("usage", usage);
+          throw new FinalsError(
+            "The model stopped before finishing. The partial answer was saved.",
+            502,
+          );
+        }
+        if (finalizedResult.citations.length === 0) {
+          text = UNCITED_EVIDENCE_ONLY_REFUSAL;
+          citations = [];
+          reasoning = "";
+          reasoningSummary = "";
+          checkQuizEligibility = false;
+        } else {
+          text = finalizedResult.text;
+          citations = finalizedResult.citations;
+          reasoning = bufferedReasoning;
+          reasoningSummary = bufferedReasoningSummary;
+          checkQuizEligibility = true;
+        }
+        if (!signal.aborted) {
+          if (citations.length)
+            await emit("citations", { citations }).catch(() => {});
+          if (usage) await emit("usage", usage).catch(() => {});
+          await emit("delta", { text }).catch(() => {});
+        }
       } else {
         if (candidateCitations.length)
           await emit("citations", { citations: candidateCitations });
@@ -814,19 +1043,6 @@ async function startRunWithinBudget(
             result.retries,
           );
         ({ text, citations } = finalizeCitationText(text, candidateCitations));
-        if (tutor && preference?.mode === "cards") {
-          const cards = text
-            .split("\n")
-            .filter(
-              (line) =>
-                line.includes("::") &&
-                filterReferencedCitations(line, citations).length > 0,
-            );
-          text = cards.length
-            ? cards.slice(0, preference.count).join("\n")
-            : "No flashcards had linked evidence. Select a different page or try a narrower topic.";
-          citations = filterReferencedCitations(text, candidateCitations);
-        }
         if (result.finish !== "stop") {
           if (candidateCitations.length) await emit("citations", { citations });
           if (usage) await emit("usage", usage);
@@ -866,7 +1082,7 @@ async function startRunWithinBudget(
       }
       const finalStatus =
         completed.status === "cancelled" ? "cancelled" : "complete";
-      if (!signal.aborted) {
+      if (!signal.aborted && !clientDetached) {
         const message = {
           id: run.assistantId,
           parentId: run.userId,
@@ -883,10 +1099,12 @@ async function startRunWithinBudget(
         };
         await emit("done", { message }).catch(() => {});
       }
-      await settleCleanup(() =>
-        signal.aborted ? writer.abort() : writer.close(),
-      );
-      writerClosed = true;
+      if (!writerClosed) {
+        await settleCleanup(() =>
+          signal.aborted ? writer.abort() : writer.close(),
+        );
+        writerClosed = true;
+      }
       const embeddingAlias = registry.embedding?.alias;
       if (
         embeddingAlias &&
@@ -925,7 +1143,7 @@ async function startRunWithinBudget(
         if (saved !== undefined) finalized = true;
       }
       if (!stopped) {
-        console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
+        logWarn(tutor ? "course_tutor_run" : "private_chat_run", {
           status:
             failure instanceof ProviderError
               ? failure.status
@@ -947,17 +1165,20 @@ async function startRunWithinBudget(
             (failure instanceof ProviderError ? failure.requestId : undefined) ??
             lastRequestId,
         });
-        await settleCleanup(() =>
-          writer.write(
-            encoder.encode(
-              "event: error\ndata: " +
-                JSON.stringify({ error: shownError(failure) }) +
-                "\n\n",
+        if (!clientDetached) {
+          await settleCleanup(() =>
+            writer.write(
+              encoder.encode(
+                "event: error\ndata: " +
+                  JSON.stringify({ error: shownError(failure) }) +
+                  "\n\n",
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
     } finally {
+      request.signal.removeEventListener("abort", onRequestAbort);
       stopHeartbeat();
       const pendingHeartbeat = heartbeatTask as Promise<void> | null;
       if (pendingHeartbeat) await pendingHeartbeat.catch(() => {});
@@ -972,9 +1193,11 @@ async function startRunWithinBudget(
       }
       if (!writerClosed) {
         await settleCleanup(() => (stopped ? writer.abort() : writer.close()));
+        writerClosed = true;
       }
     }
-  })();
+    })(),
+  );
   waitUntil(streamTask);
 
   return new Response(flow.readable, {

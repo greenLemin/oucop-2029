@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { AuthClient } from "@supabase/auth-js";
 import { PostgrestClient } from "@supabase/postgrest-js";
 import { trackedFetch } from "../lib/subrequest-budget";
+import { logError } from "../lib/observability/logger";
 import { getSupabaseAbortContext } from "../lib/worker-context";
 
 export function normalizeSupabaseBaseUrl(url: string): string {
@@ -91,6 +92,16 @@ export function supabaseFetch(
   return trackedFetch(input, { ...init, headers, signal });
 }
 
+function createAuthOutageResponse(
+  message: string,
+  errorCode: string,
+): Response {
+  return new Response(JSON.stringify({ message, error_code: errorCode }), {
+    status: 408,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 export async function supabaseAuthFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -100,26 +111,34 @@ export async function supabaseAuthFetch(
     init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const ambientSignal = getSupabaseAbortContext()?.signal;
   try {
-    return await supabaseFetch(input, init, timeoutMs);
-  } catch (error) {
-    // AuthClient.refreshSession retries AuthRetryableFetchError (thrown when
-    // fetch rejects) with exponential backoff for up to 30s. Converting a
-    // timeout rejection into HTTP 408 stops retry backoff immediately while
-    // preserving isAuthOutageError(error) === true.
-    if (
-      !callerSignal?.aborted &&
-      !ambientSignal?.aborted &&
-      isAbortOrTimeoutError(error)
-    ) {
-      return new Response(
-        JSON.stringify({ message: "Auth request timed out" }),
-        {
-          status: 408,
-          headers: { "Content-Type": "application/json" },
-        },
+    const response = await supabaseFetch(input, init, timeoutMs);
+    // AuthClient.refreshSession retries AuthRetryableFetchError (thrown for
+    // HTTP 5xx NETWORK_ERROR_CODES and rejected fetches) with exponential
+    // backoff for up to 30s. Converting upstream 5xx responses into a synthetic
+    // HTTP 408 stops retry backoff immediately while preserving
+    // isAuthOutageError(error) === true and logging the upstream failure class.
+    if (response.status >= 500) {
+      await response.body?.cancel().catch(() => {});
+      return createAuthOutageResponse(
+        `Auth upstream error (HTTP ${response.status})`,
+        `upstream_http_${response.status}`,
       );
     }
-    throw error;
+    return response;
+  } catch (error) {
+    if (callerSignal?.aborted || ambientSignal?.aborted) {
+      throw error;
+    }
+    if (isAbortOrTimeoutError(error)) {
+      return createAuthOutageResponse(
+        "Auth request timed out",
+        "upstream_timeout",
+      );
+    }
+    return createAuthOutageResponse(
+      "Auth request failed",
+      "upstream_network_error",
+    );
   }
 }
 
@@ -314,7 +333,7 @@ async function batch<T = Record<string, unknown>>(
   signal?.throwIfAborted();
   const { data, error } = result;
   if (error) {
-    console.error("study_batch", error.code);
+    logError("study_batch", { code: error.code });
     const wrapped = Error(error.message) as Error & { code?: string };
     if (error.code) wrapped.code = error.code;
     throw wrapped;

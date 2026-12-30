@@ -8,6 +8,88 @@ export type BlueprintSettings = CustomSettings & {
 
 export type NumericDraft = { synced: number; value: string };
 
+export type CalculationAvailabilityReason =
+  | "available"
+  | "custom-only"
+  | "loading"
+  | "no-selection"
+  | "document-filters"
+  | "focus-unsupported";
+
+export type CalculationAvailabilityInput = {
+  total: number;
+  requestedCalculations: number;
+  focusCanCalculate: boolean;
+  selectionCanCalculate: boolean;
+  hasDocumentFilters: boolean;
+  hasSelection: boolean;
+  capabilitiesLoaded?: boolean;
+  customOnly?: boolean;
+};
+
+export type CalculationAvailability = {
+  canCalculate: boolean;
+  showCalculations: boolean;
+  requestedCalculations: number;
+  calculations: number;
+  multipleChoice: number;
+  reason: CalculationAvailabilityReason;
+  notice: string | null;
+};
+
+const DOCUMENT_FILTER_CALCULATION_NOTICE =
+  "Selected document filters exclude calculation formulas, so this exam will use multiple-choice questions only. Clear filters or include a calculation source document to restore calculations.";
+
+const FOCUS_UNSUPPORTED_CALCULATION_NOTICE =
+  "This focus has no calculation problems yet, so this exam will use multiple-choice questions only. Choose All materials or a calculation topic to include calculations.";
+
+export function resolveCalculationAvailability(
+  input: CalculationAvailabilityInput,
+): CalculationAvailability {
+  const safeTotal = Math.max(1, Math.floor(Number.isFinite(input.total) ? input.total : 1));
+  const requestedCalculations = Math.max(
+    0,
+    Math.min(
+      safeTotal,
+      Math.floor(Number.isFinite(input.requestedCalculations) ? input.requestedCalculations : 0),
+    ),
+  );
+
+  let canCalculate = false;
+  let reason: CalculationAvailabilityReason = "focus-unsupported";
+  let notice: string | null = null;
+
+  if (input.customOnly) {
+    reason = "custom-only";
+  } else if (input.capabilitiesLoaded === false) {
+    reason = "loading";
+  } else if (!input.hasSelection) {
+    reason = "no-selection";
+  } else if (input.selectionCanCalculate) {
+    canCalculate = true;
+    reason = "available";
+  } else if (input.hasDocumentFilters && input.focusCanCalculate) {
+    reason = "document-filters";
+    notice = DOCUMENT_FILTER_CALCULATION_NOTICE;
+  } else {
+    reason = "focus-unsupported";
+    notice = requestedCalculations > 0 ? FOCUS_UNSUPPORTED_CALCULATION_NOTICE : null;
+  }
+
+  const calculations = canCalculate ? requestedCalculations : 0;
+  const multipleChoice = Math.max(0, safeTotal - calculations);
+
+  return {
+    canCalculate,
+    showCalculations: canCalculate,
+    requestedCalculations,
+    calculations,
+    multipleChoice,
+    reason,
+    notice,
+  };
+}
+
 export function commitBoundedInteger(
   raw: string,
   min: number,

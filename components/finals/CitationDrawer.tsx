@@ -16,6 +16,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Layers,
   Quote,
   RotateCw,
   X,
@@ -36,6 +37,7 @@ import {
   clampPageNumber,
   describeDrawerWidth,
   findHighlightRanges,
+  formatHighlightMatchLabel,
   mergeDocumentTotal,
   nextCitationTab,
   nextDrawerWidthPreset,
@@ -43,10 +45,13 @@ import {
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
+import { sanitizeDisplaySnippet } from "@/lib/finals/pua-symbols";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import { type CitationRequest } from "./citation-drawer-context";
 import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
 import { PdfPageCanvas } from "./PdfPageCanvas";
+import { OcclusionComposer } from "./OcclusionComposer";
+import { useStudy } from "./useStudy";
 import styles from "./CitationDrawer.module.css";
 
 export { useCitationDrawer, type CitationRequest } from "./citation-drawer-context";
@@ -64,9 +69,53 @@ type PageTextErrorResponse = {
   totalPages?: number;
 };
 
-function HighlightedPageText({ text, query }: { text: string; query?: string }) {
+export function HighlightedPageText({
+  text,
+  query,
+  isActive = true,
+  showMissNotice = false,
+}: {
+  text: string;
+  query?: string;
+  isActive?: boolean;
+  showMissNotice?: boolean;
+}) {
   const ranges = findHighlightRanges(text, query);
-  if (ranges.length === 0) return <>{text}</>;
+  const firstMarkRef = useRef<HTMLElement | null>(null);
+  const firstRangeKey = ranges.length > 0 ? `${ranges[0].start}:${ranges[0].end}` : "";
+  const hasQuery = Boolean(query?.trim());
+
+  useEffect(() => {
+    if (!isActive || !firstRangeKey) return;
+    const mark = firstMarkRef.current;
+    if (!mark || typeof mark.scrollIntoView !== "function") return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    mark.scrollIntoView({
+      behavior: prefersReducedMotion ? "instant" : "smooth",
+      block: "center",
+    });
+  }, [isActive, firstRangeKey, text]);
+
+  if (ranges.length === 0) {
+    return (
+      <>
+        {showMissNotice && hasQuery && (
+          <div className={styles.highlightMissNotice} role="status">
+            <CircleAlert size={15} className={styles.highlightMissIcon} aria-hidden="true" />
+            <span>
+              Exact passage could not be highlighted on this page. Compare the cited passage above
+              against the page text below.
+            </span>
+          </div>
+        )}
+        <pre className={styles.textBody}>{text}</pre>
+      </>
+    );
+  }
+
   const parts: ReactNode[] = [];
   let cursor = 0;
   for (let i = 0; i < ranges.length; i += 1) {
@@ -74,13 +123,17 @@ function HighlightedPageText({ text, query }: { text: string; query?: string }) 
     if (range.start > cursor) {
       parts.push(text.slice(cursor, range.start));
     }
-    parts.push(<mark key={i}>{text.slice(range.start, range.end)}</mark>);
+    parts.push(
+      <mark key={i} ref={i === 0 ? firstMarkRef : undefined}>
+        {text.slice(range.start, range.end)}
+      </mark>,
+    );
     cursor = range.end;
   }
   if (cursor < text.length) {
     parts.push(text.slice(cursor));
   }
-  return <>{parts}</>;
+  return <pre className={styles.textBody}>{parts}</pre>;
 }
 
 const MIN_ZOOM = 70;
@@ -88,6 +141,55 @@ const MAX_ZOOM = 175;
 const ZOOM_STEP = 15;
 
 const pageTextCache = new LruCache<string, PageTextResponse>(DEFAULT_PAGE_TEXT_CACHE_LIMIT);
+
+function DrawerOcclusionPanel({
+  course,
+  documentId,
+  documentTitle,
+  page,
+  totalPages,
+  onSaved,
+  onCancel,
+}: {
+  course: string;
+  documentId: string;
+  documentTitle: string;
+  page: number;
+  totalPages: number | null;
+  onSaved: (count: number) => void;
+  onCancel: () => void;
+}) {
+  const study = useStudy(course);
+  const [saveError, setSaveError] = useState("");
+
+  return (
+    <div className={styles.occlusionPanel}>
+      {saveError && (
+        <div className={styles.recoveryNotice} role="alert" style={{ marginBottom: "0.75rem" }}>
+          <span>{saveError}</span>
+        </div>
+      )}
+      <OcclusionComposer
+        course={course}
+        fixedSlide={{ documentId, documentTitle, page, totalPages }}
+        saveDisabled={!study.ready}
+        onSaveCards={(cards) => {
+          let savedCount = 0;
+          for (const card of cards) {
+            if (study.save(card)) savedCount++;
+          }
+          if (savedCount === 0) {
+            setSaveError("Could not save occlusion cards yet. Wait for study storage or retry.");
+            return;
+          }
+          setSaveError("");
+          onSaved(savedCount);
+        }}
+        onCancel={onCancel}
+      />
+    </div>
+  );
+}
 
 export type CitationDrawerProps = {
   activeCitation: CitationRequest;
@@ -144,6 +246,15 @@ export default function CitationDrawer({
     key: string;
     data?: PageTextResponse;
     error?: string;
+  } | null>(null);
+  const [occlusionState, setOcclusionState] = useState<{
+    nonce: number;
+    page: number;
+    open: boolean;
+  } | null>(null);
+  const [occlusionNotice, setOcclusionNotice] = useState<{
+    nonce: number;
+    message: string;
   } | null>(null);
 
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -362,6 +473,10 @@ export default function CitationDrawer({
 
   const activePdfUnavailable =
     pdfUnavailable?.nonce === openNonce && pdfUnavailable.key === docKey ? pdfUnavailable : null;
+  const creatingOcclusion =
+    occlusionState?.nonce === openNonce && occlusionState.page === currentPage && occlusionState.open;
+  const activeOcclusionNotice =
+    occlusionNotice?.nonce === openNonce ? occlusionNotice.message : "";
   const resolvedTitle =
     activePageText?.data?.title || activeCitation.label || "Course document";
   const pdfBaseUrl = sourceLink(activeCitation.course, {
@@ -388,6 +503,18 @@ export default function CitationDrawer({
   const isOnCitedPage = currentPage === citedPage;
   const activeExcerpt = activeCitation.excerpt?.trim() || "";
   const showExcerptBanner = Boolean(activeExcerpt) && isOnCitedPage && !excerptDismissed;
+  const sanitizedPageText = activePageText?.data?.text
+    ? sanitizeDisplaySnippet(activePageText.data.text)
+    : "";
+  const activeHighlightQuery = isOnCitedPage
+    ? activeCitation.highlightQuery?.trim() || undefined
+    : undefined;
+  const highlightMatchCount =
+    sanitizedPageText && activeHighlightQuery
+      ? findHighlightRanges(sanitizedPageText, activeHighlightQuery).length
+      : null;
+  const highlightMatchLabel =
+    highlightMatchCount !== null ? formatHighlightMatchLabel(highlightMatchCount) : null;
 
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
@@ -562,26 +689,46 @@ export default function CitationDrawer({
         </div>
 
         {tab === "pdf" && (
-          <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
-            <button
-              type="button"
-              className={styles.zoomBtn}
-              disabled={zoom <= MIN_ZOOM}
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
-              aria-label="Zoom out"
-            >
-              −
-            </button>
-            <span className={styles.zoomLabel}>{zoom}%</span>
-            <button
-              type="button"
-              className={styles.zoomBtn}
-              disabled={zoom >= MAX_ZOOM}
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
-              aria-label="Zoom in"
-            >
-              +
-            </button>
+          <div className={styles.utilityRight}>
+            {!activePdfUnavailable && (
+              <button
+                type="button"
+                className={styles.occlusionBtn}
+                aria-expanded={creatingOcclusion}
+                onClick={() => {
+                  setOcclusionNotice(null);
+                  setOcclusionState({
+                    nonce: openNonce,
+                    page: currentPage,
+                    open: !creatingOcclusion,
+                  });
+                }}
+              >
+                <Layers size={15} aria-hidden="true" />
+                <span>{creatingOcclusion ? "Close occlusion" : "Create occlusion card"}</span>
+              </button>
+            )}
+            <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
+              <button
+                type="button"
+                className={styles.zoomBtn}
+                disabled={zoom <= MIN_ZOOM}
+                onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
+                aria-label="Zoom out"
+              >
+                −
+              </button>
+              <span className={styles.zoomLabel}>{zoom}%</span>
+              <button
+                type="button"
+                className={styles.zoomBtn}
+                disabled={zoom >= MAX_ZOOM}
+                onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
+                aria-label="Zoom in"
+              >
+                +
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -650,6 +797,19 @@ export default function CitationDrawer({
           </div>
         )}
 
+        {activeOcclusionNotice && (
+          <div className={styles.occlusionNotice} role="status" aria-live="polite">
+            <span>{activeOcclusionNotice}</span>
+            <button
+              type="button"
+              className={styles.retryBtnSecondary}
+              onClick={() => setOcclusionNotice(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <div
           id="citation-panel-pdf"
           role="tabpanel"
@@ -672,6 +832,22 @@ export default function CitationDrawer({
                 </button>
               </div>
             </div>
+          ) : creatingOcclusion ? (
+            <DrawerOcclusionPanel
+              course={activeCitation.course}
+              documentId={activeCitation.documentId}
+              documentTitle={resolvedTitle}
+              page={currentPage}
+              totalPages={resolvedTotalPages}
+              onSaved={(count) => {
+                setOcclusionState(null);
+                setOcclusionNotice({
+                  nonce: openNonce,
+                  message: `Saved ${count} occlusion ${count === 1 ? "card" : "cards"} to Study desk.`,
+                });
+              }}
+              onCancel={() => setOcclusionState(null)}
+            />
           ) : (
             <PdfPageCanvas
               pdfUrl={pdfBaseUrl}
@@ -695,9 +871,25 @@ export default function CitationDrawer({
         >
           <div className={styles.textCardHeader}>
             <span>{resolvedTitle}</span>
-            <span>
-              Page {currentPage}
-              {resolvedTotalPages !== null ? ` of ${resolvedTotalPages}` : ""}
+            <span className={styles.textCardMeta}>
+              {highlightMatchLabel && (
+                <>
+                  <span
+                    className={
+                      highlightMatchCount === 0
+                        ? styles.matchCountMiss
+                        : styles.matchCountHit
+                    }
+                  >
+                    {highlightMatchLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>
+                Page {currentPage}
+                {resolvedTotalPages !== null ? ` of ${resolvedTotalPages}` : ""}
+              </span>
             </span>
           </div>
           {!activePageText ? (
@@ -716,13 +908,13 @@ export default function CitationDrawer({
                 <span>Retry</span>
               </button>
             </div>
-          ) : activePageText.data?.text?.trim() ? (
-            <pre className={styles.textBody}>
-              <HighlightedPageText
-                text={activePageText.data.text}
-                query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
-              />
-            </pre>
+          ) : sanitizedPageText ? (
+            <HighlightedPageText
+              text={sanitizedPageText}
+              query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
+              isActive={tab === "text"}
+              showMissNotice={isOnCitedPage}
+            />
           ) : (
             <p className={styles.textBody}>
               No selectable text was indexed for page {currentPage}.

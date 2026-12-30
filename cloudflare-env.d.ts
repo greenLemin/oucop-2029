@@ -28,6 +28,7 @@ declare namespace Cloudflare {
     FINALS_AI_USER_CONCURRENT?: string;
     FINALS_AI_IP_CONCURRENT?: string;
     FINALS_AI_GLOBAL_CONCURRENT?: string;
+    FINALS_AI_CONCURRENCY_RETRY_AFTER_SECONDS?: string;
 
     // Optional guest tutor chat write rate-limit and global quota overrides
     FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE?: string;
@@ -98,5 +99,15 @@ declare namespace Cloudflare {
     FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
     FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
     FINALS_GUEST_STEPS_IP_PER_DAY?: string;
+
+    // Optional observability and alerting settings
+    ALERT_WEBHOOK_URL?: string;
+    APP_VERSION?: string;
+
+    // Optional Sentry Worker error reporting and release metadata bindings
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
+    SENTRY_DSN?: string;
+    SENTRY_ENVIRONMENT?: string;
+    SENTRY_RELEASE?: string;
   }
 }

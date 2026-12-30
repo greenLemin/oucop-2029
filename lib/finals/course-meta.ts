@@ -14,6 +14,10 @@ export const courses: CourseSummary[] = [
 
 export const activeCourses = courses.filter((course) => !INACTIVE_COURSE_IDS.has(course.id));
 
+export function isInactiveCourseId(id: string): boolean {
+  return INACTIVE_COURSE_IDS.has(id);
+}
+
 export function findCourseSummary(id: string | undefined) {
   if (!id) return undefined;
   return courses.find((course) => course.id === id);
