@@ -15,6 +15,7 @@ import {
   parseShortcutPreference,
   resolveExamShortcut,
 } from "../lib/finals/exam-shortcuts";
+import { resolveExamNavigation } from "../lib/finals/exam-navigation";
 
 // 1. Anchored popover menu item navigation (ArrowDown, ArrowUp, Home, End)
 assert.equal(nextMenuItemIndex(-1, 6, "ArrowDown"), 0);
@@ -281,6 +282,59 @@ assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: true }), { type: "select", choice: "C" });
 assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "f" }), { type: "flag-active" });
+
+// 5b. ArrowLeft/ArrowRight shortcut parity with resolveExamNavigation across active filtered subsets and auto-fallback
+const singleFlagged = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [1],
+});
+assert.equal(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowLeft", canGoPrev: singleFlagged.canGoPrev, canGoNext: singleFlagged.canGoNext }),
+  null,
+  "single-item active filter disables ArrowLeft in parity with Previous button",
+);
+assert.equal(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowRight", canGoPrev: singleFlagged.canGoPrev, canGoNext: singleFlagged.canGoNext }),
+  null,
+  "single-item active filter disables ArrowRight in parity with footer Show all questions state",
+);
+
+const drainedFallback = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 1,
+  activeFilter: "flagged",
+  shownIndices: [],
+});
+assert.deepEqual(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowLeft", canGoPrev: drainedFallback.canGoPrev, canGoNext: drainedFallback.canGoNext }),
+  { type: "prev" },
+  "auto-fallback after draining active filter restores ArrowLeft",
+);
+assert.deepEqual(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowRight", canGoPrev: drainedFallback.canGoPrev, canGoNext: drainedFallback.canGoNext }),
+  { type: "next" },
+  "auto-fallback after draining active filter restores ArrowRight",
+);
+
+const multiSubsetMiddle = resolveExamNavigation({
+  submitted: false,
+  totalQuestions: 10,
+  currentIndex: 4,
+  activeFilter: "unanswered",
+  shownIndices: [1, 4, 8],
+});
+assert.deepEqual(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowLeft", canGoPrev: multiSubsetMiddle.canGoPrev, canGoNext: multiSubsetMiddle.canGoNext }),
+  { type: "prev" },
+);
+assert.deepEqual(
+  resolveExamShortcut({ ...baseShortcutCtx, key: "ArrowRight", canGoPrev: multiSubsetMiddle.canGoPrev, canGoNext: multiSubsetMiddle.canGoNext }),
+  { type: "next" },
+);
 
 // Hint bar formatting
 assert.equal(

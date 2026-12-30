@@ -12,7 +12,7 @@ import {
   derivedExamTitle,
 } from "@/lib/finals/custom-exam-shared";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import { buildState, createSaved, deleteSaved, customSummary, finalizeSavedPartial, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
+import { buildState, createSaved, deleteSaved, customSummary, finalizeSavedPartial, findSaved, findSavedSummary, listSaved, renameSaved, setSavedStatus, type SavedCompactRow } from "@/lib/finals/custom-store";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
@@ -55,7 +55,7 @@ function builderResponse(summary: CustomSummary) {
   return response;
 }
 
-function summaryResponse(row: Awaited<ReturnType<typeof findSaved>>) {
+function summaryResponse(row: SavedCompactRow) {
   return builderResponse(customSummary(row));
 }
 
@@ -67,7 +67,7 @@ export async function GET(request: Request, context: Context) {
     if (id !== null) {
       const parsed = uuid.safeParse(id);
       if (!parsed.success) throw new FinalsError("This saved exam could not be found.", 404);
-      return json(customSummary(await findSaved(scope, parsed.data)));
+      return json(customSummary(await findSavedSummary(scope, parsed.data)));
     }
     const offset = Math.max(0, Math.min(3000, Number.parseInt(params.get('offset') ?? '', 10) || 0));
     const generationAvailable = providerAvailable();
@@ -127,9 +127,10 @@ export async function POST(request: Request, context: Context) {
           AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]), action.revision, action.clientTabId));
       case "pause": return summaryResponse(await setSavedStatus(scope, action.id, "paused", false, action.revision));
       case "resume": {
-        const row = await findSaved(scope, action.id);
+        const row = await findSavedSummary(scope, action.id);
         if (row.status !== "ready") await requireGenerationProvider();
-        if (row.status !== "paused" || settingsIssue(scope, buildState(row).settings)) return json(customSummary(row));
+        const summary = customSummary(row);
+        if (row.status !== "paused" || settingsIssue(scope, summary.settings)) return json(summary);
         return summaryResponse(await setSavedStatus(scope, action.id, "building", action.automatic, action.revision));
       }
       case "rename": return json(customSummary(await renameSaved(scope, action.id, action.title)));
