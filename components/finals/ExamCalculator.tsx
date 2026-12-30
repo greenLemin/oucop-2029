@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -134,7 +135,7 @@ export interface ExamCalculatorProps {
   dockRightOffset?: string;
 }
 
-export default function ExamCalculator({
+const ExamCalculator = memo(function ExamCalculator({
   open,
   onClose,
   dockRightOffset,
@@ -911,7 +912,6 @@ export default function ExamCalculator({
       </div>
     </>
   );
-
   if (isMobile) {
     return (
       <MobileCalculatorDialog
@@ -941,4 +941,6 @@ export default function ExamCalculator({
       {calculatorBody}
     </div>
   );
-}
+});
+
+export default ExamCalculator;
