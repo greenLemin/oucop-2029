@@ -1,17 +1,19 @@
 "use client";
 
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
+import { Bookmark, ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import {
   buildMaterialTutorHref,
   shouldOpenMaterialGroup,
   type MaterialTutorMode,
 } from "@/lib/finals/course-navigation";
+import { countBookmarksByDocument, listPdfBookmarks } from "@/lib/finals/pdf-study";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { getData, messageFrom } from "./client";
+import { useStudy } from "./useStudy";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import {
   FilterStatusRegion,
@@ -194,10 +196,18 @@ export function StudyMenu({
 
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
   const { openCitation, activeCitation, currentPage } = useCitationDrawer();
+  const study = useStudy(course);
+  const bookmarksListId = useId();
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(true);
+  const [bookmarkAnnouncement, setBookmarkAnnouncement] = useState("");
   const [searchRetry, setSearchRetry] = useState(0);
   const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
+  const bookmarks = useMemo(() => listPdfBookmarks(study.items, course), [study.items, course]);
+  const bookmarkCounts = useMemo(() => countBookmarksByDocument(bookmarks), [bookmarks]);
+  const effectiveBookmarkedOnly = bookmarkedOnly && bookmarks.length > 0;
   const retrySearch = () => {
     setSearch(undefined);
     setSearchRetry((count) => count + 1);
@@ -205,11 +215,13 @@ export function Materials({ course, documents }: { course: string; documents: Do
   const clearSearch = () => {
     setQuery("");
     setGroupFilter("all");
+    setBookmarkedOnly(false);
   };
   const normalized = query.trim().toLowerCase();
   const docs = documents.filter(
     (doc) =>
       (groupFilter === "all" || doc.group === groupFilter) &&
+      (!effectiveBookmarkedOnly || (bookmarkCounts.get(doc.id) ?? 0) > 0) &&
       [doc.title, doc.group, kinds[doc.kind]].some((value) => value?.toLowerCase().includes(normalized)),
   ).sort((a, b) => {
     if (!normalized) return 0;
@@ -243,7 +255,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
     singular: "PDF",
     plural: "PDFs",
     emptyMessage: "No matching PDFs.",
-    filterKey: groupFilter,
+    filterKey: `${groupFilter}:${effectiveBookmarkedOnly ? "bookmarked" : "all"}`,
     searchQuery: query,
   });
   const excerptStatusMessage =
@@ -297,7 +309,89 @@ export function Materials({ course, documents }: { course: string; documents: Do
         </div>
 
         <FilterStatusRegion message={pdfFilterStatus} />
-        <StatusAnnouncer srOnly message={excerptStatusMessage} />
+        <StatusAnnouncer srOnly message={bookmarkAnnouncement || excerptStatusMessage} />
+
+        {bookmarks.length > 0 && (
+          <section className={styles.bookmarksStrip} aria-label="Bookmarked pages">
+            <div className={styles.bookmarksHeader}>
+              <button
+                type="button"
+                className={styles.bookmarksToggle}
+                aria-expanded={bookmarksOpen}
+                aria-controls={bookmarksOpen ? bookmarksListId : undefined}
+                onClick={() => setBookmarksOpen((open) => !open)}
+              >
+                <ChevronDown
+                  size={15}
+                  className={`${styles.bookmarksChevron}${bookmarksOpen ? "" : ` ${styles.bookmarksChevronCollapsed}`}`}
+                  aria-hidden="true"
+                />
+                <span>Bookmarked pages</span>
+                <span className={styles.bookmarksCountPill}>{bookmarks.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.bookmarksFilterBtn}${effectiveBookmarkedOnly ? ` ${styles.bookmarksFilterBtnActive}` : ""}`}
+                aria-pressed={effectiveBookmarkedOnly}
+                onClick={() => setBookmarkedOnly((current) => !current)}
+              >
+                Bookmarked only
+              </button>
+            </div>
+            {bookmarksOpen && (
+              <div id={bookmarksListId} className={styles.bookmarkChips}>
+                {bookmarks.map((bm) => {
+                  const isBookmarkActive =
+                    activeCitation?.course === course &&
+                    activeCitation?.documentId === bm.documentId &&
+                    currentPage === bm.page;
+                  return (
+                    <div
+                      key={bm.id}
+                      className={`${styles.bookmarkChip}${isBookmarkActive ? ` ${styles.bookmarkChipActive}` : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className={styles.bookmarkJumpBtn}
+                        onClick={(event) =>
+                          openCitation(
+                            {
+                              course,
+                              documentId: bm.documentId,
+                              page: bm.page,
+                              label: bm.title,
+                            },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        <Bookmark size={14} fill="currentColor" aria-hidden="true" />
+                        <span className={styles.bookmarkChipText}>
+                          {bm.title} · p. {bm.page}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.bookmarkRemoveBtn}
+                        aria-label={`Remove bookmark for ${bm.title}, page ${bm.page}`}
+                        title="Remove bookmark"
+                        onClick={() => {
+                          if (study.remove(bm.id)) {
+                            setBookmarkAnnouncement(
+                              `Removed bookmark for ${bm.title}, page ${bm.page}.`,
+                            );
+                          }
+                        }}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
 
         {normalized.length >= 2 && (
           <section aria-labelledby="materials-text-heading" style={{ marginTop: "1.1rem" }}>
@@ -351,7 +445,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
         {docs.length === 0 && normalized.length < 2 && (
           <Empty title="No matching document titles">
             <p>Try a lecture topic or search for a phrase inside the PDFs.</p>
-            {(query || groupFilter !== "all") && (
+            {(query || groupFilter !== "all" || effectiveBookmarkedOnly) && (
               <button type="button" className="button secondary small" onClick={clearSearch}>
                 Clear search
               </button>
@@ -404,6 +498,8 @@ export function Materials({ course, documents }: { course: string; documents: Do
                     const isKeyActive = Boolean(key && activeCitation?.course === course && activeCitation?.documentId === key.id);
                     const isRowActive = isExamActive || isKeyActive;
                     const activeLabel = isKeyActive && key ? key.title : exam.title;
+                    const rowBookmarkCount =
+                      (bookmarkCounts.get(exam.id) ?? 0) + (key ? bookmarkCounts.get(key.id) ?? 0 : 0);
                     return (
                     <li className={`content-row material-row material-pair${isRowActive ? ` ${styles.activeRow}` : ""}`} key={exam.id}>
                       <FileText className="file-icon" size={19} aria-hidden="true" />
@@ -416,9 +512,21 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             </span>
                           </div>
                         )}
-                        <p>
-                          Practice exam · {exam.pages} pages
-                          {key ? ` · Answer key · ${key.pages} pages` : ""}
+                        <p className={styles.docMetaLine}>
+                          <span>
+                            Practice exam · {exam.pages} pages
+                            {key ? ` · Answer key · ${key.pages} pages` : ""}
+                          </span>
+                          {rowBookmarkCount > 0 && (
+                            <span
+                              className={styles.bookmarkCountBadge}
+                              title={`${rowBookmarkCount} bookmarked ${rowBookmarkCount === 1 ? "page" : "pages"}`}
+                              aria-label={`${rowBookmarkCount} bookmarked ${rowBookmarkCount === 1 ? "page" : "pages"}`}
+                            >
+                              <Bookmark size={12} fill="currentColor" aria-hidden="true" />
+                              <span>{rowBookmarkCount}</span>
+                            </span>
+                          )}
                         </p>
                       </div>
                       <span className="button-row material-pair-actions">
@@ -476,6 +584,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
                     const isDocActive = activeCitation?.course === course && activeCitation?.documentId === doc.id;
+                    const docBookmarkCount = bookmarkCounts.get(doc.id) ?? 0;
                     return (
                       <li className={`content-row material-row${isDocActive ? ` ${styles.activeRow}` : ""}`} key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
@@ -488,9 +597,21 @@ export function Materials({ course, documents }: { course: string; documents: Do
                               </span>
                             </div>
                           )}
-                          <p>
-                            <span className="document-kind">{kinds[doc.kind] ?? "Course file"}</span> · {doc.pages}{" "}
-                            {doc.pages === 1 ? "page" : "pages"}
+                          <p className={styles.docMetaLine}>
+                            <span>
+                              <span className="document-kind">{kinds[doc.kind] ?? "Course file"}</span> · {doc.pages}{" "}
+                              {doc.pages === 1 ? "page" : "pages"}
+                            </span>
+                            {docBookmarkCount > 0 && (
+                              <span
+                                className={styles.bookmarkCountBadge}
+                                title={`${docBookmarkCount} bookmarked ${docBookmarkCount === 1 ? "page" : "pages"}`}
+                                aria-label={`${docBookmarkCount} bookmarked ${docBookmarkCount === 1 ? "page" : "pages"}`}
+                              >
+                                <Bookmark size={12} fill="currentColor" aria-hidden="true" />
+                                <span>{docBookmarkCount}</span>
+                              </span>
+                            )}
                           </p>
                         </div>
                         <span className={`button-row ${styles.rowActions}`}>
