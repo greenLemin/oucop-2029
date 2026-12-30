@@ -1,6 +1,6 @@
 import { choices, type Choice } from "./types";
 
-// Single-key exam shortcuts (A-E select, C check, F flag) are opt-out per WCAG 2.1.4.
+// Single-key exam shortcuts (A-E select, Enter check, F flag) are opt-out per WCAG 2.1.4.
 // They are ignored whenever focus is inside a form control or interactive
 // element so native keyboard behaviour (for example radio-group arrow keys)
 // is preserved.
@@ -133,12 +133,11 @@ export function resolveExamShortcut(ctx: ExamShortcutContext): ExamShortcutActio
 
   if (ctx.submitted) return null;
 
-  if (upper === "C" && ctx.mode === "study" && !ctx.hasReview) {
-    // Once a study-mode MCQ answer is complete, C means check only; never fall
-    // through to selecting choice C while a check is unavailable or in flight.
+  if (ctx.key === "Enter" && ctx.mode === "study" && !ctx.hasReview) {
     if (ctx.answerComplete) {
       return ctx.canCheck ? { type: "check" } : null;
     }
+    return null;
   }
 
   if (!ctx.hasFields && !ctx.hasReview && ctx.canSelect) {
@@ -162,8 +161,8 @@ export function formatExamShortcutHint(opts: {
   if (opts.submitted || opts.hasReview) return "Keys: arrows navigate, F flag";
   if (opts.mode === "study") {
     return opts.hasFields
-      ? "Keys: arrows navigate, C check, F flag"
-      : "Keys: A–E select, C check, arrows navigate, F flag";
+      ? "Keys: arrows navigate, Enter check, F flag"
+      : "Keys: A–E select, Enter check, arrows navigate, F flag";
   }
   return opts.hasFields
     ? "Keys: arrows navigate, F flag"

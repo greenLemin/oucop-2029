@@ -1346,7 +1346,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     };
   });
 
-  // Global keyboard shortcuts (A-E select, C check in study mode, ArrowLeft/ArrowRight navigate, F flag)
+  // Global keyboard shortcuts (A-E select, Enter check in study mode, ArrowLeft/ArrowRight navigate, F flag)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       keyHandlerRef.current(event);
@@ -1944,7 +1944,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             disabled={!answerComplete(current, currentAnswer) || queueState.checkingQid === current.id || expired || gradingDeferred || submitting}
             onClick={checkCurrentAnswer}>
             <span>{queueState.checkingQid === current.id ? "Checking…" : "Check answer"}</span>
-            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">C</kbd>}
+            {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">Enter</kbd>}
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
