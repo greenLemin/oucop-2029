@@ -10,16 +10,15 @@ export function chatAllowed(user?: {admin?:boolean} | null) {
 }
 
 export async function requireChat(request: Request) {
+  assertSameOrigin(request);
   const user = await getApiAccount();
   if (!user) {
     if (config.FINALS_PRIVATE_CHAT === "true" && expectsSignedInChat(request)) {
-      assertSameOrigin(request);
       throw new FinalsError("Your session expired. Sign in to continue.", 401);
     }
     throw new FinalsError("Chat is unavailable.", 404);
   }
   if (!chatAllowed(user))
     throw new FinalsError("Chat is unavailable.", 404);
-  assertSameOrigin(request);
   return user;
 }

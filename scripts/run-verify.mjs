@@ -656,6 +656,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-disconnect-cleanup.ts"],
   },
   {
+    name: "verify:tutor-source-viewer",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-tutor-source-viewer.ts"],
+  },
+  {
     name: "verify:run-verify",
     phase: "Phase 1 (offline)",
     bin: "node",
