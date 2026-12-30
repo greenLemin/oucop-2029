@@ -11,6 +11,7 @@ import CitationDrawer from "@/components/finals/CitationDrawer";
 import { ExamBuilderControls } from "@/components/finals/ExamBuilderControls";
 import { LabValuesDrawer } from "@/components/finals/LabValuesDrawer";
 import { Materials } from "@/components/finals/Materials";
+import { MistakeNoteDrawer } from "@/components/finals/MistakeNoteControls";
 import { ObjectivesMatrix } from "@/components/finals/ObjectivesMatrix";
 import { PremadePicker } from "@/components/finals/PremadePicker";
 import { QuickDrillsPanel } from "@/components/finals/QuickDrillsPanel";
@@ -191,6 +192,32 @@ describe("StudyDesk disclosures, labels, and live regions (WCAG 2.5.3 / 4.1.2 / 
     await user.click(editButtons[0]);
 
     const noteTextarea = within(mistakeSection!).getByLabelText("My note");
+    expect(noteTextarea.tagName).toBe("TEXTAREA");
+    expect(noteTextarea.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("labels MistakeNoteDrawer textarea via wrapping <label> without an overriding aria-label", () => {
+    render(
+      <MistakeNoteDrawer
+        questionId="q-1"
+        stem="Vancomycin trough timing"
+        study={{
+          items: [],
+          itemsById: new Map(),
+          ready: true,
+          retryableError: false,
+          status: "",
+          syncRevision: 0,
+          save: () => true,
+          saveMany: () => true,
+          patch: () => true,
+          remove: () => true,
+          retry: () => {},
+        }}
+      />,
+    );
+
+    const noteTextarea = screen.getByLabelText("My note");
     expect(noteTextarea.tagName).toBe("TEXTAREA");
     expect(noteTextarea.getAttribute("aria-label")).toBeNull();
   });
