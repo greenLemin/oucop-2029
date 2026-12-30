@@ -1,3 +1,4 @@
+import { logError } from "../observability/logger";
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
 import { scorePercent } from "./decimal-compare";
@@ -690,7 +691,7 @@ async function fetchCoursePracticeSnapshot(scope: Scope, includeExpired: boolean
     };
   } catch (error) {
     if (!isVersionsQueryUnsupported(error)) throw error;
-    console.error("latest_course_practice_versions_error", {
+    logError("latest_course_practice_versions_error", {
       course: scope.course,
       code:
         error && typeof error === "object" && "code" in error
@@ -829,7 +830,7 @@ async function reconcileLauncherReviewCourse(user: string, courseId: string): Pr
     await importReviewHistory(scope, loader, { pending, legacy });
     return true;
   } catch (error) {
-    console.error("launcher_readiness_replay_error", {
+    logError("launcher_readiness_replay_error", {
       course: courseId,
       code:
         error && typeof error === "object" && "code" in error
@@ -861,7 +862,7 @@ async function reconcileLauncherPendingReadiness(
   const refreshedDue = await launcherDueReviewStatement(user, ids, Date.now())
     .all<{ course: string; due: number | string }>()
     .catch((error) => {
-      console.error("launcher_readiness_due_refresh_error", {
+      logError("launcher_readiness_due_refresh_error", {
         code:
           error && typeof error === "object" && "code" in error
             ? (error as { code?: unknown }).code
@@ -957,7 +958,7 @@ export async function launcherSummary(user: string) {
   } catch (error) {
     // Readiness statements should not blank resume/recent if they fail (or the
     // combined batch rolls back). Retry the core launcher panels without readiness.
-    console.error("launcher_summary_readiness_fallback", {
+    logError("launcher_summary_readiness_fallback", {
       code:
         error && typeof error === "object" && "code" in error
           ? (error as { code?: unknown }).code
@@ -1642,10 +1643,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
     const dueLimit = clampReviewBatchSize(input.batchSize);
+    const reviewLimit = input.batchSize !== undefined ? clampReviewBatchSize(input.batchSize) : 15;
     const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
+      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, reviewLimit),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
