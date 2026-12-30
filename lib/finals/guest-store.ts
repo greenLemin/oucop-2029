@@ -1,6 +1,7 @@
 import { answerComplete, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
+import { computeAttemptTrend } from "@/lib/finals/attempt-trend";
+import type { Answer, Attempt, AttemptSummary, AttemptTrend, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import { scorePercent } from "./decimal-compare";
-import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { DrillQuestionProgress } from "./drill-pool";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
@@ -935,6 +936,29 @@ async function finalizeExpiredGuestAttempts(
   });
 }
 
+export function computeGuestAttemptTrend(
+  records: GuestRecord[],
+  graded?: Map<GuestRecord, Pick<GradedAttempt, "score">>,
+): AttemptTrend {
+  return computeAttemptTrend(
+    records.map((item) => {
+      const score = item.submittedAt === null
+        ? null
+        : graded?.get(item)?.score ?? item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
+      return {
+        id: item.id,
+        title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"),
+        submittedAt: item.submittedAt,
+        mode: item.mode,
+        kind: item.kind ?? (item.guestAIId ? "ai" : item.version ? "premade" : "drill"),
+        version: item.version,
+        score,
+        total: item.questions.length,
+      };
+    }),
+  );
+}
+
 export async function guestDashboard(course: string, objectives: Objective[], banks: GuestBanks) {
   const [rows, initialFlagOverrides, unsureIds] = await Promise.all([
     transact("readonly", (store) => store.index("course").getAll(course)) as Promise<GuestRecord[]>,
@@ -1006,6 +1030,7 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   }
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
+    trend: computeGuestAttemptTrend(submitted, graded),
     review: computeGuestReviewItemsWithCache(
       reconciled,
       activeFlags,
