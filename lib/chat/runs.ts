@@ -3,6 +3,7 @@ import { tutorQuotaTier, type TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
 import {
   runWithDetachedSupabaseContext,
@@ -501,7 +502,7 @@ async function startRunWithinBudget(
       Promise.resolve()
         .then(work)
         .catch((error) => {
-          console.warn(
+          logWarn(
             tutor ? "course_tutor_checkpoint" : "private_chat_checkpoint",
             {
               runId: options.id,
@@ -964,7 +965,7 @@ async function startRunWithinBudget(
         if (saved !== undefined) finalized = true;
       }
       if (!stopped) {
-        console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
+        logWarn(tutor ? "course_tutor_run" : "private_chat_run", {
           status:
             failure instanceof ProviderError
               ? failure.status
