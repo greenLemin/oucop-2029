@@ -2,7 +2,7 @@ import { getApiAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
 import { expectsSignedInChat } from "@/lib/chat/auth";
 import { tutorOwner } from "@/lib/chat/tutor";
-import { findCourse } from "@/lib/finals/catalog";
+import { findActiveCourse } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
 import { guestQuotaId, guestSession, requireGuestSameOrigin } from "@/lib/finals/guest-ai";
 
@@ -12,8 +12,8 @@ async function handle(request: Request, context: { params: Promise<{ course: str
   try {
     requireGuestSameOrigin(request);
     const { course, path } = await context.params;
-    const catalog = findCourse(course);
-    if (!catalog) throw new FinalsError("Course not found.", 404);
+    const catalog = findActiveCourse(course);
+    if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const account = await getApiAccount();
     if (!account && expectsSignedInChat(request)) {
       throw new FinalsError("Your session expired. Sign in to continue.", 401);

@@ -1000,8 +1000,8 @@ assert.match(
 assert.match(copyButton, /Copy failed/, "CopyButton shows clipboard failure feedback");
 
 const chatDialogs = read("components/chat/ChatDialogs.tsx");
-const skillsStart = chatDialogs.indexOf("export function SkillsDialog");
-const skillsEnd = chatDialogs.indexOf("export function SourcesDialog", skillsStart);
+const skillsStart = chatDialogs.indexOf("export const SkillsDialog = memo(function SkillsDialog");
+const skillsEnd = chatDialogs.indexOf("export const SourcesDialog = memo(function SourcesDialog", skillsStart);
 assert.ok(skillsStart > 0 && skillsEnd > skillsStart);
 const skillsDialog = chatDialogs.slice(skillsStart, skillsEnd);
 assert.match(skillsDialog, /value=\{name\}\s+disabled=\{saving\}/);
@@ -1014,8 +1014,8 @@ assert.match(
   "SkillsDialog locks the modal while saving",
 );
 
-const filesStart = chatDialogs.indexOf("export function FilesDialog");
-const filesEnd = chatDialogs.indexOf("export function SummaryDialog", filesStart);
+const filesStart = chatDialogs.indexOf("export const FilesDialog = memo(function FilesDialog");
+const filesEnd = chatDialogs.indexOf("export const SummaryDialog = memo(function SummaryDialog", filesStart);
 assert.ok(filesStart > 0 && filesEnd > filesStart);
 const filesDialog = chatDialogs.slice(filesStart, filesEnd);
 assert.match(
@@ -2013,8 +2013,8 @@ assert.match(
 );
 
 // 9c. onCancelEdit restores stashed draft and preserves active filters, skills, and attachments.
-const cancelEditStart = desk.indexOf("onCancelEdit={() => {");
-const cancelEditEnd = desk.indexOf("models={models}", cancelEditStart);
+const cancelEditStart = desk.indexOf("onCancelEdit: () => {\n");
+const cancelEditEnd = desk.indexOf("onRemoveSkill:", cancelEditStart);
 assert.ok(cancelEditStart > 0 && cancelEditEnd > cancelEditStart);
 const cancelEditBody = desk.slice(cancelEditStart, cancelEditEnd);
 assert.match(cancelEditBody, /setPendingFollowPrompt\(null\);/);
@@ -2467,7 +2467,7 @@ assert.match(
   "SkillsDialog clears pending error timer when closed programmatically while not saving",
 );
 
-const sourcesStart = chatDialogs.indexOf("export function SourcesDialog");
+const sourcesStart = chatDialogs.indexOf("export const SourcesDialog = memo(function SourcesDialog");
 const sourcesEnd = chatDialogs.indexOf("export function mergeSourceIds", sourcesStart);
 assert.ok(sourcesStart > 0 && sourcesEnd > sourcesStart);
 const sourcesDialog = chatDialogs.slice(sourcesStart, sourcesEnd);
@@ -2825,7 +2825,7 @@ assert.equal(
   "ChatErrorBanner renders nothing when error is empty",
 );
 
-const modelStatusStart = chatDialogs.indexOf("export function ModelStatusDialog");
+const modelStatusStart = chatDialogs.indexOf("export const ModelStatusDialog = memo(function ModelStatusDialog");
 assert.ok(modelStatusStart > 0);
 const modelStatusDialog = chatDialogs.slice(modelStatusStart);
 assert.match(
@@ -2870,7 +2870,7 @@ assert.match(
 );
 assert.match(
   desk,
-  /onRetryExtraction=\{async \(a\) => \{\s*if \(!current \|\| busyRef\.current\) return;\s*busyRef\.current = true;/,
+  /onRetryExtraction: async \(a\) => \{\s*if \(!current \|\| busyRef\.current\) return;\s*busyRef\.current = true;/,
   "onRetryExtraction guards against concurrent execution with busyRef.current",
 );
 assert.match(
@@ -2878,10 +2878,10 @@ assert.match(
   /indexAttachmentInBackground\(threadId, a\.id, controller\.signal\);\s*const opened = await open\(threadId, false, true\);/,
   "onRetryExtraction runs background indexing and preserves checked selections on reload",
 );
-const retryExtractionStart = desk.indexOf("onRetryExtraction={async");
+const retryExtractionStart = desk.indexOf("onRetryExtraction: async (a) => {");
 const retryExtractionBlock = desk.slice(
   retryExtractionStart,
-  desk.indexOf("onDeleteAttachment=", retryExtractionStart),
+  desk.indexOf("onProbeModel:", retryExtractionStart),
 );
 assert.doesNotMatch(
   retryExtractionBlock,
