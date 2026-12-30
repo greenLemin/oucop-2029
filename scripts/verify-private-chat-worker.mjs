@@ -482,6 +482,8 @@ try {
   const lookup = outboundMessages.find((messages) => messages.at(-1).content === "Explain V1 question 3.");
   assert.match(lookup[0].content, /How does the route affect bioavailability/);
   assert.match(lookup[0].content, /IV reaches systemic circulation directly/);
+  const courseStatus = JSON.parse(await readFile(new URL("../lib/finals/course-status.json", import.meta.url), "utf8"));
+  const inactiveCourses = new Set(courseStatus.inactiveCourseIds ?? []);
   const courseIds = [
     "pharmacokinetics",
     "pharmaceutical-biotechnology",
@@ -492,13 +494,16 @@ try {
   ];
   for (const courseId of courseIds) {
     const courseData = JSON.parse(await readFile(new URL(`../data/${courseId}.json`, import.meta.url), "utf8"));
-    const response = await result(
-      await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/sources`, { headers: other }),
-    );
-    assert.deepEqual(
-      new Set(response.sources.map(({ id }) => id)),
-      new Set(courseData.documents.map(({ id }) => `${courseId}:${id}`)),
-    );
+    const sourcesResponse = await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/sources`, { headers: other });
+    if (inactiveCourses.has(courseId)) {
+      assert.equal(sourcesResponse.status, 404);
+    } else {
+      const response = await result(sourcesResponse);
+      assert.deepEqual(
+        new Set(response.sources.map(({ id }) => id)),
+        new Set(courseData.documents.map(({ id }) => `${courseId}:${id}`)),
+      );
+    }
     if (courseId !== course) {
       assert.equal(
         (await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/threads/${guestThread.id}`, { headers: guestWithCookie })).status,
