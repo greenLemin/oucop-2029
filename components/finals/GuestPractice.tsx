@@ -869,6 +869,7 @@ export function GuestPractice({
             coverage={objectiveCoverage}
             misses={reviewSignals}
             study={study}
+            documents={documents}
             hasDrills={hasDrills}
             customOnly={customOnly}
             initialSection={deskIntent}
