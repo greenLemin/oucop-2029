@@ -183,13 +183,13 @@ export async function readMultiCourseGuestItems(
   if (typeof indexedDB === "undefined" || !courseIds.length) return {};
   const db = await openStudyDb();
   return new Promise<Record<string, StudyItem[]>>((resolve, reject) => {
-    const tx = db.transaction("items", "readonly");
-    const scopeIndex = tx.objectStore("items").index("scope");
+    const tx = db.transaction(STUDY_STORE_NAME, "readonly");
+    const scopeIndex = tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
     const result: Record<string, StudyItem[]> = {};
     for (const courseId of courseIds) {
-      const req = scopeIndex.getAll([guest, courseId]);
+      const req = scopeIndex.getAll([STUDY_GUEST_OWNER, courseId]);
       req.onsuccess = () => {
-        const entries = (req.result as Entry[] | undefined) ?? [];
+        const entries = (req.result as StudyEntry[] | undefined) ?? [];
         result[courseId] = visible(entries);
       };
     }
@@ -844,7 +844,7 @@ export function useUnifiedCards(
       void readMultiCourseGuestItems(stableCourseIds)
         .then((loaded) => {
           if (!mountedRef.current) return;
-          ownerRef.current = guest;
+          ownerRef.current = STUDY_GUEST_OWNER;
           setItemsByCourse((prev) => {
             const next: Record<string, StudyItem[]> = { ...prev };
             for (const course of stableCourseIds) {
@@ -944,7 +944,7 @@ export function useUnifiedCards(
           if (!mountedRef.current) return;
           if (dirtyByCourseRef.current.get(course) !== revision) return;
           setStatus("Saved on this device");
-          if (account !== guest) {
+          if (account !== STUDY_GUEST_OWNER) {
             const existingTimer = timersByCourseRef.current.get(course);
             if (existingTimer) clearTimeout(existingTimer);
             const timer = setTimeout(() => {
