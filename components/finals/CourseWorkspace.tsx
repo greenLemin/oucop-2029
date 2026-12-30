@@ -60,7 +60,7 @@ export function CourseWorkspace({ userId, customOnly, course, format, view, docu
   if (kind === "review") {
     return (
       <Suspense fallback={<CourseViewFallback label="Loading review…" />}>
-        <LazyReview customOnly={customOnly} hasPreset={capabilities.hasPremade} hasDrills={capabilities.hasDrills} course={course} objectives={objectives} />
+        <LazyReview customOnly={customOnly} hasPreset={capabilities.hasPremade} hasDrills={capabilities.hasDrills} course={course} objectives={objectives} documents={documents} />
       </Suspense>
     );
   }

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, RotateCw } from "lucide-react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
@@ -37,6 +37,7 @@ export function PdfPageCanvas({
   onTotalPages,
   onLoadError,
   onSwitchToPageText,
+  overlay,
 }: {
   pdfUrl: string;
   page: number;
@@ -47,6 +48,7 @@ export function PdfPageCanvas({
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
   onSwitchToPageText?: () => void;
+  overlay?: ReactNode;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -250,14 +252,17 @@ export function PdfPageCanvas({
           </div>
         </div>
       )}
-      <canvas
-        ref={canvasRef}
-        role="img"
-        className={isLoading ? styles.canvasHidden : styles.canvas}
-        aria-label={canvasLabel}
-      >
-        {canvasLabel}. Switch to the Page text tab to read the full selectable text for this page.
-      </canvas>
+      <div className={isLoading ? styles.canvasFrameHidden : styles.canvasFrame}>
+        <canvas
+          ref={canvasRef}
+          role="img"
+          className={styles.canvas}
+          aria-label={canvasLabel}
+        >
+          {canvasLabel}. Switch to the Page text tab to read the full selectable text for this page.
+        </canvas>
+        {!isLoading && overlay}
+      </div>
     </div>
   );
 }
