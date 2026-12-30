@@ -4,7 +4,7 @@ const MIN_SINGLE_SENTENCE_WORDS = 20;
 
 const SYSTEM_FALLBACK_PATTERNS = [
   /^no flashcards had linked evidence\b/i,
-  /^i couldn['’]t find (?:a passage in each selected source|enough evidence in the selected sources)\b/i,
+  /^i couldn['’]t (?:find|verify) (?:a passage in each selected source|enough (?:cited )?evidence in the selected sources)\b/i,
   /^the (?:response|model) (?:timed out|stopped before finishing|was (?:stopped|interrupted))\b/i,
 ];
 

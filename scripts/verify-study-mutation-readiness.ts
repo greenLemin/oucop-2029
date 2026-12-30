@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { isStudyRetryableError } from "../components/finals/useStudy";
 import { extractHighlightQuery } from "../lib/finals/citation-navigation";
-import type { StudyState } from "../components/finals/StudyDesk";
+import type { StudyState } from "../components/finals/MistakeNoteControls";
 import type { Library } from "../components/chat/StudyOptions";
 import type { Message } from "../components/chat/types";
 import type { StudyItem } from "../lib/finals/study-items";
@@ -58,7 +58,7 @@ const styleStubHook = module.registerHooks({
 
 let StudyDesk: typeof import("../components/finals/StudyDesk").default;
 let NextFocusRibbon: typeof import("../components/finals/StudyDesk").NextFocusRibbon;
-let MistakeNoteDrawer: typeof import("../components/finals/StudyDesk").MistakeNoteDrawer;
+let MistakeNoteDrawer: typeof import("../components/finals/MistakeNoteControls").MistakeNoteDrawer;
 let itemCitations: typeof import("../components/finals/StudyDesk").itemCitations;
 let buildStudyCitationRequest: typeof import("../components/finals/StudyDesk").buildStudyCitationRequest;
 let SaveResponse: typeof import("../components/chat/StudyOptions").SaveResponse;
@@ -71,9 +71,13 @@ try {
   );
   StudyDesk = studyDeskMod.default;
   NextFocusRibbon = studyDeskMod.NextFocusRibbon;
-  MistakeNoteDrawer = studyDeskMod.MistakeNoteDrawer;
   itemCitations = studyDeskMod.itemCitations;
   buildStudyCitationRequest = studyDeskMod.buildStudyCitationRequest;
+
+  const mistakeNoteMod = await import(
+    pathToFileURL(path.join(root, "components/finals/MistakeNoteControls.tsx")).href
+  );
+  MistakeNoteDrawer = mistakeNoteMod.MistakeNoteDrawer;
 
   const studyOptionsMod = await import(
     pathToFileURL(path.join(root, "components/chat/StudyOptions.tsx")).href

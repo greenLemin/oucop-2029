@@ -1,6 +1,7 @@
 import { database } from "@/db";
 import { courses } from "@/lib/finals/catalog";
 import { db, FinalsError } from "@/lib/finals/db";
+import { logError } from "../observability/logger";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   quotaAccountForTier,
@@ -77,7 +78,7 @@ export async function importTutorThreads(guestId: string, account: string) {
     },
   });
   if (error) {
-    console.error("import_tutor_threads", error.code);
+    logError("import_tutor_threads", { code: error.code });
     throw Error(error.message);
   }
   const outcome = data as ImportTutorThreadsRpcResult | null;
