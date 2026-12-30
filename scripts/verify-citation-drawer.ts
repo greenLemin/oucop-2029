@@ -59,6 +59,17 @@ import {
   PUA_CODEPOINT_RE,
   sanitizeDisplaySnippet,
 } from "../lib/finals/pua-symbols";
+import {
+  buildPdfBookmarkItem,
+  buildPdfClipItem,
+  countBookmarksByDocument,
+  isClippedPdfNote,
+  listPdfBookmarks,
+  parsePdfBookmark,
+  pdfBookmarkId,
+} from "../lib/finals/pdf-study";
+import { MAX_STUDY_BODY_LENGTH, MAX_STUDY_ID_LENGTH } from "../lib/finals/rationale-clip";
+import { countStudyDeskBadge, safeStudyLink, type StudyItem } from "../lib/finals/study-items";
 import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
 
@@ -2211,6 +2222,169 @@ assert.ok(
   "CitationDrawer.module.css styles highlight miss notice and match counts with Clarity Desk tokens",
 );
 
+// 10. PDF page bookmarks and Page text clipping helpers + StudyDesk badge invariants
+{
+  const now = 1_770_000_000_000;
+  assert.equal(pdfBookmarkId("l1-handout", 34), "bookmark:l1-handout:p:34");
+  assert.equal(pdfBookmarkId("l1-handout", 0), "bookmark:l1-handout:p:1");
+  assert.equal(pdfBookmarkId("l1-handout", 12.9), "bookmark:l1-handout:p:12");
+  const longDocId = "d".repeat(MAX_STUDY_ID_LENGTH + 40);
+  const cappedBookmarkId = pdfBookmarkId(longDocId, 88);
+  assert.ok(cappedBookmarkId.length <= MAX_STUDY_ID_LENGTH);
+  assert.ok(cappedBookmarkId.endsWith(":p:88"));
+
+  const bookmarkItem = buildPdfBookmarkItem({
+    course: "pharmacokinetics",
+    documentId: "l1-handout",
+    page: 34,
+    title: "Warfarin Dosing & INR Monitoring",
+    now,
+  });
+  assert.equal(bookmarkItem.id, "bookmark:l1-handout:p:34");
+  assert.equal(bookmarkItem.kind, "bookmark");
+  assert.equal(bookmarkItem.title, "Warfarin Dosing & INR Monitoring");
+  assert.ok(bookmarkItem.href && safeStudyLink(bookmarkItem.href));
+  assert.equal(bookmarkItem.href, "/api/finals/pharmacokinetics/file/l1-handout#page=34");
+  assert.deepEqual(bookmarkItem.sources, [
+    {
+      label: "Warfarin Dosing & INR Monitoring · p. 34",
+      href: "/api/finals/pharmacokinetics/file/l1-handout#page=34",
+    },
+  ]);
+
+  const parsedBookmark = parsePdfBookmark(bookmarkItem, "pharmacokinetics");
+  assert.ok(parsedBookmark);
+  assert.equal(parsedBookmark.documentId, "l1-handout");
+  assert.equal(parsedBookmark.page, 34);
+  assert.equal(parsePdfBookmark(bookmarkItem, "other-course"), null);
+  assert.equal(parsePdfBookmark({ ...bookmarkItem, deleted: true }, "pharmacokinetics"), null);
+
+  const secondBookmark = buildPdfBookmarkItem({
+    course: "pharmacokinetics",
+    documentId: "l1-handout",
+    page: 12,
+    title: "Warfarin Dosing & INR Monitoring",
+    now: now + 500,
+  });
+  const thirdBookmark = buildPdfBookmarkItem({
+    course: "pharmacokinetics",
+    documentId: "l2-slides",
+    page: 5,
+    title: "Renal Dose Adjustments",
+    now: now + 200,
+  });
+  const listed = listPdfBookmarks([bookmarkItem, secondBookmark, thirdBookmark], "pharmacokinetics");
+  assert.deepEqual(
+    listed.map((entry) => `${entry.documentId}:${entry.page}`),
+    ["l1-handout:12", "l2-slides:5", "l1-handout:34"],
+    "listPdfBookmarks sorts newest bookmarks first",
+  );
+  const counts = countBookmarksByDocument(listed);
+  assert.equal(counts.get("l1-handout"), 2);
+  assert.equal(counts.get("l2-slides"), 1);
+
+  // Page text clipping to note and flashcard with body truncation and safe citation links
+  const hugeExcerpt = "Boxed warning text. ".repeat(4000);
+  const clippedNote = buildPdfClipItem({
+    kind: "note",
+    course: "pharmacokinetics",
+    documentId: "l1-handout",
+    page: 34,
+    title: "Warfarin Dosing & INR Monitoring",
+    text: hugeExcerpt,
+    now,
+  });
+  assert.ok(clippedNote);
+  assert.equal(clippedNote.kind, "note");
+  assert.ok(clippedNote.id.startsWith("clip-note:"));
+  assert.equal(clippedNote.title, "Warfarin Dosing & INR Monitoring · p. 34");
+  assert.equal(clippedNote.body.length, MAX_STUDY_BODY_LENGTH);
+  assert.ok(clippedNote.href && safeStudyLink(clippedNote.href));
+  assert.deepEqual(clippedNote.sources, [
+    {
+      label: "Warfarin Dosing & INR Monitoring · p. 34",
+      href: "/api/finals/pharmacokinetics/file/l1-handout#page=34",
+    },
+  ]);
+  assert.equal(isClippedPdfNote(clippedNote), true);
+  assert.equal(
+    isClippedPdfNote({
+      id: "mistake:q1",
+      kind: "note",
+      title: "Mistake note",
+      body: "Remember loading dose",
+      updatedAt: now,
+    }),
+    false,
+    "mistake notes are excluded from clipped PDF notes",
+  );
+
+  const clippedCard = buildPdfClipItem({
+    kind: "card",
+    course: "pharmacokinetics",
+    documentId: "l1-handout",
+    page: 34,
+    title: "Warfarin Dosing & INR Monitoring",
+    text: "  Target INR is 2.0-3.0 for non-valvular AF.  ",
+    now,
+  });
+  assert.ok(clippedCard);
+  assert.equal(clippedCard.kind, "card");
+  assert.ok(clippedCard.id.startsWith("clip-card:"));
+  assert.equal(clippedCard.body, "Target INR is 2.0-3.0 for non-valvular AF.");
+  assert.equal(clippedCard.dueAt, now);
+  assert.equal(clippedCard.streak, 0);
+  assert.equal(clippedCard.suspended, false);
+  assert.deepEqual(clippedCard.sources, [
+    {
+      label: "Warfarin Dosing & INR Monitoring · p. 34",
+      href: "/api/finals/pharmacokinetics/file/l1-handout#page=34",
+    },
+  ]);
+  assert.equal(
+    buildPdfClipItem({
+      kind: "note",
+      course: "pharmacokinetics",
+      documentId: "l1-handout",
+      page: 34,
+      title: "Empty",
+      text: "   \n\t  ",
+      now,
+    }),
+    null,
+  );
+
+  // countStudyDeskBadge ignores bookmark items and stays focused on reviewable study items
+  const badgeItems: StudyItem[] = [bookmarkItem, secondBookmark, clippedCard];
+  assert.equal(
+    countStudyDeskBadge(badgeItems, now),
+    1,
+    "countStudyDeskBadge counts due clipped card and ignores bookmark items",
+  );
+  assert.equal(
+    countStudyDeskBadge([bookmarkItem, secondBookmark], now),
+    0,
+    "bookmarks alone do not inflate Study Desk badge count",
+  );
+
+  // Source assertions for CitationDrawer bookmark toggle & clip bar + API route schema
+  assert.ok(
+    citationDrawerSource.includes("aria-pressed={isBookmarked}") &&
+      citationDrawerSource.includes("Save to Study Desk") &&
+      citationDrawerSource.includes("Save as note") &&
+      citationDrawerSource.includes("Save as flashcard"),
+    "CitationDrawer exposes accessible bookmark toggle and Save to Study Desk clip bar",
+  );
+  const studyRouteSource = readFileSync(
+    new URL("../app/api/finals/[course]/study/route.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(
+    studyRouteSource.includes('"bookmark"'),
+    "Study API route Zod schema accepts bookmark kind",
+  );
+}
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, page-input reset, error boundary isolation, retry recovery, loading shell, PUA normalization, miss notice, and auto-scroll.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, page-input reset, error boundary isolation, retry recovery, loading shell, PUA normalization, miss notice, auto-scroll, PDF bookmarks, and Page text clipping.",
 );

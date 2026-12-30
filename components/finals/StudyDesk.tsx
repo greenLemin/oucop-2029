@@ -12,6 +12,7 @@ import {
 } from '@/lib/finals/exam-shortcuts';
 import { parseCoursePdfHref, sourceLink } from '@/lib/finals/links';
 import { MAX_MASK_LABEL_LENGTH, getActiveMaskInfo } from '@/lib/finals/occlusion';
+import { isClippedPdfNote } from '@/lib/finals/pdf-study';
 import {
   MISTAKE_ERROR_CATEGORIES,
   MISTAKE_FILTER_ALL,
@@ -260,7 +261,7 @@ type DisclosureSection = 'plan' | 'cards' | 'saved' | 'notes';
 export type StudyDeskSection = DisclosureSection | 'upcoming' | 'suspended';
 
 type DeleteTarget =
-  | { kind: 'guide' | 'quiz' | 'card'; id: string; title: string }
+  | { kind: 'guide' | 'quiz' | 'card' | 'note'; id: string; title: string }
   | { kind: 'mistake-note'; questionId: string; ids: string[]; title: string };
 
 type UndoCardSnapshot = {
@@ -626,12 +627,14 @@ export const SavedGuideRow = memo(function SavedGuideRow({
 }) {
   const savedCitations = itemCitations(item);
   const itemSources = renderStudyItemSources(item, onOpenCitation);
+  const isPdfNote = item.kind === 'note';
+  const hasNonPdfHref = Boolean(item.href && !parseCoursePdfHref(item.href));
   return (
     <div
       className={`${styles.entry} ${isPrinting ? styles.printSelected : ''}`}
     >
       <strong>{item.title}</strong>
-      <p>{item.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+      <p>{item.kind === 'guide' ? 'Study guide' : isPdfNote ? 'Clipped note' : 'Quiz'}</p>
       {item.body && (
         <ChatMarkdown
           text={item.body}
@@ -641,7 +644,7 @@ export const SavedGuideRow = memo(function SavedGuideRow({
       )}
       <div className={styles.links}>{itemSources}</div>
       <div className={styles.actions}>
-        {item.href && <a href={item.href}>Open</a>}
+        {item.href && hasNonPdfHref && <a href={item.href}>Open</a>}
         {item.kind === 'guide' && (
           <button type="button" onClick={() => onPrint(item.id)}>Print guide</button>
         )}
@@ -879,7 +882,10 @@ export default function StudyDesk({
     [cards, clock],
   );
   const suspended = useMemo(() => items.filter(i => i.kind === 'card' && i.suspended), [items]);
-  const saved = useMemo(() => items.filter(i => i.kind === 'guide' || i.kind === 'quiz'), [items]);
+  const saved = useMemo(
+    () => items.filter(i => i.kind === 'guide' || i.kind === 'quiz' || isClippedPdfNote(i)),
+    [items],
+  );
   const defaultOpenSections: Record<StudyDeskSection, boolean> =
     initialSection === 'plan'
       ? { plan: true, cards: false, saved: false, notes: false, upcoming: false, suspended: false }
@@ -1332,7 +1338,7 @@ export default function StudyDesk({
   const requestDeleteSaved = (item: StudyItem) => {
     if (!study.ready) return;
     setDeleteTarget({
-      kind: item.kind === 'guide' ? 'guide' : 'quiz',
+      kind: item.kind === 'guide' ? 'guide' : item.kind === 'note' ? 'note' : 'quiz',
       id: item.id,
       title: item.title,
     });
@@ -1344,7 +1350,9 @@ export default function StudyDesk({
         ? 'mistake note'
         : deleteTarget?.kind === 'card'
           ? 'flashcard'
-          : 'quiz';
+          : deleteTarget?.kind === 'note'
+            ? 'clipped note'
+            : 'quiz';
   const examDays = clock ? daysUntilExam(plan?.examDate, clock) : null;
   const printGuide = async (id: string) => {
     setPrintId(id);
@@ -2450,12 +2458,12 @@ export default function StudyDesk({
               toggleSection('saved');
             }}
           >
-            <span>Saved guides and quizzes · {saved.length}</span>
+            <span>Saved guides, quizzes &amp; notes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           {activeOpenSections.saved && (
             <div className={styles.disclosureBody}>
-              {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
+              {!saved.length && <p>Saved guides, quizzes, and clipped lecture notes will appear here.</p>}
               {saved.map(i => (
                 <SavedGuideRow
                   key={i.id}
