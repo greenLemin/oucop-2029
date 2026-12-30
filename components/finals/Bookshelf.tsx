@@ -334,14 +334,27 @@ export function Bookshelf({
             ))}
           </div>
         )}
-        {todayStudy.primaryHref && todayStudy.primaryLabel && (
-          <a
-            className={hasActiveAttempt ? "button secondary today-study-action" : "button primary today-study-action"}
-            href={todayStudy.primaryHref}
-          >
-            {todayStudy.primaryLabel}
-          </a>
-        )}
+        {(todayStudy.primaryHref && todayStudy.primaryLabel) ||
+        (todayStudy.reviewAllCardsHref && todayStudy.reviewAllCardsLabel) ? (
+          <div className="today-study-actions">
+            {todayStudy.reviewAllCardsHref && todayStudy.reviewAllCardsLabel && (
+              <a
+                className="button secondary today-study-action"
+                href={todayStudy.reviewAllCardsHref}
+              >
+                {todayStudy.reviewAllCardsLabel}
+              </a>
+            )}
+            {todayStudy.primaryHref && todayStudy.primaryLabel && (
+              <a
+                className={hasActiveAttempt ? "button secondary today-study-action" : "button primary today-study-action"}
+                href={todayStudy.primaryHref}
+              >
+                {todayStudy.primaryLabel}
+              </a>
+            )}
+          </div>
+        ) : null}
       </section>
     )}
     <div className="shelf-heading">

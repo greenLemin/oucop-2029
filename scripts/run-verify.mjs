@@ -638,6 +638,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-corpus-retrieval-perf.ts"],
   },
   {
+    name: "verify:speech-playback",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-speech-playback.ts"],
+  },
+  {
     name: "verify:disconnect-cleanup",
     phase: "Phase 1 (offline)",
     bin: "tsx",
