@@ -325,7 +325,7 @@ assert.equal(batchCalls.length, 1, "heartbeat saveRun must execute 1 study_batch
 assert.deepEqual(batchCalls[0].lock_keys, ["quota:tutor-account"]);
 assert.ok(batchCalls[0].gate, "heartbeat saveRun must pass a single batch gate");
 const hbGateSubqueries = (batchCalls[0].gate!.query.match(/\bSELECT\s+COALESCE\s*\(\s*SUM\(/gi) ?? []).length;
-assert.equal(hbGateSubqueries, 8, `saveRun gate must evaluate 8 aggregate subqueries, got ${hbGateSubqueries}`);
+assert.equal(hbGateSubqueries, 10, `saveRun gate must evaluate 10 aggregate subqueries (messages, reasoning, runs, quizzes, vectors x owner+global), got ${hbGateSubqueries}`);
 for (const stmt of batchCalls[0].statements) {
   assert.ok(
     !/SUM\(length\(/i.test(stmt.query),
@@ -348,7 +348,7 @@ assert.equal(doneRes.threadUpdated, true, "completion saveRun must clear active_
 assert.equal(batchCalls.length, 1, "completion saveRun must execute 1 study_batch RPC");
 assert.ok(batchCalls[0].gate, "completion saveRun must pass a single batch gate");
 const doneGateSubqueries = (batchCalls[0].gate!.query.match(/\bSELECT\s+COALESCE\s*\(\s*SUM\(/gi) ?? []).length;
-assert.equal(doneGateSubqueries, 8, `completion saveRun gate must evaluate 8 aggregate subqueries, got ${doneGateSubqueries}`);
+assert.equal(doneGateSubqueries, 10, `completion saveRun gate must evaluate 10 aggregate subqueries (messages, reasoning, runs, quizzes, vectors x owner+global), got ${doneGateSubqueries}`);
 for (const stmt of batchCalls[0].statements) {
   assert.ok(
     !/SUM\(length\(/i.test(stmt.query),

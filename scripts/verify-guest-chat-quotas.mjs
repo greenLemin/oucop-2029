@@ -179,7 +179,8 @@ CREATE TABLE chat_history_vectors (
   message_id TEXT PRIMARY KEY NOT NULL,
   thread_id TEXT NOT NULL,
   model TEXT NOT NULL,
-  "values" TEXT NOT NULL
+  "values" TEXT NOT NULL DEFAULT '[]',
+  values_bin BLOB
 );
 CREATE TABLE chat_upload_sessions (
   attachment_id TEXT PRIMARY KEY,
@@ -212,6 +213,7 @@ CREATE TABLE finals_guest_steps (
 CREATE TABLE finals_question_reports (
   id TEXT PRIMARY KEY NOT NULL,
   status TEXT NOT NULL,
+  detail TEXT,
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE finals_report_snapshots (
@@ -263,10 +265,16 @@ function translateQuery(pgQuery, args) {
     throw new Error("Invalid study operation: " + trimmed);
   }
   const bound = [];
-  const sql = trimmed.replace(/\(\$1->>?(\d+)\)(?:::bigint)?/g, (_, idx) => {
-    bound.push(args[Number(idx)]);
-    return "?";
-  });
+  const sql = trimmed
+    .replace(/'\[\]'::jsonb/g, "'[]'")
+    .replace(/decode\(\(\$1->>(\d+)\),'base64'\)/g, (_, idx) => {
+      bound.push(Buffer.from(String(args[Number(idx)] ?? ""), "base64"));
+      return "?";
+    })
+    .replace(/\(\$1->>?(\d+)\)(?:::bigint)?/g, (_, idx) => {
+      bound.push(args[Number(idx)]);
+      return "?";
+    });
   assertBooleanWhere(sql);
   return { sql, bound };
 }

@@ -183,7 +183,13 @@ function makeSnapshot(course: CourseFixture) {
 const bundled = await build({
   stdin: {
     contents: `
-      export { retrieveContext } from './lib/chat/retrieval';
+      export {
+        decodeHistoryVector,
+        indexHistory,
+        MAX_THREAD_HISTORY_VECTORS,
+        retrieveContext,
+        searchHistoryFromRows,
+      } from './lib/chat/retrieval';
       export { manifestDigest, retrieveWorkspaceCourseEvidence } from './lib/finals/corpus';
       export { FinalsError } from './lib/finals/db';
     `,
@@ -351,6 +357,9 @@ const bundled = await build({
                   meta: { changes: 0 },
                   success: true,
                 };
+              }
+              if (normalized.startsWith("DELETE FROM chat_history_vectors")) {
+                return { results: [], meta: { changes: 0 }, success: true };
               }
               if (normalized.includes("FROM chat_history_vectors v")) {
                 const rawQuery = String(args[0] ?? "[]");
@@ -1787,6 +1796,47 @@ try {
         `broad case (${testCase.label}) must enable include_scoped_fallback`,
       );
     }
+  }
+
+  // 13. indexHistory writes compact pgvector(256) embedding literals + enforces the
+  // 700-row per-thread sliding cap in the same db().batch() call.
+  {
+    const {
+      indexHistory,
+      MAX_THREAD_HISTORY_VECTORS,
+    } = mod as {
+      indexHistory: (input: {
+        thread: string;
+        credential: string;
+        alias: string;
+        turns: Array<{ id: string; text: string }>;
+        signal: AbortSignal;
+      }) => Promise<void>;
+      MAX_THREAD_HISTORY_VECTORS: number;
+    };
+
+    assert.equal(MAX_THREAD_HISTORY_VECTORS, 700, "per-thread sliding cap must be 700 rows");
+
+    state.sqlCalls.length = 0;
+    await indexHistory({
+      thread: "thread-cap-check",
+      credential: "cred",
+      alias: "embed-model",
+      turns: [
+        { id: "m-1", text: "First turn with enough text to be indexed semantically." },
+        { id: "m-2", text: "Second turn with enough text to be indexed semantically." },
+      ],
+      signal: new AbortController().signal,
+    });
+    const inserts = state.sqlCalls.filter((c) => c.sql.includes("INSERT INTO chat_history_vectors"));
+    const deletes = state.sqlCalls.filter((c) => c.sql.includes("DELETE FROM chat_history_vectors"));
+    assert.equal(inserts.length, 2, "indexHistory must insert 2 vectors");
+    assert.ok(inserts[0].sql.includes("embedding"), "indexHistory must write to pgvector embedding column");
+    assert.ok(inserts[0].sql.includes("?::extensions.vector(256)"), "indexHistory must cast literal to extensions.vector(256)");
+    const parsedVec = JSON.parse(String(inserts[0].args[3])) as number[];
+    assert.equal(parsedVec.length, 256, "bound pgvector literal must have 256 dimensions");
+    assert.equal(deletes.length, 1, "indexHistory must append per-thread sliding cap DELETE in the same batch");
+    assert.deepEqual(deletes[0].args, ["thread-cap-check", "thread-cap-check", 700]);
   }
 
   console.log("Chat retrieval concurrency, benchmark, determinism, cache, partial-failure, semantic-gating, and abort checks passed.");

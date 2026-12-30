@@ -461,7 +461,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok(state.chunks);
   }
   if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND search @@")) return ok([]);
-  if (sql.includes("FROM chat_history_vectors")) return ok([]);
+  if (sql.startsWith("SELECT ranked.id FROM (") && sql.includes("FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) {
     state.branchQueries++;
     if (state.failBranchQueryAt !== null && state.branchQueries === state.failBranchQueryAt) {
@@ -622,6 +622,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     state.historyIndexWrites++;
     return ok([], 1);
   }
+  if (sql.startsWith("DELETE FROM chat_history_vectors")) return ok([], 0);
   if (sql.startsWith("INSERT INTO chat_message_reasoning")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_messages SET text=")) {
     const [text, status, , , citations, usage, quizEligible, assistantId, threadId, runId] = args;

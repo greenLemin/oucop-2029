@@ -4,6 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { courses, findCourse } from "../lib/finals/catalog";
 import courseStatus from "../lib/finals/course-status.json";
 import {
+  ACCOUNT_HISTORY_VECTOR_RETENTION_MS,
   activeFinalsSnapshotKey,
   aiCallsCutoffDay,
   ALL_R2_GC_PREFIXES,
@@ -30,11 +31,14 @@ import {
   reconcileFinalsR2,
   reconcileGuestStepsR2,
   REPORT_RETENTION_GRACE_MS,
+  UNREVIEWED_REPORT_RETENTION_MS,
   resolveGcMode,
   runStorageGc,
   StorageGcBudget,
   sweepAbandonedChatUploads,
   sweepExpiredGuestChats,
+  sweepResolvedReportArtifacts,
+  sweepStaleChatHistoryVectors,
   type CatalogDocumentLoader,
   type StorageGcBucket,
   type StorageGcBatchItem,
@@ -108,7 +112,7 @@ type ChatQuizAttemptRow = { id: string; quiz_id: string };
 type ChatCheckpointRow = { id: string; thread_id: string };
 type ChatHistoryVectorRow = { message_id: string; thread_id: string };
 type ChatSkillRow = { id: string; owner_id: string; updated_at: number };
-type QuestionReportRow = { id: string; status: string; updated_at: number };
+type QuestionReportRow = { id: string; status: string; updated_at: number; detail?: string | null };
 type ReportSnapshotRow = { report_id: string; item: string };
 type ReportProposalRow = { report_id: string; proposal: string; created_at: number };
 
@@ -621,43 +625,59 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
 
-    // 5. Resolved report snapshots & proposals
-    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT s.report_id FROM finals_report_snapshots s")) {
-      const [cutoff, limit] = args as [number, number];
+    // 5. Resolved & expired report snapshots, proposals, and report status expiration
+    const isReportArtifactEligible = (
+      r: QuestionReportRow | undefined,
+      resolvedCutoff: number,
+      unreviewedCutoff: number,
+    ): boolean => {
+      if (!r) return false;
       const terminal = new Set(["corrected", "no_change", "rolled_back"]);
+      if (terminal.has(r.status) && r.updated_at < resolvedCutoff) return true;
+      if (r.status === "needs_owner" && r.updated_at < unreviewedCutoff) return true;
+      if (r.status === "expired") return true;
+      return false;
+    };
+    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT s.report_id FROM finals_report_snapshots s")) {
+      const [resolvedCutoff, unreviewedCutoff, limit] = args as [number, number, number];
       const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
       const count = Math.min(
         limit,
-        this.finalsReportSnapshots.filter((s) => {
-          const r = reportMap.get(s.report_id);
-          return r && terminal.has(r.status) && r.updated_at < cutoff;
-        }).length,
+        this.finalsReportSnapshots.filter((s) =>
+          isReportArtifactEligible(reportMap.get(s.report_id), resolvedCutoff, unreviewedCutoff),
+        ).length,
       );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
     if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT p.report_id FROM finals_report_proposals p")) {
-      const [cutoff, limit] = args as [number, number];
-      const terminal = new Set(["corrected", "no_change", "rolled_back"]);
+      const [resolvedCutoff, unreviewedCutoff, limit] = args as [number, number, number];
       const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
       const count = Math.min(
         limit,
-        this.finalsReportProposals.filter((p) => {
-          const r = reportMap.get(p.report_id);
-          return r && terminal.has(r.status) && r.updated_at < cutoff;
-        }).length,
+        this.finalsReportProposals.filter((p) =>
+          isReportArtifactEligible(reportMap.get(p.report_id), resolvedCutoff, unreviewedCutoff),
+        ).length,
+      );
+      return { results: [{ count }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT r.id FROM finals_question_reports r WHERE r.status = 'needs_owner'")) {
+      const [unreviewedCutoff, limit] = args as [number, number];
+      const count = Math.min(
+        limit,
+        this.finalsQuestionReports.filter(
+          (r) => r.status === "needs_owner" && r.updated_at < unreviewedCutoff,
+        ).length,
       );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
     if (sql.startsWith("DELETE FROM finals_report_snapshots WHERE report_id IN")) {
-      const [cutoff, limit] = args as [number, number];
-      const terminal = new Set(["corrected", "no_change", "rolled_back"]);
+      const [resolvedCutoff, unreviewedCutoff, limit] = args as [number, number, number];
       const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
       const ids = new Set(
         this.finalsReportSnapshots
-          .filter((s) => {
-            const r = reportMap.get(s.report_id);
-            return r && terminal.has(r.status) && r.updated_at < cutoff;
-          })
+          .filter((s) =>
+            isReportArtifactEligible(reportMap.get(s.report_id), resolvedCutoff, unreviewedCutoff),
+          )
           .sort((a, b) => (reportMap.get(a.report_id)!.updated_at - reportMap.get(b.report_id)!.updated_at) || a.report_id.localeCompare(b.report_id))
           .slice(0, limit)
           .map((s) => s.report_id),
@@ -669,15 +689,13 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: [], meta: { changes }, success: true };
     }
     if (sql.startsWith("DELETE FROM finals_report_proposals WHERE report_id IN")) {
-      const [cutoff, limit] = args as [number, number];
-      const terminal = new Set(["corrected", "no_change", "rolled_back"]);
+      const [resolvedCutoff, unreviewedCutoff, limit] = args as [number, number, number];
       const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
       const ids = new Set(
         this.finalsReportProposals
-          .filter((p) => {
-            const r = reportMap.get(p.report_id);
-            return r && terminal.has(r.status) && r.updated_at < cutoff;
-          })
+          .filter((p) =>
+            isReportArtifactEligible(reportMap.get(p.report_id), resolvedCutoff, unreviewedCutoff),
+          )
           .sort((a, b) => (reportMap.get(a.report_id)!.updated_at - reportMap.get(b.report_id)!.updated_at) || a.report_id.localeCompare(b.report_id))
           .slice(0, limit)
           .map((p) => p.report_id),
@@ -685,6 +703,57 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       const before = this.finalsReportProposals.length;
       this.finalsReportProposals = this.finalsReportProposals.filter((p) => !ids.has(p.report_id));
       const changes = before - this.finalsReportProposals.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("UPDATE finals_question_reports SET status = 'expired'")) {
+      const [nowTs, unreviewedCutoff, limit] = args as [number, number, number];
+      const targets = this.finalsQuestionReports
+        .filter((r) => r.status === "needs_owner" && r.updated_at < unreviewedCutoff)
+        .sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id))
+        .slice(0, limit);
+      for (const r of targets) {
+        r.status = "expired";
+        r.detail = "Expired after retention window without owner review.";
+        r.updated_at = nowTs;
+      }
+      if (targets.length > 0) this.mutations += targets.length;
+      return { results: [], meta: { changes: targets.length }, success: true };
+    }
+
+    // 5a. Stale chat history vectors on inactive threads or orphaned threads
+    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT v.message_id FROM chat_history_vectors v")) {
+      const [cutoff, limit] = args as [number, number];
+      const threadMap = new Map(this.chatThreads.map((t) => [t.id, t]));
+      const count = Math.min(
+        limit,
+        this.chatHistoryVectors.filter((v) => {
+          const t = threadMap.get(v.thread_id);
+          return !t || (t.updated_at < cutoff && t.active_run_id === null);
+        }).length,
+      );
+      return { results: [{ count }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_history_vectors WHERE message_id IN")) {
+      const [cutoff, limit] = args as [number, number];
+      const threadMap = new Map(this.chatThreads.map((t) => [t.id, t]));
+      const ids = new Set(
+        this.chatHistoryVectors
+          .filter((v) => {
+            const t = threadMap.get(v.thread_id);
+            return !t || (t.updated_at < cutoff && t.active_run_id === null);
+          })
+          .sort((a, b) => {
+            const ta = threadMap.get(a.thread_id)?.updated_at ?? 0;
+            const tb = threadMap.get(b.thread_id)?.updated_at ?? 0;
+            return ta - tb || a.message_id.localeCompare(b.message_id);
+          })
+          .slice(0, limit)
+          .map((v) => v.message_id),
+      );
+      const before = this.chatHistoryVectors.length;
+      this.chatHistoryVectors = this.chatHistoryVectors.filter((v) => !ids.has(v.message_id));
+      const changes = before - this.chatHistoryVectors.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
@@ -4477,6 +4546,115 @@ async function main() {
     assert.equal(db.chatCheckpoints.length, 1, "transferred checkpoints must remain intact");
     assert.equal(db.chatHistoryVectors.length, 1, "transferred history vectors must remain intact");
     assert.equal(bucket.abortedUploads.length, 0, "no multipart abort when thread delete matched 0 rows");
+  }
+
+  // 31. Signed-in account inactive-thread chat_history_vectors retention sweep
+  {
+    const db = new FakeStudyDb();
+    const vecNow = 1_805_000_000_000;
+    const staleAt = vecNow - ACCOUNT_HISTORY_VECTOR_RETENTION_MS - 60_000;
+    const freshAt = vecNow - ACCOUNT_HISTORY_VECTOR_RETENTION_MS + 60_000;
+
+    db.chatThreads.push(
+      { id: "acct-stale", owner_id: "tutor:pk:account:u1", updated_at: staleAt, active_run_id: null, thread_skill_ids: "[]" },
+      { id: "acct-running", owner_id: "tutor:pk:account:u2", updated_at: staleAt, active_run_id: "run-1", thread_skill_ids: "[]" },
+      { id: "acct-fresh", owner_id: "tutor:pk:account:u3", updated_at: freshAt, active_run_id: null, thread_skill_ids: "[]" },
+    );
+    db.chatMessages.push(
+      { id: "msg-stale-1", thread_id: "acct-stale", status: "complete" },
+      { id: "msg-stale-2", thread_id: "acct-stale", status: "complete" },
+      { id: "msg-running-1", thread_id: "acct-running", status: "complete" },
+      { id: "msg-fresh-1", thread_id: "acct-fresh", status: "complete" },
+    );
+    db.chatHistoryVectors.push(
+      { message_id: "msg-stale-1", thread_id: "acct-stale" },
+      { message_id: "msg-stale-2", thread_id: "acct-stale" },
+      { message_id: "msg-orphan-1", thread_id: "deleted-thread" },
+      { message_id: "msg-running-1", thread_id: "acct-running" },
+      { message_id: "msg-fresh-1", thread_id: "acct-fresh" },
+    );
+
+    const dryRes = await sweepStaleChatHistoryVectors(
+      db,
+      vecNow,
+      true,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(STEP_SUBREQUEST_CAPS.historyVectors),
+    );
+    assert.equal(dryRes.vectorsDeleted, 3, "dry-run counts 2 stale account vectors + 1 orphan vector");
+    assert.equal(db.mutations, 0, "dry-run must not mutate chat_history_vectors");
+
+    const liveRes = await sweepStaleChatHistoryVectors(
+      db,
+      vecNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(STEP_SUBREQUEST_CAPS.historyVectors),
+    );
+    assert.equal(liveRes.vectorsDeleted, 3, "live sweep deletes 2 stale account vectors + 1 orphan vector");
+    assert.deepEqual(
+      db.chatHistoryVectors.map((v) => v.message_id).sort(),
+      ["msg-fresh-1", "msg-running-1"],
+      "fresh and active-run account thread vectors must be preserved",
+    );
+    assert.equal(db.chatMessages.length, 4, "chat_messages must remain intact for full-text search");
+  }
+
+  // 32. Unreviewed needs_owner report snapshot/proposal pruning and expiration
+  {
+    const db = new FakeStudyDb();
+    const repNow = 1_806_000_000_000;
+    const staleNeedsOwnerAt = repNow - UNREVIEWED_REPORT_RETENTION_MS - 60_000;
+    const recentNeedsOwnerAt = repNow - UNREVIEWED_REPORT_RETENTION_MS + 60_000;
+    const recentResolvedAt = repNow - REPORT_RETENTION_GRACE_MS + 60_000;
+    const oldResolvedAt = repNow - REPORT_RETENTION_GRACE_MS - 60_000;
+
+    db.finalsQuestionReports.push(
+      { id: "rep-stale-owner", status: "needs_owner", updated_at: staleNeedsOwnerAt },
+      { id: "rep-recent-owner", status: "needs_owner", updated_at: recentNeedsOwnerAt },
+      { id: "rep-recent-resolved", status: "corrected", updated_at: recentResolvedAt },
+      { id: "rep-old-resolved", status: "no_change", updated_at: oldResolvedAt },
+    );
+    for (const r of db.finalsQuestionReports) {
+      db.finalsReportSnapshots.push({ report_id: r.id, item: "{}" });
+      db.finalsReportProposals.push({ report_id: r.id, proposal: "{}", created_at: r.updated_at });
+    }
+
+    const dryRes = await sweepResolvedReportArtifacts(
+      db,
+      repNow,
+      true,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(STEP_SUBREQUEST_CAPS.reports),
+    );
+    assert.equal(dryRes.snapshotsDeleted, 2, "dry-run counts stale needs_owner + old resolved snapshots");
+    assert.equal(dryRes.proposalsDeleted, 2, "dry-run counts stale needs_owner + old resolved proposals");
+    assert.equal(dryRes.reportsExpired, 1, "dry-run counts 1 stale needs_owner report to expire");
+    assert.equal(db.mutations, 0, "dry-run must not mutate report rows");
+
+    const liveRes = await sweepResolvedReportArtifacts(
+      db,
+      repNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(STEP_SUBREQUEST_CAPS.reports),
+    );
+    assert.equal(liveRes.snapshotsDeleted, 2);
+    assert.equal(liveRes.proposalsDeleted, 2);
+    assert.equal(liveRes.reportsExpired, 1);
+    assert.deepEqual(
+      db.finalsReportSnapshots.map((s) => s.report_id).sort(),
+      ["rep-recent-owner", "rep-recent-resolved"],
+      "recent needs_owner (<30d) and recent resolved (<7d) snapshots must be preserved",
+    );
+    assert.deepEqual(
+      db.finalsReportProposals.map((p) => p.report_id).sort(),
+      ["rep-recent-owner", "rep-recent-resolved"],
+      "recent needs_owner (<30d) and recent resolved (<7d) proposals must be preserved",
+    );
+    const expiredRow = db.finalsQuestionReports.find((r) => r.id === "rep-stale-owner");
+    assert.equal(expiredRow?.status, "expired", "stale needs_owner report must transition to expired status");
+    assert.ok(expiredRow?.detail?.includes("Expired"), "expired report must carry clear expired detail");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

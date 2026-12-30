@@ -565,6 +565,8 @@ export function selectHistoryFromMatches(
     .map(({ text }) => text.slice(0, 1100));
 }
 
+export const MAX_THREAD_HISTORY_VECTORS = 700;
+
 export async function indexHistory(input: {
   thread: string;
   credential: string;
@@ -580,8 +582,8 @@ export async function indexHistory(input: {
     turns.map(({ text }) => text.slice(0, 5000)),
     input.signal,
   );
-  await db().batch(
-    turns.map(({ id }, i) =>
+  await db().batch([
+    ...turns.map(({ id }, i) =>
       db()
         .prepare(
           `INSERT INTO chat_history_vectors(message_id,thread_id,model,embedding)
@@ -597,7 +599,19 @@ export async function indexHistory(input: {
           input.thread,
         ),
     ),
-  );
+    db()
+      .prepare(
+        `DELETE FROM chat_history_vectors
+    WHERE thread_id=? AND message_id NOT IN (
+      SELECT v.message_id FROM chat_history_vectors v
+      LEFT JOIN chat_messages m ON m.id=v.message_id
+      WHERE v.thread_id=?
+      ORDER BY COALESCE(m.created_at,0) DESC, v.message_id DESC
+      LIMIT ?
+    )`,
+      )
+      .bind(input.thread, input.thread, MAX_THREAD_HISTORY_VECTORS),
+  ]);
 }
 
 export async function retrieveContext(input: {

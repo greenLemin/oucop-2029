@@ -130,13 +130,13 @@ function tutorAccountMaxChunkChars() {
 }
 
 function tutorAccountMaxGlobalChunks() {
-  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNKS, 500_000);
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNKS, 100_000);
 }
 
 function tutorAccountMaxGlobalChunkChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNK_CHARS,
-    200_000_000,
+    64_000_000,
   );
 }
 
@@ -163,13 +163,13 @@ function tutorAccountMaxTranscriptChars() {
 }
 
 function tutorAccountMaxGlobalMessages() {
-  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES, 200_000);
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES, 50_000);
 }
 
 function tutorAccountMaxGlobalTranscriptChars() {
   return configuredLimit(
     config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGE_CHARS,
-    200_000_000,
+    64_000_000,
   );
 }
 
@@ -390,7 +390,13 @@ function transcriptCharsSql(
     `(SELECT COALESCE(SUM(length(q.payload)),0) FROM chat_quizzes q ` +
     `JOIN chat_threads t ON t.id=q.thread_id WHERE ${predicate})`;
   args.push(...ownerValues);
-  return `(${messages}+${reasoning}+${runs}+${quizzes})`;
+  const excludeVector = excludeMessageId ? " AND v.message_id<>?" : "";
+  const vectors =
+    `(SELECT COALESCE(SUM(1024),0) ` +
+    `FROM chat_history_vectors v JOIN chat_threads t ON t.id=v.thread_id WHERE ${predicate}${excludeVector})`;
+  args.push(...ownerValues);
+  if (excludeMessageId) args.push(excludeMessageId);
+  return `(${messages}+${reasoning}+${runs}+${quizzes}+${vectors})`;
 }
 
 export function beginRunQuotaSql(

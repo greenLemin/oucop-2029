@@ -304,10 +304,21 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
       CREATE TABLE study.finals_question_reports (
         id text PRIMARY KEY,
         reporter_id text NOT NULL,
-        created_at bigint NOT NULL
+        status text NOT NULL DEFAULT 'needs_owner',
+        created_at bigint NOT NULL,
+        updated_at bigint NOT NULL DEFAULT 0
       );
       CREATE INDEX finals_question_reports_reporter_created_at
         ON study.finals_question_reports (reporter_id, created_at);
+      CREATE INDEX finals_question_reports_status_updated
+        ON study.finals_question_reports (status, updated_at);
+
+      CREATE TABLE study.chat_history_vectors (
+        message_id text PRIMARY KEY,
+        thread_id text NOT NULL,
+        model text NOT NULL,
+        "values" jsonb DEFAULT '[]'::jsonb
+      );
 
       CREATE TABLE study.finals_question_corrections (
         id text PRIMARY KEY,
@@ -451,6 +462,70 @@ test("SCHEMA_SNAPSHOT_SQL, APPLIED_MIGRATIONS_SQL, and public.schema_parity_stat
         `${label} must detect missing migration 202612180022`,
       );
     }
+  } finally {
+    await pg.close();
+  }
+});
+
+test("migration 202612180035 clears legacy jsonb values on backfilled pgvector rows and adds report GC index", async () => {
+  const migrationSql = await readFile(
+    new URL("../supabase/migrations/202612180035_compact_chat_history_vectors.sql", import.meta.url),
+    "utf8",
+  );
+  const pg = new PGlite();
+  try {
+    await pg.exec(`
+      CREATE SCHEMA study;
+      CREATE TABLE study.chat_history_vectors (
+        message_id TEXT PRIMARY KEY NOT NULL,
+        thread_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        "values" jsonb DEFAULT '[]'::jsonb,
+        embedding text
+      );
+      CREATE TABLE study.finals_question_reports (
+        id TEXT PRIMARY KEY NOT NULL,
+        status TEXT NOT NULL,
+        updated_at bigint NOT NULL
+      );
+    `);
+
+    const expected = Float32Array.from({ length: 256 }, (_, i) => Math.sin(i * 0.23) * 0.5);
+    const rawBytes = new Uint8Array(expected.buffer);
+    const legacyArray = Array.from(rawBytes);
+
+    await pg.query(
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values", embedding) VALUES ($1, $2, $3, $4::jsonb, $5)`,
+      ["msg-backfilled", "thread-1", "embed-model", JSON.stringify(legacyArray), JSON.stringify(Array.from(expected))],
+    );
+    await pg.query(
+      `INSERT INTO study.chat_history_vectors(message_id, thread_id, model, "values", embedding) VALUES ($1, $2, $3, $4::jsonb, NULL)`,
+      ["msg-unbackfilled", "thread-1", "embed-model", JSON.stringify(legacyArray)],
+    );
+
+    const beforeSize = await pg.query(
+      `SELECT pg_column_size("values") AS col_bytes FROM study.chat_history_vectors WHERE message_id = 'msg-backfilled'`,
+    );
+
+    await pg.exec(migrationSql);
+
+    const after = await pg.query(
+      `SELECT message_id, "values" AS legacy_val, pg_column_size("values") AS col_bytes
+       FROM study.chat_history_vectors ORDER BY message_id`,
+    );
+    assert.equal(after.rows.length, 2);
+    assert.equal(after.rows[0].message_id, "msg-backfilled");
+    assert.deepEqual(after.rows[0].legacy_val, [], "backfilled row must clear legacy jsonb array to []");
+    assert.ok(Number(beforeSize.rows[0].col_bytes) > 1024, "legacy jsonb column must have been larger than 1,024 bytes");
+    assert.ok(Number(after.rows[0].col_bytes) < 64, "cleared jsonb column must be tiny");
+
+    assert.equal(after.rows[1].message_id, "msg-unbackfilled");
+    assert.equal(after.rows[1].legacy_val.length, 1024, "unbackfilled row without embedding must preserve legacy jsonb values");
+
+    const idxRes = await pg.query(
+      `SELECT indexname FROM pg_indexes WHERE schemaname = 'study' AND tablename = 'finals_question_reports' AND indexname = 'finals_question_reports_status_updated'`,
+    );
+    assert.equal(idxRes.rows.length, 1, "finals_question_reports_status_updated index must exist");
   } finally {
     await pg.close();
   }

@@ -315,6 +315,9 @@ registerHooks({
               else state.rows.push(next);
               return { results: [], meta: { changes: 1 }, success: true };
             }
+            if (normalized.startsWith("DELETE FROM chat_history_vectors")) {
+              return { results: [], meta: { changes: 0 }, success: true };
+            }
             if (normalized.includes("FROM chat_history_vectors v")) {
               const queryVec = Float32Array.from(JSON.parse(String(args[0])));
               const threadId = String(args[1]);
@@ -462,14 +465,22 @@ const baseEmbedding = {
     signal: new AbortController().signal,
   });
   assert.equal(testState.rows.length, 2, "indexHistory must skip turns shorter than 24 chars");
+  const insertCalls = testState.sqlCalls.filter((call) =>
+    call.sql.startsWith("INSERT "),
+  );
+  const deleteCalls = testState.sqlCalls.filter((call) =>
+    call.sql.startsWith("DELETE FROM chat_history_vectors"),
+  );
+  assert.equal(insertCalls.length, 2, "indexHistory must issue 2 vector inserts");
   assert.ok(
-    testState.sqlCalls.every(
+    insertCalls.every(
       (call) =>
         call.sql.includes("INSERT INTO chat_history_vectors(message_id,thread_id,model,embedding)") &&
         call.sql.includes("?::extensions.vector(256)"),
     ),
     "indexHistory must write native pgvector(256) literals to embedding column",
   );
+  assert.equal(deleteCalls.length, 1, "indexHistory must enforce per-thread sliding cap in the same batch");
   assert.equal(testState.rows[0].embedding?.length, 256);
   assert.ok(Math.abs((testState.rows[1].embedding?.[1] ?? 0) - 1) < 1e-6);
 }
