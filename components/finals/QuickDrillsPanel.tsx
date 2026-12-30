@@ -17,6 +17,7 @@ import {
 import { FEEDBACK_MODE_LABELS, type FeedbackMode } from "@/lib/finals/feedback-mode";
 import { filterDrillableObjectives } from "@/lib/finals/practice-tool";
 import type { Objective } from "@/lib/finals/types";
+import { Notice } from "./Shared";
 
 export type QuickDrillLaunchConfig = {
   pool: DrillPool;
@@ -36,6 +37,9 @@ export type QuickDrillsPanelProps = {
   drillPoolLoading?: boolean;
   initialObjectiveId?: string;
   onClearInitialObjective?: () => void;
+  unavailableObjective?: Pick<Objective, "id" | "title">;
+  onOpenAiForObjective?: (objectiveId: string) => void;
+  onDismissUnavailableObjective?: () => void;
   calculationFocus: string;
   onCalculationFocusChange: (focus: string) => void;
   busy: boolean;
@@ -82,6 +86,9 @@ export function QuickDrillsPanel({
   drillPoolLoading = false,
   initialObjectiveId,
   onClearInitialObjective,
+  unavailableObjective,
+  onOpenAiForObjective,
+  onDismissUnavailableObjective,
   calculationFocus,
   onCalculationFocusChange,
   busy,
@@ -225,14 +232,58 @@ export function QuickDrillsPanel({
         : "Start study drill"
       : `${mode === "exam" ? "Start timed drill" : "Start study drill"} (${launchCountLabel})`;
 
+  const unavailableFallbackNotice = unavailableObjective ? (
+    <div style={{ marginBottom: "1rem" }}>
+      <Notice>
+        <span className="notice-layout">
+          <span>
+            <strong>{unavailableObjective.id}</strong> ({unavailableObjective.title}) isn’t in catalog drills yet — mixed drills are ready below.
+          </span>
+          <span className="notice-actions">
+            <a
+              className="inline-action"
+              href={`?tool=ai&objective=${encodeURIComponent(unavailableObjective.id)}`}
+              onClick={(event) => {
+                if (
+                  onOpenAiForObjective &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  event.button === 0
+                ) {
+                  event.preventDefault();
+                  onOpenAiForObjective(unavailableObjective.id);
+                }
+              }}
+            >
+              Practice with AI
+            </a>
+            {onDismissUnavailableObjective && (
+              <button
+                type="button"
+                className="inline-action notice-dismiss"
+                onClick={onDismissUnavailableObjective}
+              >
+                Dismiss
+              </button>
+            )}
+          </span>
+        </span>
+      </Notice>
+    </div>
+  ) : null;
+
   return (
     <>
+      {!hasCatalogDrills && unavailableFallbackNotice}
       {hasCatalogDrills && (
         <section className="panel practice-panel drill-panel" aria-labelledby="drill-launch-title">
           <div className="drill-panel-head">
             <h2 id="drill-launch-title">Quick drills</h2>
             <p className="muted">Build a targeted practice drill from your course question bank.</p>
           </div>
+          {unavailableFallbackNotice}
           <form
             className="drill-form"
             noValidate

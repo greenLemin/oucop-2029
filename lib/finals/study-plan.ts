@@ -1,4 +1,4 @@
-export type Coverage = { id: string; title: string; topic: string; answered: number; correct: number };
+export type Coverage = { id: string; title: string; topic: string; answered: number; correct: number; drillAvailable?: boolean };
 export type StudySignal = { id: string; missed: boolean; flagged: boolean; unsure?: boolean; objectiveIds: string[]; dueAt?: number };
 export type ConfidenceEntry = number | { confidence: number; objectiveIds?: string[] };
 
@@ -71,15 +71,32 @@ export function planSteps(
   const practiceTool = hasDrills ? 'drills' : 'ai';
   const tutorView = options?.customOnly ? 'ask' : 'tutor';
   const objective = encodeURIComponent(objectiveId || '');
-  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=${practiceTool}&objective=${objective}`;
-  const tasks = [
-    { label: `Review a question in ${topic}`, href: review },
+  const candidates: { label: string; href: string }[] = [];
+  if (attemptId && questionId) {
+    candidates.push({
+      label: `Review a question in ${topic}`,
+      href: `?view=review&attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}`,
+    });
+  }
+  candidates.push(
     { label: 'Practice focused questions', href: `?tool=${practiceTool}&objective=${objective}` },
     { label: 'Learn the concepts you missed', href: `?view=${tutorView}&objective=${objective}&mode=teach` },
     { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
-  ];
+    { label: 'Review course materials', href: '?view=materials' },
+  );
+  const seen = new Set<string>();
+  const tasks = candidates.filter((task) => {
+    if (seen.has(task.href)) return false;
+    seen.add(task.href);
+    return true;
+  });
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
-  return tasks.slice(0, count).map((task, index) => ({ ...task, minutes: Math.floor(minutes / count) + (index < minutes % count ? 1 : 0) }));
+  const selected = tasks.slice(0, count);
+  const totalSteps = selected.length;
+  return selected.map((task, index) => ({
+    ...task,
+    minutes: Math.floor(minutes / totalSteps) + (index < minutes % totalSteps ? 1 : 0),
+  }));
 }
 const EXAM_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAY_MS = 86_400_000;

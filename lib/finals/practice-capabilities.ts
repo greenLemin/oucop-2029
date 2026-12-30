@@ -2,9 +2,11 @@ import { calculationDrillCapabilities } from "./calculation-templates";
 import {
   filterDrillableObjectives,
   resolveDrillFocus,
+  resolveDrillFocusStatus,
   resolvePracticeTool,
   resolveZeroMissedExamCta,
   type CoursePracticeCapabilities,
+  type DrillFocusStatus,
   type PracticeTool,
 } from "./practice-tool";
 import type { Objective, Question } from "./types";
@@ -12,9 +14,11 @@ import type { Objective, Question } from "./types";
 export {
   filterDrillableObjectives,
   resolveDrillFocus,
+  resolveDrillFocusStatus,
   resolvePracticeTool,
   resolveZeroMissedExamCta,
   type CoursePracticeCapabilities,
+  type DrillFocusStatus,
   type PracticeTool,
 };
 

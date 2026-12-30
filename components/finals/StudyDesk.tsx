@@ -225,7 +225,7 @@ export function NextFocusRibbon({
     [coverage, misses, confidence, clock],
   );
   const focus = priorities[0];
-  const practiceTool = hasDrills ? 'drills' : 'ai';
+  const practiceTool = hasDrills && focus?.drillAvailable ? 'drills' : 'ai';
   const tutorView = customOnly ? 'ask' : 'tutor';
 
   return (
@@ -867,8 +867,9 @@ export default function StudyDesk({
   );
   const plan = items.find(i => i.kind === 'plan');
   const minutes = plan?.minutes || 20;
+  const focusHasDrills = Boolean(hasDrills && focus?.drillAvailable);
   const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id, {
-    hasDrills,
+    hasDrills: focusHasDrills,
     customOnly,
   });
   const stepId = (index: number) => (focus?.id ?? course) + ':' + minutes + ':' + index;

@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   filterDrillableObjectives,
   resolveDrillFocus,
+  resolveDrillFocusStatus,
   resolvePracticeCapabilities,
   resolvePracticeTool,
   resolveZeroMissedExamCta,
@@ -351,6 +352,65 @@ assert.equal(
   assert.ok(syntheticHtml.includes("Topic A"), "QuickDrillsPanel keeps topic with drillable objectives");
   assert.ok(!syntheticHtml.includes("Empty Topic B"), "QuickDrillsPanel omits topic with zero drillable objectives");
   assert.ok(!syntheticHtml.includes("Focused objective:"), "QuickDrillsPanel ignores uncovered objective B-1");
+
+  // Drill fallback status helper & QuickDrillsPanel inline fallback notice
+  assert.deepEqual(
+    resolveDrillFocusStatus(null, syntheticObjectives, ["A-1"]),
+    { kind: "mixed" },
+    "resolveDrillFocusStatus returns mixed when no objective is requested",
+  );
+  assert.deepEqual(
+    resolveDrillFocusStatus("DOES-NOT-EXIST", syntheticObjectives, ["A-1"]),
+    { kind: "mixed" },
+    "resolveDrillFocusStatus returns mixed for unknown objective IDs",
+  );
+  assert.deepEqual(
+    resolveDrillFocusStatus("A-1", syntheticObjectives, ["A-1"]),
+    { kind: "focused", objective: syntheticObjectives[0] },
+    "resolveDrillFocusStatus returns focused when objective is drillable",
+  );
+  assert.deepEqual(
+    resolveDrillFocusStatus("B-1", syntheticObjectives, ["A-1"]),
+    { kind: "unavailable", objective: syntheticObjectives[2] },
+    "resolveDrillFocusStatus flags valid uncovered objective as unavailable",
+  );
+  const fallbackNoticeHtml = renderToStaticMarkup(
+    createElement(QuickDrillsPanel, {
+      hasCatalogDrills: true,
+      objectives: syntheticObjectives,
+      drillableObjectiveIds: ["A-1"],
+      calculationTopics: [],
+      unavailableObjective: syntheticObjectives[2],
+      onOpenAiForObjective: () => {},
+      onDismissUnavailableObjective: () => {},
+      calculationFocus: "mixed",
+      onCalculationFocusChange: () => {},
+      busy: false,
+      onStartQuickDrill: () => {},
+      onStartCalculationDrill: () => {},
+    }),
+  );
+  assert.ok(
+    fallbackNoticeHtml.includes('role="status"') &&
+      fallbackNoticeHtml.includes("B-1") &&
+      fallbackNoticeHtml.includes("Uncovered B"),
+    "QuickDrillsPanel renders a polite status notice naming the uncovered objective",
+  );
+  assert.ok(
+    fallbackNoticeHtml.includes('href="?tool=ai&amp;objective=B-1"') &&
+      fallbackNoticeHtml.includes("Practice with AI"),
+    "QuickDrillsPanel fallback notice offers a direct switch to AI practice for the objective",
+  );
+  assert.ok(
+    fallbackNoticeHtml.includes("Dismiss") && fallbackNoticeHtml.includes("Start study drill"),
+    "QuickDrillsPanel fallback notice is dismissible and keeps mixed drill launches available",
+  );
+  for (const relPath of ["../components/finals/Practice.tsx", "../components/finals/GuestPractice.tsx"]) {
+    const src = readFileSync(new URL(relPath, import.meta.url), "utf8");
+    assert.match(src, /resolveDrillFocusStatus\(id, objectives, drillableObjectiveIds\)/);
+    assert.match(src, /unavailableObjective=\{unavailableObjective\}/);
+    assert.match(src, /onOpenAiForObjective=\{openAiForObjective\}/);
+  }
 
   // Zero-missed (100%) exam score summary CTA gating
   assert.deepEqual(

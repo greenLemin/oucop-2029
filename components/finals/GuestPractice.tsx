@@ -9,7 +9,7 @@ import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
-import { resolveDrillFocus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
+import { resolveDrillFocus, resolveDrillFocusStatus, resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import {
   guestDrillPoolItems,
   latestExpiredGuestAttempt,
@@ -140,6 +140,7 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [initialObjectiveId, setInitialObjectiveId] = useState<string | undefined>(undefined);
+  const [unavailableObjective, setUnavailableObjective] = useState<Objective | undefined>(undefined);
   const [drillBankQuestions, setDrillBankQuestions] = useState<Question[] | undefined>(undefined);
   const [drillPoolLoading, setDrillPoolLoading] = useState(false);
   const [drillProgress, setDrillProgress] = useState<Map<string, DrillQuestionProgress>>(() => new Map());
@@ -151,7 +152,9 @@ export function GuestPractice({
     const timer = window.setTimeout(() => {
       const id = new URLSearchParams(window.location.search).get("objective");
       const resolved = resolveDrillFocus(id, objectives, drillableObjectiveIds);
+      const status = resolveDrillFocusStatus(id, objectives, drillableObjectiveIds);
       setInitialObjectiveId(resolved === "mixed" ? undefined : resolved);
+      setUnavailableObjective(status.kind === "unavailable" ? status.objective : undefined);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [objectives, drillableObjectiveIds]);
@@ -241,11 +244,36 @@ export function GuestPractice({
     updateLocation(resolved);
   }, [hasDrills, hasPremade, updateLocation]);
 
+  const openAiForObjective = useCallback((objectiveId: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("view", "practice");
+    url.searchParams.delete("attempt");
+    url.searchParams.delete("question");
+    url.searchParams.delete("focus");
+    url.searchParams.set("tool", "ai");
+    url.searchParams.set("objective", objectiveId);
+    if (aiActivated) {
+      location.assign(url);
+      return;
+    }
+    window.history.pushState({}, "", url);
+    setUnavailableObjective(undefined);
+    setSelectedQuestion("");
+    setSelectedId("");
+    setAiActivated(true);
+    setSection("ai");
+  }, [aiActivated]);
+
   useEffect(() => {
     const restore = () => {
       const params = new URLSearchParams(window.location.search);
       setSelectedId(params.get("attempt") ?? "");
       setSelectedQuestion(params.get("question") ?? "");
+      const id = params.get("objective");
+      const focus = resolveDrillFocus(id, objectives, drillableObjectiveIds);
+      const status = resolveDrillFocusStatus(id, objectives, drillableObjectiveIds);
+      setInitialObjectiveId(focus === "mixed" ? undefined : focus);
+      setUnavailableObjective(status.kind === "unavailable" ? status.objective : undefined);
       const nextSection: Section = params.get("view") === "review"
         ? "review"
         : resolvePracticeTool(params.get("tool"), { hasPremade, hasDrills });
@@ -254,7 +282,7 @@ export function GuestPractice({
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasDrills, hasPremade]);
+  }, [drillableObjectiveIds, hasDrills, hasPremade, objectives]);
 
   // The exam owns its current attempt. Loading history here would regrade the
   // entire course in the background on every answer and cursor change.
@@ -791,6 +819,9 @@ export function GuestPractice({
           drillPoolLoading={drillPoolLoading}
           initialObjectiveId={initialObjectiveId}
           onClearInitialObjective={() => setInitialObjectiveId(undefined)}
+          unavailableObjective={unavailableObjective}
+          onOpenAiForObjective={openAiForObjective}
+          onDismissUnavailableObjective={() => setUnavailableObjective(undefined)}
           calculationFocus={calculationFocus}
           onCalculationFocusChange={setCalculationFocus}
           busy={busy}

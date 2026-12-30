@@ -31,6 +31,26 @@ export function filterDrillableObjectives<T extends { id: string }>(
   return objectives.filter((item) => drillable.has(item.id));
 }
 
+export type DrillFocusStatus<T extends { id: string } = { id: string }> =
+  | { kind: "mixed" }
+  | { kind: "focused"; objective: T }
+  | { kind: "unavailable"; objective: T };
+
+export function resolveDrillFocusStatus<T extends { id: string }>(
+  requestedObjective: string | null | undefined,
+  objectives: readonly T[],
+  drillableObjectiveIds: readonly string[],
+): DrillFocusStatus<T> {
+  if (!requestedObjective) return { kind: "mixed" };
+  const objective = objectives.find((item) => item.id === requestedObjective);
+  if (!objective) return { kind: "mixed" };
+  const drillable = new Set(drillableObjectiveIds);
+  if (drillable.has(objective.id)) {
+    return { kind: "focused", objective };
+  }
+  return { kind: "unavailable", objective };
+}
+
 export function resolveDrillFocus(
   requestedObjective: string | null | undefined,
   objectives: readonly { id: string }[],
