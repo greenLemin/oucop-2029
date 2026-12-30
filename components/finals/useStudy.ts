@@ -125,6 +125,10 @@ function putManyOn(db:IDBDatabase,entries:StudyEntry[]):Promise<void>{
     tx.onabort=()=>reject(tx.error);
   });
 }
+function putMany(entries:StudyEntry[]):Promise<void>{
+  if(!entries.length)return Promise.resolve();
+  return withStudyDb(db=>putManyOn(db,entries));
+}
 function commitSavedBatchOn(db:IDBDatabase,upserts:StudyEntry[],guestDeletes:StudyEntry[]):Promise<number>{
   if(!upserts.length&&!guestDeletes.length)return Promise.resolve(0);
   return new Promise<number>((resolve,reject)=>{
@@ -750,7 +754,7 @@ export function useStudy(course:string){
     })).then(result=>{
       if(hasUploadedConfidence(result.uploadedIds))setSyncRevision(count=>count+1);
       if(revision===dirty.current)setStatus(result.status);
-    }).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
+    }).catch((cause:unknown)=>setStatus(studySyncErrorStatus(owner.current,cause)));
   },[course]);
   const push=useCallback(()=>{
     timer.current=undefined;
@@ -822,7 +826,7 @@ export function useStudy(course:string){
       }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
-      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(push,450)}
     }).catch(()=>setStatus("Could not save. Check device storage."));
     return true;
   }
