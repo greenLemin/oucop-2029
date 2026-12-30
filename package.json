@@ -117,6 +117,7 @@
     "verify:request-observability": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-request-observability.ts",
     "verify:sentry-worker": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-sentry-worker.ts",
     "verify:worker-observability": "npx tsx scripts/verify-worker-observability.ts",
+    "verify:health-and-cron-alerting": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-health-and-cron-alerting.ts",
     "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
     "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts",
     "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts"
