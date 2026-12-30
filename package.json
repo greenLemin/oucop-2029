@@ -40,6 +40,7 @@
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
     "verify:citation-sanitization": "npx tsx scripts/verify-citation-sanitization.ts",
+    "verify:chat-grounding": "npx tsx scripts/verify-chat-grounding.ts",
     "verify:finals-a11y": "npx tsx scripts/verify-finals-a11y.ts",
     "verify:lab-drawer-highlighter": "npx tsx scripts/verify-lab-drawer-highlighter.ts",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",

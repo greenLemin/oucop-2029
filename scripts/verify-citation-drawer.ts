@@ -1128,21 +1128,20 @@ assert.ok(
 );
 
 // 3e. MistakeNoteDrawer routes parsed course PDFs to CitationDrawer and keeps external fallback.
-const studyDeskSource = readFileSync(
-  new URL("../components/finals/StudyDesk.tsx", import.meta.url),
+const mistakeNoteControlsSource = readFileSync(
+  new URL("../components/finals/MistakeNoteControls.tsx", import.meta.url),
   "utf8",
 );
-const studyDeskCss = readFileSync(
-  new URL("../components/finals/StudyDesk.module.css", import.meta.url),
+const mistakeNoteControlsCss = readFileSync(
+  new URL("../components/finals/MistakeNoteControls.module.css", import.meta.url),
   "utf8",
 );
-const mistakeDrawerStart = studyDeskSource.indexOf("export function MistakeNoteDrawer(");
-const mistakeDrawerEnd = studyDeskSource.indexOf("export default function StudyDesk(", mistakeDrawerStart);
+const mistakeDrawerStart = mistakeNoteControlsSource.indexOf("export function MistakeNoteDrawer(");
 assert.ok(
-  mistakeDrawerStart >= 0 && mistakeDrawerEnd > mistakeDrawerStart,
-  "MistakeNoteDrawer definition found in StudyDesk.tsx",
+  mistakeDrawerStart >= 0,
+  "MistakeNoteDrawer definition found in MistakeNoteControls.tsx",
 );
-const mistakeDrawerSource = studyDeskSource.slice(mistakeDrawerStart, mistakeDrawerEnd);
+const mistakeDrawerSource = mistakeNoteControlsSource.slice(mistakeDrawerStart);
 assert.ok(
   mistakeDrawerSource.includes("const { openCitation } = useCitationDrawer();"),
   "MistakeNoteDrawer reads openCitation from useCitationDrawer()",
@@ -1175,8 +1174,8 @@ assert.ok(
     externalFallbackBranch.includes("<ExternalLink"),
   "MistakeNoteDrawer retains target=_blank anchor with ExternalLink only for non-PDF URLs",
 );
-const noteSourceLinkRule = studyDeskCss.match(/\.noteSourceLink\s*\{([\s\S]*?)\}/);
-assert.ok(noteSourceLinkRule, ".noteSourceLink rule exists in StudyDesk.module.css");
+const noteSourceLinkRule = mistakeNoteControlsCss.match(/\.noteSourceLink\s*\{([\s\S]*?)\}/);
+assert.ok(noteSourceLinkRule, ".noteSourceLink rule exists in MistakeNoteControls.module.css");
 assert.ok(
   noteSourceLinkRule[1].includes("border: 0;") &&
     noteSourceLinkRule[1].includes("background: transparent;") &&
