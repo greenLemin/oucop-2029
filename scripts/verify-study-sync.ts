@@ -195,6 +195,59 @@ const account = "student-123";
 
 const fixtures: FixtureFactory[] = [
   {
+    label: "pdf-bookmark",
+    id: "bookmark:l1-handout:p:34",
+    makeItem(variant, updatedAt) {
+      const href = "/api/finals/pharmacokinetics/file/l1-handout#page=34";
+      if (variant === "remote") {
+        return {
+          id: "bookmark:l1-handout:p:34",
+          kind: "bookmark",
+          title: "Remote Warfarin Dosing",
+          body: "",
+          href,
+          sources: [{ label: "Remote Warfarin Dosing · p. 34", href }],
+          updatedAt,
+          deleted: false,
+        };
+      }
+      if (variant === "guest") {
+        return {
+          id: "bookmark:l1-handout:p:34",
+          kind: "bookmark",
+          title: "Guest Warfarin Dosing",
+          body: "",
+          href,
+          sources: [{ label: "Guest Warfarin Dosing · p. 34", href }],
+          updatedAt,
+          deleted: false,
+        };
+      }
+      if (variant === "localPending") {
+        return {
+          id: "bookmark:l1-handout:p:34",
+          kind: "bookmark",
+          title: "Local Warfarin Dosing",
+          body: "",
+          href,
+          sources: [{ label: "Local Warfarin Dosing · p. 34", href }],
+          updatedAt,
+          deleted: false,
+        };
+      }
+      return {
+        deleted: false,
+        updatedAt,
+        sources: [{ href, label: "Local Warfarin Dosing · p. 34" }],
+        href,
+        body: "",
+        title: "Local Warfarin Dosing",
+        kind: "bookmark",
+        id: "bookmark:l1-handout:p:34",
+      };
+    },
+  },
+  {
     label: "study-plan",
     id: "study-plan",
     makeItem(variant, updatedAt) {

@@ -614,10 +614,20 @@ export function useStudy(course:string){
       if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
     };
     const onStudyItemsUpdated=(event:Event)=>{
-      const detail=(event as CustomEvent<{course?:string;sourceId?:number}>).detail;
-      if(detail?.course===course&&detail.sourceId!==instanceIdRef.current){
+      if(!course)return;
+      const detail=(event as CustomEvent<{course?:string;sourceId?:number;account?:string}>).detail;
+      if(!detail||detail.course!==course||detail.sourceId===instanceIdRef.current)return;
+      const account=detail.account||owner.current;
+      if(!account){
         refresh();
+        return;
       }
+      const revision=dirty.current;
+      void serialize(course,()=>list(account,course)).then(entries=>{
+        owner.current=account;
+        setReady(true);
+        if(dirty.current===revision)setItems(visible(entries));
+      }).catch(()=>{});
     };
     refresh();
     window.addEventListener("online",refresh);
@@ -647,7 +657,9 @@ export function useStudy(course:string){
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
       if(typeof window!=="undefined"){
-        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{
+          detail:{course,sourceId:instanceIdRef.current,account},
+        }));
       }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
@@ -682,7 +694,9 @@ export function useStudy(course:string){
     }));
     void serialize(course,()=>putMany(entries)).then(()=>{
       if(typeof window!=="undefined"){
-        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{
+          detail:{course,sourceId:instanceIdRef.current,account},
+        }));
       }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
