@@ -24,6 +24,13 @@ import {
   formatCourseViewCookie,
   readCourseViewCookie,
 } from "@/lib/finals/course-view";
+import {
+  EXAM_SHORTCUTS_STORAGE_KEY,
+  getDefaultShortcutPreference,
+  readShortcutPreference,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
+} from "@/lib/finals/exam-shortcuts";
 
 const root = process.cwd();
 const readSource = (relPath: string) =>
@@ -1466,6 +1473,176 @@ describe("CSS target-size tokens, popover pairing, and page-level structural inv
 
     expect(globalsCss).toMatch(
       /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+  });
+});
+
+describe("StudyDesk shortcuts toggle, shared store, workspace scoping, and focus transfer (WCAG 2.1.4 / 2.4.3)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
+    writeShortcutPreference(true);
+  });
+
+  it("persists shortcut preference, notifies subscribers, and falls back in memory when localStorage throws", () => {
+    expect(getDefaultShortcutPreference()).toBe(true);
+    expect(readShortcutPreference()).toBe(true);
+
+    let notifications = 0;
+    const unsubscribe = subscribeShortcutPreference(() => {
+      notifications += 1;
+    });
+
+    writeShortcutPreference(false);
+    expect(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY)).toBe("off");
+    expect(readShortcutPreference()).toBe(false);
+    expect(notifications).toBe(1);
+
+    writeShortcutPreference(true);
+    expect(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY)).toBeNull();
+    expect(readShortcutPreference()).toBe(true);
+    expect(notifications).toBe(2);
+
+    // Storage blocked (private browsing): falls back to in-memory preference
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage blocked");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("storage blocked");
+    });
+
+    writeShortcutPreference(false);
+    expect(readShortcutPreference()).toBe(false);
+    writeShortcutPreference(true);
+    expect(readShortcutPreference()).toBe(true);
+
+    const beforeUnsubscribe = notifications;
+    unsubscribe();
+    writeShortcutPreference(false);
+    expect(notifications).toBe(beforeUnsubscribe);
+  });
+
+  it("renders accessible shortcut toggle, toggles hint/keyshortcuts dynamically, and transfers focus on reveal", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <StudyDesk
+        course="pharmacokinetics"
+        coverage={[]}
+        misses={[]}
+        study={{
+          items: [
+            {
+              id: "card-1",
+              kind: "card",
+              title: "What is first-order elimination?",
+              body: "A constant fraction of drug is eliminated per unit time.",
+              updatedAt: 1,
+            },
+          ],
+          itemsById: new Map(),
+          ready: true,
+          retryableError: false,
+          status: "",
+          save: () => true,
+          saveMany: () => true,
+          patch: () => true,
+          remove: () => true,
+          retry: () => {},
+          syncRevision: 0,
+        }}
+      />,
+    );
+
+    const toggleButton = container.querySelector<HTMLButtonElement>("button.shortcutToggle");
+    expect(toggleButton).not.toBeNull();
+    expect(toggleButton!.getAttribute("aria-pressed")).toBe("true");
+    expect(toggleButton!.getAttribute("title")).toBeTruthy();
+    expect(toggleButton!.textContent?.trim()).toBe("Shortcuts");
+    expect(toggleButton!.querySelector("[aria-hidden]")).toBeNull();
+    expect(container.textContent).toContain("Space to flip · 1–4 to grade · Z to undo");
+
+    const revealButton = screen.getByRole("button", { name: "Reveal answer" });
+    expect(revealButton.getAttribute("aria-keyshortcuts")).toBe("Space");
+
+    // Turning shortcuts off updates aria-pressed, hint text, and removes aria-keyshortcuts
+    await user.click(toggleButton!);
+    expect(toggleButton!.getAttribute("aria-pressed")).toBe("false");
+    expect(container.textContent).toContain("Single-key shortcuts off");
+    expect(revealButton.getAttribute("aria-keyshortcuts")).toBeNull();
+
+    // Turning shortcuts back on restores active state
+    await user.click(toggleButton!);
+    expect(toggleButton!.getAttribute("aria-pressed")).toBe("true");
+    expect(revealButton.getAttribute("aria-keyshortcuts")).toBe("Space");
+
+    // Revealing the card renders rating keycaps and transfers focus to the first rating button
+    await user.click(revealButton);
+    const ratingGroup = await screen.findByRole("group", { name: "Recall grading options" });
+    const ratingButtons = within(ratingGroup).getAllByRole("button");
+    expect(ratingButtons).toHaveLength(4);
+    expect(document.activeElement).toBe(ratingButtons[0]);
+    for (const [idx, key] of ["1", "2", "3", "4"].entries()) {
+      expect(ratingButtons[idx].getAttribute("aria-keyshortcuts")).toBe(key);
+      expect(ratingButtons[idx].querySelector("kbd.ratingKey")?.textContent?.trim()).toBe(key);
+    }
+
+    // Disabling shortcuts while revealed hides <kbd> keycaps and clears aria-keyshortcuts
+    await user.click(toggleButton!);
+    for (const btn of ratingButtons) {
+      expect(btn.getAttribute("aria-keyshortcuts")).toBeNull();
+      expect(btn.querySelector("kbd.ratingKey")).toBeNull();
+    }
+  });
+
+  it("retains StudyDesk/Exam shared store, workspace scoping, focus refs, and CSS token guardrails", () => {
+    const studyDeskSource = readSource("components/finals/StudyDesk.tsx");
+    const examSource = readSource("components/finals/Exam.tsx");
+    const studyDeskCssSource = readSource("components/finals/StudyDesk.module.css");
+
+    expect(studyDeskSource).toMatch(
+      /useSyncExternalStore\(\s*subscribeShortcutPreference,\s*readShortcutPreference,\s*getDefaultShortcutPreference,?\s*\)/,
+    );
+    expect(examSource).toMatch(/from\s+["']@\/lib\/finals\/exam-shortcuts["']/);
+    expect(examSource).not.toMatch(/function\s+readShortcutPreference\s*\(/);
+    expect(studyDeskSource).toMatch(
+      /<div\s+ref=\{cardWorkspaceRef\}\s+className=\{styles\.cardWorkspace\}>/,
+    );
+    expect(studyDeskSource).toMatch(/if\s*\(!shortcutsEnabled\s*\|\|\s*event\.repeat\)\s*return;/);
+    expect(studyDeskSource).toMatch(
+      /workspace\.contains\(event\.target\)[\s\S]*workspace\.contains\(document\.activeElement\)/,
+    );
+    expect(studyDeskSource).toMatch(
+      /isEditableElement\(event\.target\)\s*\|\|\s*isEditableElement\(document\.activeElement\)/,
+    );
+    expect(studyDeskSource).toMatch(/event\.target\.closest\(['"]button, a, summary['"]\)/);
+    expect(studyDeskSource).toMatch(/aria-keyshortcuts=\{shortcutsEnabled \? 'Space' : undefined\}/);
+    expect(studyDeskSource).toMatch(/aria-keyshortcuts=\{shortcutsEnabled \? 'z' : undefined\}/);
+    for (const key of ["1", "2", "3", "4"]) {
+      expect(studyDeskSource).toMatch(
+        new RegExp(`aria-keyshortcuts=\\{shortcutsEnabled \\? '${key}' : undefined\\}`),
+      );
+      expect(studyDeskSource).toMatch(
+        new RegExp(
+          `\\{shortcutsEnabled && <kbd className=\\{styles\\.ratingKey\\}[^>]*>${key}<\\/kbd>\\}`,
+        ),
+      );
+    }
+    expect(studyDeskSource).toMatch(/Single-key shortcuts off/);
+    expect(studyDeskSource).toMatch(/ref=\{revealButtonRef\}/);
+    expect(studyDeskSource).toMatch(/ref=\{firstRatingButtonRef\}/);
+    expect(studyDeskSource).toMatch(/firstRatingButtonRef\.current\?\.focus\(\)/);
+    expect(studyDeskSource).toMatch(
+      /revealButtonRef\.current[\s\S]*undoButtonRef\.current\?\.focus\(\)/,
+    );
+
+    expect(studyDeskCssSource).toMatch(
+      /\.shortcutToggle\s*\{[\s\S]*?min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    );
+    expect(studyDeskCssSource).toMatch(
+      /\.shortcutToggle\[aria-pressed="true"\]\s*\{[\s\S]*?background:\s*var\(--accent-tint\)/,
     );
   });
 });

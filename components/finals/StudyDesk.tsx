@@ -1,9 +1,24 @@
 'use client';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, FileText, FolderOpen, RotateCw, Upload } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ChevronRight,
+  FileText,
+  FolderOpen,
+  Pause,
+  Play,
+  RotateCw,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import type { StudyItem, StudyOcclusion, StudySource } from '@/lib/finals/study-items';
 import type { DocumentSummary } from '@/lib/finals/types';
 import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
+import {
+  getDefaultShortcutPreference,
+  readShortcutPreference,
+  subscribeShortcutPreference,
+  writeShortcutPreference,
+} from '@/lib/finals/exam-shortcuts';
 import { parseCoursePdfHref, sourceLink } from '@/lib/finals/links';
 import { MAX_MASK_LABEL_LENGTH, getActiveMaskInfo } from '@/lib/finals/occlusion';
 import { isClippedPdfNote } from '@/lib/finals/pdf-study';
@@ -21,6 +36,7 @@ import {
   type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
 import { REVIEW_BATCH_SIZES } from '@/lib/finals/review-batch';
+import { SPEECH_RATES, formatSpeechRate } from '@/lib/finals/speech-text';
 import {
   DEFAULT_CARD_EASE,
   daysUntilExam,
@@ -58,6 +74,7 @@ import { OcclusionComposer } from './OcclusionComposer';
 import { OcclusionOverlay } from './OcclusionOverlay';
 import { PdfPageCanvas } from './PdfPageCanvas';
 import { useReviewBatchSize } from './useReviewBatchSize';
+import { useSpeechPlayback, type SpeechStatus } from './useSpeechPlayback';
 import type { StudyState } from './MistakeNoteControls';
 import {
   FilterStatusRegion,
@@ -608,6 +625,9 @@ export const SavedGuideRow = memo(function SavedGuideRow({
   item,
   isPrinting,
   studyReady,
+  speechSupported = false,
+  speechStatus = 'idle',
+  onToggleSpeech,
   onPrint,
   onDelete,
   onOpenCitation,
@@ -615,12 +635,17 @@ export const SavedGuideRow = memo(function SavedGuideRow({
   item: StudyItem;
   isPrinting: boolean;
   studyReady: boolean;
+  speechSupported?: boolean;
+  speechStatus?: SpeechStatus;
+  onToggleSpeech?: (id: string, text: string) => void;
   onPrint: (id: string) => void;
   onDelete: (item: StudyItem) => void;
   onOpenCitation: CitationDrawerContextValue['openCitation'];
 }) {
   const savedCitations = itemCitations(item);
   const itemSources = renderStudyItemSources(item, onOpenCitation);
+  const isGuideSpeaking = speechStatus === 'speaking';
+  const isGuidePaused = speechStatus === 'paused';
   const isPdfNote = item.kind === 'note';
   const hasNonPdfHref = Boolean(item.href && !parseCoursePdfHref(item.href));
   return (
@@ -639,6 +664,34 @@ export const SavedGuideRow = memo(function SavedGuideRow({
       <div className={styles.links}>{itemSources}</div>
       <div className={styles.actions}>
         {item.href && hasNonPdfHref && <a href={item.href}>Open</a>}
+        {item.kind === 'guide' && speechSupported && onToggleSpeech && (
+          <button
+            type="button"
+            className={`${styles.guideSpeechBtn} ${(isGuideSpeaking || isGuidePaused) ? styles.speechBtnActive : ''}`}
+            aria-pressed={isGuideSpeaking}
+            onClick={() =>
+              onToggleSpeech(
+                `guide:${item.id}`,
+                [item.title, item.body].filter(Boolean).join('. '),
+              )
+            }
+          >
+            {isGuideSpeaking ? (
+              <Pause size={16} aria-hidden="true" />
+            ) : isGuidePaused ? (
+              <Play size={16} aria-hidden="true" />
+            ) : (
+              <Volume2 size={16} aria-hidden="true" />
+            )}
+            <span>
+              {isGuideSpeaking
+                ? 'Pause reading'
+                : isGuidePaused
+                  ? 'Resume reading'
+                  : 'Read aloud'}
+            </span>
+          </button>
+        )}
         {item.kind === 'guide' && (
           <button type="button" onClick={() => onPrint(item.id)}>Print guide</button>
         )}
@@ -751,8 +804,20 @@ export default function StudyDesk({
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cardWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const revealButtonRef = useRef<HTMLButtonElement | null>(null);
+  const firstRatingButtonRef = useRef<HTMLButtonElement | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
   const importCardsButtonRef = useRef<HTMLButtonElement | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const shortcutsEnabled = useSyncExternalStore(
+    subscribeShortcutPreference,
+    readShortcutPreference,
+    getDefaultShortcutPreference,
+  );
+  const toggleShortcuts = useCallback(() => {
+    writeShortcutPreference(!shortcutsEnabled);
+  }, [shortcutsEnabled]);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -879,6 +944,92 @@ export default function StudyDesk({
       ? { ...defaultOpenSections, ...initialOpenSections }
       : defaultOpenSections
   );
+  const speech = useSpeechPlayback();
+  const {
+    supported: speechSupported,
+    activeId: activeSpeechId,
+    autoRead: speechAutoRead,
+    speak: speakSpeech,
+    toggle: toggleSpeech,
+    stop: stopSpeech,
+  } = speech;
+  const activeCardId = activeCard?.id ?? null;
+  const activeCardTitle = activeCard?.title ?? '';
+  const activeCardBody = activeCard?.body ?? '';
+  const activeCardSpeechId = activeCardId ? `card:${activeCardId}` : null;
+  const isActiveCardSpeaking = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'speaking',
+  );
+  const isActiveCardPaused = Boolean(
+    activeCardSpeechId && activeSpeechId === activeCardSpeechId && speech.status === 'paused',
+  );
+  const toggleActiveCardSpeech = useCallback(() => {
+    if (!speechSupported || !activeCard || !activeCardSpeechId) return;
+    const text = isRevealed ? `${activeCard.title}. ${activeCard.body}` : activeCard.title;
+    toggleSpeech(activeCardSpeechId, text);
+  }, [activeCard, activeCardSpeechId, isRevealed, speechSupported, toggleSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.cards && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.cards, activeSpeechId, stopSpeech]);
+
+  useEffect(() => {
+    if (!activeOpenSections.saved && activeSpeechId?.startsWith('guide:')) {
+      stopSpeech();
+    }
+  }, [activeOpenSections.saved, activeSpeechId, stopSpeech]);
+
+  const prevSpeechCardIdRef = useRef<string | null>(activeCardId);
+  const prevSpeechRevealedRef = useRef<boolean>(isRevealed);
+  useEffect(() => {
+    const prevCardId = prevSpeechCardIdRef.current;
+    const prevRevealed = prevSpeechRevealedRef.current;
+    prevSpeechCardIdRef.current = activeCardId;
+    prevSpeechRevealedRef.current = isRevealed;
+
+    const cardChanged = prevCardId !== activeCardId;
+    const revealChanged = !cardChanged && prevRevealed !== isRevealed;
+
+    if (cardChanged && activeSpeechId?.startsWith('card:')) {
+      stopSpeech();
+    }
+
+    if (
+      !speechSupported ||
+      !speechAutoRead ||
+      !activeOpenSections.cards ||
+      !activeCardId ||
+      editing !== null ||
+      creatingCard ||
+      importingCards ||
+      deleteTarget !== null
+    ) {
+      return;
+    }
+
+    if (cardChanged) {
+      speakSpeech(`card:${activeCardId}`, isRevealed ? activeCardBody : activeCardTitle);
+    } else if (revealChanged && isRevealed) {
+      speakSpeech(`card:${activeCardId}`, activeCardBody);
+    }
+  }, [
+    activeCardBody,
+    activeCardId,
+    activeCardTitle,
+    activeOpenSections.cards,
+    activeSpeechId,
+    creatingCard,
+    deleteTarget,
+    editing,
+    importingCards,
+    isRevealed,
+    speakSpeech,
+    speechAutoRead,
+    speechSupported,
+    stopSpeech,
+  ]);
   const gradeActiveCard = useCallback((rating: CardRating) => {
     if (!activeCard || !study.ready) return;
     const now = timestamp();
@@ -910,7 +1061,29 @@ export default function StudyDesk({
       setEditBack('');
     }
     setCardAnnouncement(`Graded ${rating}. Next review in ${scheduled.preview}.`);
+    window.requestAnimationFrame(() => {
+      if (revealButtonRef.current) {
+        revealButtonRef.current.focus();
+      } else if (firstRatingButtonRef.current) {
+        firstRatingButtonRef.current.focus();
+      } else {
+        undoButtonRef.current?.focus();
+      }
+    });
   }, [activeCard, editing, revealed, study.ready, update]);
+
+  const toggleActiveCardReveal = useCallback(() => {
+    if (!activeCard) return;
+    const nextRevealed = !revealed[activeCard.id];
+    setRevealed(prev => ({ ...prev, [activeCard.id]: nextRevealed }));
+    window.requestAnimationFrame(() => {
+      if (nextRevealed) {
+        firstRatingButtonRef.current?.focus();
+      } else {
+        revealButtonRef.current?.focus();
+      }
+    });
+  }, [activeCard, revealed]);
 
   const handleUndo = useCallback(() => {
     if (!undoSnapshot || !study.ready) return;
@@ -1098,8 +1271,15 @@ export default function StudyDesk({
   useEffect(() => {
     if (!activeOpenSections.cards || editing !== null || creatingCard || importingCards || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!shortcutsEnabled || event.repeat) return;
       if (event.defaultPrevented || event.altKey) return;
       if (document.querySelector('dialog[open]')) return;
+      const workspace = cardWorkspaceRef.current;
+      if (!workspace) return;
+      const targetInWorkspace = event.target instanceof Node && workspace.contains(event.target);
+      const activeInWorkspace =
+        document.activeElement instanceof Node && workspace.contains(document.activeElement);
+      if (!targetInWorkspace && !activeInWorkspace) return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
       const key = event.key;
       if ((key === 'z' || key === 'Z') && !event.shiftKey) {
@@ -1109,11 +1289,17 @@ export default function StudyDesk({
         return;
       }
       if (event.ctrlKey || event.metaKey) return;
+      if ((key === 'r' || key === 'R') && !event.shiftKey) {
+        if (!speechSupported || !activeCard) return;
+        event.preventDefault();
+        toggleActiveCardSpeech();
+        return;
+      }
       if (key === ' ' || event.code === 'Space') {
         if (!activeCard) return;
         if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) return;
         event.preventDefault();
-        setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }));
+        toggleActiveCardReveal();
         return;
       }
       if (!activeCard || !isRevealed) return;
@@ -1141,6 +1327,10 @@ export default function StudyDesk({
     handleUndo,
     importingCards,
     isRevealed,
+    shortcutsEnabled,
+    speechSupported,
+    toggleActiveCardReveal,
+    toggleActiveCardSpeech,
     undoSnapshot,
   ]);
   const mistakeFilterStatus = useFilterStatusAnnouncement({
@@ -1676,20 +1866,21 @@ export default function StudyDesk({
                 <span>Import cards</span>
               </button>
             </div>
-            <div className={styles.cardWorkspace}>
+            <div ref={cardWorkspaceRef} className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
                   {due.length > 0 ? `Flashcard 1 of ${due.length}` : 'No flashcards due right now.'}
                 </span>
                 <div className={styles.cardToolbarActions}>
                   <button
+                    ref={undoButtonRef}
                     type="button"
                     className={styles.toolbarBtn}
                     disabled={!undoSnapshot || !study.ready}
-                    aria-keyshortcuts="z"
+                    aria-keyshortcuts={shortcutsEnabled ? 'z' : undefined}
                     onClick={handleUndo}
                   >
-                    Undo (Z)
+                    {shortcutsEnabled ? 'Undo (Z)' : 'Undo'}
                   </button>
                   {activeCard && (
                     <>
@@ -2140,6 +2331,68 @@ export default function StudyDesk({
 
               {activeOpenSections.cards && activeCard && (
                 <div className={styles.cardStage}>
+                  {speechSupported && (
+                    <div className={styles.speechBar} aria-label="Read aloud controls">
+                      <div className={styles.speechControls}>
+                        <button
+                          type="button"
+                          className={`${styles.speechPlayBtn} ${(isActiveCardSpeaking || isActiveCardPaused) ? styles.speechBtnActive : ''}`}
+                          aria-pressed={isActiveCardSpeaking}
+                          aria-keyshortcuts="r"
+                          onClick={toggleActiveCardSpeech}
+                        >
+                          {isActiveCardSpeaking ? (
+                            <Pause size={16} aria-hidden="true" />
+                          ) : isActiveCardPaused ? (
+                            <Play size={16} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={16} aria-hidden="true" />
+                          )}
+                          <span>
+                            {isActiveCardSpeaking
+                              ? 'Pause reading'
+                              : isActiveCardPaused
+                                ? 'Resume reading'
+                                : 'Read aloud'}
+                          </span>
+                        </button>
+                        <div
+                          className={styles.speechRateGroup}
+                          role="group"
+                          aria-label="Playback speed"
+                        >
+                          {SPEECH_RATES.map((rateOption) => (
+                            <button
+                              key={rateOption}
+                              type="button"
+                              className={styles.speechRateBtn}
+                              aria-pressed={speech.rate === rateOption}
+                              onClick={() => speech.setRate(rateOption)}
+                            >
+                              {formatSpeechRate(rateOption)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`${styles.speechAutoBtn} ${speechAutoRead ? styles.speechBtnActive : ''}`}
+                        aria-pressed={speechAutoRead}
+                        onClick={() => {
+                          const nextAutoRead = !speechAutoRead;
+                          speech.setAutoRead(nextAutoRead);
+                          if (nextAutoRead && activeCardSpeechId) {
+                            speakSpeech(
+                              activeCardSpeechId,
+                              isRevealed ? activeCard.body : activeCard.title,
+                            );
+                          }
+                        }}
+                      >
+                        Auto-read card
+                      </button>
+                    </div>
+                  )}
                   <article className={styles.activeCard}>
                     {activeCard.occlusion ? (
                       <>
@@ -2207,14 +2460,13 @@ export default function StudyDesk({
                   {!isRevealed ? (
                     <div className={styles.revealRow}>
                       <button
+                        ref={revealButtonRef}
                         type="button"
                         className={styles.revealBtn}
                         aria-expanded={isRevealed}
                         aria-controls={isRevealed ? answerId : undefined}
-                        aria-keyshortcuts="Space"
-                        onClick={() =>
-                          setRevealed(prev => ({ ...prev, [activeCard.id]: !prev[activeCard.id] }))
-                        }
+                        aria-keyshortcuts={shortcutsEnabled ? 'Space' : undefined}
+                        onClick={toggleActiveCardReveal}
                       >
                         Reveal answer
                       </button>
@@ -2226,14 +2478,15 @@ export default function StudyDesk({
                       aria-label="Recall grading options"
                     >
                       <button
+                        ref={firstRatingButtonRef}
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingAgain}`}
-                        aria-keyshortcuts="1"
+                        aria-keyshortcuts={shortcutsEnabled ? '1' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('again')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>1</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">1</kbd>}
                           <span className={styles.ratingLabel}>Again</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.again.preview}</span>
@@ -2241,12 +2494,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingHard}`}
-                        aria-keyshortcuts="2"
+                        aria-keyshortcuts={shortcutsEnabled ? '2' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('hard')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>2</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">2</kbd>}
                           <span className={styles.ratingLabel}>Hard</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.hard.preview}</span>
@@ -2254,12 +2507,12 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingGood}`}
-                        aria-keyshortcuts="3"
+                        aria-keyshortcuts={shortcutsEnabled ? '3' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('good')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>3</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">3</kbd>}
                           <span className={styles.ratingLabel}>Good</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.good.preview}</span>
@@ -2267,22 +2520,18 @@ export default function StudyDesk({
                       <button
                         type="button"
                         className={`${styles.ratingBtn} ${styles.ratingEasy}`}
-                        aria-keyshortcuts="4"
+                        aria-keyshortcuts={shortcutsEnabled ? '4' : undefined}
                         disabled={!study.ready}
                         onClick={() => gradeActiveCard('easy')}
                       >
                         <span className={styles.ratingLeft}>
-                          <kbd className={styles.ratingKey}>4</kbd>
+                          {shortcutsEnabled && <kbd className={styles.ratingKey} aria-hidden="true">4</kbd>}
                           <span className={styles.ratingLabel}>Easy</span>
                         </span>
                         <span className={styles.ratingInterval}>{activeCardPreviews.easy.preview}</span>
                       </button>
                     </div>
                   ) : null}
-
-                  <p className={styles.shortcutHint}>
-                    Space to flip · 1–4 to grade · Z to undo
-                  </p>
 
                   {editing === activeCard.id && (
                     <CardInlineEditor
@@ -2299,6 +2548,26 @@ export default function StudyDesk({
                       allowEmptyBack={Boolean(activeCard.occlusion)}
                     />
                   )}
+                </div>
+              )}
+              {(activeCard || undoSnapshot) && (
+                <div className={styles.shortcutControls}>
+                  <p className={styles.shortcutHint}>
+                    {shortcutsEnabled
+                      ? speechSupported
+                        ? 'Space to flip · 1–4 to grade · R to read aloud · Z to undo'
+                        : 'Space to flip · 1–4 to grade · Z to undo'
+                      : 'Single-key shortcuts off'}
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.shortcutToggle}
+                    aria-pressed={shortcutsEnabled}
+                    title={shortcutsEnabled ? 'Turn off single-key shortcuts' : 'Turn on single-key shortcuts'}
+                    onClick={toggleShortcuts}
+                  >
+                    <span>Shortcuts</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2406,6 +2675,11 @@ export default function StudyDesk({
                   item={i}
                   isPrinting={printId === i.id}
                   studyReady={study.ready}
+                  speechSupported={speechSupported}
+                  speechStatus={
+                    activeSpeechId === `guide:${i.id}` ? speech.status : 'idle'
+                  }
+                  onToggleSpeech={toggleSpeech}
                   onPrint={handlePrintGuide}
                   onDelete={handleDeleteSaved}
                   onOpenCitation={handleOpenCitation}
@@ -2718,6 +2992,9 @@ export default function StudyDesk({
               throw new Error(`Could not delete this ${deleteItemType}. Your item was kept.`);
             }
             if (deleteTarget.kind === 'card') {
+              if (activeSpeechId === `card:${deleteTarget.id}`) {
+                stopSpeech();
+              }
               if (editing === deleteTarget.id) {
                 clearEditDraft();
               }
@@ -2730,6 +3007,8 @@ export default function StudyDesk({
                 return next;
               });
               setCardAnnouncement(`Deleted flashcard: ${deleteTarget.title.slice(0, 80)}.`);
+            } else if (deleteTarget.kind === 'guide' && activeSpeechId === `guide:${deleteTarget.id}`) {
+              stopSpeech();
             }
           }
         }}
