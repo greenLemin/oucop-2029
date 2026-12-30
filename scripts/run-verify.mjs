@@ -188,6 +188,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-study-sync.ts"],
   },
   {
+    name: "verify:occlusion-cards",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-occlusion-cards.ts"],
+  },
+  {
     name: "verify:quiz-eligibility",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -198,6 +204,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-catalog-loaders.ts"],
+  },
+  {
+    name: "verify:active-course-chat",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-active-course-chat.ts"],
   },
   {
     name: "verify:chat-runs",
@@ -582,6 +594,12 @@ export const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-request-observability.ts"],
+  },
+  {
+    name: "verify:sentry-worker",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-sentry-worker.ts"],
   },
   {
     name: "verify:embed-loop",
