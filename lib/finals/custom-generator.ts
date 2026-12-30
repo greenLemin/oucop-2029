@@ -7,13 +7,14 @@ import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./fina
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
 import type { BuildPause, CustomSettings } from "./custom-types";
 import { leaseOwnerFromToken } from "./build-progress";
-import { buildState, claimSaved, customSummary, findSaved, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
+import { buildState, claimSaved, customSummary, findSavedSummary, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
 import type { BuildState, DedupEntry, PendingQuestion, SavedScope } from "./custom-store";
 import { attemptItemLimit, ensureRecovery, pendingRemaining, queueKnowledgeFallback } from "./builder-recovery";
 import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builder-canary-policy";
 import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
+import { logEvent, logInfo, logWarn } from "../observability/logger";
 import { settleCleanup } from "../worker-context";
 import { quoteMatchesSource, validNormalizedQuote } from "./source-quote";
 import { builderModelProfiles } from "./tutor-ai";
@@ -147,7 +148,7 @@ function publicValidationCode(value: unknown) {
 
 function logModelResult(meta: AttemptMeta, result: "success" | "failure", extra: Record<string, unknown> = {}) {
   const level = result === "success" ? "info" : "warn";
-  console[level]("finals_builder_model_attempt", {
+  logEvent(level, "finals_builder_model_attempt", {
     result, stage: meta.stage, attempt: meta.attempt, model: meta.model, profile: meta.profile,
     strategy: meta.strategy, elapsedBucket: latencyBucket(meta.elapsedMs), status: meta.status,
     finishReason: publicFinishReason(meta.finishReason), serviceCode: publicServiceCode(
@@ -233,7 +234,7 @@ export async function runBuilderCall(
         retryAfterMs: cause.retryAfterMs,
       });
     } else {
-      console.warn("finals_builder_model_attempt", {
+      logWarn("finals_builder_model_attempt", {
         result: "failure", stage, model: plan.model, profile: plan.label, strategy: plan.strategy,
         elapsedBucket: latencyBucket(Date.now() - started),
         kind: isFinalsError(cause) ? "capacity" : "internal",
@@ -1031,7 +1032,7 @@ function resolveBuilderFailure(
       ? applyCourseFailure(scope, state, objectives, stage, error) : "none";
     if (courseAction === "fallback") {
       advancedPending = true;
-      console.info("finals_builder_output_fallback", {
+      logInfo("finals_builder_output_fallback", {
         course: scope.course, stage, attempts, code: error.serviceCode,
       });
     } else {
@@ -1042,7 +1043,7 @@ function resolveBuilderFailure(
         const unavailable = state.unavailableProposalObjectives ??= [];
         if (!unavailable.includes(proposing)) {
           unavailable.push(proposing);
-          console.info("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
+          logInfo("finals_builder_objective_deferred", { course: scope.course, objectiveId: proposing });
         }
       }
       const pending = state.pending;
@@ -1188,7 +1189,7 @@ export async function probeBuilderProfile(
     };
   } catch (cause) {
     await recordCanary(profileName, sourceProfile, cycle, sampleHash, false).catch(() => undefined);
-    console.warn("finals_builder_canary_failed", {
+    logWarn("finals_builder_canary_failed", {
       profile: profileName, stage, kind: cause instanceof OuError ? cause.kind : "invalid_output",
       code: cause instanceof OuError ? publicServiceCode(cause.serviceCode)
         : cause instanceof BuilderOutputError ? publicValidationCode(cause.code) : undefined,
@@ -1404,7 +1405,7 @@ export async function runBuildStep(
     } else if (error instanceof OuError) {
       const providerKind = providerPauseKind(error);
       const stage = failedBuilderStage(activeStage, error);
-      console.warn("finals_builder_upstream", {
+      logWarn("finals_builder_upstream", {
         kind: error.kind, status: error.status, code: publicServiceCode(error.serviceCode), requestId: safeTraceId(error.requestId),
         correlationId: safeTraceId(error.correlationId), stage, providerKind,
         attempts: (state.providerFailure?.attempts ?? 0) + Number(Boolean(providerKind)),
@@ -1467,7 +1468,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   const token = crypto.randomUUID();
   const row = await claimSaved(scope, id, token, revision, clientTabId);
   if (!row) {
-    const current = await findSaved(scope, id);
+    const current = await findSavedSummary(scope, id);
     const summary = customSummary(current);
     const now = Date.now();
     return current.status === "building" && (current.lease_until ?? 0) > now
@@ -1484,7 +1485,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
   try {
     const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
     const result = await runBuildStep(scope, state, signal, budget, () => previousQuestions(scope, id));
-    if (result.canceled) return customSummary(await findSaved(scope, id));
+    if (result.canceled) return customSummary(await findSavedSummary(scope, id));
     const saved = await finishSaved(scope, row, leaseToken, state, result.status);
     const summary = customSummary(saved.row);
     return !saved.committed && saved.row.status === "building"

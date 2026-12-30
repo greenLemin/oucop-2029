@@ -2,7 +2,6 @@ declare const __APP_VERSION__: string;
 
 declare namespace Cloudflare {
   interface Env {
-    CF_VERSION_METADATA?: WorkerVersionMetadata;
     COURSE_PDFS: R2Bucket;
     SUPABASE_URL: string;
     SUPABASE_PUBLISHABLE_KEY: string;
@@ -102,5 +101,15 @@ declare namespace Cloudflare {
     FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
     FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
     FINALS_GUEST_STEPS_IP_PER_DAY?: string;
+
+    // Optional observability and alerting settings
+    ALERT_WEBHOOK_URL?: string;
+    APP_VERSION?: string;
+
+    // Optional Sentry Worker error reporting and release metadata bindings
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
+    SENTRY_DSN?: string;
+    SENTRY_ENVIRONMENT?: string;
+    SENTRY_RELEASE?: string;
   }
 }

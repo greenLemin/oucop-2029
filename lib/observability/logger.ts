@@ -94,7 +94,7 @@ function sanitizeString(value: string): string {
   return out;
 }
 
-function sanitizeValue(
+export function sanitizeValue(
   value: unknown,
   depth = 0,
   seen = new WeakSet<object>(),
@@ -147,6 +147,92 @@ export function getErrorName(error: unknown): string {
   return "Unknown";
 }
 
+export type ErrorMetadata = {
+  errorCode?: string;
+  upstreamStatus?: number;
+  causeName?: string;
+  causeCode?: string;
+};
+
+function readCodeField(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  for (const key of ["code", "serviceCode"] as const) {
+    const raw = record[key];
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return raw.trim();
+    }
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return String(raw);
+    }
+  }
+  return undefined;
+}
+
+function readStatusField(
+  value: unknown,
+  includeStatus: boolean,
+): number | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const keys = includeStatus
+    ? (["upstreamStatus", "status", "statusCode"] as const)
+    : (["upstreamStatus"] as const);
+  for (const key of keys) {
+    const raw = record[key];
+    if (
+      typeof raw === "number" &&
+      Number.isInteger(raw) &&
+      raw >= 100 &&
+      raw <= 599
+    ) {
+      return raw;
+    }
+  }
+  return undefined;
+}
+
+function readCauseName(cause: unknown): string | undefined {
+  if (cause instanceof Error && cause.name) return cause.name;
+  if (
+    cause &&
+    typeof cause === "object" &&
+    "name" in cause &&
+    typeof (cause as { name?: unknown }).name === "string" &&
+    (cause as { name: string }).name.trim().length > 0
+  ) {
+    return (cause as { name: string }).name.trim();
+  }
+  return undefined;
+}
+
+export function extractErrorMetadata(
+  error: unknown,
+  options?: { includeErrorStatus?: boolean },
+): ErrorMetadata {
+  if (!error || typeof error !== "object") return {};
+  const includeErrorStatus = options?.includeErrorStatus ?? true;
+  const cause = "cause" in error ? (error as { cause?: unknown }).cause : undefined;
+  const raw: ErrorMetadata = {};
+
+  const errorCode = readCodeField(error);
+  if (errorCode !== undefined) raw.errorCode = errorCode;
+
+  const upstreamStatus =
+    readStatusField(error, includeErrorStatus) ??
+    readStatusField(cause, true);
+  if (upstreamStatus !== undefined) raw.upstreamStatus = upstreamStatus;
+
+  if (cause !== undefined && cause !== null) {
+    const causeName = readCauseName(cause);
+    if (causeName !== undefined) raw.causeName = causeName;
+    const causeCode = readCodeField(cause);
+    if (causeCode !== undefined) raw.causeCode = causeCode;
+  }
+
+  return sanitizeValue(raw) as ErrorMetadata;
+}
+
 export function buildLogRecord(
   level: LogLevel,
   event: string,
@@ -179,6 +265,19 @@ export function buildLogRecord(
     for (const [key, value] of Object.entries(sanitizedFields)) {
       if (value === undefined) continue;
       if (key === "ts" || key === "level" || key === "event") continue;
+      if (requestTelemetry) {
+        if (key === "requestId") {
+          if (
+            value !== requestTelemetry.requestId &&
+            record.upstreamRequestId === undefined &&
+            sanitizedFields.upstreamRequestId === undefined
+          ) {
+            record.upstreamRequestId = value;
+          }
+          continue;
+        }
+        if (key === "cfRay" || key === "method" || key === "route") continue;
+      }
       record[key] = value;
     }
   }

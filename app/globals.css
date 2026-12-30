@@ -5562,6 +5562,13 @@
     border-color: var(--line-strong);
     background: var(--paper-raised);
   }
+  .today-study-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex: none;
+  }
   .button.today-study-action {
     min-height: 2.75rem;
     padding-inline: 1.25rem;
@@ -5815,6 +5822,7 @@
 }
     .today-study-copy { flex: 0 1 auto; }
     .today-study-chip { min-height: 2.25rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .today-study-actions { flex-direction: column; align-items: stretch; width: 100%; }
     .button.today-study-action { width: 100%; justify-content: center; white-space: normal; text-align: center; }
     .skeleton-today-action { width: 100%; }
     .last-result { flex-wrap: wrap; gap: 0.25rem 0.5rem; }

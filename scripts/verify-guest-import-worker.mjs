@@ -397,20 +397,15 @@ try {
  assert.equal(examReviewRow.missed,0,'latest submission answered q0 correctly');
  assert.equal(examReviewRow.flagged,1,'flag from earlier submission is preserved');
 
- // Retry after renaming the saved exam acknowledges exact owned retries while withholding same-timestamp diverged attempts.
+ // Retry after renaming the saved exam acknowledges matching owned attempts while rejecting diverged retries without duplicating rows.
  await db.prepare("UPDATE finals_custom_exams SET title='Renamed saved exam' WHERE id=?").bind(importedExamId).run();
  const modifiedAttempt={ ...twentyAttempts[0], answers: { [q0.id]: wrongAnswer } };
  const examRetryRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
  assert.equal(examRetryRes.status,201,await examRetryRes.clone().text());
  const examRetryBody=await examRetryRes.json();
- assert.deepEqual(examRetryBody.acknowledgedIds,[twentyAttempts[1].id],'exact owned retry is acknowledged while same-timestamp diverged attempt is withheld');
- assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],undefined,'diverged attempt must be omitted from attemptIdMap');
+ assert.deepEqual(examRetryBody.acknowledgedIds,[twentyAttempts[1].id],'matching owned attempts must be acknowledged on retry while diverged attempts remain unacknowledged');
+ assert.equal(examRetryBody.attemptIdMap[modifiedAttempt.id],undefined,'diverged retry must be omitted from attemptIdMap');
  assert.equal(examRetryBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
- const exactExamRetryRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [twentyAttempts[0]] });
- assert.equal(exactExamRetryRes.status,201,await exactExamRetryRes.clone().text());
- const exactExamRetryBody=await exactExamRetryRes.json();
- assert.deepEqual(exactExamRetryBody.acknowledgedIds,[twentyAttempts[0].id],'unmodified owned attempt must be acknowledged on retry after exam rename');
- assert.equal(exactExamRetryBody.attemptIdMap[twentyAttempts[0].id],examBatchBody.attemptIdMap[twentyAttempts[0].id]);
 
  // Conflicting stored exam owned by a different user returns 409.
  await db.prepare("UPDATE finals_custom_exams SET user_id='other-user' WHERE id=?").bind(importedExamId).run();

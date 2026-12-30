@@ -57,3 +57,81 @@ export function resolveCourseWorkspaceKind(
   if (view === "review") return "review";
   return "practice";
 }
+
+export type MaterialTutorMode = "ask" | "guide" | "quiz" | "cards" | "teach";
+
+export interface MaterialGroupDisclosureOptions {
+  searchQuery?: string;
+  groupFilter: string;
+  pairExams: boolean;
+  isFirstGroup: boolean;
+}
+
+export function shouldOpenMaterialGroup({
+  searchQuery,
+  groupFilter,
+  pairExams,
+  isFirstGroup,
+}: MaterialGroupDisclosureOptions): boolean {
+  return (
+    Boolean(searchQuery?.trim()) ||
+    groupFilter !== "all" ||
+    pairExams ||
+    isFirstGroup
+  );
+}
+
+export interface BuildMaterialTutorHrefOptions {
+  course: string;
+  documentId: string;
+  mode?: MaterialTutorMode;
+  page?: string | number | null;
+  maxPages?: number;
+  compareDocumentId?: string | null;
+}
+
+function parseValidMaterialPage(
+  page: string | number | null | undefined,
+  maxPages?: number,
+): number | undefined {
+  let parsed: number;
+  if (typeof page === "number") {
+    parsed = page;
+  } else if (typeof page === "string") {
+    const trimmed = page.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    parsed = Number(trimmed);
+  } else {
+    return undefined;
+  }
+  if (!Number.isInteger(parsed) || parsed < 1) return undefined;
+  if (maxPages !== undefined && (!Number.isFinite(maxPages) || parsed > maxPages)) {
+    return undefined;
+  }
+  return parsed;
+}
+
+export function buildMaterialTutorHref({
+  course,
+  documentId,
+  mode,
+  page,
+  maxPages,
+  compareDocumentId,
+}: BuildMaterialTutorHrefOptions): string {
+  const params = new URLSearchParams();
+  params.set("view", "tutor");
+  params.append("document", documentId);
+  const compareId = compareDocumentId?.trim();
+  const isComparing = Boolean(compareId && compareId !== documentId);
+  if (isComparing && compareId) {
+    params.append("document", compareId);
+  } else if (mode) {
+    params.set("mode", mode);
+  }
+  const validPage = parseValidMaterialPage(page, maxPages);
+  if (validPage !== undefined) {
+    params.set("page", String(validPage));
+  }
+  return `/courses/${encodeURIComponent(course)}?${params.toString()}`;
+}
