@@ -1,5 +1,6 @@
 import type { BatchItem } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   MAIN_TURN_RESERVE,
   remainingSubrequests,
@@ -459,7 +460,7 @@ export async function deleteThread(owner: string, id: string) {
   const abortedUploads: Array<{ attachment_id: string; lease_token: string }> = [];
   for (let i = 0; i < uploads.length; i++) {
     if (remainingSubrequests(cleanupReserve) <= 0) {
-      console.warn("chat_thread_multipart_abort_deferred", {
+      logWarn("chat_thread_multipart_abort_deferred", {
         threadId: id,
         aborted: abortedUploads.length,
         deferred: uploads.length - i,
@@ -471,7 +472,7 @@ export async function deleteThread(owner: string, id: string) {
       await abortMultipartUploadIfExists(object_key, upload_id);
       abortedUploads.push({ attachment_id, lease_token });
     } catch (error) {
-      console.warn("chat_thread_multipart_abort_failed", {
+      logWarn("chat_thread_multipart_abort_failed", {
         threadId: id,
         objectKey: object_key,
         error: error instanceof Error ? error.message : String(error),
@@ -491,7 +492,7 @@ export async function deleteThread(owner: string, id: string) {
           ),
         );
       } catch (error) {
-        console.warn("chat_thread_upload_sessions_delete_failed", {
+        logWarn("chat_thread_upload_sessions_delete_failed", {
           threadId: id,
           count: abortedUploads.length,
           error: error instanceof Error ? error.message : String(error),
@@ -501,7 +502,7 @@ export async function deleteThread(owner: string, id: string) {
   }
   for (let i = 0; i < r2Keys.length; i += 1000) {
     if (remainingSubrequests() <= 0) {
-      console.warn("chat_thread_r2_delete_deferred", {
+      logWarn("chat_thread_r2_delete_deferred", {
         threadId: id,
         remainingKeys: r2Keys.length - i,
       });
@@ -511,7 +512,7 @@ export async function deleteThread(owner: string, id: string) {
     try {
       await bucket().delete(chunk);
     } catch (error) {
-      console.warn("chat_thread_r2_delete_failed", {
+      logWarn("chat_thread_r2_delete_failed", {
         threadId: id,
         count: chunk.length,
         error: error instanceof Error ? error.message : String(error),
@@ -1257,7 +1258,7 @@ export async function beginRun(
           .bind(threadId, owner, runId),
       ]);
     } catch (cleanupError) {
-      console.warn("chat_begin_run_pagination_cleanup_failed", {
+      logWarn("chat_begin_run_pagination_cleanup_failed", {
         threadId,
         runId,
         error:
