@@ -240,7 +240,10 @@ export const ExamClock = memo(function ExamClock({
         onClick={() => writeTimerHiddenPreference(!timerHidden)}
       >
         <TimerIcon size={14} aria-hidden="true" />
-        <span>{timerPresentation.visibleLabel}</span>
+        <span className="timer-label-full">{timerPresentation.visibleLabel}</span>
+        {timerHidden && timerPresentation.compactLabel && (
+          <span className="timer-label-compact" aria-hidden="true">{timerPresentation.compactLabel}</span>
+        )}
       </button>
       <StatusAnnouncer srOnly politeness="polite" message={timerMilestones.warningMessage} />
       <StatusAnnouncer srOnly politeness="assertive" message={timerMilestones.expiredMessage} />
