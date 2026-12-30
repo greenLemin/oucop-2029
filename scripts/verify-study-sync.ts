@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import fs, { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   applyStudyPatchQueue,
+  hasUploadedConfidence,
   importStudy,
   isStudyRetryableError,
   mergeStudyPlan,
+  pushPendingStudyCourse,
   remapGuestStudyHrefs,
   syncStudyCourse,
   type StudyItemPatch,
@@ -47,6 +50,7 @@ function createFakeStudyIndexedDB(options?: {
   const rows = new Map<string, StoredEntry>();
   const indexes = new Map<string, string[]>();
   let storeCreated = false;
+  let openCount = 0;
   const deletedKeys: string[] = [];
 
   function makeRequest<T>(executor: () => T) {
@@ -70,6 +74,7 @@ function createFakeStudyIndexedDB(options?: {
 
   const fakeIndexedDB = {
     open(name: string, version?: number) {
+      openCount++;
       assert.equal(name, "finals-study-v1");
       assert.equal(version, 1);
       const openReq: {
@@ -181,7 +186,14 @@ function createFakeStudyIndexedDB(options?: {
     });
   }
 
-  return { fakeIndexedDB, rows, deletedKeys, seed };
+  return {
+    fakeIndexedDB,
+    rows,
+    deletedKeys,
+    seed,
+    getOpenCount: () => openCount,
+    resetOpenCount: () => { openCount = 0; },
+  };
 }
 
 type FixtureFactory = {
@@ -1229,6 +1241,404 @@ for (const fixture of fixtures) {
     /excerpt:\s*z\.string\(\)\.max\(1000\)\.optional\(\)/,
     "POST /api/finals/[course]/study schema must allow optional excerpt capped at 1000 chars",
   );
+}
+
+// ---------------------------------------------------------------------------
+// Push-only saves, saved===0 fallback, single IDB open, confidence gating,
+// unmount timer cleanup, and multi-user continuity
+// ---------------------------------------------------------------------------
+
+// 1. Confidence-only review refetch gating
+{
+  assert.equal(hasUploadedConfidence([]), false, "empty uploadedIds must not trigger review refetch");
+  assert.equal(
+    hasUploadedConfidence(["card-1", "note-1", "guide-1", "quiz-1", "study-plan", "mistake:pk-v1-q1"]),
+    false,
+    "non-confidence items must not trigger review refetch",
+  );
+  assert.equal(
+    hasUploadedConfidence(["card-1", "confidence:pk-v1-q1"]),
+    true,
+    "confidence item upload must trigger review refetch",
+  );
+
+  const useStudySrc = fs.readFileSync(path.join(process.cwd(), "components/finals/useStudy.ts"), "utf8");
+  assert.match(
+    useStudySrc,
+    /timer\.current\s*=\s*setTimeout\(push,\s*450\)/,
+    "save() must debounce pushPending (push), not full sync (refresh)",
+  );
+  assert.match(
+    useStudySrc,
+    /return\s*\(\)\s*=>\s*\{\s*clearTimeout\(timer\.current\);/,
+    "useStudy useEffect cleanup must clear timer.current on unmount",
+  );
+  assert.doesNotMatch(
+    useStudySrc,
+    /local\.some\(/,
+    "sync() must use O(R + L) Map lookup instead of O(R x L) local.some()",
+  );
+}
+
+// 2. Push-only saves: 0 GETs, 1 POST, 1 IDB open, only pending===true items sent
+{
+  const idb = createFakeStudyIndexedDB();
+  const syncedCard: StudyItem = { id: "card-synced", kind: "card", title: "Synced", body: "Done", updatedAt: 1_000 };
+  const pendingCard: StudyItem = { id: "card-pending", kind: "card", title: "Pending", body: "Edit", updatedAt: 2_000 };
+  const otherUserCard: StudyItem = { id: "card-other", kind: "card", title: "Other", body: "User B", updatedAt: 2_500 };
+  const pendingConfidence: StudyItem = {
+    id: "confidence:pk-v1-q10",
+    kind: "note",
+    title: "Q10",
+    body: "Unsure",
+    confidence: 1,
+    updatedAt: 3_000,
+  };
+  idb.seed(account, course, syncedCard, false);
+  idb.seed(account, course, pendingCard, true);
+  idb.seed("student-other", course, otherUserCard, true);
+
+  let getCalls = 0;
+  const postedBatches: Array<{ account: string; items: StudyItem[] }> = [];
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = idb.fakeIndexedDB;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      getCalls++;
+      return new Response(JSON.stringify({ account, items: [], next: null }), { status: 200 });
+    }
+    const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+    postedBatches.push(body);
+    return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    idb.resetOpenCount();
+    const cardRes = await pushPendingStudyCourse(course, account);
+    assert.equal(getCalls, 0, "pushPendingStudyCourse must issue 0 GET requests on clean save");
+    assert.equal(postedBatches.length, 1, "pushPendingStudyCourse must issue 1 POST request");
+    assert.deepEqual(postedBatches[0].items.map((i) => i.id), ["card-pending"], "only pending item for owner is posted");
+    assert.equal(idb.getOpenCount(), 1, "pushPendingStudyCourse reuses 1 IndexedDB connection");
+    assert.equal(cardRes.status, "Synced");
+    assert.equal(cardRes.uploaded, 1);
+    assert.deepEqual(cardRes.uploadedIds, ["card-pending"]);
+    assert.equal(hasUploadedConfidence(cardRes.uploadedIds), false, "card save must not trigger confidence review refetch");
+    assert.equal(idb.rows.get(entryKey(account, course, "card-pending"))?.pending, false, "uploaded item marked pending: false");
+    assert.equal(idb.rows.get(entryKey("student-other", course, "card-other"))?.pending, true, "other user pending item untouched");
+
+    // Confidence save via pushPending triggers confidence gating
+    idb.seed(account, course, pendingConfidence, true);
+    idb.resetOpenCount();
+    const confRes = await pushPendingStudyCourse(course, account);
+    assert.equal(getCalls, 0, "confidence push issues 0 GET requests");
+    assert.equal(idb.getOpenCount(), 1, "confidence push reuses 1 IndexedDB connection");
+    assert.deepEqual(confRes.uploadedIds, ["confidence:pk-v1-q10"]);
+    assert.equal(hasUploadedConfidence(confRes.uploadedIds), true, "confidence save triggers review refetch");
+
+    // No pending items -> 0 GETs, 0 POSTs
+    const beforePosts = postedBatches.length;
+    const noopRes = await pushPendingStudyCourse(course, account);
+    assert.equal(postedBatches.length, beforePosts, "pushPending with no pending items issues 0 POSTs");
+    assert.equal(noopRes.status, "Synced");
+    assert.equal(noopRes.uploaded, 0);
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 3. Push-only batching (>20 items), 409 binary-split retry, and 5xx/401 pending preservation
+{
+  const idb = createFakeStudyIndexedDB();
+  const now = Date.now();
+  for (let i = 0; i < 25; i++) {
+    idb.seed(account, course, {
+      id: `push-batch-${String(i).padStart(2, "0")}`,
+      kind: "card",
+      title: `Card ${i}`,
+      body: `Body ${i}`,
+      updatedAt: now - 10_000 + i,
+    }, true);
+  }
+  const postSizes: number[] = [];
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = idb.fakeIndexedDB;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(init?.method, "POST", "batched pushPending must only POST");
+    const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+    postSizes.push(body.items.length);
+    return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    idb.resetOpenCount();
+    const res = await pushPendingStudyCourse(course, account);
+    assert.deepEqual(postSizes, [20, 5], "25 pending items split into batches of 20 and 5");
+    assert.equal(res.uploaded, 25);
+    assert.equal(idb.getOpenCount(), 1, "multi-batch pushPending still opens IndexedDB once");
+
+    // 500 server outage preserves pending: true
+    idb.seed(account, course, { id: "card-500", kind: "card", title: "500", body: "Keep", updatedAt: now }, true);
+    globalThis.fetch = (async () => new Response("server error", { status: 500 })) as typeof fetch;
+    const err500 = await pushPendingStudyCourse(course, account);
+    assert.equal(err500.status, "Saved locally · retry when online");
+    assert.equal(err500.uploaded, 0);
+    assert.equal(idb.rows.get(entryKey(account, course, "card-500"))?.pending, true, "500 keeps pending: true");
+
+    // 401 auth outage preserves pending: true
+    globalThis.fetch = (async () => new Response("unauthorized", { status: 401 })) as typeof fetch;
+    const err401 = await pushPendingStudyCourse(course, account);
+    assert.equal(err401.status, "Saved locally · retry when online");
+    assert.equal(idb.rows.get(entryKey(account, course, "card-500"))?.pending, true, "401 keeps pending: true");
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 4. saved === 0 conflict in pushPending falls back to full sync(), preserves conflicting pending non-plan item,
+// pulls non-conflicting remote updates, preserves sibling uploadedIds, and merges study-plan conflicts cleanly
+{
+  const idb = createFakeStudyIndexedDB();
+  const staleCard: StudyItem = { id: "card-conflict", kind: "card", title: "Stale tab", body: "Old", updatedAt: 1_000 };
+  const newerRemote: StudyItem = { id: "card-conflict", kind: "card", title: "Other device", body: "New", updatedAt: 5_000 };
+  const otherDeviceNote: StudyItem = { id: "note-other-device", kind: "note", title: "From tablet", body: "Synced", updatedAt: 6_000 };
+  const siblingConf: StudyItem = { id: "confidence:pk-v1-q77", kind: "note", title: "Q77", body: "Unsure", confidence: 1, updatedAt: 2_000 };
+  idb.seed(account, course, staleCard, true);
+  idb.seed(account, course, siblingConf, true);
+
+  let getCalls = 0;
+  let postCalls = 0;
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = idb.fakeIndexedDB;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      getCalls++;
+      return new Response(JSON.stringify({ account, items: [newerRemote, otherDeviceNote, siblingConf], next: null }), { status: 200 });
+    }
+    postCalls++;
+    const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+    return new Response(JSON.stringify({
+      saved: body.items.map((item) => (item.id === "card-conflict" ? 0 : 1)),
+    }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const res = await pushPendingStudyCourse(course, account);
+    assert.equal(postCalls, 1, "pushPending sends 1 POST before conflict fallback");
+    assert.equal(getCalls, 1, "saved === 0 triggers full sync GET fallback");
+    assert.equal(res.conflicts, 1, "conflict count preserved without double-counting across fallback");
+    assert.equal(res.uploaded, 1, "sibling uploaded count preserved across fallback");
+    assert.deepEqual(res.uploadedIds, ["confidence:pk-v1-q77"], "sibling uploadedIds preserved across fallback");
+    assert.equal(hasUploadedConfidence(res.uploadedIds), true, "sibling confidence upload still triggers review refetch");
+    assert.equal(res.status, "Saved locally · retry when online", "conflict status surfaced");
+    assert.deepEqual(
+      idb.rows.get(entryKey(account, course, "card-conflict"))?.item,
+      staleCard,
+      "fallback full sync preserves conflicting local pending non-plan item",
+    );
+    assert.equal(
+      idb.rows.get(entryKey(account, course, "card-conflict"))?.pending,
+      true,
+      "conflicting local pending non-plan item remains pending",
+    );
+    assert.deepEqual(
+      idb.rows.get(entryKey(account, course, "note-other-device"))?.item,
+      otherDeviceNote,
+      "fallback full sync pulls non-conflicting remote items into IndexedDB",
+    );
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
+
+  // 4b. saved === 0 on study-plan in pushPending falls back to sync(), merges via mergeStudyPlan, and uploads cleanly
+  const planIdb = createFakeStudyIndexedDB();
+  const now = Date.now();
+  const remotePlan: StudyItem = {
+    id: "study-plan",
+    kind: "plan",
+    title: "Study plan",
+    body: "",
+    examDate: "2026-05-10",
+    minutes: 30,
+    completed: ["OBJ-1:30:0"],
+    updatedAt: now + 30_000,
+  };
+  const localPlan: StudyItem = {
+    id: "study-plan",
+    kind: "plan",
+    title: "Study plan",
+    body: "",
+    examDate: "2026-05-20",
+    completed: ["OBJ-1:30:1"],
+    updatedAt: now - 30_000,
+  };
+  planIdb.seed(account, course, localPlan, true);
+  let planGetCalls = 0;
+  let planPostCalls = 0;
+  let latestRemotePlan = remotePlan;
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = planIdb.fakeIndexedDB;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      planGetCalls++;
+      return new Response(JSON.stringify({ account, items: [latestRemotePlan], next: null }), { status: 200 });
+    }
+    planPostCalls++;
+    const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+    const saved = body.items.map((item) => {
+      if (item.updatedAt > latestRemotePlan.updatedAt) {
+        latestRemotePlan = item;
+        return 1;
+      }
+      return 0;
+    });
+    return new Response(JSON.stringify({ saved }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const planRes = await pushPendingStudyCourse(course, account);
+    assert.equal(planGetCalls, 1, "study-plan saved === 0 triggers full sync fallback");
+    assert.equal(planPostCalls, 2, "initial stale POST + merged study-plan POST");
+    assert.equal(planRes.conflicts, 0, "merged study-plan conflict resolves cleanly");
+    assert.equal(planRes.uploaded, 1, "merged study-plan uploaded");
+    assert.equal(planRes.status, "Synced");
+    assert.equal(latestRemotePlan.examDate, "2026-05-20");
+    assert.equal(latestRemotePlan.minutes, 30);
+    assert.deepEqual(latestRemotePlan.completed, ["OBJ-1:30:0", "OBJ-1:30:1"]);
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 5. Full sync with 150 remote items reuses 1 IndexedDB connection and reconciles via Map
+{
+  const idb = createFakeStudyIndexedDB();
+  const remote150: StudyItem[] = Array.from({ length: 150 }, (_, i) => ({
+    id: `r-item-${String(i).padStart(3, "0")}`,
+    kind: "card",
+    title: `Remote ${i}`,
+    body: `Body ${i}`,
+    updatedAt: 2_000 + i,
+  }));
+  // Seed 1 local older item (should be updated by remote) and 1 local newer item (should upload)
+  idb.seed(account, course, { ...remote150[0], title: "Older local", updatedAt: 1_000 }, false);
+  idb.seed(account, course, { ...remote150[1], title: "Newer local", updatedAt: 9_000 }, true);
+
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = idb.fakeIndexedDB;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (!init?.method || init.method === "GET") {
+      const after = url.searchParams.get("after") || "";
+      const page = remote150.filter((item) => item.id > after).slice(0, 50);
+      const next = page.length === 50 ? page[page.length - 1].id : null;
+      return new Response(JSON.stringify({ account, items: page, next }), { status: 200 });
+    }
+    const body = JSON.parse(String(init.body)) as { items: StudyItem[] };
+    return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    idb.resetOpenCount();
+    const res = await syncStudyCourse(course);
+    assert.equal(idb.getOpenCount(), 1, "full sync opens IndexedDB exactly once");
+    assert.equal(res.status, "Synced");
+    assert.equal(res.uploaded, 1);
+    assert.equal(idb.rows.get(entryKey(account, course, remote150[0].id))?.item.title, "Remote 0", "older local overwritten by remote");
+    assert.equal(idb.rows.get(entryKey(account, course, remote150[1].id))?.item.title, "Newer local", "newer local preserved and uploaded");
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// 6. Continuity verification: 2 students + 1 guest (offline, reconnect, guest import, account switch, stale-tab conflict)
+{
+  const idb = createFakeStudyIndexedDB();
+  const studentA = "student-a";
+  const studentB = "student-b";
+  let activeSession: string | null = studentA;
+  let offline = true;
+  const serverByUser = new Map<string, Map<string, StudyItem>>([
+    [studentA, new Map()],
+    [studentB, new Map()],
+  ]);
+
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = idb.fakeIndexedDB;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (offline) throw new TypeError("Failed to fetch");
+    const url = new URL(String(input), "http://localhost");
+    if (!init?.method || init.method === "GET") {
+      if (!activeSession) {
+        return new Response(JSON.stringify({ account: null, items: [] }), { status: 200 });
+      }
+      const store = serverByUser.get(activeSession)!;
+      const after = url.searchParams.get("after") || "";
+      const sorted = [...store.values()].sort((a, b) => a.id.localeCompare(b.id)).filter((i) => i.id > after);
+      const page = sorted.slice(0, 50);
+      const next = page.length === 50 ? page[page.length - 1].id : null;
+      return new Response(JSON.stringify({ account: activeSession, items: page, next }), { status: 200 });
+    }
+    if (!activeSession) return new Response("Unauthorized", { status: 401 });
+    const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+    if (body.account !== activeSession) return new Response("Account mismatch", { status: 409 });
+    const store = serverByUser.get(activeSession)!;
+    const saved = body.items.map((item) => {
+      const existing = store.get(item.id);
+      if (!existing || item.updatedAt > existing.updatedAt) {
+        store.set(item.id, structuredClone(item));
+        return 1;
+      }
+      return 0;
+    });
+    return new Response(JSON.stringify({ saved }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    // Student A saves offline -> push fails transiently, pending preserved
+    const aNote: StudyItem = { id: "note-a", kind: "note", title: "A offline", body: "Draft A", updatedAt: 1_000 };
+    idb.seed(studentA, course, aNote, true);
+    const offlinePush = await pushPendingStudyCourse(course, studentA);
+    assert.equal(offlinePush.status, "Saved locally · retry when online");
+    assert.equal(idb.rows.get(entryKey(studentA, course, "note-a"))?.pending, true, "offline pending preserved");
+
+    // Reconnect -> Student A pushes cleanly
+    offline = false;
+    const onlinePush = await pushPendingStudyCourse(course, studentA);
+    assert.equal(onlinePush.status, "Synced");
+    assert.equal(serverByUser.get(studentA)!.get("note-a")?.body, "Draft A");
+
+    // Guest work imports into Student A without leaking into Student B
+    const guestCard: StudyItem = { id: "guest-card", kind: "card", title: "Guest", body: "Imported", updatedAt: 2_000 };
+    idb.seed("guest", course, guestCard, true);
+    const guestImport = await importStudy();
+    assert.equal(guestImport.imported, 1);
+    assert.equal(serverByUser.get(studentA)!.has("guest-card"), true);
+    assert.equal(serverByUser.get(studentB)!.has("guest-card"), false, "no leakage into student B");
+
+    // Switch session to Student B while Student A has a pending local item -> 409 prevents cross-account push
+    const aUnsent: StudyItem = { id: "note-a-unsent", kind: "note", title: "A private", body: "Secret A", updatedAt: 3_000 };
+    idb.seed(studentA, course, aUnsent, true);
+    activeSession = studentB;
+    const crossAccountPush = await pushPendingStudyCourse(course, studentA);
+    assert.equal(crossAccountPush.uploaded, 0, "cross-account push must not upload student A items to student B");
+    assert.equal(serverByUser.get(studentB)!.has("note-a-unsent"), false, "student B server has zero student A items");
+    assert.equal(idb.rows.get(entryKey(studentA, course, "note-a-unsent"))?.pending, true, "student A item preserved locally");
+
+    // Student B saves and syncs independently, then stale-tab conflict preserves local pending & never overwrites server
+    const bCard: StudyItem = { id: "card-b", kind: "card", title: "B v1", body: "v1", updatedAt: 4_000 };
+    idb.seed(studentB, course, bCard, true);
+    const bPush = await pushPendingStudyCourse(course, studentB);
+    assert.equal(bPush.status, "Synced");
+    serverByUser.get(studentB)!.set("card-b", { ...bCard, title: "B v2 remote", updatedAt: 6_000 });
+    idb.seed(studentB, course, { ...bCard, title: "B stale tab", updatedAt: 5_000 }, true);
+    const bConflict = await pushPendingStudyCourse(course, studentB);
+    assert.equal(bConflict.conflicts, 1, "stale-tab conflict detected");
+    assert.equal(idb.rows.get(entryKey(studentB, course, "card-b"))?.item.title, "B stale tab", "local pending edit preserved on conflict");
+    assert.equal(idb.rows.get(entryKey(studentB, course, "card-b"))?.pending, true, "conflicting local pending edit remains pending");
+    assert.equal(serverByUser.get(studentB)!.get("card-b")?.title, "B v2 remote", "server newer edit never overwritten");
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = originalIndexedDB;
+    globalThis.fetch = originalFetch;
+  }
 }
 
 console.log("Study sync local-pending conflict and guest cleanup guard checks passed.");
