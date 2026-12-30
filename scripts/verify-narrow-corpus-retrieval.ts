@@ -108,6 +108,12 @@ const migration0029Sql = adaptForPglite(
     "utf8",
   ),
 );
+const migration0034Sql = adaptForPglite(
+  await readFile(
+    new URL("../supabase/migrations/202612180034_workspace_hybrid_search_semantic_similarity.sql", import.meta.url),
+    "utf8",
+  ),
+);
 
 // Verify service_role-only execution grants on all 5 new RPCs.
 const rpcSignatures = [
@@ -2003,8 +2009,213 @@ try {
   assert.ok(bioEvidence.length > 0 && bioEvidence[0].source.documentId === "l28-bispecific",
     "Biological (L1, L2) query must retrieve bispecific antibody teaching evidence");
 
+  // 15. Migration 0034: workspace_hybrid_search projects semantic_similarity,
+  // rankWorkspaceCandidates applies calibrated semantic gating, and scoped
+  // fallback only runs for explicit broad selected-source intents.
+  await pg.exec("begin");
+  try {
+    await pg.exec(migration0034Sql);
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  // Idempotent replay check.
+  await pg.exec(migration0034Sql);
+
+  // Re-verify service_role-only execution grants on workspace_hybrid_search after 0034.
+  {
+    const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
+      `select
+        has_function_privilege('service_role', $1, 'EXECUTE') as svc,
+        has_function_privilege('anon', $1, 'EXECUTE') as anon,
+        has_function_privilege('authenticated', $1, 'EXECUTE') as auth,
+        has_function_privilege('public', $1, 'EXECUTE') as pub`,
+      [wsSig],
+    );
+    assert.equal(rows[0]?.svc, true, `${wsSig} must remain executable by service_role after 0034`);
+    assert.equal(rows[0]?.anon, false, `${wsSig} must remain revoked from anon after 0034`);
+    assert.equal(rows[0]?.auth, false, `${wsSig} must remain revoked from authenticated after 0034`);
+    assert.equal(rows[0]?.pub, false, `${wsSig} must remain revoked from public after 0034`);
+  }
+
+  // 15a. Direct RPC checks: semantic_similarity projected for semantic hits, null for lexical/page_match.
+  {
+    const wsSemRows = (await executeRpc("workspace_hybrid_search", {
+      course_ids: ["semantic-gating"],
+      keywords: "",
+      query_vector: queryVec128,
+      doc_ids: ["doc-a", "doc-low"],
+      limit_count: 40,
+      allowed_purposes: ["teaching", "reference", "formula"],
+      requested_page: null,
+    })).data as { course: string; document_id: string; page: number; score: number; semantic_similarity: number | null }[];
+    assert.ok(wsSemRows.length > 0, "workspace_hybrid_search must return semantic rows");
+    const docAPage1 = wsSemRows.find((r) => r.document_id === "doc-a" && r.page === 1);
+    const docLowPage3 = wsSemRows.find((r) => r.document_id === "doc-low" && r.page === 3);
+    assert.ok(docAPage1 && Math.abs((docAPage1.semantic_similarity ?? 0) - 0.85) < 1e-4,
+      `doc-a page 1 semantic_similarity should be ~0.85, got ${docAPage1?.semantic_similarity}`);
+    assert.ok(docLowPage3 && Math.abs((docLowPage3.semantic_similarity ?? 0) - 0.15) < 1e-4,
+      `doc-low page 3 semantic_similarity should be ~0.15, got ${docLowPage3?.semantic_similarity}`);
+
+    const wsLexOnly = (await executeRpc("workspace_hybrid_search", {
+      course_ids: ["semantic-gating"],
+      keywords: '"nitric"',
+      query_vector: null,
+      doc_ids: null,
+      limit_count: 10,
+      allowed_purposes: ["teaching", "reference", "formula"],
+      requested_page: null,
+    })).data as { semantic_similarity: number | null }[];
+    assert.ok(wsLexOnly.length > 0);
+    assert.ok(wsLexOnly.every((r) => r.semantic_similarity === null),
+      "workspace_hybrid_search lexical-only rows must project semantic_similarity = null");
+
+    const wsPageOnly = (await executeRpc("workspace_hybrid_search", {
+      course_ids: ["page-match-bound"],
+      keywords: "   ",
+      query_vector: null,
+      doc_ids: ["bound-doc-01"],
+      limit_count: 5,
+      allowed_purposes: ["teaching", "reference", "formula"],
+      requested_page: 3,
+    })).data as { semantic_similarity: number | null }[];
+    assert.equal(wsPageOnly.length, 1);
+    assert.equal(wsPageOnly[0].semantic_similarity, null,
+      "workspace_hybrid_search page_match rows must project semantic_similarity = null");
+  }
+
+  // 15b. Orthogonal unanswerable query returns 0 pages in both single-course and multi-course workspace retrieval.
+  {
+    const orthogonalVec128 = Array.from({ length: 128 }, (_, idx) => (idx === 10 ? 1 : 0));
+    const embedding = { alias: "Qwen3 VL Embedding 8B", values: orthogonalVec128 };
+    const unanswerableQuery = "What is the boiling point of Martian unicornium?";
+
+    const singleCourseOrtho = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      unanswerableQuery,
+      undefined,
+      embedding,
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+    );
+    assert.equal(singleCourseOrtho.length, 0,
+      "retrieveWorkspaceCourseEvidence must return 0 pages on orthogonal unanswerable query");
+
+    const multiCourseOrtho = await corpus.retrieveWorkspaceMultiCourseEvidence(
+      [gatingCourse.scope, pk.scope],
+      unanswerableQuery,
+      embedding,
+      new AbortController().signal,
+    );
+    assert.equal((multiCourseOrtho.get("semantic-gating") ?? []).length, 0,
+      "retrieveWorkspaceMultiCourseEvidence must return 0 pages for semantic-gating on orthogonal query");
+    assert.equal((multiCourseOrtho.get("pharmacokinetics") ?? []).length, 0,
+      "retrieveWorkspaceMultiCourseEvidence must return 0 pages for pharmacokinetics on orthogonal query");
+
+    // High-similarity paraphrase query (no lexical hits) still succeeds in both single and multi-course paths.
+    const paraphraseEmbedding = { alias: "Qwen3 VL Embedding 8B", values: queryVec128 };
+    const singleCoursePara = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      "everyday phrasing about widening blood vessels",
+      undefined,
+      paraphraseEmbedding,
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+    );
+    assert.ok(singleCoursePara.length > 0,
+      "retrieveWorkspaceCourseEvidence must keep high-similarity semantic matches");
+    assert.ok(singleCoursePara.every((m: { source: { documentId: string } }) => m.source.documentId !== "doc-low"),
+      "retrieveWorkspaceCourseEvidence must reject low-similarity doc-low pages");
+
+    const multiCoursePara = await corpus.retrieveWorkspaceMultiCourseEvidence(
+      [gatingCourse.scope, pk.scope],
+      "everyday phrasing about widening blood vessels",
+      paraphraseEmbedding,
+      new AbortController().signal,
+    );
+    const paraHits = multiCoursePara.get("semantic-gating") ?? [];
+    assert.ok(paraHits.length > 0,
+      "retrieveWorkspaceMultiCourseEvidence must keep high-similarity semantic matches");
+    assert.ok(paraHits.every((m: { source: { documentId: string } }) => m.source.documentId !== "doc-low"),
+      "retrieveWorkspaceMultiCourseEvidence must reject low-similarity doc-low pages");
+  }
+
+  // 15c. Factual query with selected sources and no embeddings returns 0 pages (no score-0 fallback).
+  {
+    resetMetrics();
+    const factualSelected = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      "What is the boiling point of Martian unicornium?",
+      new Set(["doc-a", "doc-b"]),
+      undefined,
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+    );
+    assert.equal(factualSelected.length, 0,
+      "factual query with selected sources and no matches must return 0 pages");
+    const searchArgs = metrics.rpcArgs.find(({ name }) => name === "search_course_pages")?.args;
+    assert.equal(searchArgs?.include_scoped_fallback, false,
+      "factual selected-source query must pass include_scoped_fallback: false");
+  }
+
+  // 15d. Broad selected-source turn (allowBroadFallback: true) returns representative pages from each selected doc.
+  {
+    resetMetrics();
+    const broadSelected = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      "Compare these two lectures",
+      new Set(["doc-a", "doc-b"]),
+      undefined,
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+      { allowBroadFallback: true },
+    );
+    assert.ok(broadSelected.some((m: { source: { documentId: string } }) => m.source.documentId === "doc-a"),
+      "broad selected-source fallback must include representative pages from doc-a");
+    assert.ok(broadSelected.some((m: { source: { documentId: string } }) => m.source.documentId === "doc-b"),
+      "broad selected-source fallback must include representative pages from doc-b");
+    const searchArgs = metrics.rpcArgs.find(({ name }) => name === "search_course_pages")?.args;
+    assert.equal(searchArgs?.include_scoped_fallback, true,
+      "broad selected-source query must pass include_scoped_fallback: true");
+  }
+
+  // 15e. Exact page-number lookup and named practice-question lookup remain preserved without lexical/semantic overlap.
+  {
+    const exactPage = await corpus.retrieveWorkspaceCourseEvidence(
+      gatingCourse.scope,
+      "Summarize slide 4",
+      new Set(["doc-a"]),
+      undefined,
+      new AbortController().signal,
+      undefined,
+      gatingCourse.revision,
+    );
+    assert.equal(exactPage.length, 1, "single-doc requestedPage lookup must still return exact page without overlap");
+    assert.equal(exactPage[0].source.documentId, "doc-a");
+    assert.equal(exactPage[0].source.page, 4);
+
+    const namedPractice = await corpus.retrieveWorkspaceCourseEvidence(
+      pk.scope,
+      "Explain this question",
+      undefined,
+      undefined,
+      new AbortController().signal,
+      "Explain the answer to Practice Exam V1 Question 1",
+      pk.revision,
+    );
+    assert.ok(
+      namedPractice.some((m: { source: { documentId: string } }) => m.source.documentId === "practice-v1"),
+      "named practice-question lookup must still return the exact practice booklet without lexical/semantic overlap",
+    );
+  }
+
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, and 0029 semantic_similarity gating checks passed (${parityCases.length} parity cases, 10 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, 0028 bounded page_match, 0029/0034 semantic_similarity gating checks passed (${parityCases.length} parity cases, 10 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
