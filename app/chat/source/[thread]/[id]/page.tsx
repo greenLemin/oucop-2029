@@ -8,6 +8,7 @@ import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
 import { db } from "@/lib/finals/db";
 import { courseLink } from "@/lib/finals/links";
+import { logError } from "@/lib/observability/logger";
 import { GuestSourceViewer } from "./GuestSourceViewer";
 
 export const dynamic = "force-dynamic";
@@ -89,7 +90,7 @@ export default async function SourcePage({ params, searchParams }: Props) {
       .bind(id, thread, owner, owner)
       .first<{ name: string; mime_type: string }>();
   } catch (error) {
-    console.error("chat_source_file_error", {
+    logError("chat_source_file_error", {
       name: error instanceof Error ? error.name : "Unknown",
     });
     throw new Error(course ? "Could not load this Tutor Chat source." : "Could not load this private source.");
@@ -104,7 +105,7 @@ export default async function SourcePage({ params, searchParams }: Props) {
         .bind(chunk, id)
         .first<{ content: string; locator: string | null }>();
     } catch (error) {
-      console.error("chat_source_chunk_error", {
+      logError("chat_source_chunk_error", {
         name: error instanceof Error ? error.name : "Unknown",
       });
       partUnavailable = true;

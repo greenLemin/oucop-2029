@@ -1,4 +1,5 @@
 import { bucket, db } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   abortMultipartUploadIdempotent,
   isMissingMultipartUploadError,
@@ -37,7 +38,7 @@ export async function cleanupFailedMultipartUpload({
     if (isMissingMultipartUploadError(abortError)) {
       aborted = true;
     } else {
-      console.warn(abortFailedEvent, {
+      logWarn(abortFailedEvent, {
         attachmentId,
         objectKey,
         error:
@@ -64,7 +65,7 @@ export async function cleanupFailedMultipartUpload({
             .run();
         }
       } catch (sessionError) {
-        console.warn(sessionCleanupFailedEvent, {
+        logWarn(sessionCleanupFailedEvent, {
           attachmentId,
           objectKey,
           aborted,
@@ -100,6 +101,7 @@ export async function cleanupAttachmentAfterBatch({
   r2DeleteFailedEvent,
 }: PostBatchAttachmentCleanupOptions) {
   let r2Keys: string[] = [];
+  let deletedAttachment = false;
   try {
     const shards = await db()
       .prepare(
@@ -114,7 +116,9 @@ export async function cleanupAttachmentAfterBatch({
         ),
       ),
     ];
-    await db().batch(batchStatements);
+    const batchResults = await db().batch(batchStatements);
+    deletedAttachment =
+      Number(batchResults[batchResults.length - 1]?.meta.changes ?? 0) > 0;
   } catch (error) {
     if (leaseToken) {
       await settleCleanup(() =>
@@ -127,6 +131,19 @@ export async function cleanupAttachmentAfterBatch({
       );
     }
     throw error;
+  }
+  if (!deletedAttachment) {
+    if (leaseToken) {
+      await settleCleanup(() =>
+        db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(attachmentId, leaseToken)
+          .run(),
+      );
+    }
+    return;
   }
   if (deleteLeasedSessionAfterBatch && leaseToken) {
     if (uploadId) {
@@ -141,7 +158,7 @@ export async function cleanupAttachmentAfterBatch({
               .bind(attachmentId, leaseToken)
               .run();
           } catch (error) {
-            console.warn(abortFailedEvent, {
+            logWarn(abortFailedEvent, {
               attachmentId,
               objectKey,
               error: error instanceof Error ? error.message : String(error),
@@ -149,7 +166,7 @@ export async function cleanupAttachmentAfterBatch({
           }
         });
       } catch (error) {
-        console.warn(abortFailedEvent, {
+        logWarn(abortFailedEvent, {
           attachmentId,
           objectKey,
           error: error instanceof Error ? error.message : String(error),
@@ -171,7 +188,7 @@ export async function cleanupAttachmentAfterBatch({
     try {
       await bucket().delete(chunk);
     } catch (error) {
-      console.warn(r2DeleteFailedEvent, {
+      logWarn(r2DeleteFailedEvent, {
         attachmentId,
         count: chunk.length,
         error: error instanceof Error ? error.message : String(error),
