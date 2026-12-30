@@ -99,5 +99,11 @@ declare namespace Cloudflare {
     FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
     FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
     FINALS_GUEST_STEPS_IP_PER_DAY?: string;
+
+    // Optional Sentry Worker error reporting and release metadata bindings
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
+    SENTRY_DSN?: string;
+    SENTRY_ENVIRONMENT?: string;
+    SENTRY_RELEASE?: string;
   }
 }
