@@ -1,9 +1,11 @@
 'use client';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
-import type { StudyItem, StudySource } from '@/lib/finals/study-items';
+import { ChevronRight, ExternalLink, FileText, FolderOpen, RotateCw, Upload } from 'lucide-react';
+import type { StudyItem, StudyOcclusion, StudySource } from '@/lib/finals/study-items';
+import type { DocumentSummary } from '@/lib/finals/types';
 import { extractHighlightQuery } from '@/lib/finals/citation-navigation';
-import { parseCoursePdfHref } from '@/lib/finals/links';
+import { parseCoursePdfHref, sourceLink } from '@/lib/finals/links';
+import { MAX_MASK_LABEL_LENGTH, getActiveMaskInfo } from '@/lib/finals/occlusion';
 import {
   MISTAKE_ERROR_CATEGORIES,
   MISTAKE_FILTER_ALL,
@@ -39,11 +41,23 @@ import {
   formatMistakeNotesCsv,
   formatMistakeNotesMarkdown,
 } from '@/lib/finals/study-export';
+import {
+  MAX_IMPORT_CARDS,
+  buildImportedCardItems,
+  delimiterLabel,
+  parseStudyCardImport,
+  validateImportFileSize,
+  type ColumnMapping,
+  type ImportDelimiter,
+} from '@/lib/finals/study-import';
 import { attemptLink } from './client';
 import { useCitationDrawer, type CitationDrawerContextValue } from './citation-drawer-context';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Empty, cleanSourceLabel, formatCitationLabel } from './Shared';
 import { ChatMarkdown, preloadChatMarkdown } from '../chat/LazyChatMarkdown';
+import { OcclusionComposer } from './OcclusionComposer';
+import { OcclusionOverlay } from './OcclusionOverlay';
+import { PdfPageCanvas } from './PdfPageCanvas';
 import { useReviewBatchSize } from './useReviewBatchSize';
 import type { useStudy } from './useStudy';
 import {
@@ -577,28 +591,128 @@ type UndoCardSnapshot = {
   wasRevealed: boolean;
 };
 
+function ActiveOcclusionSlide({
+  course,
+  card,
+  occlusion,
+  revealed,
+  documentTitle,
+}: {
+  course: string;
+  card: StudyItem;
+  occlusion: StudyOcclusion;
+  revealed: boolean;
+  documentTitle?: string;
+}) {
+  const [pdfError, setPdfError] = useState<{ cardId: string; message: string } | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+  const [totalPages, setTotalPages] = useState<number | null>(null);
+
+  const activeError = pdfError?.cardId === card.id ? pdfError.message : null;
+  const resolvedTitle = documentTitle || card.sources?.[0]?.label || 'Course slide';
+  const pdfUrl = sourceLink(course, {
+    documentId: occlusion.documentId,
+    page: null,
+    label: resolvedTitle,
+  });
+  const activeMask = getActiveMaskInfo(occlusion);
+
+  const handleTotalPages = useCallback((total: number) => {
+    if (Number.isInteger(total) && total > 0) setTotalPages(total);
+  }, []);
+
+  const handleLoadError = useCallback(
+    (error: { message: string }) => {
+      setPdfError({
+        cardId: card.id,
+        message: error.message || 'Could not load this course PDF slide right now.',
+      });
+    },
+    [card.id],
+  );
+
+  if (activeError) {
+    return (
+      <div className={styles.occlusionFallback} role="alert" data-occlusion-fallback="true">
+        <div className={styles.occlusionFallbackRow}>
+          <span>{activeError}</span>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => {
+              setPdfError(null);
+              setRetryToken((token) => token + 1);
+            }}
+          >
+            <RotateCw size={14} aria-hidden="true" />
+            <span>Retry PDF</span>
+          </button>
+        </div>
+        <p className={styles.occlusionFallbackText}>
+          <strong>Slide:</strong> {resolvedTitle} · p. {occlusion.page} (Mask {activeMask.index} of {activeMask.total})
+        </p>
+        {revealed && (activeMask.mask?.label || card.body.trim()) && (
+          <p className={styles.occlusionFallbackText}>
+            <strong>Answer:</strong> {activeMask.mask?.label || card.body.trim()}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.occlusionCardStage} data-occlusion-stage="true">
+      <PdfPageCanvas
+        pdfUrl={pdfUrl}
+        page={occlusion.page}
+        zoom={100}
+        retryToken={retryToken}
+        documentTitle={resolvedTitle}
+        totalPages={totalPages}
+        onTotalPages={handleTotalPages}
+        onLoadError={handleLoadError}
+        overlay={
+          <OcclusionOverlay
+            mode="review"
+            masks={occlusion.masks}
+            activeMaskId={occlusion.activeMaskId}
+            revealed={revealed}
+          />
+        }
+      />
+    </div>
+  );
+}
+
 function CardInlineEditor({
   idPrefix,
   front,
   back,
+  maskLabel,
   onFrontChange,
   onBackChange,
+  onMaskLabelChange,
   onSave,
   onCancel,
   saveDisabled = false,
+  allowEmptyBack = false,
 }: {
   idPrefix: string;
   front: string;
   back: string;
+  maskLabel?: string;
   onFrontChange: (value: string) => void;
   onBackChange: (value: string) => void;
+  onMaskLabelChange?: (value: string) => void;
   onSave: () => void;
   onCancel: () => void;
   saveDisabled?: boolean;
+  allowEmptyBack?: boolean;
 }) {
   const frontId = `${idPrefix}-front`;
+  const maskLabelId = `${idPrefix}-mask-label`;
   const backId = `${idPrefix}-back`;
-  const canSave = Boolean(front.trim() && back.trim()) && !saveDisabled;
+  const canSave = Boolean(front.trim() && (allowEmptyBack || back.trim())) && !saveDisabled;
 
   return (
     <form
@@ -618,7 +732,7 @@ function CardInlineEditor({
       }}
     >
       <label htmlFor={frontId}>
-        Front
+        {allowEmptyBack ? 'Prompt' : 'Front'}
         <textarea
           id={frontId}
           rows={2}
@@ -627,8 +741,21 @@ function CardInlineEditor({
           onChange={e => onFrontChange(e.target.value)}
         />
       </label>
+      {onMaskLabelChange && (
+        <label htmlFor={maskLabelId}>
+          Target mask label (optional)
+          <input
+            id={maskLabelId}
+            type="text"
+            maxLength={MAX_MASK_LABEL_LENGTH}
+            value={maskLabel ?? ''}
+            onChange={e => onMaskLabelChange(e.target.value)}
+            placeholder="Optional answer label for the highlighted mask"
+          />
+        </label>
+      )}
       <label htmlFor={backId}>
-        Back
+        {allowEmptyBack ? 'Note shown on reveal (optional)' : 'Back'}
         <textarea
           id={backId}
           rows={3}
@@ -659,12 +786,14 @@ type FlashcardQueueRowBaseProps = {
   isEditing: boolean;
   editFront: string;
   editBack: string;
+  editMaskLabel: string;
   studyReady: boolean;
   onRegisterEditButton: (cardId: string, node: HTMLButtonElement | null) => void;
   onStartEdit: (card: StudyItem) => void;
   onDelete: (card: StudyItem) => void;
   onEditFrontChange: (value: string) => void;
   onEditBackChange: (value: string) => void;
+  onEditMaskLabelChange: (value: string) => void;
   onSaveEdit: (card: StudyItem) => void;
   onCancelEdit: (cardId: string) => void;
   onOpenCitation: CitationDrawerContextValue['openCitation'];
@@ -681,12 +810,14 @@ function FlashcardQueueRow({
   isEditing,
   editFront,
   editBack,
+  editMaskLabel,
   studyReady,
   onRegisterEditButton,
   onStartEdit,
   onDelete,
   onEditFrontChange,
   onEditBackChange,
+  onEditMaskLabelChange,
   onSaveEdit,
   onCancelEdit,
   onOpenCitation,
@@ -753,11 +884,14 @@ function FlashcardQueueRow({
           idPrefix={`${cardEditorIdPrefix}-${idPrefixSegment}-${index}`}
           front={editFront}
           back={editBack}
+          maskLabel={card.occlusion ? editMaskLabel : undefined}
           onFrontChange={onEditFrontChange}
           onBackChange={onEditBackChange}
+          onMaskLabelChange={card.occlusion ? onEditMaskLabelChange : undefined}
           onSave={() => onSaveEdit(card)}
           onCancel={() => onCancelEdit(card.id)}
           saveDisabled={!studyReady}
+          allowEmptyBack={Boolean(card.occlusion)}
         />
       )}
     </div>
@@ -852,7 +986,9 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(
-    target.closest('[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [role="dialog"]'),
+    target.closest(
+      '[contenteditable="true"], [data-card-editor="true"], [data-card-composer="true"], [data-card-importer="true"], [data-occlusion-composer="true"], [data-occlusion-overlay="edit"], [role="dialog"]',
+    ),
   );
 }
 
@@ -861,6 +997,7 @@ type Props = {
   coverage: Coverage[];
   misses: Miss[];
   study: StudyState;
+  documents?: DocumentSummary[];
   hasDrills?: boolean;
   customOnly?: boolean;
   initialSection?: 'plan';
@@ -875,6 +1012,7 @@ export default function StudyDesk({
   coverage,
   misses,
   study,
+  documents = [],
   hasDrills = true,
   customOnly = false,
   initialSection,
@@ -885,10 +1023,12 @@ export default function StudyDesk({
 }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
+  const dueQuestionsHeadingId = useId();
   const cardAnswerIdPrefix = useId();
   const cardEditorIdPrefix = useId();
   const cardComposerIdPrefix = useId();
-  const { items, save, remove } = study;
+  const cardImporterIdPrefix = useId();
+  const { items, save, saveMany, remove } = study;
   const [batchSize, setBatchSize] = useReviewBatchSize();
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -904,9 +1044,18 @@ export default function StudyDesk({
   const [editing, setEditing] = useState<string | null>(null);
   const [editFront, setEditFront] = useState('');
   const [editBack, setEditBack] = useState('');
+  const [editMaskLabel, setEditMaskLabel] = useState('');
   const [creatingCard, setCreatingCard] = useState(false);
+  const [newCardMode, setNewCardMode] = useState<'text' | 'occlusion'>('text');
   const [newCardFront, setNewCardFront] = useState('');
   const [newCardBack, setNewCardBack] = useState('');
+  const [importingCards, setImportingCards] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importFileError, setImportFileError] = useState('');
+  const [importDelimiter, setImportDelimiter] = useState<ImportDelimiter>('auto');
+  const [skipDuplicateFronts, setSkipDuplicateFronts] = useState(true);
+  const [importColumnOverride, setImportColumnOverride] = useState<Partial<ColumnMapping> | null>(null);
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoCardSnapshot | null>(null);
   const [cardAnnouncement, setCardAnnouncement] = useState('');
@@ -928,6 +1077,8 @@ export default function StudyDesk({
   );
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const newCardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importCardsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const mistakeNotes = useMemo(() => listMistakeNotes(items), [items]);
@@ -1136,6 +1287,7 @@ export default function StudyDesk({
   const cancelNewCard = () => {
     setCardError('');
     setCreatingCard(false);
+    setNewCardMode('text');
     setNewCardFront('');
     setNewCardBack('');
     window.requestAnimationFrame(() => {
@@ -1143,8 +1295,131 @@ export default function StudyDesk({
     });
   };
 
+  const handleSaveOcclusionCards = (createdCards: StudyItem[]) => {
+    if (!createdCards.length || !study.ready) return;
+    let savedCount = 0;
+    for (const card of createdCards) {
+      if (save(card)) savedCount++;
+    }
+    if (savedCount === 0) {
+      setCardError('Could not save your occlusion cards. Your draft was kept.');
+      setCardAnnouncement('Could not save your occlusion cards. Your draft was kept.');
+      return;
+    }
+    const now = timestamp();
+    setCardError('');
+    setClock(now);
+    setPinnedCardId(createdCards[0]!.id);
+    setCreatingCard(false);
+    setNewCardMode('text');
+    setCardAnnouncement(
+      `Saved ${savedCount} occlusion ${savedCount === 1 ? 'card' : 'cards'} to due queue.`,
+    );
+    window.requestAnimationFrame(() => {
+      newCardButtonRef.current?.focus();
+    });
+  };
+
+  const resetImportDraft = () => {
+    setImportText('');
+    setImportFileName('');
+    setImportFileError('');
+    setImportDelimiter('auto');
+    setSkipDuplicateFronts(true);
+    setImportColumnOverride(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+    }
+  };
+
+  const cancelImportCards = () => {
+    setCardError('');
+    setImportingCards(false);
+    resetImportDraft();
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
+  const openImportCards = () => {
+    setCardError('');
+    setCreatingCard(false);
+    setNewCardMode('text');
+    setNewCardFront('');
+    setNewCardBack('');
+    clearEditDraft();
+    setImportingCards(true);
+  };
+
+  const importPreview = useMemo(
+    () =>
+      parseStudyCardImport(importText, {
+        delimiter: importDelimiter,
+        skipDuplicates: skipDuplicateFronts,
+        existingItems: items,
+        columnMapping: importColumnOverride ?? undefined,
+        maxCards: MAX_IMPORT_CARDS,
+      }),
+    [importColumnOverride, importDelimiter, importText, items, skipDuplicateFronts],
+  );
+
+  const handleImportFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const sizeError = validateImportFileSize(file.size);
+    if (sizeError) {
+      setImportFileError(sizeError);
+      setImportFileName('');
+      event.target.value = '';
+      return;
+    }
+    setImportFileError('');
+    setImportFileName(file.name);
+    setImportColumnOverride(null);
+    void file
+      .text()
+      .then((content) => {
+        setImportText(content);
+      })
+      .catch(() => {
+        setImportFileError('Could not read the selected file. Try choosing it again or pasting the rows.');
+      });
+  };
+
+  const handleImportCards = () => {
+    if (!study.ready || importPreview.importableRows.length === 0) return;
+    const now = timestamp();
+    const newCards = buildImportedCardItems(importPreview.importableRows, {
+      now,
+      maxCards: MAX_IMPORT_CARDS,
+    });
+    if (!newCards.length) return;
+    if (!saveMany(newCards)) {
+      setCardError('Could not save imported flashcards. Your draft was kept.');
+      setCardAnnouncement('Could not save imported flashcards. Your draft was kept.');
+      return;
+    }
+    const importedCount = newCards.length;
+    const skippedCount = importPreview.skippedDuplicateCount;
+    setCardError('');
+    setClock(now);
+    setPinnedCardId(newCards[0]!.id);
+    setImportingCards(false);
+    resetImportDraft();
+    const summaryParts = [
+      `Imported ${importedCount} ${importedCount === 1 ? 'flashcard' : 'flashcards'} to due queue`,
+    ];
+    if (skippedCount > 0) {
+      summaryParts.push(`${skippedCount} ${skippedCount === 1 ? 'duplicate' : 'duplicates'} skipped`);
+    }
+    setCardAnnouncement(`${summaryParts.join(' · ')}.`);
+    window.requestAnimationFrame(() => {
+      importCardsButtonRef.current?.focus();
+    });
+  };
+
   useEffect(() => {
-    if (!activeOpenSections.cards || editing !== null || creatingCard || deleteTarget !== null) return;
+    if (!activeOpenSections.cards || editing !== null || creatingCard || importingCards || deleteTarget !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
       if (document.querySelector('dialog[open]')) return;
@@ -1187,6 +1462,7 @@ export default function StudyDesk({
     editing,
     gradeActiveCard,
     handleUndo,
+    importingCards,
     isRevealed,
     undoSnapshot,
   ]);
@@ -1237,6 +1513,7 @@ export default function StudyDesk({
     setEditing(null);
     setEditFront('');
     setEditBack('');
+    setEditMaskLabel('');
   };
   const cancelEdit = (cardId: string) => {
     setCardError('');
@@ -1253,15 +1530,42 @@ export default function StudyDesk({
     }
     setCardError('');
     setCreatingCard(false);
+    setImportingCards(false);
     setEditing(card.id);
     setEditFront(card.title);
     setEditBack(card.body);
+    setEditMaskLabel(card.occlusion ? getActiveMaskInfo(card.occlusion).mask?.label ?? '' : '');
   };
   const saveEdit = (card: StudyItem) => {
     const trimmedFront = editFront.trim();
     const trimmedBack = editBack.trim();
-    if (!trimmedFront || !trimmedBack) return;
-    if (!study.ready || !update(card, { title: trimmedFront, body: trimmedBack })) {
+    const isOcclusion = Boolean(card.occlusion);
+    if (!trimmedFront || (!isOcclusion && !trimmedBack)) return;
+    if (!study.ready) {
+      setCardError('Could not save your card changes. Your draft was kept.');
+      setCardAnnouncement('Could not save your card changes. Your draft was kept.');
+      return;
+    }
+    const updated = card.occlusion
+      ? update(card, {
+          title: trimmedFront,
+          body: trimmedBack,
+          occlusion: {
+            ...card.occlusion,
+            masks: card.occlusion.masks.map((mask) => {
+              if (mask.id !== card.occlusion!.activeMaskId) return mask;
+              const trimmedLabel = editMaskLabel.trim().slice(0, MAX_MASK_LABEL_LENGTH);
+              if (!trimmedLabel) {
+                const nextMask = { ...mask };
+                delete nextMask.label;
+                return nextMask;
+              }
+              return { ...mask, label: trimmedLabel };
+            }),
+          },
+        })
+      : update(card, { title: trimmedFront, body: trimmedBack });
+    if (!updated) {
       setCardError('Could not save your card changes. Your draft was kept.');
       setCardAnnouncement('Could not save your card changes. Your draft was kept.');
       return;
@@ -1450,6 +1754,16 @@ export default function StudyDesk({
   const sources = (item: StudyItem) => renderStudyItemSources(item, openCitation);
   const answerId = `${cardAnswerIdPrefix}-active`;
   const activeCardSources = activeCard ? sources(activeCard) : undefined;
+  const documentsById = useMemo(
+    () => new Map(documents.map((doc) => [doc.id, doc])),
+    [documents],
+  );
+  const activeOcclusionMask = activeCard?.occlusion
+    ? getActiveMaskInfo(activeCard.occlusion)
+    : null;
+  const activeOcclusionDocTitle = activeCard?.occlusion
+    ? documentsById.get(activeCard.occlusion.documentId)?.title
+    : undefined;
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -1476,6 +1790,51 @@ export default function StudyDesk({
             </button>
           )}
         </div>
+      )}
+      {dueQuestionCount > 0 && onStartSpacedReview && (
+        <section className={styles.dueQuestionsSection} aria-labelledby={dueQuestionsHeadingId}>
+          <div className={styles.dueQuestionsHeader}>
+            <h3 id={dueQuestionsHeadingId} className={styles.dueQuestionsHeading}>
+              Due practice questions
+            </h3>
+            <p className={styles.dueQuestionsSummary}>
+              {dueQuestionCount} practice {dueQuestionCount === 1 ? 'question' : 'questions'} due for spaced review.
+            </p>
+          </div>
+          <div className={styles.batchRow}>
+            <div className={styles.batchGroup}>
+              <span className={styles.batchLabel}>Batch size</span>
+              <div
+                className={styles.batchControl}
+                role="group"
+                aria-label="Due practice questions batch size"
+              >
+                {REVIEW_BATCH_SIZES.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    className={styles.batchOption}
+                    aria-pressed={batchSize === size}
+                    disabled={spacedReviewBusy}
+                    onClick={() => setBatchSize(size)}
+                  >
+                    {size}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              className={styles.dueQuestionsLaunch}
+              disabled={spacedReviewBusy}
+              onClick={() => onStartSpacedReview(batchSize)}
+            >
+              {spacedReviewBusy
+                ? 'Starting…'
+                : `Start due questions (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount})`}
+            </button>
+          </div>
+        </section>
       )}
       <div className={styles.disclosureGroup}>
         <details className={styles.disclosure} open={activeOpenSections.plan}>
@@ -1583,7 +1942,7 @@ export default function StudyDesk({
               toggleSection('cards');
             }}
           >
-            <span>Review cards · {due.length} due</span>
+            <span>Review flashcards · {due.length} due</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
           <div className={styles.disclosureBody}>
@@ -1603,7 +1962,7 @@ export default function StudyDesk({
                 </button>
               </div>
             )}
-            <div className={styles.exportBar} role="group" aria-label="Export review cards">
+            <div className={styles.exportBar} role="group" aria-label="Export and import review flashcards">
               <button
                 type="button"
                 className={styles.exportBtn}
@@ -1620,11 +1979,28 @@ export default function StudyDesk({
               >
                 Export CSV (.csv)
               </button>
+              <button
+                ref={importCardsButtonRef}
+                type="button"
+                className={`${styles.exportBtn} ${importingCards ? styles.importToggleActive : ''}`}
+                aria-expanded={importingCards}
+                disabled={!study.ready && !importingCards}
+                onClick={() => {
+                  if (importingCards) {
+                    cancelImportCards();
+                  } else {
+                    openImportCards();
+                  }
+                }}
+              >
+                <Upload size={15} aria-hidden="true" />
+                <span>Import cards</span>
+              </button>
             </div>
             <div className={styles.cardWorkspace}>
               <div className={styles.cardToolbar}>
                 <span className={styles.cardCounter}>
-                  {due.length > 0 ? `Card 1 of ${due.length}` : 'No cards due right now.'}
+                  {due.length > 0 ? `Flashcard 1 of ${due.length}` : 'No flashcards due right now.'}
                 </span>
                 <div className={styles.cardToolbarActions}>
                   <button
@@ -1680,6 +2056,7 @@ export default function StudyDesk({
                         cancelNewCard();
                       } else {
                         setCardError('');
+                        setImportingCards(false);
                         clearEditDraft();
                         setCreatingCard(true);
                       }
@@ -1690,76 +2067,461 @@ export default function StudyDesk({
                 </div>
               </div>
 
-              {creatingCard && (
-                <form
-                  className={styles.cardComposer}
-                  data-card-composer="true"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    handleCreateCard();
-                  }}
+              {importingCards && (
+                <section
+                  className={styles.importPanel}
+                  data-card-importer="true"
+                  aria-label="Import flashcards"
                   onKeyDown={(event) => {
                     if (event.key === 'Escape') {
                       event.preventDefault();
                       event.stopPropagation();
-                      cancelNewCard();
+                      cancelImportCards();
                     }
                   }}
                 >
-                  <label htmlFor={`${cardComposerIdPrefix}-front`}>
-                    Front
-                    <input
-                      id={`${cardComposerIdPrefix}-front`}
-                      type="text"
-                      autoFocus
-                      value={newCardFront}
-                      onChange={e => setNewCardFront(e.target.value)}
-                      placeholder="Prompt or question"
-                    />
-                  </label>
-                  <label htmlFor={`${cardComposerIdPrefix}-back`}>
-                    Back
-                    <textarea
-                      id={`${cardComposerIdPrefix}-back`}
-                      rows={3}
-                      value={newCardBack}
-                      onChange={e => setNewCardBack(e.target.value)}
-                      placeholder="Answer or key rule"
-                    />
-                  </label>
-                  <div className={styles.actions}>
-                    <button
-                      type="submit"
-                      className={styles.cardPrimaryBtn}
-                      disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                  <div className={styles.importSourceRow}>
+                    <div className={styles.importFileGroup}>
+                      <label className={styles.importFilePicker} htmlFor={`${cardImporterIdPrefix}-file`}>
+                        <FolderOpen size={16} aria-hidden="true" />
+                        <span>Choose .tsv, .csv, or .txt file</span>
+                        <input
+                          ref={importFileInputRef}
+                          id={`${cardImporterIdPrefix}-file`}
+                          type="file"
+                          accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain"
+                          className="sr-only"
+                          onChange={handleImportFileChange}
+                        />
+                      </label>
+                      {importFileName && (
+                        <span className={styles.importFileChip}>
+                          <FileText size={14} aria-hidden="true" />
+                          <span className={styles.importFileName}>{importFileName}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={styles.importControlsGroup}>
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-delimiter`}
+                        >
+                          Delimiter
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-delimiter`}
+                          className={styles.importSelect}
+                          value={importDelimiter}
+                          onChange={(event) => {
+                            setImportDelimiter(event.target.value as ImportDelimiter);
+                            setImportColumnOverride(null);
+                          }}
+                        >
+                          <option value="auto">
+                            {importText.trim()
+                              ? `Auto (${delimiterLabel(importPreview.delimiter)} detected)`
+                              : 'Auto'}
+                          </option>
+                          <option value={'\t'}>Tab (\t)</option>
+                          <option value=",">Comma (,)</option>
+                          <option value=";">Semicolon (;)</option>
+                        </select>
+                      </div>
+
+                      <label
+                        className={styles.importCheckboxLabel}
+                        htmlFor={`${cardImporterIdPrefix}-skip-dups`}
+                      >
+                        <input
+                          id={`${cardImporterIdPrefix}-skip-dups`}
+                          type="checkbox"
+                          className={styles.importCheckbox}
+                          checked={skipDuplicateFronts}
+                          onChange={(event) => setSkipDuplicateFronts(event.target.checked)}
+                        />
+                        <span>
+                          {importPreview.duplicateCount > 0
+                            ? `Skip duplicate fronts (${importPreview.duplicateCount} found)`
+                            : 'Skip duplicate fronts'}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {importFileError && (
+                    <div className={styles.importAlertRow} role="alert">
+                      {importFileError}
+                    </div>
+                  )}
+
+                  {importPreview.columnCount >= 2 && (
+                    <div className={styles.importMappingRow} aria-label="Column mapping">
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-front`}
+                        >
+                          Front column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-front`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.front}
+                          onChange={(event) => {
+                            const nextFront = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              front: nextFront,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`front-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-back`}
+                        >
+                          Back column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-back`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.back}
+                          onChange={(event) => {
+                            const nextBack = Number(event.target.value);
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              back: nextBack,
+                            }));
+                          }}
+                        >
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`back-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className={styles.importInlineField}>
+                        <label
+                          className={styles.importInlineLabel}
+                          htmlFor={`${cardImporterIdPrefix}-col-objectives`}
+                        >
+                          Objectives column
+                        </label>
+                        <select
+                          id={`${cardImporterIdPrefix}-col-objectives`}
+                          className={styles.importSelect}
+                          value={importPreview.mapping.objectives === null ? '' : String(importPreview.mapping.objectives)}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setImportColumnOverride((prev) => ({
+                              ...prev,
+                              objectives: val === '' ? null : Number(val),
+                            }));
+                          }}
+                        >
+                          <option value="">None</option>
+                          {importPreview.headers.map((header, index) => (
+                            <option key={`obj-${index}`} value={index}>
+                              {header}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importPasteSection}>
+                    <label
+                      className={styles.importPasteLabel}
+                      htmlFor={`${cardImporterIdPrefix}-paste`}
                     >
-                      Save card
-                    </button>
-                    <button type="button" onClick={cancelNewCard}>
+                      Or paste cards (Front and Back per line)
+                    </label>
+                    <textarea
+                      id={`${cardImporterIdPrefix}-paste`}
+                      className={styles.importTextarea}
+                      rows={4}
+                      spellCheck={false}
+                      value={importText}
+                      onChange={(event) => {
+                        setImportText(event.target.value);
+                        setImportFileError('');
+                      }}
+                      placeholder={'Vancomycin loading dose\t25–30 mg/kg ABW for serious MRSA infections\tPK-04\nSteady-state rule\tReached in 4 to 5 half-lives\tPK-02'}
+                    />
+                  </div>
+
+                  {importText.trim().length > 0 && (
+                    <div className={styles.importSummaryBar} role="status" aria-live="polite">
+                      <p className={styles.importSummaryText}>
+                        {(() => {
+                          const parts: string[] = [
+                            `${importPreview.importableRows.length} ready to import`,
+                          ];
+                          if (importPreview.skippedDuplicateCount > 0) {
+                            parts.push(
+                              `${importPreview.skippedDuplicateCount} ${importPreview.skippedDuplicateCount === 1 ? 'duplicate' : 'duplicates'} skipped`,
+                            );
+                          }
+                          if (importPreview.missingBackCount > 0) {
+                            parts.push(
+                              `${importPreview.missingBackCount} ${importPreview.missingBackCount === 1 ? 'row' : 'rows'} missing back`,
+                            );
+                          }
+                          if (importPreview.missingFrontCount > 0) {
+                            parts.push(
+                              `${importPreview.missingFrontCount} ${importPreview.missingFrontCount === 1 ? 'row' : 'rows'} missing front`,
+                            );
+                          }
+                          if (importPreview.exceedsMaxCards) {
+                            parts.push(
+                              `capped at ${MAX_IMPORT_CARDS} per batch (${importPreview.truncatedReadyCount} more not included)`,
+                            );
+                          }
+                          return parts.join(' · ');
+                        })()}
+                      </p>
+                      <span className={styles.importSummaryTag}>
+                        {importPreview.importableRows.length > 0
+                          ? importPreview.exceedsMaxCards
+                            ? `Capped at ${MAX_IMPORT_CARDS}`
+                            : 'Validated'
+                          : 'No valid rows'}
+                      </span>
+                    </div>
+                  )}
+
+                  {importPreview.rows.length > 0 && (
+                    <div className={styles.importPreviewSection}>
+                      <div className={styles.importPreviewHeader}>
+                        <h3 className={styles.importPreviewTitle}>Preview · first 5 rows</h3>
+                        <span className={styles.importPreviewCount}>
+                          Showing {Math.min(5, importPreview.rows.length)} of {importPreview.rows.length}
+                        </span>
+                      </div>
+                      <div className={styles.importTableWrap}>
+                        <table className={styles.importTable}>
+                          <thead>
+                            <tr>
+                              <th scope="col">Front</th>
+                              <th scope="col">Back</th>
+                              <th scope="col">Objectives</th>
+                              <th scope="col" className={styles.importStatusCol}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {importPreview.rows.slice(0, 5).map((row) => (
+                              <tr key={row.rowNumber}>
+                                <td className={styles.importCellFront}>
+                                  {row.front || '—'}
+                                </td>
+                                <td className={styles.importCellBack}>
+                                  {row.back || '—'}
+                                </td>
+                                <td className={styles.importCellObjectives}>
+                                  {row.objectiveIds.length > 0 ? row.objectiveIds.join(', ') : '—'}
+                                </td>
+                                <td className={styles.importStatusCol}>
+                                  {row.status === 'ready' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeReady}`}>
+                                      Ready
+                                    </span>
+                                  ) : row.status === 'duplicate' ? (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeDuplicate}`}>
+                                      Duplicate
+                                    </span>
+                                  ) : (
+                                    <span className={`${styles.importBadge} ${styles.importBadgeInvalid}`}>
+                                      {row.invalidReason === 'missing-front' ? 'Missing front' : 'Missing back'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={styles.importFooter}>
+                    <button type="button" onClick={cancelImportCards}>
                       Cancel
                     </button>
+                    <button
+                      type="button"
+                      className={styles.cardPrimaryBtn}
+                      disabled={!study.ready || importPreview.importableRows.length === 0}
+                      onClick={handleImportCards}
+                    >
+                      {importPreview.importableRows.length > 0
+                        ? `Import ${importPreview.importableRows.length} ${importPreview.importableRows.length === 1 ? 'card' : 'cards'}`
+                        : 'Import cards'}
+                    </button>
                   </div>
-                </form>
+                </section>
+              )}
+
+              {creatingCard && (
+                <div className={styles.cardComposer} data-card-composer="true">
+                  <div
+                    className={styles.composerModeSwitch}
+                    role="group"
+                    aria-label="New flashcard type"
+                  >
+                    <button
+                      type="button"
+                      className={styles.composerModeBtn}
+                      aria-pressed={newCardMode === 'text'}
+                      onClick={() => setNewCardMode('text')}
+                    >
+                      Text card
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.composerModeBtn}
+                      aria-pressed={newCardMode === 'occlusion'}
+                      onClick={() => setNewCardMode('occlusion')}
+                    >
+                      Slide occlusion
+                    </button>
+                  </div>
+
+                  {newCardMode === 'text' ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        handleCreateCard();
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          cancelNewCard();
+                        }
+                      }}
+                    >
+                      <label htmlFor={`${cardComposerIdPrefix}-front`}>
+                        Front
+                        <input
+                          id={`${cardComposerIdPrefix}-front`}
+                          type="text"
+                          autoFocus
+                          value={newCardFront}
+                          onChange={e => setNewCardFront(e.target.value)}
+                          placeholder="Prompt or question"
+                        />
+                      </label>
+                      <label htmlFor={`${cardComposerIdPrefix}-back`}>
+                        Back
+                        <textarea
+                          id={`${cardComposerIdPrefix}-back`}
+                          rows={3}
+                          value={newCardBack}
+                          onChange={e => setNewCardBack(e.target.value)}
+                          placeholder="Answer or key rule"
+                        />
+                      </label>
+                      <div className={styles.actions}>
+                        <button
+                          type="submit"
+                          className={styles.cardPrimaryBtn}
+                          disabled={!study.ready || !newCardFront.trim() || !newCardBack.trim()}
+                        >
+                          Save card
+                        </button>
+                        <button type="button" onClick={cancelNewCard}>
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <OcclusionComposer
+                      course={course}
+                      documents={documents}
+                      saveDisabled={!study.ready}
+                      onSaveCards={handleSaveOcclusionCards}
+                      onCancel={cancelNewCard}
+                    />
+                  )}
+                </div>
               )}
 
               {activeOpenSections.cards && activeCard && (
                 <div className={styles.cardStage}>
                   <article className={styles.activeCard}>
-                    <p className={styles.cardPrompt}>
-                      <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
-                    </p>
-                    {isRevealed && (
-                      <div id={answerId}>
-                        <div className={styles.cardDivider} />
-                        <ChatMarkdown
-                          text={activeCard.body}
-                          citations={itemCitations(activeCard)}
-                          className={`${styles.cardAnswer} chat-markdown`}
+                    {activeCard.occlusion ? (
+                      <>
+                        <div className={styles.occlusionCardHeader}>
+                          <p className={styles.cardPrompt}>
+                            <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
+                          </p>
+                          {activeCardSources && activeCardSources.length > 0 && (
+                            <div className={styles.occlusionCardSource}>{activeCardSources[0]}</div>
+                          )}
+                        </div>
+                        <ActiveOcclusionSlide
+                          course={course}
+                          card={activeCard}
+                          occlusion={activeCard.occlusion}
+                          revealed={isRevealed}
+                          documentTitle={activeOcclusionDocTitle}
                         />
-                        {activeCardSources && activeCardSources.length > 0 && (
-                          <div className={styles.links}>{activeCardSources}</div>
+                        {isRevealed && (
+                          <div id={answerId}>
+                            {(activeOcclusionMask?.mask?.label || activeCard.body.trim() || (activeCardSources && activeCardSources.length > 1)) && (
+                              <div className={styles.cardDivider} />
+                            )}
+                            {activeOcclusionMask?.mask?.label && (
+                              <div className={styles.occlusionMaskAnswer}>
+                                <span className={styles.occlusionMaskBadge}>{activeOcclusionMask.index}</span>
+                                <span>{activeOcclusionMask.mask.label}</span>
+                              </div>
+                            )}
+                            {activeCard.body.trim() && activeCard.body.trim() !== activeOcclusionMask?.mask?.label?.trim() && (
+                              <ChatMarkdown
+                                text={activeCard.body}
+                                citations={itemCitations(activeCard)}
+                                className={`${styles.cardAnswer} chat-markdown`}
+                              />
+                            )}
+                            {activeCardSources && activeCardSources.length > 0 && (
+                              <div className={styles.links}>{activeCardSources}</div>
+                            )}
+                          </div>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className={styles.cardPrompt}>
+                          <ChatMarkdown text={activeCard.title} citations={itemCitations(activeCard)} inline />
+                        </p>
+                        {isRevealed && (
+                          <div id={answerId}>
+                            <div className={styles.cardDivider} />
+                            <ChatMarkdown
+                              text={activeCard.body}
+                              citations={itemCitations(activeCard)}
+                              className={`${styles.cardAnswer} chat-markdown`}
+                            />
+                            {activeCardSources && activeCardSources.length > 0 && (
+                              <div className={styles.links}>{activeCardSources}</div>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </article>
 
@@ -1848,49 +2610,16 @@ export default function StudyDesk({
                       idPrefix={`${cardEditorIdPrefix}-active`}
                       front={editFront}
                       back={editBack}
+                      maskLabel={activeCard.occlusion ? editMaskLabel : undefined}
                       onFrontChange={setEditFront}
                       onBackChange={setEditBack}
+                      onMaskLabelChange={activeCard.occlusion ? setEditMaskLabel : undefined}
                       onSave={() => saveEdit(activeCard)}
                       onCancel={() => cancelEdit(activeCard.id)}
                       saveDisabled={!study.ready}
+                      allowEmptyBack={Boolean(activeCard.occlusion)}
                     />
                   )}
-                </div>
-              )}
-
-              {dueQuestionCount > 0 && onStartSpacedReview && (
-                <div className={styles.batchRow}>
-                  <div className={styles.batchGroup}>
-                    <span className={styles.batchLabel}>Spaced review batch size</span>
-                    <div
-                      className={styles.batchControl}
-                      role="group"
-                      aria-label="Spaced review batch size"
-                    >
-                      {REVIEW_BATCH_SIZES.map((size) => (
-                        <button
-                          key={size}
-                          type="button"
-                          className={styles.batchOption}
-                          aria-pressed={batchSize === size}
-                          disabled={spacedReviewBusy}
-                          onClick={() => setBatchSize(size)}
-                        >
-                          {size}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.batchLaunch}
-                    disabled={spacedReviewBusy}
-                    onClick={() => onStartSpacedReview(batchSize)}
-                  >
-                    {spacedReviewBusy
-                      ? 'Starting…'
-                      : `Start spaced review (${dueQuestionCount > batchSize ? `${batchSize} of ${dueQuestionCount}` : dueQuestionCount} due)`}
-                  </button>
                 </div>
               )}
             </div>
@@ -1917,6 +2646,7 @@ export default function StudyDesk({
                         isEditing={isEditingCard}
                         editFront={isEditingCard ? editFront : ''}
                         editBack={isEditingCard ? editBack : ''}
+                        editMaskLabel={isEditingCard ? editMaskLabel : ''}
                         studyReady={study.ready}
                         onRegisterEditButton={handleRegisterEditButton}
                         onStartEdit={handleStartEdit}
@@ -1924,6 +2654,7 @@ export default function StudyDesk({
                         onDelete={handleDeleteCard}
                         onEditFrontChange={setEditFront}
                         onEditBackChange={setEditBack}
+                        onEditMaskLabelChange={setEditMaskLabel}
                         onSaveEdit={handleSaveEdit}
                         onCancelEdit={handleCancelEdit}
                         onOpenCitation={handleOpenCitation}
@@ -1955,6 +2686,7 @@ export default function StudyDesk({
                         isEditing={isEditingCard}
                         editFront={isEditingCard ? editFront : ''}
                         editBack={isEditingCard ? editBack : ''}
+                        editMaskLabel={isEditingCard ? editMaskLabel : ''}
                         studyReady={study.ready}
                         onRegisterEditButton={handleRegisterEditButton}
                         onStartEdit={handleStartEdit}
@@ -1962,6 +2694,7 @@ export default function StudyDesk({
                         onDelete={handleDeleteCard}
                         onEditFrontChange={setEditFront}
                         onEditBackChange={setEditBack}
+                        onEditMaskLabelChange={setEditMaskLabel}
                         onSaveEdit={handleSaveEdit}
                         onCancelEdit={handleCancelEdit}
                         onOpenCitation={handleOpenCitation}

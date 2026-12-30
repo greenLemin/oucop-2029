@@ -1,4 +1,4 @@
-import { courses, findCourse } from "@/lib/finals/catalog";
+import { activeCourses, findActiveCourse } from "@/lib/finals/catalog";
 import {
   currentCorpusRevisions,
   manifestDigest,
@@ -35,6 +35,22 @@ import {
   type Turn,
 } from "./store";
 import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
+import type { StudyMode } from "./study";
+
+const BROAD_STUDY_MODES = new Set<StudyMode>(["compare", "quiz", "cards", "guide"]);
+const BROAD_STUDY_INTENT_PATTERN =
+  /\b(?:summari[sz]e|summary|overview|outline|recap|takeaways?|key\s+points?|main\s+points?|highlights?|compare|comparison|contrast|differences?|similarities|quiz|flashcards?|cards?|study\s+guide|review\s+sheet|cheat\s+sheet)\b/i;
+const BROAD_STUDY_GENERIC_TERMS = new Set(
+  "all both brief build card cheat compare comparison comprehensive concise concept content contrast create deck detail detailed difference document entire everything exam file flashcard full generate give guide handout help highlight key knowledge lecture main material module note outline overview pdf point practice quick reading recap review section select sheet short similaritie slide source standard study summaris summarize summary takeaway test topic two unit whole write".split(
+    " ",
+  ),
+);
+
+function isBroadWorkspaceStudyQuery(query: string, terms: readonly string[]) {
+  if (!terms.length) return true;
+  if (!BROAD_STUDY_INTENT_PATTERN.test(query)) return false;
+  return terms.every((term) => BROAD_STUDY_GENERIC_TERMS.has(term));
+}
 
 export type Attachment = AttachmentRow;
 type Chunk = {
@@ -99,13 +115,15 @@ async function mapWithConcurrency<T, R>(
 }
 
 export function courseSources(course?: string) {
-  return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
-      id: id + ":" + document.id,
-      course: title,
-      label: document.title,
-    })),
-  );
+  return activeCourses
+    .filter(({ id }) => !course || id === course)
+    .flatMap(({ id, title }) =>
+      (findActiveCourse(id)?.data.documents ?? []).map((document) => ({
+        id: id + ":" + document.id,
+        course: title,
+        label: document.title,
+      })),
+    );
 }
 
 export async function attachmentRows(
@@ -594,6 +612,8 @@ export async function retrieveContext(input: {
   preloadedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
+  studyMode?: StudyMode;
+  broadFallback?: boolean;
   credential: string;
   embedding?: VerifiedEmbedding;
   model: ChatModel;
@@ -612,6 +632,10 @@ export async function retrieveContext(input: {
         .filter((term) => !primaryTermSet.has(term))
         .slice(0, 12)
     : [];
+  const broadStudyIntent =
+    Boolean(input.broadFallback) ||
+    Boolean(input.studyMode && BROAD_STUDY_MODES.has(input.studyMode)) ||
+    isBroadWorkspaceStudyQuery(query, primaryTerms.length ? primaryTerms : followUpTerms);
   const hasSearchableQuery =
     primaryTerms.length > 0 ||
     hasFallbackQueryContent(trimmedQuery) ||
@@ -662,7 +686,7 @@ export async function retrieveContext(input: {
   if (!semantic && (primaryTerms.length || followUpTerms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  const activeCourses = courses.flatMap(({ id }) => {
+  const candidateCourses = activeCourses.flatMap(({ id }) => {
     if (input.course && id !== input.course) return [];
     const include = restrict
       ? new Set(
@@ -673,7 +697,7 @@ export async function retrieveContext(input: {
       : undefined;
     if ((include && !include.size) || (!hasSearchableQuery && !include?.size))
       return [];
-    const scope = findCourse(id);
+    const scope = findActiveCourse(id);
     return scope ? [{ id, scope, include }] : [];
   });
 
@@ -753,12 +777,12 @@ export async function retrieveContext(input: {
   };
 
   const coursesPromise = (async () => {
-    if (!activeCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
+    if (!candidateCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
     signal.throwIfAborted();
     let revisions: Map<string, string> | undefined;
     try {
       const manifests = await Promise.all(
-        activeCourses.map(async ({ id, scope }) => ({
+        candidateCourses.map(async ({ id, scope }) => ({
           course: id,
           manifest: await manifestDigest(scope.data),
         })),
@@ -771,10 +795,10 @@ export async function retrieveContext(input: {
       notifyCourseUnavailable();
       return [] as PromiseSettledResult<Candidate[]>[];
     }
-    if (activeCourses.length > 1 && !restrict && !input.tutorPrompt) {
+    if (candidateCourses.length > 1 && !restrict && !input.tutorPrompt) {
       if (!revisions) return [] as PromiseSettledResult<Candidate[]>[];
-      const readyCourses = activeCourses.filter(({ id }) => Boolean(revisions.get(id)));
-      if (readyCourses.length < activeCourses.length) {
+      const readyCourses = candidateCourses.filter(({ id }) => Boolean(revisions.get(id)));
+      if (readyCourses.length < candidateCourses.length) {
         notifyCourseUnavailable();
       }
       if (!readyCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
@@ -806,7 +830,7 @@ export async function retrieveContext(input: {
       }
     }
     return mapWithConcurrency(
-      activeCourses,
+      candidateCourses,
       maxConcurrentCourses,
       signal,
       async ({ id, scope, include }) => {
@@ -822,6 +846,7 @@ export async function retrieveContext(input: {
           {
             followUpContext: trimmedFollowUp || undefined,
             evidenceOnly: input.evidenceOnly,
+            allowBroadFallback: Boolean(include?.size && broadStudyIntent),
           },
         );
         return matches.map((match) => ({

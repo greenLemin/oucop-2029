@@ -1,4 +1,5 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
+import { logInfo, logWarn } from "../observability/logger";
 import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
 
@@ -196,7 +197,7 @@ function parseRequestedPage(query: string) {
 export function workspaceQueryVector(embedding: { alias: string; values: number[] } | undefined) {
   if (!embedding) return undefined;
   if (embedding.alias !== model) {
-    console.warn("finals_workspace_embedding_alias_mismatch", {
+    logWarn("finals_workspace_embedding_alias_mismatch", {
       chatAlias: embedding.alias,
       corpusModel: model,
     });
@@ -1084,7 +1085,7 @@ export async function retrieveEvidence(
   const started = Date.now();
   signal?.throwIfAborted();
   function result(strategy: "lexical" | "hybrid" | "exact" | "empty", evidence: Evidence[]) {
-    console.info("finals_retrieval", {
+    logInfo("finals_retrieval", {
       course: scope.course, purpose, objectiveId: topic, strategy, count: evidence.length, elapsedMs: Date.now() - started,
     });
     return evidence;
@@ -1138,7 +1139,7 @@ export async function retrieveEvidence(
   signal?.throwIfAborted();
   if (!currentRevision) {
     if (courseAsk) {
-      console.warn("finals_retrieval_unavailable", { course: scope.course, purpose, elapsedMs: Date.now() - started });
+      logWarn("finals_retrieval_unavailable", { course: scope.course, purpose, elapsedMs: Date.now() - started });
       throw new FinalsError("Course materials are still being prepared. You can open your saved exams from Practice.", 503);
     }
     throw new FinalsError("Course materials are still being prepared. Your saved exams are available.", 503);
@@ -1396,6 +1397,7 @@ export async function retrieveEvidence(
 type WorkspaceEvidenceOptions = {
   followUpContext?: string;
   evidenceOnly?: boolean;
+  allowBroadFallback?: boolean;
 };
 
 type WorkspaceRankOptions = {
@@ -1403,6 +1405,7 @@ type WorkspaceRankOptions = {
   evidenceOnly?: boolean;
   hasSemanticQuery?: boolean;
   hasStandaloneDomainTerms?: boolean;
+  allowBroadFallback?: boolean;
 };
 
 const FOLLOW_UP_TERM_WEIGHT_SCALE = 0.25;
@@ -1424,6 +1427,7 @@ function rankWorkspaceCandidates(
   const followUpTerms = (options?.followUpTerms ?? []).filter((term) => !primaryTermSet.has(term));
   const evidenceOnly = Boolean(options?.evidenceOnly);
   const hasSemanticQuery = Boolean(options?.hasSemanticQuery);
+  const allowBroadFallback = Boolean(options?.allowBroadFallback);
   const hasStandaloneDomainTerms = options?.hasStandaloneDomainTerms ?? terms.length > 0;
   const termEntries = terms.map((term) => ({
     term,
@@ -1463,26 +1467,34 @@ function rankWorkspaceCandidates(
       followUpScore +=
         FOLLOW_UP_TERM_WEIGHT_SCALE * (followUpHits * followUpHits / Math.max(followUpTerms.length, 1));
     }
-    const isExplicitPageMatch = requestedPage > 0 && requestedPage === page.page;
     const semanticMeaning =
       hasSemanticQuery && page.semanticSimilarity !== null
         ? Math.max(0, page.semanticSimilarity - SEMANTIC_SIMILARITY_BASELINE) * SEMANTIC_MEANING_SCALE
         : 0;
-    const hasSemanticMatch =
-      hasSemanticQuery &&
-      (page.semanticSimilarity !== null ? semanticMeaning >= MIN_SEMANTIC_MEANING : page.score > 0);
+    const hasSemanticMatch = semanticMeaning >= MIN_SEMANTIC_MEANING;
     const hasPrimaryLexicalMatch = primaryHits > 0 || primaryScore > 0;
-    if (evidenceOnly && !isExplicitPageMatch) {
-      if (hasStandaloneDomainTerms || (terms.length > 0 && !followUpTerms.length)) {
-        if (!hasPrimaryLexicalMatch && !hasSemanticMatch) return [];
-      } else if (followUpTerms.length > 0) {
-        if (!hasPrimaryLexicalMatch && followUpHits === 0 && followUpScore === 0 && !hasSemanticMatch) return [];
+    const hasFollowUpLexicalMatch = followUpHits > 0 || followUpScore > 0;
+    const matchedRequestedPage =
+      requestedPage > 0 &&
+      requestedPage === page.page &&
+      (Boolean(selected) || hasPrimaryLexicalMatch || hasFollowUpLexicalMatch || hasSemanticMatch);
+    const broadSelectedFallback = Boolean(allowBroadFallback && selected?.size);
+    if (!matchedRequestedPage && !broadSelectedFallback) {
+      if (evidenceOnly) {
+        if (hasStandaloneDomainTerms || (terms.length > 0 && !followUpTerms.length)) {
+          if (!hasPrimaryLexicalMatch && !hasSemanticMatch) return [];
+        } else if (followUpTerms.length > 0) {
+          if (!hasPrimaryLexicalMatch && !hasFollowUpLexicalMatch && !hasSemanticMatch) return [];
+        } else if (!hasPrimaryLexicalMatch && !hasSemanticMatch) {
+          return [];
+        }
+      } else if (!hasPrimaryLexicalMatch && !hasFollowUpLexicalMatch && !hasSemanticMatch) {
+        return [];
       }
     }
     let score = primaryScore + followUpScore;
-    if (isExplicitPageMatch && (selected || score > 0)) score += 12;
-    score += page.score * 140;
-    if (!score && !selected) return [];
+    if (matchedRequestedPage) score += 12;
+    score += semanticMeaning;
     return [{ page, document, score, primaryHits }];
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
   const counts = new Map<string, number>();
@@ -1515,6 +1527,9 @@ export async function retrieveWorkspaceCourseEvidence(
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
   const selectedDocs = selected ? [...selected] : undefined;
+  const allowBroadFallback = Boolean(selectedDocs?.length && options?.allowBroadFallback);
+  const queryVector = workspaceQueryVector(embedding);
+  const ranSemantic = Boolean(queryVector?.length);
   const allowedPurposes = selectedDocs
     ? selectedSearchPurposes(selectedDocs.map((id) => documents.get(id)?.kind), hint)
     : undefined;
@@ -1538,7 +1553,6 @@ export async function retrieveWorkspaceCourseEvidence(
     return currentCorpusRevision(scope.course, required, signal);
   })();
 
-  const queryVector = workspaceQueryVector(embedding);
   if (reference?.question) {
     const [revision, examQuestions] = await Promise.all([
       revisionPromise,
@@ -1564,15 +1578,16 @@ export async function retrieveWorkspaceCourseEvidence(
       limit: 60,
       allowedPurposes,
       requestedPage: requestedPage > 0 ? requestedPage : undefined,
-      includeScopedFallback: Boolean(selectedDocs?.length),
+      includeScopedFallback: allowBroadFallback,
       respectFinalScope: !selectedDocs,
       signal,
     });
     signal.throwIfAborted();
     const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, {
       evidenceOnly: options?.evidenceOnly,
-      hasSemanticQuery: Boolean(queryVector),
+      hasSemanticQuery: ranSemantic,
       hasStandaloneDomainTerms: !lacksStandaloneDomainTerms(searchQuery),
+      allowBroadFallback,
     });
     return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
   }
@@ -1612,7 +1627,7 @@ export async function retrieveWorkspaceCourseEvidence(
         limit: 60,
         allowedPurposes,
         requestedPage: requestedPage > 0 ? requestedPage : undefined,
-        includeScopedFallback: Boolean(selectedDocs?.length),
+        includeScopedFallback: allowBroadFallback,
         respectFinalScope: !selectedDocs,
         signal,
       });
@@ -1623,8 +1638,9 @@ export async function retrieveWorkspaceCourseEvidence(
   const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint, {
     followUpTerms,
     evidenceOnly: options?.evidenceOnly,
-    hasSemanticQuery: Boolean(queryVector),
+    hasSemanticQuery: ranSemantic,
     hasStandaloneDomainTerms: !lacksStandaloneDomainTerms(query),
+    allowBroadFallback,
   });
   return passages;
 }
@@ -1659,6 +1675,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
     : [];
   const keywords = ftsQuery([...primaryFts, ...followUpFts]);
   const queryVector = workspaceQueryVector(embedding);
+  const ranSemantic = Boolean(queryVector?.length);
   const docIdsByCourse = new Map(scopes.map((scope) => [
     scope.course,
     scope.data.documents.filter((doc) =>
@@ -1690,8 +1707,9 @@ export async function retrieveWorkspaceMultiCourseEvidence(
       rankWorkspaceCandidates(scope, byCourse.get(scope.course) ?? [], terms, undefined, requestedPage, hint, {
         followUpTerms,
         evidenceOnly: options?.evidenceOnly,
-        hasSemanticQuery: Boolean(queryVector),
+        hasSemanticQuery: ranSemantic,
         hasStandaloneDomainTerms,
+        allowBroadFallback: false,
       }),
     );
   }
