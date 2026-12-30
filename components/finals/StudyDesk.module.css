@@ -778,11 +778,67 @@
   color: var(--good);
 }
 
+.shortcutControls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+}
+
 .disclosureBody .shortcutHint {
   margin: 0;
   font-size: var(--type-label-sm);
   color: var(--muted);
   text-align: center;
+}
+
+.disclosureBody .shortcutToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.disclosureBody .shortcutToggle::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid currentColor;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.disclosureBody .shortcutToggle:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--surface-subtle);
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"]::before {
+  background: currentColor;
+}
+
+.disclosureBody .shortcutToggle[aria-pressed="true"]:hover {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
 }
 
 .dueQuestionsSection {
