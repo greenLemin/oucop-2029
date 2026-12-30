@@ -1,5 +1,6 @@
 import type { BatchItem } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { logWarn } from "../observability/logger";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
@@ -365,7 +366,7 @@ export async function uploadAttachment(
         try {
           await bucket().delete(key);
         } catch (cleanupError) {
-          console.warn("chat_upload_r2_cleanup_failed", {
+          logWarn("chat_upload_r2_cleanup_failed", {
             attachmentId: id,
             objectKey: key,
             error:

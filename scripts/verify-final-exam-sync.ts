@@ -666,7 +666,7 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     study: stubStudy,
   };
 
-  // 1. Unsubmitted Unsure rating -> excluded by merge -> empty state & no Start review drill button
+  // 1. Unsubmitted Unsure rating -> excluded by merge -> empty state & no primary launch button
   const unsubmittedItems = mergeReviewItemsWithLocalConfidence([], withLocal, true, localNow, new Set());
   const unsubmittedHtml = renderToStaticMarkup(
     React.createElement(ReviewQueuePanel, {
@@ -680,11 +680,11 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
     "unsubmitted Unsure rating shows empty submitted-practice prompt",
   );
   assert.ok(
-    !unsubmittedHtml.includes("Start review drill"),
-    "unsubmitted Unsure rating must not render Start review drill button",
+    !unsubmittedHtml.includes("Practice all"),
+    "unsubmitted Unsure rating must not render Practice all button",
   );
 
-  // 2. Submitted-but-unsynced Unsure rating while online -> Unsure chip & Start review drill enabled
+  // 2. Submitted-but-unsynced Unsure rating while online -> Unsure chip & Practice unsure enabled
   const onlineUnsyncedHtml = renderToStaticMarkup(
     React.createElement(ReviewQueuePanel, {
       ...basePanelProps,
@@ -701,8 +701,8 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     onlineUnsyncedHtml,
-    /<button class="button primary" type="button">Start review drill \(1\)<\/button>/,
-    "Start review drill is enabled when online so clicking can flush study sync",
+    /<button class="button primary" type="button">Practice unsure \(1\)<\/button>/,
+    "Practice unsure is enabled when online so clicking can flush study sync",
   );
   assert.ok(
     !onlineUnsyncedHtml.includes("Retry sync"),
@@ -722,8 +722,8 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     offlineUnsyncedHtml,
-    /<button class="button primary" type="button" disabled="">Start review drill \(0\)<\/button>/,
-    "offline state disables Start review drill when no synced server items match",
+    /<button class="button primary" type="button" disabled="">Practice unsure \(0\)<\/button>/,
+    "offline state disables Practice unsure when no synced server items match",
   );
   assert.ok(
     offlineUnsyncedHtml.includes("Unsure ratings saved on this device need to sync before starting this review drill."),
@@ -748,12 +748,57 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     offlineMixedHtml,
-    /<button class="button primary" type="button">Start review drill \(1\)<\/button>/,
-    "offline mixed state sizes Start review drill CTA from launchable synced items only",
+    /<button class="button primary" type="button">Practice unsure \(1\)<\/button>/,
+    "offline mixed state sizes Practice unsure CTA from launchable synced items only",
   );
   assert.ok(
     offlineMixedHtml.includes("Sync paused while offline."),
     "explicit syncError message is displayed in the notice",
+  );
+
+  // 5. Filter-aware single primary launcher: Due vs Flagged when dueCount > 0
+  const dueRow = {
+    ...serverRow,
+    id: "Q-DUE",
+    flagged: true,
+    dueAt: localNow - 60_000,
+  };
+  const dueFilterHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      hasSubmissions: true,
+      dueCount: 12,
+      items: [dueRow],
+      filter: "due",
+    }),
+  );
+  assert.match(
+    dueFilterHtml,
+    /<button class="button primary" type="button">Start due questions \(5 of 12\)<\/button>/,
+    "Due filter renders single Start due questions primary button with batch size",
+  );
+  assert.ok(
+    !dueFilterHtml.includes("Practice queue") && !dueFilterHtml.includes("Practice all"),
+    "Due filter does not render a competing Practice queue button",
+  );
+
+  const flaggedFilterHtml = renderToStaticMarkup(
+    React.createElement(ReviewQueuePanel, {
+      ...basePanelProps,
+      hasSubmissions: true,
+      dueCount: 12,
+      items: [dueRow],
+      filter: "flagged",
+    }),
+  );
+  assert.match(
+    flaggedFilterHtml,
+    /<button class="button primary" type="button">Practice flagged \(1\)<\/button>/,
+    "Flagged filter renders single Practice flagged primary button",
+  );
+  assert.ok(
+    flaggedFilterHtml.includes("Batch size") && !flaggedFilterHtml.includes("Start due questions"),
+    "Flagged filter pairs Batch size with Practice flagged and hides Start due questions",
   );
 
   const reviewSource = readFileSync("components/finals/Review.tsx", "utf8");
@@ -774,7 +819,7 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   );
   assert.match(
     reviewSource,
-    /hasPendingLocalConfidenceForFilter\([\s\S]*?syncStudyCourse\(course\)[\s\S]*?start\.start\(\{ mode: "study", focus: "review", reviewFilter: filter \}\)/,
+    /hasPendingLocalConfidenceForFilter\([\s\S]*?syncStudyCourse\(course\)[\s\S]*?start\.start\(\{ mode: "study", focus: "review", reviewFilter: filter, batchSize \}\)/,
     "Review flushes syncStudyCourse before starting a review drill when local confidence edits affect the active filter",
   );
   const toggleFlagMatch = /async function toggleFlag\([\s\S]*?\n  \}/.exec(reviewSource);
