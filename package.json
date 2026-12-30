@@ -126,7 +126,8 @@
     "verify:health-and-cron-alerting": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-health-and-cron-alerting.ts",
     "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
     "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts",
-    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts"
+    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts",
+    "verify:tutor-source-viewer": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-tutor-source-viewer.ts"
   },
   "dependencies": {
     "@sentry/cloudflare": "11.29.0",
