@@ -102,7 +102,7 @@ assert.ok(!ftsTerms("State vancomycin dosing").includes("state"));
 // 4. Excerpt anchoring on t1/2 and t½
 const longSlide = "Intro ".repeat(90) + "The elimination half-life t½ relates to Cp and V1 via t1/2 = 0.693 / ke. " + "Tail ".repeat(90);
 const snippet = excerpt(longSlide, tokens("t1/2 Cp V1"), 200);
-assert.ok(snippet.includes("t1⁄2") && snippet.includes("t1/2") && snippet.includes("Cp") && snippet.includes("V1"), "excerpt should anchor on t1/2, Cp, and V1");
+assert.ok(snippet.includes("t½") && snippet.includes("t1/2") && snippet.includes("Cp") && snippet.includes("V1"), "excerpt should anchor on t½, t1/2, Cp, and V1");
 
 // 5. fullTextQuery emits safely quoted Postgres websearch_to_tsquery OR-expressions
 const ftqClinical = fullTextQuery("How does t½ affect Cp, pH, GI absorption, and metabolizing?");
