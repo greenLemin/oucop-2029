@@ -13,7 +13,7 @@ export { versionTitle } from "./premade";
 export { publicQuestion, reviewQuestion, objectiveScores } from "./question-review";
 import type { CourseData, Question } from "./types";
 
-import { courses } from "./course-meta";
+import { courses, isInactiveCourseId } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
 
 const dataByCourse: Readonly<Record<string, CourseData>> = {
@@ -30,6 +30,18 @@ export function findCourse(id: string) {
   const data = Object.hasOwn(dataByCourse, id) ? dataByCourse[id] : undefined;
   if (!summary || !data) return;
   return { ...summary, data };
+}
+
+export function isCourseInactive(id: string, data?: Partial<CourseData>): boolean {
+  if (isInactiveCourseId(id)) return true;
+  const courseData = data ?? (Object.hasOwn(dataByCourse, id) ? dataByCourse[id] : undefined);
+  return isInactiveCourseStub(courseData);
+}
+
+export function findActiveCourse(id: string) {
+  const course = findCourse(id);
+  if (!course || isCourseInactive(course.id, course.data)) return undefined;
+  return course;
 }
 
 export function courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }> {
