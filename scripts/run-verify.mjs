@@ -68,6 +68,12 @@ export const OFFLINE_CHECKS = [
     args: ["scripts/verify-citation-sanitization.ts"],
   },
   {
+    name: "verify:chat-grounding",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-grounding.ts"],
+  },
+  {
     name: "verify:final-sync",
     phase: "Phase 1 (offline)",
     bin: "tsx",
