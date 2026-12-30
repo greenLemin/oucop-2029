@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
@@ -50,6 +50,20 @@ type Props = {
   hasCompacted: boolean;
   focusSignal: number;
 };
+
+export function formatSourcePillLabel(
+  sourceCount: number,
+  evidenceOnly: boolean,
+): string | null {
+  const countLabel =
+    sourceCount > 0
+      ? `${sourceCount} source${sourceCount === 1 ? "" : "s"}`
+      : "";
+  if (countLabel && evidenceOnly) return `${countLabel} · Sources only`;
+  if (countLabel) return countLabel;
+  if (evidenceOnly) return "Sources only";
+  return null;
+}
 
 function fileIcon(name: string) {
   if (/\.(png|jpe?g|webp|gif)$/i.test(name))
@@ -105,7 +119,7 @@ export function ChatErrorBanner(props: {
   );
 }
 
-export function ChatComposer(props: Props) {
+export const ChatComposer = memo(function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const skillListboxId = useId();
@@ -136,17 +150,22 @@ export function ChatComposer(props: Props) {
     ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
     : undefined;
 
-  useEffect(() => {
+  const fitTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const fit = () => {
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 200) + "px";
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [props.text]);
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 200) + "px";
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("resize", fitTextarea);
+    return () => window.removeEventListener("resize", fitTextarea);
+  }, [fitTextarea]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(fitTextarea);
+    return () => cancelAnimationFrame(frame);
+  }, [props.text, fitTextarea]);
 
   useEffect(() => {
     if (props.focusSignal > 0) textareaRef.current?.focus();
@@ -162,18 +181,30 @@ export function ChatComposer(props: Props) {
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
-  const activeSkills = props.skills.filter(
-    (s) =>
-      props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
+  const activeSkills = useMemo(() => {
+    const threadSkillSet = new Set(props.threadSkillIds);
+    return props.skills
+      .filter((s) => props.skillIds.includes(s.id) || threadSkillSet.has(s.id))
+      .map((skill) => ({
+        skill,
+        isThreadSkill: threadSkillSet.has(skill.id),
+      }));
+  }, [props.skills, props.skillIds, props.threadSkillIds]);
+  const selectedSavedFiles = useMemo(
+    () =>
+      props.attachments.filter((a) =>
+        props.selectedAttachments.includes(a.id),
+      ),
+    [props.attachments, props.selectedAttachments],
   );
-  const selectedSavedFiles = props.attachments.filter((a) =>
-    props.selectedAttachments.includes(a.id),
+  const sourcePillLabel = formatSourcePillLabel(
+    props.sourceIds.length,
+    props.evidenceOnly,
   );
   const hasPills =
     props.editing ||
     activeSkills.length > 0 ||
-    props.sourceIds.length > 0 ||
-    props.evidenceOnly ||
+    sourcePillLabel !== null ||
     props.files.length > 0 ||
     selectedSavedFiles.length > 0;
 
@@ -258,28 +289,36 @@ export function ChatComposer(props: Props) {
                 </button>
               </span>
             )}
-            {activeSkills.map((s) => (
-              <span className="chat-pill is-skill" key={s.id}>
-                <span>@{s.slug}</span>
-                <button
-                  type="button"
-                  aria-label={"Remove skill " + s.name}
-                  onClick={() => props.onRemoveSkill(s.id)}
+            {activeSkills.map(({ skill: s, isThreadSkill }) => {
+              const scopeLabel = isThreadSkill ? "This chat" : "This message";
+              return (
+                <span
+                  className={
+                    "chat-pill is-skill " +
+                    (isThreadSkill ? "is-skill-thread" : "is-skill-message")
+                  }
+                  key={s.id}
                 >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-            {(props.sourceIds.length > 0 || props.evidenceOnly) && (
+                  <span className="chat-pill-name">@{s.slug}</span>
+                  <span className="chat-pill-scope">{scopeLabel}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${scopeLabel.toLowerCase()} skill ${s.name}`}
+                    onClick={() => props.onRemoveSkill(s.id)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
+            {sourcePillLabel && (
               <span className="chat-pill is-source">
                 <button
                   type="button"
                   className="chat-pill-label-btn"
                   onClick={props.onOpenSources}
                 >
-                  {props.sourceIds.length > 0
-                    ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
-                    : "Sources only"}
+                  <span className="chat-pill-name">{sourcePillLabel}</span>
                 </button>
                 <button
                   type="button"
@@ -501,4 +540,4 @@ export function ChatComposer(props: Props) {
       </p>
     </div>
   );
-}
+});

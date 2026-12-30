@@ -1,4 +1,4 @@
-import { courses, findCourse } from "@/lib/finals/catalog";
+import { activeCourses, findActiveCourse } from "@/lib/finals/catalog";
 import {
   currentCorpusRevisions,
   manifestDigest,
@@ -35,6 +35,22 @@ import {
   type Turn,
 } from "./store";
 import { NATIVE_MEDIA_PLACEHOLDER } from "./quiz-check";
+import type { StudyMode } from "./study";
+
+const BROAD_STUDY_MODES = new Set<StudyMode>(["compare", "quiz", "cards", "guide"]);
+const BROAD_STUDY_INTENT_PATTERN =
+  /\b(?:summari[sz]e|summary|overview|outline|recap|takeaways?|key\s+points?|main\s+points?|highlights?|compare|comparison|contrast|differences?|similarities|quiz|flashcards?|cards?|study\s+guide|review\s+sheet|cheat\s+sheet)\b/i;
+const BROAD_STUDY_GENERIC_TERMS = new Set(
+  "all both brief build card cheat compare comparison comprehensive concise concept content contrast create deck detail detailed difference document entire everything exam file flashcard full generate give guide handout help highlight key knowledge lecture main material module note outline overview pdf point practice quick reading recap review section select sheet short similaritie slide source standard study summaris summarize summary takeaway test topic two unit whole write".split(
+    " ",
+  ),
+);
+
+function isBroadWorkspaceStudyQuery(query: string, terms: readonly string[]) {
+  if (!terms.length) return true;
+  if (!BROAD_STUDY_INTENT_PATTERN.test(query)) return false;
+  return terms.every((term) => BROAD_STUDY_GENERIC_TERMS.has(term));
+}
 
 export type Attachment = AttachmentRow;
 type Chunk = {
@@ -99,13 +115,15 @@ async function mapWithConcurrency<T, R>(
 }
 
 export function courseSources(course?: string) {
-  return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
-      id: id + ":" + document.id,
-      course: title,
-      label: document.title,
-    })),
-  );
+  return activeCourses
+    .filter(({ id }) => !course || id === course)
+    .flatMap(({ id, title }) =>
+      (findActiveCourse(id)?.data.documents ?? []).map((document) => ({
+        id: id + ":" + document.id,
+        course: title,
+        label: document.title,
+      })),
+    );
 }
 
 export async function attachmentRows(
@@ -297,6 +315,22 @@ function vector(values: number[]) {
   const norm = Math.hypot(...result) || 1;
   for (let i = 0; i < result.length; i++) result[i] /= norm;
   return result;
+}
+
+export function formatHistoryVectorLiteral(values: readonly number[]): string {
+  const result = new Float32Array(vectorWidth);
+  const limit = Math.min(values.length, vectorWidth);
+  for (let i = 0; i < limit; i++) {
+    const value = values[i];
+    if (Number.isFinite(value)) result[i] = value;
+  }
+  const norm = Math.hypot(...result) || 1;
+  const parts = new Array<string>(vectorWidth);
+  for (let i = 0; i < vectorWidth; i++) {
+    result[i] /= norm;
+    parts[i] = String(result[i]);
+  }
+  return "[" + parts.join(",") + "]";
 }
 
 export async function indexAttachment(
@@ -493,10 +527,11 @@ async function privateSearch(
       }),
     );
     for (const { id, values } of records.flat()) {
-      const similarity = values.reduce(
-        (sum, value, index) => sum + value * (query[index] ?? 0),
-        0,
-      );
+      const len = Math.min(values.length, query.length);
+      let similarity = 0;
+      for (let j = 0; j < len; j++) {
+        similarity += values[j] * query[j];
+      }
       if (similarity > 0.3)
         hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
@@ -514,34 +549,14 @@ async function privateSearch(
   return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
-function searchHistoryFromRows(
+export function selectHistoryFromMatches(
   history: Turn[],
   lexical: { id: string }[],
-  vectorRows: { id: string; data: number[] }[],
-  semantic: { alias: string; values: number[] } | undefined,
+  semanticMatches: { id: string }[],
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const semanticMatches: string[] = [];
-  if (semantic && vectorRows.length) {
-    const query = vector(semantic.values);
-    semanticMatches.push(
-      ...vectorRows
-        .filter(({ id }) => ancestorIds.has(id))
-        .map(({ id, data }) => {
-          const embedding = new Float32Array(Uint8Array.from(data).buffer);
-          let similarity = 0;
-          for (let i = 0; i < embedding.length; i++)
-            similarity += embedding[i] * (query[i] ?? 0);
-          return { id, similarity };
-        })
-        .filter(({ similarity }) => similarity > 0.31)
-        .sort((left, right) => right.similarity - left.similarity)
-        .slice(0, 5)
-        .map(({ id }) => id),
-    );
-  }
   const selected = new Set(
-    [...semanticMatches, ...lexical.map(({ id }) => id)]
+    [...semanticMatches.map(({ id }) => id), ...lexical.map(({ id }) => id)]
       .filter((id) => ancestorIds.has(id))
       .slice(0, 5),
   );
@@ -569,15 +584,15 @@ export async function indexHistory(input: {
     turns.map(({ id }, i) =>
       db()
         .prepare(
-          `INSERT INTO chat_history_vectors(message_id,thread_id,model,"values")
-    SELECT ?,?,?,? WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
-    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,"values"=excluded."values"`,
+          `INSERT INTO chat_history_vectors(message_id,thread_id,model,embedding)
+    SELECT ?,?,?,?::extensions.vector(256) WHERE EXISTS(SELECT id FROM chat_messages WHERE id=? AND thread_id=?)
+    ON CONFLICT(message_id) DO UPDATE SET model=excluded.model,embedding=excluded.embedding,"values"='[]'::jsonb`,
         )
         .bind(
           id,
           input.thread,
           input.alias,
-          vector(embeddings[i]).buffer,
+          formatHistoryVectorLiteral(embeddings[i]),
           id,
           input.thread,
         ),
@@ -596,6 +611,8 @@ export async function retrieveContext(input: {
   preloadedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
+  studyMode?: StudyMode;
+  broadFallback?: boolean;
   credential: string;
   embedding?: VerifiedEmbedding;
   model: ChatModel;
@@ -607,6 +624,10 @@ export async function retrieveContext(input: {
   signal.throwIfAborted();
   const trimmedQuery = query.trim();
   const terms = askTerms(query);
+  const broadStudyIntent =
+    Boolean(input.broadFallback) ||
+    Boolean(input.studyMode && BROAD_STUDY_MODES.has(input.studyMode)) ||
+    isBroadWorkspaceStudyQuery(query, terms);
   const hasSearchableQuery =
     terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
   const fts = fullTextQuery(ftsTerms(query).join(" "));
@@ -644,7 +665,7 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  const activeCourses = courses.flatMap(({ id }) => {
+  const candidateCourses = activeCourses.flatMap(({ id }) => {
     if (input.course && id !== input.course) return [];
     const include = restrict
       ? new Set(
@@ -655,7 +676,7 @@ export async function retrieveContext(input: {
       : undefined;
     if ((include && !include.size) || (!hasSearchableQuery && !include?.size))
       return [];
-    const scope = findCourse(id);
+    const scope = findActiveCourse(id);
     return scope ? [{ id, scope, include }] : [];
   });
 
@@ -706,10 +727,24 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
-            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT 700`,
+              `SELECT ranked.id FROM (
+              SELECT v.message_id AS id,
+                m.created_at AS created_at,
+                (COALESCE(v.embedding, study.decode_history_vector_jsonb(v."values")) OPERATOR(extensions.<=>) (?)::extensions.vector(256)) AS distance
+              FROM chat_history_vectors v
+              JOIN chat_messages m ON m.id=v.message_id
+              WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?))
+            ) ranked
+            WHERE ranked.distance IS NOT NULL AND NOT (ranked.distance = 'NaN'::double precision) AND (1 - ranked.distance) > 0.31
+            ORDER BY ranked.distance ASC, ranked.created_at DESC, ranked.id ASC
+            LIMIT 5`,
             )
-            .bind(thread, semantic.alias, historyAncestorIds),
+            .bind(
+              formatHistoryVectorLiteral(semantic.values),
+              thread,
+              semantic.alias,
+              historyAncestorIds,
+            ),
         ) - 1
       : -1;
 
@@ -721,12 +756,12 @@ export async function retrieveContext(input: {
   };
 
   const coursesPromise = (async () => {
-    if (!activeCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
+    if (!candidateCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
     signal.throwIfAborted();
     let revisions: Map<string, string> | undefined;
     try {
       const manifests = await Promise.all(
-        activeCourses.map(async ({ id, scope }) => ({
+        candidateCourses.map(async ({ id, scope }) => ({
           course: id,
           manifest: await manifestDigest(scope.data),
         })),
@@ -739,10 +774,10 @@ export async function retrieveContext(input: {
       notifyCourseUnavailable();
       return [] as PromiseSettledResult<Candidate[]>[];
     }
-    if (activeCourses.length > 1 && !restrict && !input.tutorPrompt) {
+    if (candidateCourses.length > 1 && !restrict && !input.tutorPrompt) {
       if (!revisions) return [] as PromiseSettledResult<Candidate[]>[];
-      const readyCourses = activeCourses.filter(({ id }) => Boolean(revisions.get(id)));
-      if (readyCourses.length < activeCourses.length) {
+      const readyCourses = candidateCourses.filter(({ id }) => Boolean(revisions.get(id)));
+      if (readyCourses.length < candidateCourses.length) {
         notifyCourseUnavailable();
       }
       if (!readyCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
@@ -770,7 +805,7 @@ export async function retrieveContext(input: {
       }
     }
     return mapWithConcurrency(
-      activeCourses,
+      candidateCourses,
       maxConcurrentCourses,
       signal,
       async ({ id, scope, include }) => {
@@ -783,6 +818,7 @@ export async function retrieveContext(input: {
           signal,
           input.tutorPrompt,
           revisions ? (revisions.get(id) ?? null) : null,
+          { allowBroadFallback: Boolean(include?.size && broadStudyIntent) },
         );
         return matches.map((match) => ({
           score: match.score,
@@ -817,12 +853,9 @@ export async function retrieveContext(input: {
       historyLexicalIdx >= 0
         ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
         : [];
-    const historyVectors =
+    const historySemanticMatches =
       historySemanticIdx >= 0
-        ? (sqlResults[historySemanticIdx]?.results as {
-            id: string;
-            data: number[];
-          }[])
+        ? (sqlResults[historySemanticIdx]?.results as { id: string }[])
         : [];
     const privateResult = await privateSearch(
       files,
@@ -861,11 +894,13 @@ export async function retrieveContext(input: {
         }
       }
     }
-    return { privateResult, forcedResults, historyLexical, historyVectors };
+    return { privateResult, forcedResults, historyLexical, historySemanticMatches };
   })();
 
-  const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
-    await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+  const [
+    courseResults,
+    { privateResult, forcedResults, historyLexical, historySemanticMatches },
+  ] = await Promise.all([coursesPromise, sqlAndPrivatePromise]);
   signal.throwIfAborted();
 
   for (const result of courseResults) {
@@ -1081,11 +1116,10 @@ export async function retrieveContext(input: {
     },
   );
   const history = !input.evidenceOnly
-    ? searchHistoryFromRows(
+    ? selectHistoryFromMatches(
         input.history,
         historyLexical,
-        historyVectors,
-        semantic,
+        historySemanticMatches,
       )
     : [];
   return {
