@@ -31,6 +31,11 @@ import {
   useFilterStatusAnnouncement,
 } from "@/components/ui/status-announcer";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import {
+  examScratchpadStorageKey,
+  examStruckStorageKey,
+  normalizeStorageScope,
+} from "@/lib/client-storage";
 import { resolveZeroMissedExamCta } from "@/lib/finals/practice-tool";
 import {
   deriveExamAttemptState,
@@ -278,9 +283,9 @@ export function resultGroups(attempt: Attempt, flagSet?: ReadonlySet<string>) {
   return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
-function readStruckStorage(attemptId: string): Record<string, Choice[]> {
+function readStruckStorage(attemptId: string, userId?: string | null): Record<string, Choice[]> {
   try {
-    const raw = window.sessionStorage.getItem("exam-struck:" + attemptId);
+    const raw = window.sessionStorage.getItem(examStruckStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
@@ -297,12 +302,13 @@ function readStruckStorage(attemptId: string): Record<string, Choice[]> {
   }
 }
 
-function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) {
+function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>, userId?: string | null) {
   try {
+    const key = examStruckStorageKey(attemptId, userId);
     if (Object.keys(state).length === 0) {
-      window.sessionStorage.removeItem("exam-struck:" + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem("exam-struck:" + attemptId, JSON.stringify(state));
+      window.sessionStorage.setItem(key, JSON.stringify(state));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -312,9 +318,9 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
 export const SCRATCHPAD_STORAGE_PREFIX = "exam-scratchpad:";
 export const SCRATCHPAD_DEBOUNCE_MS = 300;
 
-export function readScratchpadStorage(attemptId: string): Record<string, string> {
+export function readScratchpadStorage(attemptId: string, userId?: string | null): Record<string, string> {
   try {
-    const raw = window.sessionStorage.getItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+    const raw = window.sessionStorage.getItem(examScratchpadStorageKey(attemptId, userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -330,8 +336,9 @@ export function readScratchpadStorage(attemptId: string): Record<string, string>
   }
 }
 
-export function writeScratchpadStorage(attemptId: string, state: Record<string, string>) {
+export function writeScratchpadStorage(attemptId: string, state: Record<string, string>, userId?: string | null) {
   try {
+    const key = examScratchpadStorageKey(attemptId, userId);
     const nonEmpty: Record<string, string> = {};
     for (const [qid, note] of Object.entries(state)) {
       if (typeof note === "string" && note.trim().length > 0) {
@@ -339,9 +346,9 @@ export function writeScratchpadStorage(attemptId: string, state: Record<string, 
       }
     }
     if (Object.keys(nonEmpty).length === 0) {
-      window.sessionStorage.removeItem(SCRATCHPAD_STORAGE_PREFIX + attemptId);
+      window.sessionStorage.removeItem(key);
     } else {
-      window.sessionStorage.setItem(SCRATCHPAD_STORAGE_PREFIX + attemptId, JSON.stringify(nonEmpty));
+      window.sessionStorage.setItem(key, JSON.stringify(nonEmpty));
     }
   } catch {
     // Ignore storage quota or private browsing errors.
@@ -357,9 +364,10 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; note?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
+export function Exam({ userId, customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, hasCatalogDrills = false, hasDrills = hasCatalogDrills, hasPremade = false, drillableObjectiveIds = [], guestTransport }: {
+  userId?: string; customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; hasCatalogDrills?: boolean; hasDrills?: boolean; hasPremade?: boolean; drillableObjectiveIds?: readonly string[]; guestTransport?: GuestExamTransport;
 }) {
+  const storageScope = normalizeStorageScope(userId);
   const drillableObjectiveIdSet = useMemo(() => new Set(drillableObjectiveIds), [drillableObjectiveIds]);
   const zeroMissedCta = resolveZeroMissedExamCta(course, { hasDrills, hasPremade });
   const { openCitation, activeCitation } = useCitationDrawer();
@@ -528,11 +536,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(data);
       setAttempt(data);
       queueRef.current?.syncAttempt(data, { reset: true });
-      setStruckOptions(readStruckStorage(id));
+      setStruckOptions(readStruckStorage(id, storageScope));
       setStruckLoadedId(id);
-      setStemHighlights(readHighlightStorage(id));
+      setStemHighlights(readHighlightStorage(id, undefined, storageScope));
       setHighlightsLoadedId(id);
-      const loadedScratchpad = readScratchpadStorage(id);
+      const loadedScratchpad = readScratchpadStorage(id, storageScope);
       scratchpadNotesRef.current = loadedScratchpad;
       setScratchpadNotes(loadedScratchpad);
       setLoadError("");
@@ -547,7 +555,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setLoadError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock, storageScope]);
 
   useEffect(() => {
     const nextState = deriveExamAttemptState(attempt, loadError);
@@ -670,13 +678,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     if (struckLoadedId !== id) return;
-    writeStruckStorage(id, struckOptions);
-  }, [id, struckLoadedId, struckOptions]);
+    writeStruckStorage(id, struckOptions, storageScope);
+  }, [id, struckLoadedId, struckOptions, storageScope]);
 
   useEffect(() => {
     if (highlightsLoadedId !== id) return;
-    writeHighlightStorage(id, stemHighlights);
-  }, [id, highlightsLoadedId, stemHighlights]);
+    writeHighlightStorage(id, stemHighlights, undefined, storageScope);
+  }, [id, highlightsLoadedId, stemHighlights, storageScope]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -1865,6 +1873,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         {scratchpadOpen && (!submitted || hasCurrentScratchpad) && (
           <ScratchpadPanel
             attemptId={id}
+            storageScope={storageScope}
             questionId={current.id}
             questionNumber={index + 1}
             panelId={scratchpadPanelId}
@@ -2209,6 +2218,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
 export type ScratchpadPanelProps = {
   attemptId: string;
+  storageScope?: string;
   questionId: string;
   questionNumber: number;
   panelId: string;
@@ -2222,6 +2232,7 @@ export type ScratchpadPanelProps = {
 
 export const ScratchpadPanel = memo(function ScratchpadPanel({
   attemptId,
+  storageScope,
   questionId,
   questionNumber,
   panelId,
@@ -2234,22 +2245,31 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
 }: ScratchpadPanelProps) {
   const [localState, setLocalState] = useState<{
     attemptId: string;
+    scope: string | undefined;
     qid: string;
     text: string;
   }>(() => ({
     attemptId,
+    scope: storageScope,
     qid: questionId,
     text: initialValue,
   }));
 
   const localValue =
-    localState.attemptId === attemptId && localState.qid === questionId
+    localState.attemptId === attemptId &&
+    localState.scope === storageScope &&
+    localState.qid === questionId
       ? localState.text
       : initialValue;
 
   const fallbackNotesRef = useRef<Record<string, string>>({});
   const getAllNotesRef = useRef(getAllNotes);
-  const pendingRef = useRef<{ attemptId: string; qid: string; value: string } | null>(null);
+  const pendingRef = useRef<{
+    attemptId: string;
+    scope: string | undefined;
+    qid: string;
+    value: string;
+  } | null>(null);
   const timerRef = useRef<number | null>(null);
   const onCommitRef = useRef(onCommit);
 
@@ -2262,7 +2282,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
   }, [getAllNotes]);
 
   const persistNote = useCallback(
-    (targetAttemptId: string, targetQid: string, value: string) => {
+    (targetAttemptId: string, targetQid: string, value: string, targetScope?: string) => {
       const baseNotes = getAllNotesRef.current
         ? getAllNotesRef.current()
         : fallbackNotesRef.current;
@@ -2273,7 +2293,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
         delete nextNotes[targetQid];
       }
       fallbackNotesRef.current = nextNotes;
-      writeScratchpadStorage(targetAttemptId, nextNotes);
+      writeScratchpadStorage(targetAttemptId, nextNotes, targetScope);
       onCommitRef.current(targetQid, value);
     },
     [],
@@ -2287,7 +2307,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
     const pending = pendingRef.current;
     if (!pending) return;
     pendingRef.current = null;
-    persistNote(pending.attemptId, pending.qid, pending.value);
+    persistNote(pending.attemptId, pending.qid, pending.value, pending.scope);
   }, [persistNote]);
 
   useEffect(() => {
@@ -2302,13 +2322,13 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
     return () => {
       flushPending();
     };
-  }, [attemptId, questionId, flushPending]);
+  }, [attemptId, storageScope, questionId, flushPending]);
 
   const handleChange = useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const nextValue = event.target.value;
-      setLocalState({ attemptId, qid: questionId, text: nextValue });
-      pendingRef.current = { attemptId, qid: questionId, value: nextValue };
+      setLocalState({ attemptId, scope: storageScope, qid: questionId, text: nextValue });
+      pendingRef.current = { attemptId, scope: storageScope, qid: questionId, value: nextValue };
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
@@ -2317,7 +2337,7 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
         flushPending();
       }, SCRATCHPAD_DEBOUNCE_MS);
     },
-    [attemptId, questionId, flushPending],
+    [attemptId, storageScope, questionId, flushPending],
   );
 
   const handleBlur = useCallback(() => {
@@ -2330,9 +2350,9 @@ export const ScratchpadPanel = memo(function ScratchpadPanel({
       timerRef.current = null;
     }
     pendingRef.current = null;
-    setLocalState({ attemptId, qid: questionId, text: "" });
-    persistNote(attemptId, questionId, "");
-  }, [attemptId, questionId, persistNote]);
+    setLocalState({ attemptId, scope: storageScope, qid: questionId, text: "" });
+    persistNote(attemptId, questionId, "", storageScope);
+  }, [attemptId, storageScope, questionId, persistNote]);
 
   const hasCurrentScratchpad = localValue.trim().length > 0;
 

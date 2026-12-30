@@ -1,9 +1,14 @@
+import {
+  CHAT_UPLOAD_STORAGE_PREFIX,
+  chatUploadScopePrefix,
+  chatUploadStorageKey,
+} from "@/lib/client-storage";
 import { chatErrorFromResponse } from "./chat-errors";
 
 const PART = 8 * 1024 * 1024;
-const PREFIX = "p2-chat-upload:";
-const keyFor = (thread: string, file: File) =>
-  PREFIX + JSON.stringify([thread, file.name, file.size, file.lastModified]);
+const PREFIX = CHAT_UPLOAD_STORAGE_PREFIX;
+const keyFor = (thread: string, file: File, userId?: string | null) =>
+  chatUploadStorageKey(thread, file, userId);
 async function request(url: string, options: RequestInit) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -23,6 +28,7 @@ export async function uploadFile(
   apiBase = "/api/chat",
   signal?: AbortSignal,
   headers?: Record<string, string>,
+  userId?: string | null,
 ): Promise<string> {
   const base =
     apiBase + "/threads/" + encodeURIComponent(thread) + "/attachments";
@@ -44,8 +50,14 @@ export async function uploadFile(
     );
     return r.attachment!.id;
   }
-  const key = keyFor(thread, file);
-  let id = localStorage.getItem(key);
+  const key = keyFor(thread, file, userId);
+  const scopePrefix = chatUploadScopePrefix(userId);
+  let id: string | null = null;
+  try {
+    id = localStorage.getItem(key);
+  } catch {
+    id = null;
+  }
   let state;
   const json = (body: object): RequestInit => ({
     method: "POST",
@@ -59,7 +71,9 @@ export async function uploadFile(
     } catch (error) {
       const status = (error as Error & { status?: number }).status;
       if (status !== 404 && status !== 410) throw error;
-      localStorage.removeItem(key);
+      try {
+        localStorage.removeItem(key);
+      } catch {}
       id = null;
     }
   }
@@ -74,14 +88,18 @@ export async function uploadFile(
       }),
     );
     id = state.attachment!.id;
-    const existing = Object.keys(localStorage).filter((k) =>
-      k.startsWith(PREFIX),
-    );
-    while (existing.length >= 30) {
-      const old = existing.shift();
-      if (old) localStorage.removeItem(old);
+    try {
+      const existing = Object.keys(localStorage).filter((k) =>
+        k.startsWith(scopePrefix),
+      );
+      while (existing.length >= 30) {
+        const old = existing.shift();
+        if (old) localStorage.removeItem(old);
+      }
+      localStorage.setItem(key, id);
+    } catch {
+      // Ignore storage quota or privacy mode errors.
     }
-    localStorage.setItem(key, id);
   }
   const completed = new Set(state?.parts?.map((p) => p.partNumber) || []);
   for (
@@ -98,16 +116,28 @@ export async function uploadFile(
     });
   }
   await request(base + "/" + id + "/complete", { ...json({}), signal });
-  localStorage.removeItem(key);
+  try {
+    localStorage.removeItem(key);
+  } catch {}
   return id;
 }
-export function clearUpload(thread: string, id: string) {
-  for (const key of Object.keys(localStorage)) {
-    if (
-      key.startsWith(PREFIX) &&
-      localStorage.getItem(key) === id &&
-      key.includes(JSON.stringify(thread).slice(1, -1))
-    )
-      localStorage.removeItem(key);
+export function clearUpload(
+  thread: string,
+  id: string,
+  userId?: string | null,
+) {
+  const scopePrefix = userId !== undefined ? chatUploadScopePrefix(userId) : PREFIX;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (
+        (key.startsWith(scopePrefix) || key.startsWith(PREFIX)) &&
+        localStorage.getItem(key) === id &&
+        key.includes(JSON.stringify(thread).slice(1, -1))
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage errors.
   }
 }
