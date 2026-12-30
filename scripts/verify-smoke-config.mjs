@@ -54,9 +54,14 @@ expectRejected(
   () => resolveTargetUrl({ mode: "mutating", argv: [PRODUCTION], env: {} }),
   "mutating target allowed production",
 );
-assert.equal(
-  resolveTargetUrl({ mode: "mutating", argv: [], env: {} }),
-  DEFAULT_PREVIEW_URL,
+assert.equal(DEFAULT_PREVIEW_URL, null);
+expectRejected(
+  () => resolveTargetUrl({ mode: "mutating", argv: [], env: {} }),
+  "mutating target must require an explicit preview or local URL",
+);
+expectRejected(
+  () => resolveTargetUrl({ mode: "read-only", argv: [], env: {} }),
+  "read-only target must require an explicit URL",
 );
 expectRejected(
   () => resolveTargetUrl({ mode: "read-only", argv: ["http://127.0.0.2:8787"], env: {} }),

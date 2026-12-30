@@ -1,4 +1,5 @@
 import "./scripts/prepare-study-ocr.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { courseData } from "./scripts/vite/course-data";
 import { chatMarkdownStubCode } from "./scripts/vite/chat-markdown-stub";
@@ -266,7 +267,38 @@ function ssrExamCalculatorStub(): Plugin {
   };
 }
 
+const SAFE_VERSION_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+
+function normalizeAppVersion(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (HEX_SHA_RE.test(trimmed)) {
+    return trimmed.slice(0, 7).toLowerCase();
+  }
+  return SAFE_VERSION_RE.test(trimmed) ? trimmed : null;
+}
+
+function resolveAppVersion(): string {
+  const fromEnv = normalizeAppVersion(process.env.APP_VERSION);
+  if (fromEnv) return fromEnv;
+  try {
+    const gitSha = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const normalized = normalizeAppVersion(gitSha);
+    if (normalized) return normalized;
+  } catch {
+    // Fall back to CI environment SHA or "dev" when git metadata is unavailable.
+  }
+  return normalizeAppVersion(process.env.GITHUB_SHA) ?? "dev";
+}
+
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(resolveAppVersion()),
+  },
   plugins: [
     // Public Health is hidden only in the chooser. Existing links, attempts,
     // PDFs and course-scoped AI still need its metadata in the Worker.

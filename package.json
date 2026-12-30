@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "deploy:production": "node scripts/deploy-production.mjs",
     "start": "wrangler dev --config dist/server/wrangler.json --local --env-file .dev.vars",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
@@ -58,7 +59,9 @@
     "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
     "verify:branch-protection": "node scripts/verify-branch-protection.mjs",
     "verify:branch-protection:test": "node --test scripts/verify-branch-protection.test.mjs",
-    "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
+    "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app && node scripts/verify-worker-parity.mjs --base-url=https://oucop-2029.app",
+    "verify:worker-parity": "node scripts/verify-worker-parity.mjs",
+    "verify:worker-parity:test": "node --test scripts/verify-worker-parity.test.mjs",
     "verify:production:live": "node scripts/verify-live-ai-and-parity.mjs --base-url=https://oucop-2029.app",
     "verify:production:live:test": "node --test scripts/verify-live-ai-and-parity.test.mjs",
     "verify:preview": "sh -c 'npm run verify:classmate -- \"$@\" && npm run verify:chat -- \"$@\" && node scripts/migration/guest.mjs \"$@\"' --",

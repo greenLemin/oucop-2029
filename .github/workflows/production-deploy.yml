@@ -8,6 +8,8 @@ on:
       - "db/**"
       - "r2-lifecycle.json"
       - "wrangler.jsonc"
+      - "vite.config.ts"
+      - "public/**"
       - "app/**"
       - "lib/**"
       - "components/**"
@@ -17,6 +19,7 @@ on:
       - "scripts/push-supabase-migrations.mjs"
       - "scripts/verify-r2-lifecycle.mjs"
       - "scripts/verify-live-ai-and-parity.mjs"
+      - "scripts/verify-worker-parity.mjs"
       - "package.json"
       - "package-lock.json"
   schedule:
@@ -91,9 +94,44 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: npm run verify:schema-parity
 
+  detect-changes:
+    name: Detect migration changes
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      migrations: ${{ steps.filter.outputs.migrations }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether Supabase migrations changed
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "migrations=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before="${{ github.event.before }}"
+          after="${{ github.sha }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "migrations=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$before" "$after" -- "supabase/migrations/**" | grep -q .; then
+            echo "migrations=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "migrations=false" >> "$GITHUB_OUTPUT"
+          fi
+
   validate-migrations:
     name: Validate & replay migrations (offline)
-    if: ${{ github.event_name != 'schedule' }}
+    needs: [detect-changes]
+    if: ${{ github.event_name != 'schedule' && needs.detect-changes.outputs.migrations == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -153,7 +191,8 @@ jobs:
 
   deploy-migrations:
     name: Apply Supabase migrations & verify schema parity
-    needs: [validate-migrations]
+    needs: [detect-changes, validate-migrations]
+    if: ${{ needs.detect-changes.outputs.migrations == 'true' }}
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -228,8 +267,16 @@ jobs:
 
   deploy-worker:
     name: Build, upload & promote Cloudflare Worker
-    needs: [deploy-migrations]
-    if: ${{ inputs.dry_run_only != true && inputs.deploy_worker != false }}
+    needs: [detect-changes, deploy-migrations]
+    if: >-
+      ${{
+        always() &&
+        github.event_name != 'schedule' &&
+        inputs.dry_run_only != true &&
+        inputs.deploy_worker != false &&
+        needs.detect-changes.result == 'success' &&
+        (needs.deploy-migrations.result == 'success' || needs.deploy-migrations.result == 'skipped')
+      }}
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -294,6 +341,7 @@ jobs:
         run: npm run verify:dist
 
       - name: Upload and promote Cloudflare Worker version
+        id: deploy_worker_version
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -305,10 +353,16 @@ jobs:
             echo "Error: Could not extract Worker Version ID from wrangler versions upload output." >&2
             exit 1
           fi
+          echo "version_id=${version_id}" >> "$GITHUB_OUTPUT"
           echo "Promoting Worker Version ID: ${version_id}"
           npx wrangler versions deploy "${version_id}@100%" --yes
 
       - name: Verify live production deployment (read-only)
+        env:
+          EXPECTED_APP_VERSION: ${{ github.sha }}
+          EXPECTED_WORKER_VERSION: ${{ steps.deploy_worker_version.outputs.version_id }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: npm run verify:production
 
       - name: Verify live R2 lifecycle, AI exam generation, and Tutor Chat streaming

@@ -61,6 +61,20 @@ import { runWithSubrequestBudget } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
 const MIN_SIGNUP_PASSWORD_LENGTH = 8;
+const APP_VERSION_HEADER = "X-App-Version";
+const WORKER_VERSION_HEADER = "X-Worker-Version";
+const SAFE_VERSION_HEADER_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+
+function sanitizeVersionHeader(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  return SAFE_VERSION_HEADER_RE.test(trimmed) ? trimmed : fallback;
+}
+
+const APP_VERSION = sanitizeVersionHeader(
+  typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : undefined,
+  "dev",
+);
 
 function getTrustedClientIp(request: Request): string | null {
   const raw = request.headers.get("cf-connecting-ip")?.trim() ?? "";
@@ -92,7 +106,11 @@ function isObservedRequestPath(pathname: string): boolean {
   );
 }
 
-function withSecurityHeaders(response: Response, requestId?: string): Response {
+function withSecurityHeaders(
+  response: Response,
+  requestId?: string,
+  workerVersion?: string,
+): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   if (!headers.has("Content-Security-Policy")) {
@@ -107,6 +125,11 @@ function withSecurityHeaders(response: Response, requestId?: string): Response {
   if (!headers.has("Referrer-Policy")) {
     headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   }
+  headers.set(APP_VERSION_HEADER, APP_VERSION);
+  headers.set(
+    WORKER_VERSION_HEADER,
+    sanitizeVersionHeader(workerVersion, "local"),
+  );
   const activeRequestId = requestId ?? getRequestId();
   if (activeRequestId) {
     headers.set(REQUEST_ID_HEADER, activeRequestId);
@@ -695,6 +718,7 @@ const worker = {
                   const finalResponse = withSecurityHeaders(
                     rawResponse,
                     requestId,
+                    env.CF_VERSION_METADATA?.id,
                   );
                   if (shouldLogCompletion) {
                     logInfo("worker_request_completed", {

@@ -184,6 +184,11 @@ async function runWorkerObservabilityTests() {
       compatibilityFlags: ["nodejs_compat"],
       r2Buckets: ["COURSE_PDFS"],
       bindings: {
+        CF_VERSION_METADATA: {
+          id: "00000000-1111-4222-8333-444455556666",
+          tag: "test",
+          timestamp: "2026-12-28T00:00:00Z",
+        },
         SUPABASE_URL: mockSupabaseUrl,
         SUPABASE_SECRET_KEY: "test-secret-key",
         SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
@@ -196,14 +201,57 @@ async function runWorkerObservabilityTests() {
     const workerUrl = await mf.ready;
     const workerOrigin = workerUrl.origin;
 
-    // 1. GET /api/session generates UUID v4 X-Request-Id when omitted
+    // 1. GET /api/session generates UUID v4 X-Request-Id and includes security + version headers
     {
       const res = await mf.dispatchFetch(`${workerOrigin}/api/session`);
       assert.equal(res.status, 200);
       const reqId = res.headers.get("x-request-id");
       assert.ok(reqId, "GET /api/session must return X-Request-Id header");
       assert.match(reqId, UUID_V4_RE, "generated X-Request-Id must be UUID v4");
+      assert.match(
+        res.headers.get("x-app-version") ?? "",
+        /^[0-9a-f]{7}$/,
+        "GET /api/session must return 7-char hex X-App-Version header",
+      );
+      assert.equal(
+        res.headers.get("x-worker-version"),
+        "00000000-1111-4222-8333-444455556666",
+        "GET /api/session must return CF_VERSION_METADATA.id in X-Worker-Version",
+      );
+      assert.ok(res.headers.get("content-security-policy"), "CSP header required");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("x-frame-options"), "DENY");
+      assert.equal(
+        res.headers.get("referrer-policy"),
+        "strict-origin-when-cross-origin",
+      );
       assert.deepEqual(await res.json(), { signedIn: false });
+    }
+
+    // 1b. GET / and GET /signout include security + version headers; GET /signout returns 405 Allow: POST
+    {
+      const rootRes = await mf.dispatchFetch(`${workerOrigin}/`);
+      assert.equal(rootRes.status, 200);
+      assert.match(rootRes.headers.get("x-app-version") ?? "", /^[0-9a-f]{7}$/);
+      assert.equal(
+        rootRes.headers.get("x-worker-version"),
+        "00000000-1111-4222-8333-444455556666",
+      );
+      assert.equal(rootRes.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(rootRes.headers.get("x-frame-options"), "DENY");
+
+      const signoutGet = await mf.dispatchFetch(`${workerOrigin}/signout`, {
+        method: "GET",
+        redirect: "manual",
+      });
+      assert.equal(signoutGet.status, 405);
+      assert.equal(signoutGet.headers.get("allow"), "POST");
+      assert.equal(signoutGet.headers.get("set-cookie"), null);
+      assert.match(signoutGet.headers.get("x-app-version") ?? "", /^[0-9a-f]{7}$/);
+      assert.equal(
+        signoutGet.headers.get("x-worker-version"),
+        "00000000-1111-4222-8333-444455556666",
+      );
     }
 
     // 2. GET /api/session propagates valid inbound X-Request-Id

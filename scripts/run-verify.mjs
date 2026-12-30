@@ -506,6 +506,12 @@ export const OFFLINE_CHECKS = [
     args: ["--test", "scripts/verify-live-ai-and-parity.test.mjs"],
   },
   {
+    name: "verify:worker-parity:test",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["--test", "scripts/verify-worker-parity.test.mjs"],
+  },
+  {
     name: "verify:chat-thread-detail",
     phase: "Phase 1 (offline)",
     bin: "tsx",

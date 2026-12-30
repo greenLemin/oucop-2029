@@ -1,3 +1,5 @@
+declare const __APP_VERSION__: string;
+
 declare namespace Cloudflare {
   interface Env {
     COURSE_PDFS: R2Bucket;
