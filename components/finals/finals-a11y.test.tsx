@@ -10,7 +10,7 @@ import { Bookshelf } from "@/components/finals/Bookshelf";
 import CitationDrawer from "@/components/finals/CitationDrawer";
 import { ExamBuilderControls } from "@/components/finals/ExamBuilderControls";
 import { LabValuesDrawer } from "@/components/finals/LabValuesDrawer";
-import { Materials } from "@/components/finals/Materials";
+import { Materials, StudyMenu } from "@/components/finals/Materials";
 import { MistakeNoteDrawer } from "@/components/finals/MistakeNoteControls";
 import { ObjectivesMatrix } from "@/components/finals/ObjectivesMatrix";
 import { PremadePicker } from "@/components/finals/PremadePicker";
@@ -762,6 +762,110 @@ describe("Polite status live regions (WCAG 4.1.3)", () => {
       expect(region.className).toBe("sr-only");
       expect(region.textContent?.trim()).toBe("");
     }
+  });
+
+  it("renders StudyMenu native mode anchors with live page sync and Compare mode disabled links + note", () => {
+    const studyDocs = [
+      {
+        id: "doc-1",
+        title: "Vancomycin Dosing Slides",
+        group: "Vancomycin",
+        kind: "slide" as const,
+        pages: 24,
+      },
+      {
+        id: "doc-2",
+        title: "Renal Clearance Handout",
+        group: "Clearance",
+        kind: "handout" as const,
+        pages: 8,
+      },
+    ];
+
+    const defaultRender = render(
+      <StudyMenu course="pharmacokinetics" doc={studyDocs[0]} documents={studyDocs} />,
+    );
+    const defaultHrefs = Array.from(
+      defaultRender.container.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ).map((anchor) => anchor.getAttribute("href"));
+    for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+      expect(defaultHrefs).toContain(
+        `/courses/pharmacokinetics?view=tutor&document=doc-1&mode=${mode}`,
+      );
+    }
+    expect(defaultRender.container.querySelector('[aria-disabled="true"]')).toBeNull();
+    expect(
+      within(defaultRender.container).getByRole("button", { name: "Open Tutor" }),
+    ).toBeTruthy();
+    expect(
+      within(defaultRender.container).queryByText("Comparing two PDFs opens Compare mode."),
+    ).toBeNull();
+    defaultRender.unmount();
+
+    const pagedRender = render(
+      <StudyMenu
+        course="pharmacokinetics"
+        doc={studyDocs[0]}
+        documents={studyDocs}
+        initialPage="10"
+      />,
+    );
+    const pagedHrefs = Array.from(
+      pagedRender.container.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ).map((anchor) => anchor.getAttribute("href"));
+    for (const mode of ["ask", "guide", "quiz", "cards", "teach"]) {
+      expect(pagedHrefs).toContain(
+        `/courses/pharmacokinetics?view=tutor&document=doc-1&mode=${mode}&page=10`,
+      );
+    }
+    pagedRender.unmount();
+
+    const outOfRangeRender = render(
+      <StudyMenu
+        course="pharmacokinetics"
+        doc={studyDocs[0]}
+        documents={studyDocs}
+        initialPage="999"
+      />,
+    );
+    const outOfRangeHrefs = Array.from(
+      outOfRangeRender.container.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ).map((anchor) => anchor.getAttribute("href") ?? "");
+    for (const href of outOfRangeHrefs) {
+      expect(href).not.toContain("&page=999");
+    }
+    outOfRangeRender.unmount();
+
+    const compareRender = render(
+      <StudyMenu
+        course="pharmacokinetics"
+        doc={studyDocs[0]}
+        documents={studyDocs}
+        initialCompare="doc-2"
+      />,
+    );
+    const disabledModeLinks = Array.from(
+      compareRender.container.querySelectorAll<HTMLAnchorElement>('a[aria-disabled="true"]'),
+    );
+    expect(disabledModeLinks).toHaveLength(5);
+    for (const link of disabledModeLinks) {
+      expect(link.getAttribute("href")).toBeNull();
+      expect(link.getAttribute("role")).toBe("link");
+    }
+    expect(
+      within(compareRender.container).getByText("Comparing two PDFs opens Compare mode."),
+    ).toBeTruthy();
+    expect(
+      within(compareRender.container).getByRole("button", { name: "Compare in Tutor" }),
+    ).toBeTruthy();
+
+    const materialsCss = readSource("components/finals/Materials.module.css");
+    expect(materialsCss).toMatch(
+      /\.studyNav\s*:global\(\.app-popover-item\)\s*\{[^}]*min-height:\s*var\(--target-min,\s*2\.75rem\)/,
+    );
+    expect(materialsCss).toMatch(
+      /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.studyModeDisabled\s*\{[\s\S]*color:\s*GrayText/,
+    );
   });
 
   it("pre-mounts two empty polite status regions in ExamBuilderControls", () => {
