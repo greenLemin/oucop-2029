@@ -1160,18 +1160,19 @@ for (const fixture of fixtures) {
 // ---------------------------------------------------------------------------
 {
   const studyDeskSource = readFileSync("components/finals/StudyDesk.tsx", "utf8");
+  const mistakeNoteSource = readFileSync("components/finals/MistakeNoteControls.tsx", "utf8");
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /window\.addEventListener\('pagehide',\s*handlePageHide\)/,
     "MistakeNoteDrawer must register a pagehide listener to flush debounced notes on unload",
   );
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /document\.addEventListener\('visibilitychange',\s*handleVisibilityChange\)/,
     "MistakeNoteDrawer must register a visibilitychange listener to flush debounced notes when hidden",
   );
   assert.match(
-    studyDeskSource,
+    mistakeNoteSource,
     /document\.visibilityState === 'hidden'[\s\S]{0,80}flushPendingSync\(\)/,
     "MistakeNoteDrawer visibilitychange handler must flush pendingRef.current when hidden",
   );
@@ -1179,6 +1180,13 @@ for (const fixture of fixtures) {
     studyDeskSource,
     /study\.patch\('study-plan',\s*\(current\)\s*=>\s*\(\{[\s\S]{0,200}\.\.\.current,[\s\S]{0,80}\.\.\.patch/,
     "StudyDesk.setPlan must queue functional patches via study.patch against hydrated current plan",
+  );
+
+  const studyRouteSource = readFileSync("app/api/finals/[course]/study/route.ts", "utf8");
+  assert.match(
+    studyRouteSource,
+    /excerpt:\s*z\.string\(\)\.max\(1000\)\.optional\(\)/,
+    "POST /api/finals/[course]/study schema must allow optional excerpt capped at 1000 chars",
   );
 }
 

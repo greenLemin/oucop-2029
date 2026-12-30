@@ -706,25 +706,39 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void,optio
     courses:[...importedCourses],
   };
 }
+export const STUDY_AUTH_OUTAGE_STATUS="Account verification unavailable. Retry to sync.";
+
 const RETRYABLE_STUDY_ERROR_STATUSES=new Set([
   "Study storage unavailable. Reload to retry.",
   "Saved locally · retry when online",
   "Could not save. Check device storage.",
   "Sync delayed",
+  STUDY_AUTH_OUTAGE_STATUS,
 ]);
 
 export function isStudyRetryableError(status:string):boolean{
   return RETRYABLE_STUDY_ERROR_STATUSES.has(status.trim());
 }
 
+export function studySyncErrorStatus(ownerId:string,cause:unknown):string{
+  if(ownerId)return "Saved locally · retry when online";
+  if(cause instanceof TransientMergeError&&cause.status===503)return STUDY_AUTH_OUTAGE_STATUS;
+  return "Study storage unavailable. Reload to retry.";
+}
+
+export const STUDY_ITEMS_UPDATED_EVENT = "oucop:study-items-updated";
+let nextStudyInstanceId = 1;
+
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false),[syncRevision,setSyncRevision]=useState(0);
   const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const retryableError=isStudyRetryableError(status);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const instanceIdRef=useRef<number>(0);
   const queued=useRef(new Map<string,StudyItemPatch[]>());
   const itemsByIdRef=useRef(itemsById);
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
+  const saveManyRef=useRef<(batch:StudyItem[])=>boolean>(()=>false);
   const refresh=useCallback(()=>{
     if(!course)return;
     clearTimeout(timer.current);
@@ -749,20 +763,29 @@ export function useStudy(course:string){
     })).then(result=>{
       if(hasUploadedConfidence(result.uploadedIds))setSyncRevision(count=>count+1);
       if(revision===dirty.current)setStatus(result.status);
-    }).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
+    }).catch((cause:unknown)=>setStatus(studySyncErrorStatus(owner.current,cause)));
   },[course]);
   useEffect(()=>{
+    if(!instanceIdRef.current)instanceIdRef.current=nextStudyInstanceId++;
     const onGuestMerge=(event:Event)=>{
       if(shouldRefreshForGuestMerge(event,course,["study"]))refresh();
+    };
+    const onStudyItemsUpdated=(event:Event)=>{
+      const detail=(event as CustomEvent<{course?:string;sourceId?:number}>).detail;
+      if(detail?.course===course&&detail.sourceId!==instanceIdRef.current){
+        refresh();
+      }
     };
     refresh();
     window.addEventListener("online",refresh);
     window.addEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+    window.addEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     return ()=>{
       clearTimeout(timer.current);
       timer.current=undefined;
       window.removeEventListener("online",refresh);
       window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT,onGuestMerge);
+      window.removeEventListener(STUDY_ITEMS_UPDATED_EVENT,onStudyItemsUpdated);
     };
   },[course,refresh]);
   const retry=useCallback(()=>{
@@ -782,6 +805,44 @@ export function useStudy(course:string){
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
+      if(typeof window!=="undefined"){
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+      }
+      if(dirty.current!==revision)return;
+      setStatus("Saved on this device");
+      if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
+    }).catch(()=>setStatus("Could not save. Check device storage."));
+    return true;
+  }
+  function saveMany(batch:StudyItem[]):boolean{
+    if(!batch.length)return true;
+    if(!owner.current){
+      for(const item of batch)queued.current.set(item.id,[()=>item]);
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    const revision=++dirty.current,account=owner.current,now=Date.now();
+    const deduped=new Map<string,StudyItem>();
+    for(const item of batch){
+      queued.current.delete(item.id);
+      const prevUpdatedAt=deduped.get(item.id)?.updatedAt??itemsByIdRef.current.get(item.id)?.updatedAt??0;
+      deduped.set(item.id,{...item,updatedAt:Math.max(now,prevUpdatedAt+1)});
+    }
+    const nextItems=[...deduped.values()];
+    setItems(prev=>[...nextItems,...prev.filter(i=>!deduped.has(i.id))].filter(i=>!i.deleted));
+    setStatus("Saving…");
+    if(account===STUDY_GUEST_OWNER)markLocalGuestDataPresent();
+    const entries:StudyEntry[]=nextItems.map(item=>({
+      key:key(account,course,item.id),
+      owner:account,
+      course,
+      item,
+      pending:true,
+    }));
+    void serialize(course,()=>putMany(entries)).then(()=>{
+      if(typeof window!=="undefined"){
+        window.dispatchEvent(new CustomEvent(STUDY_ITEMS_UPDATED_EVENT,{detail:{course,sourceId:instanceIdRef.current}}));
+      }
       if(dirty.current!==revision)return;
       setStatus("Saved on this device");
       if(account!==STUDY_GUEST_OWNER){clearTimeout(timer.current);timer.current=setTimeout(push,450)}
@@ -803,6 +864,7 @@ export function useStudy(course:string){
   useEffect(()=>{
     itemsByIdRef.current=itemsById;
     saveRef.current=save;
+    saveManyRef.current=saveMany;
   });
   useEffect(()=>{
     if(!ready)return;
@@ -810,7 +872,8 @@ export function useStudy(course:string){
     const snapshot=new Map(queued.current);
     queued.current.clear();
     const replayed=applyStudyPatchQueue(itemsByIdRef.current,snapshot);
-    for(const item of replayed)saveRef.current(item);
+    if(replayed.length===1)saveRef.current(replayed[0]!);
+    else if(replayed.length>1)saveManyRef.current(replayed);
   },[ready]);
   function remove(id:string):boolean{
     if(!owner.current){
@@ -819,7 +882,7 @@ export function useStudy(course:string){
     }
     const item=itemsById.get(id);
     if(!item)return false;
-    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined});
+    return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined,occlusion:undefined});
   }
-  return {items,itemsById,save,patch,remove,status,ready,retryableError,retry,syncRevision};
+  return {items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision};
 }

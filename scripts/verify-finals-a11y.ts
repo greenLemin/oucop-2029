@@ -52,6 +52,7 @@ let formatCourseViewCookie: typeof import("../lib/finals/course-view").formatCou
 let Materials: typeof import("../components/finals/Materials").Materials;
 let ExamBuilderControls: typeof import("../components/finals/ExamBuilderControls").ExamBuilderControls;
 let QuickDrillsPanel: typeof import("../components/finals/QuickDrillsPanel").QuickDrillsPanel;
+let QuestionReportAdmin: typeof import("../components/finals/QuestionReportAdmin").QuestionReportAdmin;
 let formatFilterStatusMessage: typeof import("../components/ui/status-announcer").formatFilterStatusMessage;
 
 let ScrollRegion: typeof import("../components/ui/scroll-region").ScrollRegion;
@@ -72,6 +73,7 @@ try {
     materialsMod,
     examBuilderMod,
     quickDrillsMod,
+    questionReportAdminMod,
     statusAnnouncerMod,
 
     scrollRegionMod,
@@ -90,6 +92,7 @@ try {
     importFromRoot("components/finals/Materials.tsx"),
     importFromRoot("components/finals/ExamBuilderControls.tsx"),
     importFromRoot("components/finals/QuickDrillsPanel.tsx"),
+    importFromRoot("components/finals/QuestionReportAdmin.tsx"),
     importFromRoot("components/ui/status-announcer.tsx"),
 
     importFromRoot("components/ui/scroll-region.tsx"),
@@ -109,6 +112,7 @@ try {
   Materials = materialsMod.Materials;
   ExamBuilderControls = examBuilderMod.ExamBuilderControls;
   QuickDrillsPanel = quickDrillsMod.QuickDrillsPanel;
+  QuestionReportAdmin = questionReportAdminMod.QuestionReportAdmin;
   formatFilterStatusMessage = statusAnnouncerMod.formatFilterStatusMessage;
 
   ScrollRegion = scrollRegionMod.ScrollRegion;
@@ -201,6 +205,7 @@ const studyDeskHtml = renderToStaticMarkup(
       retryableError: false,
       status: "",
       save: () => true,
+      saveMany: () => true,
       patch: () => true,
       remove: () => true,
       retry: () => {},
@@ -534,28 +539,37 @@ assert.ok(
   "latest score in list view must link to ?view=review&section=history",
 );
 
-// 5b. StudyDesk & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
-const myNoteFieldMatches = Array.from(
-  studyDeskSource.matchAll(
+// 5b. StudyDesk, MistakeNoteControls & Exam: align visible labels with native accessible names (WCAG 2.5.3 / G211)
+const mistakeNoteControlsSource = read("components/finals/MistakeNoteControls.tsx");
+const myNoteFieldMatches = [
+  ...studyDeskSource.matchAll(
+    /<label\b[^>]*className=\{(?:styles|noteStyles)\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
+  ),
+  ...mistakeNoteControlsSource.matchAll(
     /<label\b[^>]*className=\{styles\.noteField\}[^>]*>[\s\S]*?My note[\s\S]*?<textarea\b([\s\S]*?)\/>[\s\S]*?<\/label>/g,
   ),
-);
+];
 assert.ok(
   myNoteFieldMatches.length >= 2,
-  `expected at least 2 "My note" textarea labels in StudyDesk.tsx, found ${myNoteFieldMatches.length}`,
+  `expected at least 2 "My note" textarea labels across StudyDesk.tsx and MistakeNoteControls.tsx, found ${myNoteFieldMatches.length}`,
 );
 for (const [, textareaAttrs] of myNoteFieldMatches) {
   assert.doesNotMatch(
     textareaAttrs,
     /\baria-label\s*=/,
-    'StudyDesk "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
+    'StudyDesk/MistakeNoteControls "My note" <textarea> must omit aria-label so the wrapping <label> supplies its accessible name',
   );
 }
-assert.doesNotMatch(
-  studyDeskSource,
-  /aria-label=["']Edit mistake note["']/,
-  'StudyDesk.tsx must not override "My note" with aria-label="Edit mistake note"',
-);
+for (const [label, src] of [
+  ["StudyDesk.tsx", studyDeskSource],
+  ["MistakeNoteControls.tsx", mistakeNoteControlsSource],
+] as const) {
+  assert.doesNotMatch(
+    src,
+    /aria-label=["']Edit mistake note["']/,
+    `${label} must not override "My note" with aria-label="Edit mistake note"`,
+  );
+}
 
 const examSource = read("components/finals/Exam.tsx");
 const shortcutToggleMatch =
@@ -1108,7 +1122,7 @@ assert.doesNotMatch(
   "Bookshelf.tsx must not render a duplicate <h1>",
 );
 
-// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" (WCAG 4.1.2)
+// 7. GuestMerge: flat live regions without nested aria-live/role="status" inside role="alert" or role="status" banners (WCAG 4.1.2)
 const guestMergeSource = read("components/finals/GuestMerge.tsx");
 const importSectionMatch = /<section\b[^>]*className="import-status"[^>]*>([\s\S]*?)<\/section>/.exec(
   guestMergeSource,
@@ -1141,10 +1155,30 @@ assert.match(
   /<p className="import-partial-status">\{status\}<\/p>/,
   "GuestMerge.tsx partial status paragraph inside role=\"alert\" must omit role=\"status\"",
 );
+const noticeBannerMatch = /<div\b[^>]*className="import-error-banner import-notice-banner"[^>]*>([\s\S]*?)<\/div>\s*\)/.exec(
+  importSectionBody,
+);
+assert.ok(noticeBannerMatch, "GuestMerge.tsx must render .import-notice-banner in the actionable notice branch");
+const noticeBannerOpenTag = noticeBannerMatch[0].slice(0, noticeBannerMatch[0].indexOf(">") + 1);
+assert.match(
+  noticeBannerOpenTag,
+  /\brole="status"/,
+  'GuestMerge.tsx .import-notice-banner must expose role="status"',
+);
+assert.doesNotMatch(
+  noticeBannerMatch[1],
+  /\b(?:role="(?:status|alert)"|aria-live=)/,
+  'GuestMerge.tsx role="status" notice banner must not nest role="status", role="alert", or aria-live',
+);
 assert.match(
   importSectionBody,
-  /:\s*status\s*\?\s*<p role="status">\{status\}<\/p>\s*:\s*<p role="status">/,
-  'GuestMerge.tsx non-error branch must keep <p role="status"> for polite status updates',
+  /<p role="status">\{status\}<\/p>/,
+  'GuestMerge.tsx plain status branch must keep <p role="status">{status}</p>',
+);
+assert.match(
+  importSectionBody,
+  /<p role="status">Syncing \{pending\} guest/,
+  'GuestMerge.tsx syncing branch must keep <p role="status"> for polite syncing updates',
 );
 
 // 8. GuestAIExams: <h2> directly under course <h1> with no skipped heading level (WCAG 1.3.1)
@@ -1285,6 +1319,11 @@ assert.match(
   /safeRelativeReturnPath\(/,
   "app/signin/page.tsx must validate return_to with safeRelativeReturnPath",
 );
+assert.match(
+  signInPageSource,
+  /guestReturnPath\(/,
+  "app/signin/page.tsx must filter guest escape links with guestReturnPath",
+);
 
 const signInFormSource = read("components/auth/SignInForm.tsx");
 assert.match(
@@ -1299,8 +1338,8 @@ assert.match(
 );
 assert.match(
   signInFormSource,
-  /href=\{returnTo\}[^>]*className=\{styles\.guestLink\}/,
-  "SignInForm.tsx must bind the guest return link to validated returnTo",
+  /href=\{guestHref\}[^>]*className=\{styles\.guestLink\}/,
+  "SignInForm.tsx must bind the guest return link to guestHref",
 );
 assert.doesNotMatch(
   signInFormSource,
@@ -1323,6 +1362,7 @@ for (const mode of ["signin", "create", "reset", "recovery"] as const) {
       initialStatus: null,
       initialTokenHash: "",
       returnTo: "/courses/phar3",
+      guestHref: "/courses/phar3",
       guestLabel: "Continue as guest",
     }),
   );
@@ -1434,6 +1474,34 @@ assert.equal(
     emptyMessage: "No matching PDFs.",
   }),
   "No matching PDFs.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 1,
+    totalCount: 1,
+    singular: "report",
+    plural: "reports",
+  }),
+  "Showing 1 of 1 report.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 2,
+    totalCount: 5,
+    singular: "report",
+    plural: "reports",
+  }),
+  "Showing 2 of 5 reports.",
+);
+assert.equal(
+  formatFilterStatusMessage({
+    count: 0,
+    totalCount: 0,
+    singular: "report",
+    plural: "reports",
+    emptyMessage: "No question reports match the current filters.",
+  }),
+  "No question reports match the current filters.",
 );
 
 // 10b. Materials pre-mounts FilterStatusRegion (PDF filter) and persistent StatusAnnouncer (excerpts) empty on initial mount
@@ -1555,6 +1623,7 @@ const studyDeskWithNotesHtml = renderToStaticMarkup(
       status: "",
       syncRevision: 0,
       save: () => true,
+      saveMany: () => true,
       patch: () => true,
       remove: () => true,
       retry: () => {},
@@ -1718,6 +1787,38 @@ assert.match(
     globalsCss,
     /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.segmented-control\.drill-mode-toggle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     "app/globals.css must collapse .segmented-control.drill-mode-toggle to minmax(0, 1fr) below 24rem",
+  );
+}
+
+// 10g. QuestionReportAdmin pre-mounts an empty FilterStatusRegion and wires async loading/enabled/totalCount
+{
+  const questionReportAdminHtml = renderToStaticMarkup(
+    React.createElement(QuestionReportAdmin),
+  );
+  const reportAdminStatusRegions = extractStatusRegions(questionReportAdminHtml);
+  assert.equal(
+    reportAdminStatusRegions.length,
+    1,
+    "QuestionReportAdmin must pre-mount one FilterStatusRegion",
+  );
+  assert.equal(reportAdminStatusRegions[0].role, "status");
+  assert.equal(reportAdminStatusRegions[0].ariaLive, "polite");
+  assert.equal(reportAdminStatusRegions[0].ariaAtomic, "true");
+  assert.equal(reportAdminStatusRegions[0].className, "sr-only");
+  assert.equal(
+    reportAdminStatusRegions[0].text,
+    "",
+    "QuestionReportAdmin FilterStatusRegion must be empty on initial mount",
+  );
+  assert.match(
+    reportAdminSource,
+    /useFilterStatusAnnouncement\(\{[\s\S]*totalCount:\s*queue\?\.totalCount[\s\S]*loading:[\s\S]*enabled:\s*!error[\s\S]*\}\)/,
+    "QuestionReportAdmin must wire useFilterStatusAnnouncement with totalCount, loading, and enabled guards",
+  );
+  assert.match(
+    reportAdminSource,
+    /<FilterStatusRegion\s+message=\{reportFilterStatus\}\s*\/>/,
+    "QuestionReportAdmin must render a persistent FilterStatusRegion bound to reportFilterStatus",
   );
 }
 
