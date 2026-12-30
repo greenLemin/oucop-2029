@@ -114,6 +114,7 @@
     "verify:study-import": "npx tsx scripts/verify-study-import.ts",
     "verify:study-mutation-readiness": "npx tsx scripts/verify-study-mutation-readiness.ts",
     "verify:study-plan": "npx tsx scripts/verify-study-plan.ts",
+    "verify:speech-playback": "npx tsx scripts/verify-speech-playback.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:lazy-ai-builders": "npx tsx scripts/verify-lazy-ai-builders.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts",
@@ -125,7 +126,8 @@
     "verify:health-and-cron-alerting": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-health-and-cron-alerting.ts",
     "verify:embed-loop": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embed-loop.ts",
     "verify:embedding-isolation": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-embedding-isolation.ts",
-    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts"
+    "verify:disconnect-cleanup": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-disconnect-cleanup.ts",
+    "verify:tutor-source-viewer": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-tutor-source-viewer.ts"
   },
   "dependencies": {
     "@sentry/cloudflare": "11.29.0",

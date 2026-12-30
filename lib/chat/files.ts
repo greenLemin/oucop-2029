@@ -383,10 +383,21 @@ export async function uploadAttachment(
 
 const INLINE_SNIFFABLE_RE = /\.(pdf|png|jpe?g|gif|webp|mp4|mov|webm)$/i;
 
-function sniffSafeMimeType(name: string, prefix: Uint8Array): string {
+function isPdfMimeType(mimeType?: string): boolean {
+  return mimeType?.split(";")[0].trim().toLowerCase() === "application/pdf";
+}
+
+function sniffSafeMimeType(
+  name: string,
+  prefix: Uint8Array,
+  mimeType?: string,
+): string {
   const starts = (...values: number[]) =>
     prefix.length >= values.length && values.every((v, i) => prefix[i] === v);
-  if (/\.pdf$/i.test(name) && starts(37, 80, 68, 70, 45))
+  if (
+    (/\.pdf$/i.test(name) || isPdfMimeType(mimeType)) &&
+    starts(37, 80, 68, 70, 45)
+  )
     return "application/pdf";
   if (/\.png$/i.test(name) && starts(137, 80, 78, 71, 13, 10, 26, 10))
     return "image/png";
@@ -539,7 +550,9 @@ export async function readAttachment(
   if (!object) throw new FinalsError("File not found.", 404);
   const forceDownload =
     new URL(request.url).searchParams.get("download") === "1";
-  const shouldSniff = !forceDownload && INLINE_SNIFFABLE_RE.test(row.name);
+  const shouldSniff =
+    !forceDownload &&
+    (INLINE_SNIFFABLE_RE.test(row.name) || isPdfMimeType(row.mime_type));
   let safeType = "";
   let body: BodyInit | null = object.body;
   if (shouldSniff) {
@@ -547,7 +560,7 @@ export async function readAttachment(
     if (offset === 0 && (!range || rangeLength >= 16)) {
       if (object.body) {
         const peeked = await peekStreamPrefix(object.body, 16);
-        safeType = sniffSafeMimeType(row.name, peeked.prefix);
+        safeType = sniffSafeMimeType(row.name, peeked.prefix, row.mime_type);
         body = peeked.stream;
       }
     } else {
@@ -557,7 +570,7 @@ export async function readAttachment(
       const prefix = prefixObject
         ? new Uint8Array(await prefixObject.arrayBuffer())
         : new Uint8Array();
-      safeType = sniffSafeMimeType(row.name, prefix);
+      safeType = sniffSafeMimeType(row.name, prefix, row.mime_type);
     }
   }
   const headers = new Headers({
@@ -570,6 +583,35 @@ export async function readAttachment(
   });
   if (range) headers.set("Content-Range", `bytes ${offset}-${end}/${row.size}`);
   return new Response(body, { status: range ? 206 : 200, headers });
+}
+
+export async function readAttachmentSource(
+  thread: string,
+  user: string,
+  id: string,
+  chunk?: string,
+) {
+  const file = await db()
+    .prepare(
+      "SELECT a.name, a.mime_type FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
+    )
+    .bind(id, thread, user, user)
+    .first<{ name: string; mime_type: string }>();
+  if (!file) throw new FinalsError("File not found.", 404);
+  let part: { content: string; locator: string | null } | null = null;
+  if (chunk) {
+    part = await db()
+      .prepare(
+        "SELECT content, locator FROM chat_attachment_chunks WHERE id = ? AND attachment_id = ?",
+      )
+      .bind(chunk, id)
+      .first<{ content: string; locator: string | null }>();
+    if (!part) throw new FinalsError("Source excerpt not found.", 404);
+  }
+  return {
+    file: { name: file.name, mimeType: file.mime_type },
+    part,
+  };
 }
 
 export async function deleteAttachment(

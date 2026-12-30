@@ -1,9 +1,11 @@
 "use client";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
+import {activeCourses} from "@/lib/finals/course-meta";
 import {CONFIDENCE_PREFIX} from "@/lib/finals/review-local";
 import {isValidExamDate} from "@/lib/finals/today-study";
 import type {CourseStudySummary} from "@/lib/finals/types";
+import type {UnifiedFlashcard} from "@/lib/finals/unified-review";
 import {courseApi} from "@/lib/finals/links";
 import {isMixedCourse} from "@/lib/finals/mixed";
 import {
@@ -189,6 +191,28 @@ export async function readGuestStudySummary(
       };
     }
     tx.oncomplete = () => { db.close(); resolve(summary); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+    tx.onabort = () => { db.close(); reject(tx.error); };
+  });
+}
+
+export async function readMultiCourseGuestItems(
+  courseIds: readonly string[],
+): Promise<Record<string, StudyItem[]>> {
+  if (typeof indexedDB === "undefined" || !courseIds.length) return {};
+  const db = await openStudyDb();
+  return new Promise<Record<string, StudyItem[]>>((resolve, reject) => {
+    const tx = db.transaction(STUDY_STORE_NAME, "readonly");
+    const scopeIndex = tx.objectStore(STUDY_STORE_NAME).index(STUDY_SCOPE_INDEX);
+    const result: Record<string, StudyItem[]> = {};
+    for (const courseId of courseIds) {
+      const req = scopeIndex.getAll([STUDY_GUEST_OWNER, courseId]);
+      req.onsuccess = () => {
+        const entries = (req.result as StudyEntry[] | undefined) ?? [];
+        result[courseId] = visible(entries);
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(result); };
     tx.onerror = () => { db.close(); reject(tx.error); };
     tx.onabort = () => { db.close(); reject(tx.error); };
   });
@@ -908,4 +932,248 @@ export function useStudy(course:string){
     return save({...item,deleted:true,title:"",body:"",sources:[],href:undefined,occlusion:undefined});
   }
   return {items,itemsById,save,saveMany,patch,remove,status,ready,retryableError,retry,syncRevision};
+}
+
+const DEFAULT_ACTIVE_COURSE_IDS: readonly string[] = activeCourses.map((course) => course.id);
+
+export type UnifiedCardsState = {
+  cards: UnifiedFlashcard[];
+  examDatesByCourse: Record<string, string | null>;
+  saveCard: (course: string, item: StudyItem) => boolean;
+  status: string;
+  ready: boolean;
+  retryableError: boolean;
+  retry: () => void;
+};
+
+export function useUnifiedCards(
+  courseIds: readonly string[] = DEFAULT_ACTIVE_COURSE_IDS,
+  options?: { signedIn?: boolean },
+): UnifiedCardsState {
+  const signedIn = options?.signedIn;
+  const courseListKey = courseIds.join("\0");
+  const stableCourseIds = useMemo(
+    () => (courseListKey ? courseListKey.split("\0") : []),
+    [courseListKey],
+  );
+  const [itemsByCourse, setItemsByCourse] = useState<Record<string, StudyItem[]>>({});
+  const [status, setStatus] = useState("Loading…");
+  const [ready, setReady] = useState(false);
+
+  const ownerRef = useRef("");
+  const dirtyByCourseRef = useRef(new Map<string, number>());
+  const timersByCourseRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const itemsByCourseRef = useRef(itemsByCourse);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    itemsByCourseRef.current = itemsByCourse;
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = timersByCourseRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const syncOneCourse = useCallback((course: string) => {
+    const revision = dirtyByCourseRef.current.get(course) ?? 0;
+    return serialize(course, () =>
+      sync(course, (account, values) => {
+        if (!mountedRef.current) return;
+        ownerRef.current = account;
+        if ((dirtyByCourseRef.current.get(course) ?? 0) === revision) {
+          setItemsByCourse((prev) => ({ ...prev, [course]: values }));
+        }
+      }),
+    );
+  }, []);
+
+  const refresh = useCallback(() => {
+    if (!stableCourseIds.length) {
+      void Promise.resolve().then(() => {
+        if (!mountedRef.current) return;
+        setReady(true);
+        setStatus(signedIn === false ? "Saved on this device" : "Synced");
+      });
+      return;
+    }
+
+    if (signedIn === false) {
+      const revisions = new Map(
+        stableCourseIds.map((course) => [course, dirtyByCourseRef.current.get(course) ?? 0]),
+      );
+      void readMultiCourseGuestItems(stableCourseIds)
+        .then((loaded) => {
+          if (!mountedRef.current) return;
+          ownerRef.current = STUDY_GUEST_OWNER;
+          setItemsByCourse((prev) => {
+            const next: Record<string, StudyItem[]> = { ...prev };
+            for (const course of stableCourseIds) {
+              if ((dirtyByCourseRef.current.get(course) ?? 0) === (revisions.get(course) ?? 0)) {
+                next[course] = loaded[course] ?? [];
+              }
+            }
+            return next;
+          });
+          setReady(true);
+          setStatus("Saved on this device");
+        })
+        .catch(() => {
+          if (!mountedRef.current) return;
+          setStatus(
+            ownerRef.current
+              ? "Saved locally · retry when online"
+              : "Study storage unavailable. Reload to retry.",
+          );
+        });
+      return;
+    }
+
+    void Promise.allSettled(stableCourseIds.map((course) => syncOneCourse(course))).then(
+      (results) => {
+        if (!mountedRef.current) return;
+        let succeeded = 0;
+        let hadRetryable = false;
+        let allGuest = true;
+        for (const result of results) {
+          if (result.status === "fulfilled") {
+            succeeded++;
+            if (result.value.account) allGuest = false;
+            if (result.value.status === "Saved locally · retry when online" || result.value.status === "Sync delayed") {
+              hadRetryable = true;
+            }
+          } else {
+            hadRetryable = true;
+          }
+        }
+        if (succeeded > 0) {
+          setReady(true);
+        }
+        if (hadRetryable) {
+          setStatus(
+            ownerRef.current
+              ? "Saved locally · retry when online"
+              : "Study storage unavailable. Reload to retry.",
+          );
+        } else {
+          setStatus(allGuest ? "Saved on this device" : "Synced");
+        }
+      },
+    );
+  }, [signedIn, stableCourseIds, syncOneCourse]);
+
+  useEffect(() => {
+    const onGuestMerge = (event: Event) => {
+      if (stableCourseIds.some((course) => shouldRefreshForGuestMerge(event, course, ["study"]))) {
+        refresh();
+      }
+    };
+    refresh();
+    window.addEventListener("online", refresh);
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    return () => {
+      window.removeEventListener("online", refresh);
+      window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    };
+  }, [refresh, stableCourseIds]);
+
+  const retry = useCallback(() => {
+    setStatus("Loading…");
+    refresh();
+  }, [refresh]);
+
+  const saveCard = useCallback(
+    (course: string, item: StudyItem): boolean => {
+      if (!ownerRef.current || !course) return false;
+      const account = ownerRef.current;
+      const revision = (dirtyByCourseRef.current.get(course) ?? 0) + 1;
+      dirtyByCourseRef.current.set(course, revision);
+      const existing = (itemsByCourseRef.current[course] ?? []).find((entry) => entry.id === item.id);
+      const next: StudyItem = {
+        ...item,
+        updatedAt: Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1),
+      };
+      setItemsByCourse((prev) => ({
+        ...prev,
+        [course]: [next, ...(prev[course] ?? []).filter((entry) => entry.id !== item.id)].filter(
+          (entry) => !entry.deleted,
+        ),
+      }));
+      setStatus("Saving…");
+      void serialize(course, () => put(account, course, next, true))
+        .then(() => {
+          if (!mountedRef.current) return;
+          if (dirtyByCourseRef.current.get(course) !== revision) return;
+          setStatus("Saved on this device");
+          if (account !== STUDY_GUEST_OWNER) {
+            const existingTimer = timersByCourseRef.current.get(course);
+            if (existingTimer) clearTimeout(existingTimer);
+            const timer = setTimeout(() => {
+              timersByCourseRef.current.delete(course);
+              void syncOneCourse(course)
+                .then((result) => {
+                  if (!mountedRef.current) return;
+                  if (dirtyByCourseRef.current.get(course) === revision) {
+                    setStatus(result.status);
+                  }
+                })
+                .catch(() => {
+                  if (!mountedRef.current) return;
+                  setStatus("Saved locally · retry when online");
+                });
+            }, 450);
+            timersByCourseRef.current.set(course, timer);
+          }
+        })
+        .catch(() => {
+          if (!mountedRef.current) return;
+          setStatus("Could not save. Check device storage.");
+        });
+      return true;
+    },
+    [syncOneCourse],
+  );
+
+  const cards = useMemo<UnifiedFlashcard[]>(() => {
+    const all: UnifiedFlashcard[] = [];
+    for (const course of stableCourseIds) {
+      const courseItems = itemsByCourse[course] ?? [];
+      for (const item of courseItems) {
+        if (item.kind === "card" && !item.deleted) {
+          all.push({ course, item });
+        }
+      }
+    }
+    return all;
+  }, [itemsByCourse, stableCourseIds]);
+
+  const examDatesByCourse = useMemo<Record<string, string | null>>(() => {
+    const dates: Record<string, string | null> = {};
+    for (const course of stableCourseIds) {
+      const plan = (itemsByCourse[course] ?? []).find(
+        (item) => item.id === "study-plan" && item.kind === "plan" && !item.deleted,
+      );
+      dates[course] = plan && isValidExamDate(plan.examDate) ? plan.examDate.trim() : null;
+    }
+    return dates;
+  }, [itemsByCourse, stableCourseIds]);
+
+  const retryableError = isStudyRetryableError(status);
+
+  return {
+    cards,
+    examDatesByCourse,
+    saveCard,
+    status,
+    ready,
+    retryableError,
+    retry,
+  };
 }
