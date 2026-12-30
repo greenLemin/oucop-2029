@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import {
@@ -14,9 +14,12 @@ import { ReviewNavigation, useReviewNavigation, type ReviewFilter } from "./Revi
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
-import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { syncStudyCourse, useStudy } from "./useStudy";
 import { useStartAttempt } from "./useStartAttempt";
+
+const LazyStudyDeskPanel = lazy(() =>
+  import("./StudyDesk").then((mod) => ({ default: mod.StudyDeskPanel })),
+);
 
 const currentTime = () => Date.now();
 function subscribeOnline(onStoreChange: () => void) {
@@ -379,22 +382,24 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives, d
       />
     )}
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
-    {section === "desk" && review && <>
-      <NextFocusRibbon coverage={coverage} misses={reviewItems} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk
-        course={course}
-        coverage={coverage}
-        misses={reviewItems}
-        study={study}
-        documents={documents}
-        hasDrills={canDrill}
-        customOnly={customOnly}
-        initialSection={deskIntent}
-        dueQuestionCount={review.dueCount}
-        spacedReviewBusy={start.busy}
-        onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
-      />
-    </>}
+    {section === "desk" && review && (
+      <Suspense fallback={<Notice>Loading study desk…</Notice>}>
+        <LazyStudyDeskPanel
+          course={course}
+          coverage={coverage}
+          misses={reviewItems}
+          study={study}
+          documents={documents}
+          clock={reviewClock}
+          hasDrills={canDrill}
+          customOnly={customOnly}
+          initialSection={deskIntent}
+          dueQuestionCount={review.dueCount}
+          spacedReviewBusy={start.busy}
+          onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
+        />
+      </Suspense>
+    )}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (
