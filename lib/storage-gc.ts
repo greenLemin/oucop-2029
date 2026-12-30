@@ -20,6 +20,8 @@ export const CORPUS_SNAPSHOT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 export const SAFE_SUBREQUEST_BUDGET = 45;
 // The catalog fallback loader performs two Supabase queries in parallel.
 export const CATALOG_LOADER_SUBREQUESTS = 2;
+// The lightweight course-revision loader queries only courses(id, manifest, revision).
+export const COURSE_REVISION_LOADER_SUBREQUESTS = 1;
 
 export const STEP_SUBREQUEST_CAPS = {
   ai: 3,
@@ -149,9 +151,30 @@ export type CatalogDocumentSnapshot = {
   revisions?: Record<string, string> | CatalogDocumentRevisionRecord[];
 };
 
+export type CatalogDocumentLoaderOptions = {
+  revisionCourseIds?: string[];
+};
+
 export type CatalogDocumentLoader = (
   courseIds: string[],
+  options?: CatalogDocumentLoaderOptions,
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
+
+export type CourseRevisionRecord = {
+  id?: unknown;
+  course?: unknown;
+  manifest?: unknown;
+  revision?: unknown;
+};
+
+export type CourseRevisionSnapshot = {
+  manifests: Record<string, string> | CatalogDocumentManifestRecord[];
+  revisions: Record<string, string> | CatalogDocumentRevisionRecord[];
+};
+
+export type CourseRevisionLoader = (
+  courseIds: string[],
+) => Promise<CourseRevisionSnapshot | CourseRevisionRecord[]>;
 
 export interface SweepExpiredAiAdmissionsParams {
   now: number;
@@ -177,6 +200,7 @@ export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedS
   bucket: StorageGcBucket;
   sweepExpiredAiAdmissions: SweepExpiredAiAdmissionsRpc;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
+  loadCourseRevisions?: CourseRevisionLoader;
 }
 
 export interface StorageGcOptions {
@@ -280,8 +304,14 @@ export function resolveGcMode(cron?: string, explicitMode?: StorageGcMode): Stor
   return "full";
 }
 
-type CatalogDocumentShape = { id?: unknown; sha256?: unknown };
+type CatalogDocumentShape = { id?: unknown; sha256?: unknown; pages?: unknown };
 type CatalogEntryShape = { data?: { documents?: unknown; revision?: unknown } };
+
+export type BundledCourseManifestDocument = {
+  id: string;
+  sha256: string;
+  pages: number;
+};
 
 export interface ActiveFinalsCatalogSource {
   courses: ReadonlyArray<{ id: string }>;
@@ -294,6 +324,8 @@ export interface FinalsPdfAllowlistResult {
   emptyCourses: Set<string>;
   incompleteCourses: Set<string>;
   protectedPrefixes: Set<string>;
+  coursesMissingRevision: Set<string>;
+  bundledManifestDocuments: Map<string, BundledCourseManifestDocument[]>;
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
@@ -321,6 +353,8 @@ export function buildActiveFinalsPdfAllowlist(
   const emptyCourses = new Set<string>();
   const incompleteCourses = new Set<string>();
   const protectedPrefixes = new Set<string>();
+  const coursesMissingRevision = new Set<string>();
+  const bundledManifestDocuments = new Map<string, BundledCourseManifestDocument[]>();
 
   for (const course of catalog.courses) {
     const prefix = `finals/${course.id}/`;
@@ -334,15 +368,26 @@ export function buildActiveFinalsPdfAllowlist(
     }
 
     let complete = true;
+    let manifestValid = true;
     const keys: string[] = [];
+    const manifestDocs: BundledCourseManifestDocument[] = [];
+    const seenIds = new Set<string>();
     for (const document of documents) {
       const id = typeof document.id === "string" ? document.id.trim() : "";
       const sha256 = typeof document.sha256 === "string" ? document.sha256.trim() : "";
       if (!id || id.includes("/") || !SHA256_PATTERN.test(sha256)) {
         complete = false;
+        manifestValid = false;
         continue;
       }
       keys.push(`finals/${course.id}/${id}/${sha256}.pdf`);
+      const pages = typeof document.pages === "number" ? document.pages : Number(document.pages);
+      if (!Number.isInteger(pages) || pages <= 0 || seenIds.has(id)) {
+        manifestValid = false;
+      } else {
+        seenIds.add(id);
+        manifestDocs.push({ id, sha256, pages });
+      }
     }
 
     let snapshot: string | undefined;
@@ -365,15 +410,146 @@ export function buildActiveFinalsPdfAllowlist(
     if (snapshot) {
       snapshots.add(snapshot);
       allowlist.add(snapshot);
+    } else if (manifestValid && manifestDocs.length > 0) {
+      coursesMissingRevision.add(course.id);
+      bundledManifestDocuments.set(course.id, manifestDocs);
     }
   }
 
-  return { allowlist, snapshots, emptyCourses, incompleteCourses, protectedPrefixes };
+  return {
+    allowlist,
+    snapshots,
+    emptyCourses,
+    incompleteCourses,
+    protectedPrefixes,
+    coursesMissingRevision,
+    bundledManifestDocuments,
+  };
 }
 
 async function sha256HexText(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function computeCatalogManifestDigest(
+  rows: ReadonlyArray<BundledCourseManifestDocument>,
+): Promise<string> {
+  const identity = [...rows]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((row) => [row.id, row.sha256, row.pages]);
+  return sha256HexText(JSON.stringify(identity));
+}
+
+function parseManifestMap(rawManifests: unknown): Map<string, string> {
+  const manifests = new Map<string, string>();
+  if (Array.isArray(rawManifests)) {
+    for (const item of rawManifests) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const course =
+        typeof record.id === "string"
+          ? record.id
+          : typeof record.course === "string"
+            ? record.course
+            : "";
+      const manifest = typeof record.manifest === "string" ? record.manifest.trim().toLowerCase() : "";
+      if (course && manifest) manifests.set(course, manifest);
+    }
+  } else if (rawManifests && typeof rawManifests === "object") {
+    for (const [course, value] of Object.entries(rawManifests as Record<string, unknown>)) {
+      if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
+    }
+  }
+  return manifests;
+}
+
+function parseRevisionMap(rawRevisions: unknown): Map<string, string> {
+  const revisions = new Map<string, string>();
+  if (Array.isArray(rawRevisions)) {
+    for (const item of rawRevisions) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const course =
+        typeof record.id === "string"
+          ? record.id
+          : typeof record.course === "string"
+            ? record.course
+            : "";
+      const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
+      if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
+    }
+  } else if (rawRevisions && typeof rawRevisions === "object") {
+    for (const [course, value] of Object.entries(rawRevisions as Record<string, unknown>)) {
+      if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
+        revisions.set(course, value.trim().toLowerCase());
+      }
+    }
+  }
+  return revisions;
+}
+
+async function resolveLoadedCourseRevisions(
+  snapshot: unknown,
+  courseIds: readonly string[],
+  bundledManifestDocuments: ReadonlyMap<string, ReadonlyArray<BundledCourseManifestDocument>>,
+  logger: StorageGcLogger,
+): Promise<Map<string, string>> {
+  const snapshots = new Map<string, string>();
+  const requested = new Set(courseIds);
+  if (requested.size === 0) return snapshots;
+
+  if (!snapshot || typeof snapshot !== "object") {
+    logger.warn("storage_gc_course_revisions_unverified", {
+      reason: "unstructured_result",
+      courses: [...requested],
+    });
+    return snapshots;
+  }
+
+  let manifests: Map<string, string>;
+  let revisions: Map<string, string>;
+  if (Array.isArray(snapshot)) {
+    manifests = parseManifestMap(snapshot);
+    revisions = parseRevisionMap(snapshot);
+  } else {
+    const raw = snapshot as { manifests?: unknown; revisions?: unknown };
+    if (
+      !raw.manifests ||
+      typeof raw.manifests !== "object" ||
+      !raw.revisions ||
+      typeof raw.revisions !== "object"
+    ) {
+      logger.warn("storage_gc_course_revisions_unverified", {
+        reason: "missing_manifests_or_revisions",
+        courses: [...requested],
+      });
+      return snapshots;
+    }
+    manifests = parseManifestMap(raw.manifests);
+    revisions = parseRevisionMap(raw.revisions);
+  }
+
+  for (const course of requested) {
+    const rows = bundledManifestDocuments.get(course);
+    if (!rows?.length) continue;
+    const manifest = manifests.get(course);
+    if (!manifest) continue;
+    const revision = revisions.get(course);
+    if (!revision) continue;
+    const computed = await computeCatalogManifestDigest(rows);
+    if (computed !== manifest) continue;
+    snapshots.set(course, activeFinalsSnapshotKey(course, revision));
+  }
+
+  const unresolved = [...requested].filter((course) => !snapshots.has(course));
+  if (unresolved.length) {
+    logger.warn("storage_gc_course_revisions_unverified", {
+      reason: "partial_or_mismatched_result",
+      courses: unresolved,
+    });
+  }
+  return snapshots;
 }
 
 async function resolveLoadedCatalogKeys(
@@ -401,48 +577,8 @@ async function resolveLoadedCatalogKeys(
     return { keys, snapshots };
   }
 
-  const manifests = new Map<string, string>();
-  if (Array.isArray(raw.manifests)) {
-    for (const item of raw.manifests) {
-      if (!item || typeof item !== "object") continue;
-      const record = item as Record<string, unknown>;
-      const course =
-        typeof record.id === "string"
-          ? record.id
-          : typeof record.course === "string"
-            ? record.course
-            : "";
-      const manifest = typeof record.manifest === "string" ? record.manifest.trim().toLowerCase() : "";
-      if (course && manifest) manifests.set(course, manifest);
-    }
-  } else {
-    for (const [course, value] of Object.entries(raw.manifests as Record<string, unknown>)) {
-      if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
-    }
-  }
-
-  const revisions = new Map<string, string>();
-  const parseRevisionRecord = (record: Record<string, unknown>) => {
-    const course =
-      typeof record.id === "string"
-        ? record.id
-        : typeof record.course === "string"
-          ? record.course
-          : "";
-    const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
-    if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
-  };
-  if (Array.isArray(raw.revisions)) {
-    for (const item of raw.revisions) {
-      if (item && typeof item === "object") parseRevisionRecord(item as Record<string, unknown>);
-    }
-  } else if (raw.revisions && typeof raw.revisions === "object") {
-    for (const [course, value] of Object.entries(raw.revisions as Record<string, unknown>)) {
-      if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
-        revisions.set(course, value.trim().toLowerCase());
-      }
-    }
-  }
+  const manifests = parseManifestMap(raw.manifests);
+  const revisions = parseRevisionMap(raw.revisions);
 
   type LoadedDocument = { id: string; sha256: string; pages: number; r2_key: string };
   const grouped = new Map<string, LoadedDocument[]>();
@@ -484,10 +620,7 @@ async function resolveLoadedCatalogKeys(
     if (!manifest) continue;
     const revision = revisions.get(course);
     if (!revision) continue;
-    const identity = [...rows]
-      .sort((left, right) => left.id.localeCompare(right.id))
-      .map((row) => [row.id, row.sha256, row.pages]);
-    const computed = await sha256HexText(JSON.stringify(identity));
+    const computed = await computeCatalogManifestDigest(rows);
     if (computed !== manifest) continue;
     keys.set(course, rows.map((row) => row.r2_key));
     snapshots.set(course, activeFinalsSnapshotKey(course, revision));
@@ -1972,6 +2105,7 @@ export interface ReconcileFinalsOptions<S extends StudyPreparedStatement = Study
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
+  loadCourseRevisions?: CourseRevisionLoader;
   catalog?: ActiveFinalsCatalogSource;
   db?: StorageGcDb<S>;
   now?: number;
@@ -1999,11 +2133,15 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
     for (const snapshot of built.snapshots) snapshots.add(snapshot);
     for (const prefix of built.protectedPrefixes) protectedPrefixes.add(prefix);
     const unresolved = new Set(built.emptyCourses);
+    const missingRevisions = new Set(built.coursesMissingRevision);
 
     if (unresolved.size > 0 && options?.loadCatalogDocumentKeys) {
       if (budget.tryConsume(CATALOG_LOADER_SUBREQUESTS)) {
         try {
-          const snapshot = await options.loadCatalogDocumentKeys([...unresolved]);
+          const snapshot = await options.loadCatalogDocumentKeys(
+            [...unresolved],
+            missingRevisions.size > 0 ? { revisionCourseIds: [...missingRevisions] } : undefined,
+          );
           const resolved = await resolveLoadedCatalogKeys(snapshot, [...unresolved], logger);
           for (const [course, keys] of resolved.keys) {
             for (const key of keys) allowlist.add(key);
@@ -2015,15 +2153,63 @@ export async function reconcileFinalsR2<S extends StudyPreparedStatement = Study
             unresolved.delete(course);
             protectedPrefixes.delete(`finals/${course}/`);
           }
+          if (missingRevisions.size > 0) {
+            const resolvedRevisions = await resolveLoadedCourseRevisions(
+              snapshot,
+              [...missingRevisions],
+              built.bundledManifestDocuments,
+              logger,
+            );
+            for (const snapshotKey of resolvedRevisions.values()) {
+              snapshots.add(snapshotKey);
+              allowlist.add(snapshotKey);
+            }
+          }
         } catch (error) {
           logger.warn("storage_gc_catalog_keys_load_failed", {
             courses: [...built.emptyCourses],
             name: error instanceof Error ? error.name : "Unknown",
           });
+          if (missingRevisions.size > 0) {
+            logger.warn("storage_gc_course_revisions_load_failed", {
+              courses: [...missingRevisions],
+              name: error instanceof Error ? error.name : "Unknown",
+            });
+          }
         }
       } else {
         logger.warn("storage_gc_catalog_keys_budget_exhausted", {
           courses: [...unresolved],
+        });
+        if (missingRevisions.size > 0) {
+          logger.warn("storage_gc_course_revisions_budget_exhausted", {
+            courses: [...missingRevisions],
+          });
+        }
+      }
+    } else if (missingRevisions.size > 0 && options?.loadCourseRevisions) {
+      if (budget.tryConsume(COURSE_REVISION_LOADER_SUBREQUESTS)) {
+        try {
+          const revisionSnapshot = await options.loadCourseRevisions([...missingRevisions]);
+          const resolvedRevisions = await resolveLoadedCourseRevisions(
+            revisionSnapshot,
+            [...missingRevisions],
+            built.bundledManifestDocuments,
+            logger,
+          );
+          for (const snapshotKey of resolvedRevisions.values()) {
+            snapshots.add(snapshotKey);
+            allowlist.add(snapshotKey);
+          }
+        } catch (error) {
+          logger.warn("storage_gc_course_revisions_load_failed", {
+            courses: [...missingRevisions],
+            name: error instanceof Error ? error.name : "Unknown",
+          });
+        }
+      } else {
+        logger.warn("storage_gc_course_revisions_budget_exhausted", {
+          courses: [...missingRevisions],
         });
       }
     }
@@ -2677,6 +2863,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
             finalsAllowlist: options.finalsAllowlist,
             finalsSnapshots: options.finalsSnapshots,
             loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
+            loadCourseRevisions: deps.loadCourseRevisions,
             db: deps.db,
             now: startedAt,
             cursorContext,
