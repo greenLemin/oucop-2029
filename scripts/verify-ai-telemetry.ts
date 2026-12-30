@@ -56,21 +56,38 @@ type LogRecord = { level: "info" | "warn" | "error"; event: unknown; payload: un
 
 function captureConsole() {
   const logs: LogRecord[] = [];
+  const origLog = console.log;
   const origInfo = console.info;
   const origWarn = console.warn;
   const origError = console.error;
-  console.info = (...args: unknown[]) => {
-    logs.push({ level: "info", event: args[0], payload: args[1], raw: args });
+  const record = (fallbackLevel: "info" | "warn" | "error", args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as Record<string, unknown>;
+        if (typeof parsed.event === "string") {
+          const { ts: _ts, level: parsedLevel, event: parsedEvent, ...payload } = parsed;
+          void _ts;
+          const level =
+            parsedLevel === "error" || parsedLevel === "warn" || parsedLevel === "info"
+              ? parsedLevel
+              : fallbackLevel;
+          logs.push({ level, event: parsedEvent, payload, raw: args });
+          return;
+        }
+      } catch {
+        // Fall through to raw args.
+      }
+    }
+    logs.push({ level: fallbackLevel, event: args[0], payload: args[1], raw: args });
   };
-  console.warn = (...args: unknown[]) => {
-    logs.push({ level: "warn", event: args[0], payload: args[1], raw: args });
-  };
-  console.error = (...args: unknown[]) => {
-    logs.push({ level: "error", event: args[0], payload: args[1], raw: args });
-  };
+  console.log = (...args: unknown[]) => record("info", args);
+  console.info = (...args: unknown[]) => record("info", args);
+  console.warn = (...args: unknown[]) => record("warn", args);
+  console.error = (...args: unknown[]) => record("error", args);
   return {
     logs,
     restore() {
+      console.log = origLog;
       console.info = origInfo;
       console.warn = origWarn;
       console.error = origError;

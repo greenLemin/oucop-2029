@@ -1454,11 +1454,30 @@ try {
 
   // Capture finals_retrieval logs to assert strategy reporting.
   const retrievalLogs: { course?: string; strategy?: string; count?: number }[] = [];
+  const originalConsoleLog = console.log;
   const originalConsoleInfo = console.info;
-  console.info = (...args: unknown[]) => {
+  const recordRetrievalLog = (...args: unknown[]) => {
+    if (args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        const parsed = JSON.parse(args[0]) as { event?: string; course?: string; strategy?: string; count?: number };
+        if (parsed.event === "finals_retrieval") {
+          retrievalLogs.push(parsed);
+          return;
+        }
+      } catch {
+        // Ignore non-JSON lines.
+      }
+    }
     if (args[0] === "finals_retrieval" && args[1] && typeof args[1] === "object") {
       retrievalLogs.push(args[1] as { course?: string; strategy?: string; count?: number });
     }
+  };
+  console.log = (...args: unknown[]) => {
+    recordRetrievalLog(...args);
+    originalConsoleLog(...args);
+  };
+  console.info = (...args: unknown[]) => {
+    recordRetrievalLog(...args);
     originalConsoleInfo(...args);
   };
   const originalFetch = globalThis.fetch;
@@ -1587,6 +1606,7 @@ try {
     );
     assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0029 search_course_pages");
   } finally {
+    console.log = originalConsoleLog;
     console.info = originalConsoleInfo;
     globalThis.fetch = originalFetch;
     delete globalRef.__pgNarrowAdapter.config.OU_LITELLM_API_KEY;
