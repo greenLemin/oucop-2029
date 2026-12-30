@@ -46,7 +46,7 @@ export type ReviewQueuePanelProps = {
   reviewClock: number;
   busy: boolean;
   flagDisabled: boolean;
-  onStartQueuedReview: () => void;
+  onStartQueuedReview: (batchSize: number) => void;
   onStartSpacedReview: (batchSize: number) => void;
   onToggleFlag: (row: ReviewQueueRow) => void;
   reviewAnswerHref: (row: ReviewQueueRow) => string;
@@ -120,6 +120,21 @@ export function ReviewQueuePanel({
   });
   const tutorView = customOnly ? "ask" : "tutor";
   const coursePath = courseLink(course);
+  const isDueFilter = filter === "due";
+  const queuedActionLabel =
+    filter === "missed"
+      ? "Practice missed"
+      : filter === "flagged"
+        ? "Practice flagged"
+        : filter === "unsure"
+          ? "Practice unsure"
+          : "Practice all";
+  const queuedAvailableCount = launchableFilteredItems.length;
+  const dueCountLabel = dueCount > batchSize ? `${batchSize} of ${dueCount}` : String(dueCount);
+  const queuedCountLabel =
+    queuedAvailableCount > batchSize
+      ? `${batchSize} of ${queuedAvailableCount}`
+      : String(queuedAvailableCount);
 
   return (
     <section className="panel" aria-labelledby={headingId}>
@@ -131,57 +146,43 @@ export function ReviewQueuePanel({
         </div>
         {!loading && !error && (dueCount > 0 || items.length > 0) && (
           <div className="button-row">
-            {dueCount > 0 ? (
-              <>
-                {launchableFilteredItems.length > 0 && (
+            <div className="review-batch-picker">
+              <span className="review-batch-label">Batch size</span>
+              <div
+                className="segmented-control review-batch-control"
+                role="group"
+                aria-label={isDueFilter ? "Due questions batch size" : "Review drill batch size"}
+              >
+                {REVIEW_BATCH_SIZES.map((size) => (
                   <button
-                    className="button secondary"
+                    key={size}
                     type="button"
+                    aria-pressed={batchSize === size}
                     disabled={busy}
-                    onClick={onStartQueuedReview}
+                    onClick={() => setBatchSize(size)}
                   >
-                    {busy ? "Starting…" : `Practice queue (${Math.min(15, launchableFilteredItems.length)})`}
+                    {size}
                   </button>
-                )}
-                <div className="review-batch-picker">
-                  <span className="review-batch-label">Batch size</span>
-                  <div
-                    className="segmented-control review-batch-control"
-                    role="group"
-                    aria-label="Spaced review batch size"
-                  >
-                    {REVIEW_BATCH_SIZES.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        aria-pressed={batchSize === size}
-                        disabled={busy}
-                        onClick={() => setBatchSize(size)}
-                      >
-                        {size}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <button
-                  className="button primary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onStartSpacedReview(batchSize)}
-                >
-                  {busy
-                    ? "Starting…"
-                    : `Spaced review (${dueCount > batchSize ? `${batchSize} of ${dueCount}` : dueCount})`}
-                </button>
-              </>
+                ))}
+              </div>
+            </div>
+            {isDueFilter ? (
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy || dueCount === 0}
+                onClick={() => onStartSpacedReview(batchSize)}
+              >
+                {busy ? "Starting…" : `Start due questions (${dueCountLabel})`}
+              </button>
             ) : (
               <button
                 className="button primary"
                 type="button"
-                disabled={busy || launchableFilteredItems.length === 0}
-                onClick={onStartQueuedReview}
+                disabled={busy || queuedAvailableCount === 0}
+                onClick={() => onStartQueuedReview(batchSize)}
               >
-                {busy ? "Starting…" : `Start review drill (${Math.min(15, launchableFilteredItems.length)})`}
+                {busy ? "Starting…" : `${queuedActionLabel} (${queuedCountLabel})`}
               </button>
             )}
           </div>

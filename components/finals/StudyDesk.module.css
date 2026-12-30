@@ -785,14 +785,40 @@
   text-align: center;
 }
 
+.dueQuestionsSection {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dueQuestionsHeader {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.dueQuestionsHeading {
+  margin: 0;
+  font-size: var(--type-body-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dueQuestionsSummary {
+  margin: 0;
+  font-size: var(--type-label-md);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .batchRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem 1rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--line);
 }
 
 .batchGroup {
@@ -818,7 +844,8 @@
   background: var(--surface-subtle);
 }
 
-.disclosureBody .batchOption {
+.batchOption {
+  cursor: pointer;
   min-width: var(--target-min, 2.75rem);
   min-height: var(--target-min, 2.75rem);
   padding: 0.25rem 0.5rem;
@@ -826,36 +853,57 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
+  font: inherit;
   font-size: var(--type-label-md);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-.disclosureBody .batchOption:hover:not(:disabled) {
+.batchOption:hover:not(:disabled) {
   color: var(--ink);
 }
 
-.disclosureBody .batchOption[aria-pressed="true"] {
+.batchOption[aria-pressed="true"] {
   background: var(--surface);
   border-color: var(--line);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
-.disclosureBody .batchLaunch {
-  border: 0;
-  background: transparent;
-  color: var(--accent-ink);
+.batchOption:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.batchOption:focus-visible,
+.dueQuestionsLaunch:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.dueQuestionsLaunch {
+  cursor: pointer;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--accent-fill);
+  border-radius: var(--radius-md);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: inherit;
   font-size: var(--type-label-lg);
   font-weight: 600;
-  padding: 0.25rem 0.5rem;
   font-variant-numeric: tabular-nums;
 }
 
-.disclosureBody .batchLaunch:hover:not(:disabled) {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+.dueQuestionsLaunch:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
+}
+
+.dueQuestionsLaunch:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 @media (max-width: 700px) {
@@ -1501,6 +1549,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.5rem;
   min-height: var(--target-min, 2.75rem);
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-line);
@@ -1526,6 +1575,340 @@
 .disclosureBody .exportBtn:focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus);
   outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.disclosureBody .importToggleActive,
+.disclosureBody .importToggleActive:hover:not(:disabled) {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.importPanel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.importSourceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
+}
+
+.importFileGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.disclosureBody .importFilePicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--target-min, 2.75rem);
+  margin: 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.disclosureBody .importFilePicker:hover {
+  background: var(--surface-subtle);
+  border-color: var(--line-strong);
+}
+
+.disclosureBody .importFilePicker:focus-within {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.importFileChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: var(--type-label-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.importFileName {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.importControlsGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.importInlineField {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.disclosureBody .importInlineLabel {
+  display: inline-block;
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.disclosureBody .importSelect {
+  width: auto;
+  min-width: 9rem;
+  min-height: var(--target-min, 2.75rem);
+  margin-top: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--type-body-sm);
+}
+
+.disclosureBody .importCheckboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--target-min, 2.75rem);
+  margin: 0;
+  font-size: var(--type-body-sm);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.importCheckbox {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+}
+
+.importAlertRow {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: var(--type-label-md);
+  font-weight: 600;
+}
+
+.importMappingRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.importPasteSection {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.disclosureBody .importPasteLabel {
+  display: block;
+  margin: 0 0 0.5rem;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.disclosureBody .importTextarea {
+  margin-top: 0;
+  padding: 0.75rem;
+  min-height: 6.5rem;
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: var(--type-body-sm);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.importSummaryBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.disclosureBody .importSummaryText {
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.importSummaryTag {
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.importPreviewSection {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.importPreviewHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.625rem;
+}
+
+.importPreviewTitle {
+  margin: 0;
+  font-size: var(--type-label-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.importPreviewCount {
+  font-size: var(--type-label-sm);
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.importTableWrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+}
+
+.importTable {
+  width: 100%;
+  min-width: 34rem;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: var(--type-body-sm);
+}
+
+.importTable thead tr {
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+}
+
+.importTable th {
+  padding: 0.5rem 0.75rem;
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.importTable td {
+  padding: 0.75rem;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  line-height: 1.45;
+}
+
+.importTable tbody tr:first-child td {
+  border-top: 0;
+}
+
+.importCellFront {
+  color: var(--ink);
+  font-weight: 500;
+  max-width: 16rem;
+  overflow-wrap: anywhere;
+}
+
+.importCellBack {
+  color: var(--muted);
+  max-width: 22rem;
+  overflow-wrap: anywhere;
+}
+
+.importCellObjectives {
+  color: var(--muted);
+  font-size: var(--type-label-md);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.importStatusCol {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.importBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-label-sm);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.importBadgeReady {
+  background: var(--good-bg);
+  color: var(--good);
+}
+
+.importBadgeDuplicate {
+  background: var(--caution-bg);
+  color: var(--caution);
+}
+
+.importBadgeInvalid {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.importFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.importFooter button {
+  font-variant-numeric: tabular-nums;
 }
 
 .mistakeEmpty {

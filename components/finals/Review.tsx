@@ -244,7 +244,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
       : "";
   const unsureSyncBlocked = !isOnline || studySyncFailed || Boolean(activeSyncError);
 
-  async function handleStartQueuedReview() {
+  async function handleStartQueuedReview(batchSize: number) {
     if (start.busy || syncingReview) return;
     setSyncError(null);
     const needsSync = hasPendingLocalConfidenceForFilter(
@@ -286,7 +286,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         setSyncingReview(false);
       }
     }
-    await start.start({ mode: "study", focus: "review", reviewFilter: filter });
+    await start.start({ mode: "study", focus: "review", reviewFilter: filter, batchSize });
   }
 
   async function handleRetrySync() {
@@ -344,7 +344,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         reviewClock={reviewClock}
         busy={start.busy || syncingReview}
         flagDisabled={reviewLoading || Boolean(flaggingId)}
-        onStartQueuedReview={() => void handleStartQueuedReview()}
+        onStartQueuedReview={(batchSize) => void handleStartQueuedReview(batchSize)}
         onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
         onToggleFlag={(item) => void toggleFlag(item)}
         unsureSyncBlocked={unsureSyncBlocked}
